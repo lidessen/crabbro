@@ -27,6 +27,16 @@ var sensitiveQueryParams = []string{
 	"access_token",
 }
 
+// IsSensitiveQueryParam reports whether name identifies a credential query parameter.
+func IsSensitiveQueryParam(name string) bool {
+	for _, param := range sensitiveQueryParams {
+		if strings.EqualFold(name, param) {
+			return true
+		}
+	}
+	return false
+}
+
 // StripAuthHeaders returns a cloned header map with authentication headers removed.
 func StripAuthHeaders(h http.Header, extraHeaders ...string) http.Header {
 	if h == nil {
@@ -80,21 +90,10 @@ func ScrubURL(rawURL string) string {
 	}
 	q := u.Query()
 	changed := false
-	for _, p := range sensitiveQueryParams {
-		if q.Has(p) {
-			q.Del(p)
-			changed = true
-		}
-	}
-	// Also strip case-insensitive variants.
 	for k := range q {
-		lk := strings.ToLower(k)
-		for _, p := range sensitiveQueryParams {
-			if lk == p {
-				q.Del(k)
-				changed = true
-				break
-			}
+		if IsSensitiveQueryParam(k) {
+			q.Del(k)
+			changed = true
 		}
 	}
 	if changed {

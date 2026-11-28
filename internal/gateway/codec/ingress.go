@@ -179,8 +179,7 @@ func scrubRawQuery(rawQuery string) string {
 		return ""
 	}
 	for k := range q {
-		switch strings.ToLower(k) {
-		case "key", "api_key", "apikey", "access_token":
+		if scrub.IsSensitiveQueryParam(k) {
 			q.Del(k)
 		}
 	}

@@ -62,6 +62,25 @@ func isGatewayConfigKind(kind string) bool {
 	return kind == gwconfig.KindPlan || kind == gwconfig.KindRoute
 }
 
+// resolveConfigKind validates configuration dispatch before any store is accessed.
+func (s *Server) resolveConfigKind(w http.ResponseWriter, kind string) (string, bool) {
+	switch kind {
+	case "", "rule":
+		return "rule", true
+	case "scope":
+		if s.Inspect == nil || s.Inspect.Durable == nil {
+			writeError(w, http.StatusServiceUnavailable, shared.ErrCodeInternal, "scope store unavailable")
+			return "", false
+		}
+		return kind, true
+	case gwconfig.KindPlan, gwconfig.KindRoute:
+		return kind, true
+	default:
+		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "unknown config kind")
+		return "", false
+	}
+}
+
 func (s *Server) gatewayConfigStore(w http.ResponseWriter) *gwconfig.Store {
 	if s.Gateway == nil || s.Gateway.Config == nil {
 		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "gateway is not configured")
@@ -100,7 +119,10 @@ func (s *Server) handleConfigStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleConfigDraft(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
-	kind := r.URL.Query().Get("kind")
+	kind, ok := s.resolveConfigKind(w, r.URL.Query().Get("kind"))
+	if !ok {
+		return
+	}
 	if isGatewayConfigKind(kind) {
 		store := s.gatewayConfigStore(w)
 		if store == nil {
@@ -118,7 +140,8 @@ func (s *Server) handleConfigDraft(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"id": id, "kind": kind, "draft": true})
 		return
 	}
-	if s.handleScopeDraft(w, r, id) {
+	if kind == "scope" {
+		s.handleScopeDraft(w, r, id)
 		return
 	}
 	if s.RulesDir == nil {
@@ -139,7 +162,10 @@ func (s *Server) handleConfigDraft(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
-	kind := r.URL.Query().Get("kind")
+	kind, ok := s.resolveConfigKind(w, r.URL.Query().Get("kind"))
+	if !ok {
+		return
+	}
 	if isGatewayConfigKind(kind) {
 		store := s.gatewayConfigStore(w)
 		if store == nil {
@@ -149,7 +175,7 @@ func (s *Server) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": len(diags) == 0, "diagnostics": diags})
 		return
 	}
-	if kind == "scope" && s.Inspect != nil && s.Inspect.Durable != nil {
+	if kind == "scope" {
 		diags := s.Inspect.Durable.ValidateFile(id)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": len(diags) == 0, "diagnostics": diags})
 		return
@@ -165,7 +191,10 @@ func (s *Server) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleConfigCommit(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
-	kind := r.URL.Query().Get("kind")
+	kind, ok := s.resolveConfigKind(w, r.URL.Query().Get("kind"))
+	if !ok {
+		return
+	}
 	if isGatewayConfigKind(kind) {
 		store := s.gatewayConfigStore(w)
 		if store == nil {
@@ -178,7 +207,7 @@ func (s *Server) handleConfigCommit(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"id": id, "kind": kind, "committed": true})
 		return
 	}
-	if kind == "scope" && s.Inspect != nil && s.Inspect.Durable != nil {
+	if kind == "scope" {
 		if err := s.Inspect.Durable.Commit(id); err != nil {
 			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "commit rejected")
 			return
@@ -214,7 +243,10 @@ func (s *Server) handleConfigCommit(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleConfigDiscard(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
-	kind := r.URL.Query().Get("kind")
+	kind, ok := s.resolveConfigKind(w, r.URL.Query().Get("kind"))
+	if !ok {
+		return
+	}
 	if isGatewayConfigKind(kind) {
 		store := s.gatewayConfigStore(w)
 		if store == nil {
@@ -231,7 +263,7 @@ func (s *Server) handleConfigDiscard(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"id": id, "kind": kind, "discarded": true})
 		return
 	}
-	if kind == "scope" && s.Inspect != nil && s.Inspect.Durable != nil {
+	if kind == "scope" {
 		if err := s.Inspect.Durable.Discard(id); err != nil {
 			writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, "no draft")
 			return
