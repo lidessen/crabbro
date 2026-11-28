@@ -15,6 +15,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/pkg/api"
+	publicquota "github.com/lidessen/crabbro/pkg/quota"
 )
 
 // Syncer owns in-memory provider snapshots.
@@ -264,11 +265,11 @@ func sanitizedSyncError(err error) (string, bool) {
 	// fetch() emits only stage/kind/HTTP-status diagnostics. Pass those
 	// through verbatim: they contain no URL, header, credential, or body
 	// text, and they are what makes a stale minimax-cn snapshot actionable.
-	var syncErr *syncFetchError
+	var syncErr *publicquota.SyncFetchError
 	if errors.As(err, &syncErr) {
 		return syncErr.Error(), true
 	}
-	var fetchErr *fetchError
+	var fetchErr *publicquota.FetchError
 	if errors.As(err, &fetchErr) {
 		return fetchErr.Error(), true
 	}
