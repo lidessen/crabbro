@@ -143,6 +143,8 @@ type WindowTrend struct {
 type RemoteQuotaWindow struct {
 	Trend    *WindowTrend `json:"trend,omitempty"`
 	Name     string       `json:"name"`
+	Scope    string       `json:"scope,omitempty"`
+	Models   []string     `json:"models,omitempty"`
 	UsagePct *float64     `json:"usagePct,omitempty"`
 	Note     string       `json:"note,omitempty"`
 	ResetAt  *time.Time   `json:"resetAt,omitempty"`
@@ -170,6 +172,7 @@ type RemoteQuotaJSON struct {
 	Reminders          []QuotaReminder     `json:"reminders,omitempty"`
 	PlanTier           string              `json:"planTier,omitempty"`
 	Balance            string              `json:"balance,omitempty"`
+	ExtraUsageEnabled  *bool               `json:"extraUsageEnabled,omitempty"`
 	UsagePct           *float64            `json:"usagePct,omitempty"`
 	ResetAt            *time.Time          `json:"resetAt,omitempty"`
 	ExpiresAt          *time.Time          `json:"expiresAt,omitempty"`
