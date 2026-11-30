@@ -144,6 +144,13 @@ func (b *Bridge) BuildUpstreamBody(cand Target, ingress IngressInfo, rawBody []b
 		}
 	}
 
+	if proto != protocol.ProtocolAnthropic {
+		for _, t := range greq.Tools {
+			if t.Type != "" && t.Type != "custom" {
+				return nil, nil, fmt.Errorf("anthropic server tool %q (%s) is only supported by native anthropic targets", t.Type, t.Name)
+			}
+		}
+	}
 	if len(extra) > 0 {
 		greq.ExtraBody = extra
 	}

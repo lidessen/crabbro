@@ -73,6 +73,7 @@ type ContentPart struct {
 
 // ToolDecl describes a callable tool/function.
 type ToolDecl struct {
+	Type        string
 	Name        string
 	Description string
 	Parameters  map[string]any

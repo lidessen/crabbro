@@ -23,6 +23,7 @@ func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRe
 			Content json.RawMessage `json:"content"`
 		} `json:"messages"`
 		Tools []struct {
+			Type        string         `json:"type"`
 			Name        string         `json:"name"`
 			Description string         `json:"description"`
 			InputSchema map[string]any `json:"input_schema"`
@@ -59,6 +60,7 @@ func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRe
 	}
 	for _, t := range raw.Tools {
 		out.Tools = append(out.Tools, ir.ToolDecl{
+			Type:        t.Type,
 			Name:        t.Name,
 			Description: t.Description,
 			Parameters:  t.InputSchema,
@@ -287,6 +289,17 @@ func (anthropicCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 		if len(req.Tools) > 0 {
 			tools := make([]map[string]any, 0, len(req.Tools))
 			for _, t := range req.Tools {
+				if t.Type != "" && t.Type != "custom" {
+					tool := map[string]any{"type": t.Type, "name": t.Name}
+					if t.Description != "" {
+						tool["description"] = t.Description
+					}
+					if t.Parameters != nil {
+						tool["input_schema"] = t.Parameters
+					}
+					tools = append(tools, tool)
+					continue
+				}
 				schema := t.Parameters
 				if schema == nil {
 					schema = map[string]any{"type": "object", "properties": map[string]any{}}

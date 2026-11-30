@@ -32,6 +32,58 @@ type noopFlusher struct{}
 
 func (noopFlusher) Flush() {}
 
+func TestBridgeAnthropicToolTypes(t *testing.T) {
+	br := NewBridge()
+	ingress := IngressInfo{Protocol: config.ProtocolAnthropic, Family: config.FamilyGenerative}
+	targets := []string{config.ProtocolOpenAIResponses, config.ProtocolOpenAIChat, config.ProtocolGemini}
+	serverBody := `{"model":"claude","messages":[],"tools":[{"type":"web_search_20250305","name":"web_search"}]}`
+	for _, target := range targets {
+		t.Run("server/"+target, func(t *testing.T) {
+			_, _, err := br.BuildUpstreamBody(testCand(target, "model"), ingress, []byte(serverBody))
+			want := `anthropic server tool "web_search_20250305" (web_search) is only supported by native anthropic targets`
+			if err == nil || err.Error() != want {
+				t.Fatalf("got error %v, want %q", err, want)
+			}
+		})
+		for _, toolType := range []string{"", "custom"} {
+			t.Run("custom/"+target+"/"+toolType, func(t *testing.T) {
+				body, err := json.Marshal(map[string]any{
+					"model": "claude", "messages": []any{},
+					"tools": []any{map[string]any{"type": toolType, "name": "read_file", "input_schema": map[string]any{"type": "object"}}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				upBody, _, err := br.BuildUpstreamBody(testCand(target, "model"), ingress, body)
+				if err != nil {
+					t.Fatalf("BuildUpstreamBody: %v", err)
+				}
+				if !strings.Contains(string(upBody), `"read_file"`) {
+					t.Fatalf("custom tool missing from upstream body: %s", upBody)
+				}
+			})
+		}
+	}
+	t.Run("native anthropic", func(t *testing.T) {
+		body, _, err := br.BuildUpstreamBody(testCand(config.ProtocolAnthropic, "model"), ingress, []byte(serverBody))
+		if err != nil {
+			t.Fatalf("BuildUpstreamBody: %v", err)
+		}
+		var payload struct {
+			Tools []map[string]any `json:"tools"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if len(payload.Tools) != 1 || payload.Tools[0]["type"] != "web_search_20250305" || payload.Tools[0]["name"] != "web_search" {
+			t.Fatalf("server tool not preserved: %s", body)
+		}
+		if _, ok := payload.Tools[0]["input_schema"]; ok {
+			t.Fatalf("server tool gained an input schema: %s", body)
+		}
+	})
+}
+
 func TestBridgeAnthropicStreamingClientToOpenAIChatUpstream(t *testing.T) {
 	br := NewBridge()
 	ingress := IngressInfo{
