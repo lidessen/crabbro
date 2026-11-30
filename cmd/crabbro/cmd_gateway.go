@@ -18,12 +18,14 @@ import (
 
 func cmdGateway(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro gateway <status|plans|auth|routes|quotas|usage|why|cooldown-clear|preview|reload>")
+		return fmt.Errorf("usage: crabbro gateway <status|plans|auth|routes|quotas|usage|why|cooldown-clear|preview|reload|client-env>")
 	}
 	switch args[0] {
 	case "help", "--help", "-h":
-		fmt.Println("usage: crabbro gateway <status|plans|auth|routes|quotas|usage|why|cooldown-clear|preview|reload>")
+		fmt.Println("usage: crabbro gateway <status|plans|auth|routes|quotas|usage|why|cooldown-clear|preview|reload|client-env>")
 		return nil
+	case "client-env":
+		return gatewayClientEnv(cfg, args[1:])
 	case "auth":
 		return gatewayAuth(cfg, args[1:])
 	case "status":
