@@ -104,6 +104,8 @@ Built-ins:
 | `crabbro.notify` | any | observe |
 | `crabbro.tee` | any | observe. Copies the snapshot, including at most the body preview. |
 
+For Claude Code setup and offload limitations, see the [recipe](../recipes/claude-code-offload.md) and its [example rule](../../examples/rules/claude-code-offload.yaml).
+
 `mock-response` and `block` in one pipeline are a validation error. A plugin action without `effect` is `mutate`.
 
 Frame offload applies to complete client messages, including fragmented messages. The message must be a JSON object with fields supported by the selected gateway protocol; subscription headers, query values and nested credentials are removed using the same isolation as HTTP offload. A JSON response becomes one text message; each SSE data event becomes one text message, excluding the `[DONE]` sentinel. Gateway failures produce a generic error text message and never forward the intercepted message upstream. Server messages are not intercepted by these terminal actions. Rules should use frame conditions to select the intended messages.

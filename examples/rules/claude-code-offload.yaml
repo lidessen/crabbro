@@ -1,0 +1,15 @@
+version: 1
+id: claude-code-offload
+description: Offload Claude Code messages to a gateway route
+enabled: true
+on:
+  request:
+    method: POST
+    host: api.anthropic.com
+    path: /v1/messages
+request:
+  pipeline:
+    - uses: crabbro.gateway-offload
+      with:
+        protocol: anthropic-messages
+        model: coding-main
