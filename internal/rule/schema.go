@@ -185,6 +185,15 @@ func validateAction(a ruleAction) (shared.RuleAction, error) {
 			}
 			params["preserveClientModel"] = preserve
 		}
+		if raw, exists := a.Params["fallbackToUpstream"]; exists {
+			fallback, ok := raw.(bool)
+			if !ok {
+				return shared.RuleAction{}, fmt.Errorf("gateway-offload fallbackToUpstream must be a boolean")
+			}
+			if fallback {
+				params["fallbackToUpstream"] = true
+			}
+		}
 		return shared.RuleAction{Type: actionType, Params: params}, nil
 	case shared.ActionTag:
 		return validateTag(a.Params)

@@ -25,6 +25,9 @@ request:
 		valid        bool
 	}{
 		{"valid", base, true},
+		{"fallback true", base + "        fallbackToUpstream: true\n", true},
+		{"fallback false", base + "        fallbackToUpstream: false\n", true},
+		{"invalid fallback", base + "        fallbackToUpstream: yes\n", false},
 		{"count tokens and options", strings.Replace(base, "protocol: responses", "protocol: anthropic-count-tokens", 1) + "        modelMap:\n          'claude-*': route/small\n        preserveClientModel: true\n", true},
 		{"empty map key", base + "        modelMap:\n          '': route/small\n", false},
 		{"untrimmed map value", base + "        modelMap:\n          'claude-*': ' route/small'\n", false},
@@ -58,6 +61,7 @@ request:
         modelMap:
           'claude-*': route/small
         preserveClientModel: true
+        fallbackToUpstream: true
 `
 	result := NewRuleEngine().Evaluate(script, &shared.Request{Method: "POST"}, "", shared.DefaultRuleTimeout)
 	if result.Error != "" || len(result.Actions) != 1 {
@@ -65,7 +69,7 @@ request:
 	}
 	params := result.Actions[0].Params
 	mapping, ok := params["modelMap"].(map[string]string)
-	if !ok || mapping["claude-*"] != "route/small" || params["preserveClientModel"] != true || params["protocol"] != "anthropic-count-tokens" {
+	if !ok || mapping["claude-*"] != "route/small" || params["preserveClientModel"] != true || params["fallbackToUpstream"] != true || params["protocol"] != "anthropic-count-tokens" {
 		t.Fatalf("params: %+v", params)
 	}
 }

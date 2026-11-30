@@ -22,6 +22,7 @@ import (
 	"github.com/lidessen/crabbro/internal/ring"
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/internal/secret"
+	"github.com/lidessen/crabbro/internal/shared"
 )
 
 const offloadRule = `version: 1
@@ -44,8 +45,13 @@ func (f offloadFunc) Offload(r *http.Request) (*http.Response, error) { return f
 
 func offloadProxy(t *testing.T, offloader GatewayOffloader) *Proxy {
 	t.Helper()
+	return offloadProxyWithRule(t, offloader, offloadRule)
+}
+
+func offloadProxyWithRule(t *testing.T, offloader GatewayOffloader, script string) *Proxy {
+	t.Helper()
 	rs := rule.NewRuleStore()
-	if _, err := rs.Create("offload", 10, offloadRule); err != nil {
+	if _, err := rs.Create("offload", 10, script); err != nil {
 		t.Fatal(err)
 	}
 	p := New("127.0.0.1:0", ring.NewRequestBuffer(20), rs, rule.NewRuleEngine())
@@ -210,6 +216,84 @@ func TestGatewayOffloadFailClosedAndCancellation(t *testing.T) {
 	<-done
 	if calls.Load() != 0 {
 		t.Fatal("canceled request reached subscription")
+	}
+}
+
+func TestGatewayOffloadFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		offloader GatewayOffloader
+		body      string
+		fallback  bool
+		status    int
+	}{
+		{"error default", offloadFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("failure") }), `{"input":"hello"}`, false, http.StatusBadGateway},
+		{"nil default", nil, `{"input":"hello"}`, false, http.StatusBadGateway},
+		{"error fallback", offloadFunc(func(r *http.Request) (*http.Response, error) {
+			_, _ = io.ReadAll(r.Body)
+			return nil, errors.New("failure")
+		}), `{"input":"hello"}`, true, http.StatusOK},
+		{"nil fallback", nil, `{"input":"hello"}`, true, http.StatusOK},
+		{"invalid body fallback", nil, `invalid json`, true, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				body, _ := io.ReadAll(r.Body)
+				if string(body) != tc.body || r.URL.RawQuery != "test=original" || r.Header.Get("Authorization") != "Bearer original" {
+					t.Errorf("unexpected upstream request: body=%q query=%q authorization=%q", body, r.URL.RawQuery, r.Header.Get("Authorization"))
+				}
+			}))
+			defer upstream.Close()
+			script := offloadRule
+			if tc.fallback {
+				script += "        fallbackToUpstream: true\n"
+			}
+			p := offloadProxyWithRule(t, tc.offloader, script)
+			client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(mustParse(t, "http://"+p.Addr()))}}
+			req, _ := http.NewRequest(http.MethodPost, upstream.URL+"/v1/responses?test=original", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer original")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != tc.status || (calls.Load() == 1) != tc.fallback {
+				t.Fatalf("status %d; upstream calls %d", resp.StatusCode, calls.Load())
+			}
+		})
+	}
+}
+
+func TestGatewayOffloadFallbackRestoresRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		body      string
+		offloader GatewayOffloader
+	}{
+		{"invalid body", "invalid json", nil},
+		{"missing offloader", `{"input":"hello"}`, nil},
+		{"offloader error", `{"input":"hello"}`, offloadFunc(func(r *http.Request) (*http.Response, error) {
+			_, _ = io.ReadAll(r.Body)
+			return nil, errors.New("failure")
+		})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPost, "http://example.test/v1/responses?token=original", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer original")
+			ex := &Exchange{ctx: context.Background(), outbound: req, sourceURL: req.URL, sourceHeader: req.Header.Clone(), record: &shared.Request{Host: "example.test"}}
+			originalRecord := ex.record
+			p := &Proxy{GatewayOffloader: tc.offloader}
+			_, err := p.offload(ex, shared.RuleAction{Params: map[string]any{"protocol": "responses", "model": "test/model", "fallbackToUpstream": true}})
+			if !errors.Is(err, errOffloadFallback) || ex.offloaded || ex.decision != "gateway-offload-fallback" || ex.record != originalRecord || ex.outbound != req {
+				t.Fatalf("fallback state: error=%v offloaded=%v decision=%q", err, ex.offloaded, ex.decision)
+			}
+			body, readErr := io.ReadAll(ex.outbound.Body)
+			if readErr != nil || string(body) != tc.body || ex.outbound.URL.RawQuery != "token=original" || ex.outbound.Header.Get("Authorization") != "Bearer original" {
+				t.Fatalf("original request not restored: body=%q error=%v", body, readErr)
+			}
+		})
 	}
 }
 

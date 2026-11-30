@@ -433,7 +433,11 @@ func (m *ruleMiddleware) Wrap(next ExchangeHandler) ExchangeHandler {
 		reqActions, respActions := splitStage(result.Actions)
 		for _, action := range reqActions {
 			if action.Type == shared.ActionGatewayOffload {
-				return m.proxy.offload(ex, action)
+				resp, err := m.proxy.offload(ex, action)
+				if errors.Is(err, errOffloadFallback) {
+					return next(ex)
+				}
+				return resp, err
 			}
 		}
 		m.proxy.noteApply(ex, m.rule, "request")
@@ -606,7 +610,17 @@ func (ex *Exchange) viewRequest() *shared.Request {
 	}
 }
 
+var errOffloadFallback = errors.New("gateway offload fallback")
+
+type replayBody struct {
+	io.Reader
+	io.Closer
+}
+
 func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response, error) {
+	fallback, _ := action.Params["fallbackToUpstream"].(bool)
+	saved := *ex
+	var consumed bytes.Buffer
 	ex.offloaded = true
 	ex.decision = "gateway-offload"
 	protocol, _ := action.Params["protocol"].(string)
@@ -615,7 +629,20 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 	source.Header = ex.sourceHeader.Clone()
 	source.URL = ex.sourceURL
 	source.Body = ex.outbound.Body
+	if fallback && source.Body != nil {
+		source.Body = &replayBody{Reader: io.TeeReader(source.Body, &consumed), Closer: source.Body}
+	}
 	clean, err := buildOffloadRequestWithOptions(source, protocol, model, shared.DefaultMaxGatewayRequestBody, offloadOptionsFromParams(action.Params))
+	if fallback && saved.outbound.Body != nil {
+		original := saved.outbound.Body
+		saved.outbound.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(consumed.Bytes()), original), Closer: original}
+	}
+	tryFallback := func() (*http.Response, error) {
+		*ex = saved
+		ex.offloaded = false
+		ex.decision = "gateway-offload-fallback"
+		return nil, errOffloadFallback
+	}
 	// No request-derived metadata or rule output is committed on this path.
 	ex.record = &shared.Request{StartedAt: ex.started, Kind: "proxy", Method: http.MethodPost, PolicyGeneration: ex.policyGen, RuleGeneration: ex.ruleGen}
 	ex.traces, ex.tags, ex.events, ex.activities = nil, nil, nil, nil
@@ -646,20 +673,32 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 	} else {
 		ex.outbound = nil
 	}
-	p.startCapture(ex)
 	if err != nil {
+		if fallback {
+			return tryFallback()
+		}
+		p.startCapture(ex)
 		ex.failureStage = "gateway_offload"
 		return nil, errors.New("invalid gateway offload request")
 	}
 	if p.GatewayOffloader == nil {
+		if fallback {
+			return tryFallback()
+		}
+		p.startCapture(ex)
 		ex.failureStage = "gateway_offload"
 		return nil, errors.New("gateway unavailable")
 	}
 	resp, err := p.GatewayOffloader.Offload(clean)
 	if err != nil {
+		if fallback {
+			return tryFallback()
+		}
+		p.startCapture(ex)
 		ex.failureStage = "gateway_offload"
 		return nil, errors.New("gateway offload failed")
 	}
+	p.startCapture(ex)
 	return resp, nil
 }
 
