@@ -155,14 +155,37 @@ func validateAction(a ruleAction) (shared.RuleAction, error) {
 	switch actionType {
 	case shared.ActionGatewayOffload:
 		protocol, ok := a.Params["protocol"].(string)
-		if !ok || (protocol != "responses" && protocol != "anthropic-messages") {
+		if !ok || (protocol != "responses" && protocol != "anthropic-messages" && protocol != "anthropic-count-tokens") {
 			return shared.RuleAction{}, fmt.Errorf("gateway-offload requires a supported protocol")
 		}
 		model, ok := a.Params["model"].(string)
 		if !ok || strings.TrimSpace(model) != model || model == "" {
 			return shared.RuleAction{}, fmt.Errorf("gateway-offload requires a target model")
 		}
-		return shared.RuleAction{Type: actionType, Params: map[string]any{"protocol": protocol, "model": model}}, nil
+		params := map[string]any{"protocol": protocol, "model": model}
+		if raw, exists := a.Params["modelMap"]; exists {
+			entries, ok := raw.(map[string]any)
+			if !ok {
+				return shared.RuleAction{}, fmt.Errorf("gateway-offload modelMap must be an object")
+			}
+			mapped := make(map[string]string, len(entries))
+			for key, rawValue := range entries {
+				value, ok := rawValue.(string)
+				if !ok || key == "" || strings.TrimSpace(key) != key || value == "" || strings.TrimSpace(value) != value {
+					return shared.RuleAction{}, fmt.Errorf("gateway-offload modelMap requires non-empty trimmed keys and values")
+				}
+				mapped[key] = value
+			}
+			params["modelMap"] = mapped
+		}
+		if raw, exists := a.Params["preserveClientModel"]; exists {
+			preserve, ok := raw.(bool)
+			if !ok {
+				return shared.RuleAction{}, fmt.Errorf("gateway-offload preserveClientModel must be a boolean")
+			}
+			params["preserveClientModel"] = preserve
+		}
+		return shared.RuleAction{Type: actionType, Params: params}, nil
 	case shared.ActionTag:
 		return validateTag(a.Params)
 	case shared.ActionBlock:

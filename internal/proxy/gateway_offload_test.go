@@ -277,3 +277,39 @@ func TestGatewayOffloadInvalidRequestCapture(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayOffloadRuleModelOptions(t *testing.T) {
+	script := strings.Replace(offloadRule, "protocol: responses", "protocol: anthropic-count-tokens", 1) + "        modelMap:\n          'claude-haiku-*': route/small\n        preserveClientModel: true\n"
+	rs := rule.NewRuleStore()
+	if _, err := rs.Create("offload", 10, script); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ client, want string }{{"claude-haiku-1", "route/small"}, {"claude-main", "claude-main"}} {
+		t.Run(tc.client, func(t *testing.T) {
+			p := New("127.0.0.1:0", ring.NewRequestBuffer(20), rs, rule.NewRuleEngine())
+			p.GatewayOffloader = offloadFunc(func(r *http.Request) (*http.Response, error) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				if r.URL.Path != "/v1/messages/count_tokens" || body["model"] != tc.want {
+					t.Errorf("path %s body %v", r.URL.Path, body)
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"input_tokens":1}`))}, nil
+			})
+			if err := p.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer p.Stop()
+			client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(mustParse(t, "http://"+p.Addr()))}}
+			resp, err := client.Post("http://subscription.example/v1/responses", "application/json", strings.NewReader(fmt.Sprintf(`{"model":%q,"messages":[]}`, tc.client)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 200 {
+				t.Fatalf("status %d", resp.StatusCode)
+			}
+		})
+	}
+}

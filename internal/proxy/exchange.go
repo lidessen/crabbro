@@ -615,7 +615,7 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 	source.Header = ex.sourceHeader.Clone()
 	source.URL = ex.sourceURL
 	source.Body = ex.outbound.Body
-	clean, err := buildOffloadRequest(source, protocol, model, shared.DefaultMaxGatewayRequestBody)
+	clean, err := buildOffloadRequestWithOptions(source, protocol, model, shared.DefaultMaxGatewayRequestBody, offloadOptionsFromParams(action.Params))
 	// No request-derived metadata or rule output is committed on this path.
 	ex.record = &shared.Request{StartedAt: ex.started, Kind: "proxy", Method: http.MethodPost, PolicyGeneration: ex.policyGen, RuleGeneration: ex.ruleGen}
 	ex.traces, ex.tags, ex.events, ex.activities = nil, nil, nil, nil

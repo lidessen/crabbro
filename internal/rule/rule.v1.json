@@ -116,7 +116,7 @@
       "allOf": [
         {
           "if": { "properties": { "uses": { "const": "crabbro.gateway-offload" } }, "required": ["uses"] },
-          "then": { "required": ["with"], "properties": { "with": { "type": "object", "required": ["protocol", "model"], "properties": { "protocol": { "enum": ["responses", "anthropic-messages"] }, "model": { "type": "string", "pattern": "^\\S(.*\\S)?$" } } } } }
+          "then": { "required": ["with"], "properties": { "with": { "type": "object", "required": ["protocol", "model"], "properties": { "protocol": { "enum": ["responses", "anthropic-messages", "anthropic-count-tokens"] }, "model": { "type": "string", "pattern": "^\\S(.*\\S)?$" }, "modelMap": { "type": "object", "propertyNames": { "pattern": "^\\S(.*\\S)?$" }, "additionalProperties": { "type": "string", "pattern": "^\\S(.*\\S)?$" } }, "preserveClientModel": { "type": "boolean" } } } } }
         },
         {
           "if": { "properties": { "uses": { "const": "crabbro.respond-frame" } }, "required": ["uses"] },

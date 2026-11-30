@@ -147,3 +147,70 @@ func TestOffloadPreservesAnthropicThinkingBudget(t *testing.T) {
 		t.Fatalf("thinking was not preserved: %+v", obj.Thinking)
 	}
 }
+
+func TestOffloadModelOptions(t *testing.T) {
+	mapping := map[string]string{"claude-*": "route/general", "claude-haiku-*": "route/small", "claude-haiku-exact": "route/exact"}
+	for _, tc := range []struct {
+		name, client, want string
+		options            offloadOptions
+	}{
+		{"exact", "claude-haiku-exact", "route/exact", offloadOptions{modelMap: mapping}},
+		{"longest prefix", "claude-haiku-latest", "route/small", offloadOptions{modelMap: mapping}},
+		{"fallback", "other", "route/default", offloadOptions{modelMap: mapping}},
+		{"preserve", " other ", "other", offloadOptions{modelMap: mapping, preserveClientModel: true}},
+		{"missing", " ", "route/default", offloadOptions{preserveClientModel: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{"model": tc.client, "messages": []any{}, "max_tokens": 100, "stream": true, "system": "hello", "tools": []any{}, "tool_choice": map[string]any{}, "thinking": map[string]any{}})
+			src, _ := http.NewRequest(http.MethodPost, "http://example.test", strings.NewReader(string(body)))
+			req, err := buildOffloadRequestWithOptions(src, "anthropic-count-tokens", "route/default", 4096, tc.options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			if err := json.NewDecoder(req.Body).Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			if req.URL.Path != "/v1/messages/count_tokens" || got["model"] != tc.want {
+				t.Fatalf("path %s body %v", req.URL.Path, got)
+			}
+			for _, key := range []string{"messages", "system", "tools", "tool_choice", "thinking"} {
+				if _, ok := got[key]; !ok {
+					t.Errorf("missing %s", key)
+				}
+			}
+			for _, key := range []string{"max_tokens", "stream"} {
+				if _, ok := got[key]; ok {
+					t.Errorf("unexpected %s", key)
+				}
+			}
+		})
+	}
+}
+
+func TestOffloadClientModelScrubbing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options offloadOptions
+		want    string
+	}{
+		{"default", offloadOptions{}, "[REDACTED]"},
+		{"map enabled", offloadOptions{modelMap: map[string]string{}}, "client-model"},
+		{"preserve enabled", offloadOptions{preserveClientModel: true}, "client-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, _ := http.NewRequest(http.MethodPost, "http://example.test", strings.NewReader(`{"model":"client-model","input":"client-model"}`))
+			req, err := buildOffloadRequestWithOptions(src, "responses", "route/default", 4096, tc.options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			if err := json.NewDecoder(req.Body).Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got["input"] != tc.want {
+				t.Fatalf("input = %v, want %s", got["input"], tc.want)
+			}
+		})
+	}
+}

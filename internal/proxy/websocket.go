@@ -329,7 +329,7 @@ func (p *Proxy) offloadWebSocket(ex *Exchange, payload []byte, action shared.Rul
 	source.Body = io.NopCloser(bytes.NewReader(payload))
 	protocol, _ := action.Params["protocol"].(string)
 	model, _ := action.Params["model"].(string)
-	clean, err := buildOffloadRequest(source, protocol, model, shared.DefaultMaxGatewayRequestBody)
+	clean, err := buildOffloadRequestWithOptions(source, protocol, model, shared.DefaultMaxGatewayRequestBody, offloadOptionsFromParams(action.Params))
 	if err != nil {
 		return err
 	}

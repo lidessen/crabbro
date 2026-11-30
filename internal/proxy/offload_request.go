@@ -14,6 +14,21 @@ import (
 // the subscription request's URL, headers, host, or transport metadata.
 // Only protocol fields explicitly listed below are retained.
 func buildOffloadRequest(src *http.Request, adapter, model string, maxBody int64) (*http.Request, error) {
+	return buildOffloadRequestWithOptions(src, adapter, model, maxBody, offloadOptions{})
+}
+
+type offloadOptions struct {
+	modelMap            map[string]string
+	preserveClientModel bool
+}
+
+func offloadOptionsFromParams(params map[string]any) offloadOptions {
+	modelMap, _ := params["modelMap"].(map[string]string)
+	preserve, _ := params["preserveClientModel"].(bool)
+	return offloadOptions{modelMap: modelMap, preserveClientModel: preserve}
+}
+
+func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, maxBody int64, options offloadOptions) (*http.Request, error) {
 	if src == nil || src.Method != http.MethodPost || src.Body == nil || maxBody <= 0 {
 		return nil, errors.New("invalid offload request")
 	}
@@ -32,6 +47,9 @@ func buildOffloadRequest(src *http.Request, adapter, model string, maxBody int64
 	case "anthropic-messages":
 		path = "/v1/messages"
 		allowed = []string{"messages", "system", "max_tokens", "tools", "tool_choice", "temperature", "top_p", "top_k", "stop_sequences", "stream", "thinking"}
+	case "anthropic-count-tokens":
+		path = "/v1/messages/count_tokens"
+		allowed = []string{"messages", "system", "tools", "tool_choice", "thinking"}
 	default:
 		return nil, errors.New("unsupported offload adapter")
 	}
@@ -86,7 +104,7 @@ func buildOffloadRequest(src *http.Request, adapter, model string, maxBody int64
 	}
 	for name, value := range source {
 		if !allowedSet[name] {
-			if sensitiveOffloadKey(name) || name == "model" {
+			if sensitiveOffloadKey(name) || (name == "model" && options.modelMap == nil && !options.preserveClientModel) {
 				collectOffloadSecrets(secrets, value)
 			}
 		} else {
@@ -102,6 +120,26 @@ func buildOffloadRequest(src *http.Request, adapter, model string, maxBody int64
 	for _, name := range allowed {
 		if value, ok := source[name]; ok {
 			clean[name] = cleanOffloadValue(value, values)
+		}
+	}
+	clientModel, _ := source["model"].(string)
+	clientModel = strings.TrimSpace(clientModel)
+	if clientModel != "" {
+		if target, ok := options.modelMap[clientModel]; ok {
+			model = target
+		} else {
+			longest := -1
+			for pattern, target := range options.modelMap {
+				if strings.HasSuffix(pattern, "*") {
+					prefix := strings.TrimSuffix(pattern, "*")
+					if len(prefix) > longest && strings.HasPrefix(clientModel, prefix) {
+						model, longest = target, len(prefix)
+					}
+				}
+			}
+			if longest < 0 && options.preserveClientModel {
+				model = clientModel
+			}
 		}
 	}
 	clean["model"] = model
