@@ -19,13 +19,19 @@ import (
 
 func cmdDaemon(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro daemon <start|stop>")
+		return fmt.Errorf("usage: crabbro daemon <start|stop|install-service|uninstall-service|service-status>")
 	}
 	switch args[0] {
 	case "start":
 		return cmdDaemonStart(cfg, args[1:])
 	case "stop":
 		return cmdDaemonStop(cfg)
+	case "install-service":
+		return cmdDaemonInstallService(args[1:])
+	case "uninstall-service":
+		return cmdDaemonUninstallService(args[1:])
+	case "service-status":
+		return cmdDaemonServiceStatus(args[1:])
 	default:
 		return fmt.Errorf("unknown daemon command: %s", args[0])
 	}
