@@ -280,6 +280,9 @@ func (g *Gateway) serveIngress(w http.ResponseWriter, r *http.Request) {
 		g.serveModels(w, snap, ingress.Profile)
 		return
 	}
+	if advisor := g.localAdvisorPolicy(snap, ingress); advisor != nil && g.serveWithAdvisor(w, r, snap, ingress, body, advisor) {
+		return
+	}
 	g.Executor.ServeHTTP(w, r, snap, ingress, body)
 }
 

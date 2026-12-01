@@ -10,6 +10,10 @@ import (
 // Offload invokes the gateway without passing through its external listener or
 // token authentication. The request must already be isolated by the caller.
 func (g *Gateway) Offload(req *http.Request) (*http.Response, error) {
+	return pipeResponse(req, g.serveIngress)
+}
+
+func pipeResponse(req *http.Request, handle http.HandlerFunc) (*http.Response, error) {
 	if req == nil || req.Context().Err() != nil {
 		return nil, errors.New("gateway request canceled")
 	}
@@ -30,7 +34,7 @@ func (g *Gateway) Offload(req *http.Request) (*http.Response, error) {
 				_ = writer.Close()
 			}
 		}()
-		g.serveIngress(w, req)
+		handle(w, req)
 	}()
 	select {
 	case resp := <-ready:

@@ -109,7 +109,7 @@ For Claude Code setup and offload limitations, see the [recipe](../recipes/claud
 
 `mock-response` and `block` in one pipeline are a validation error. A plugin action without `effect` is `mutate`.
 
-Frame offload applies to complete client messages, including fragmented messages. The message must be a JSON object with fields supported by the selected gateway protocol; subscription headers, query values and nested credentials are removed using the same isolation as HTTP offload. A JSON response becomes one text message; each SSE data event becomes one text message, excluding the `[DONE]` sentinel. Gateway failures produce a generic error text message and never forward the intercepted message upstream. Server messages are not intercepted by these terminal actions. Rules should use frame conditions to select the intended messages.
+Frame offload applies to complete client messages, including fragmented messages. The message must be a JSON object with fields supported by the selected gateway protocol. HTTP and frame offload use the same request isolation. A JSON response becomes one text message; each SSE data event becomes one text message, excluding the `[DONE]` sentinel. Gateway failures produce a generic error text message and never forward the intercepted message upstream. Server messages are not intercepted by these terminal actions. Rules should use frame conditions to select the intended messages.
 
 ## 4. Examples
 
@@ -150,7 +150,12 @@ the cache TTL in message content.
 Rewrites run in rule, stage, and edit order at dispatch, before forwarding or
 offloading. A stage accepts up to 32 edits. The uncompressed JSON request body
 can be up to 32 MiB. A body that cannot be rewritten is rejected before
-dispatch. Subscription credentials are scrubbed when offloading.
+dispatch. Offload rebuilds the request without the original headers or query
+parameters. It strips subscription metadata from request and message envelopes
+and masks copies of credentials from explicit authentication fields. Credential
+matching in content uses values of at least six bytes. It preserves JSON keys,
+serialized tool arguments, and attachments. A credential match in one of these
+structured fields rejects the request.
 
 ### Mock a login
 

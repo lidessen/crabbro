@@ -522,3 +522,13 @@ func firstNonEmpty(vals ...string) string {
 	}
 	return ""
 }
+
+// ReadSSEEvents dispatches complete events until the handler stops the stream.
+func ReadSSEEvents(r io.Reader, handle func(event, data string) (bool, error)) error {
+	return readSSEEvents(r, handle)
+}
+
+// WriteSSE writes a single JSON event.
+func WriteSSE(w io.Writer, event string, payload any) error {
+	return writeSSE(w, event, payload)
+}

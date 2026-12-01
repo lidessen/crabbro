@@ -54,6 +54,7 @@ func (e *RuleEngine) evalDocument(doc *Document, sem []Diagnostic, req *shared.R
 	start := time.Now()
 	finish := func(r Result) Result {
 		r.Format = "yaml"
+		r.HasResponsePipeline = doc.Response != nil
 		if r.DurationMs == 0 {
 			r.DurationMs = time.Since(start).Milliseconds()
 		}

@@ -555,14 +555,23 @@ type RouteMatch struct {
 
 // RoutePolicy configures scheduling weights, translation, failover, and tiering.
 type RoutePolicy struct {
-	Preset               string              `yaml:"preset,omitempty" json:"preset,omitempty"`
-	Weights              WeightsSpec         `yaml:"weights,omitempty" json:"weights,omitempty"`
-	PreferNativeProtocol *bool               `yaml:"preferNativeProtocol,omitempty" json:"preferNativeProtocol,omitempty"`
-	AllowCrossProtocol   *bool               `yaml:"allowCrossProtocol,omitempty" json:"allowCrossProtocol,omitempty"`
-	AllowEmulation       bool                `yaml:"allowEmulation,omitempty" json:"allowEmulation,omitempty"`
-	MaxAttempts          int                 `yaml:"maxAttempts,omitempty" json:"maxAttempts,omitempty"`
-	CacheTTLOverride     string              `yaml:"cacheTtlOverride,omitempty" json:"cacheTtlOverride,omitempty"`
-	SemanticTiering      SemanticTieringSpec `yaml:"semanticTiering,omitempty" json:"semanticTiering,omitempty"`
+	Preset               string       `yaml:"preset,omitempty" json:"preset,omitempty"`
+	Weights              WeightsSpec  `yaml:"weights,omitempty" json:"weights,omitempty"`
+	PreferNativeProtocol *bool        `yaml:"preferNativeProtocol,omitempty" json:"preferNativeProtocol,omitempty"`
+	AllowCrossProtocol   *bool        `yaml:"allowCrossProtocol,omitempty" json:"allowCrossProtocol,omitempty"`
+	AllowEmulation       bool         `yaml:"allowEmulation,omitempty" json:"allowEmulation,omitempty"`
+	MaxAttempts          int          `yaml:"maxAttempts,omitempty" json:"maxAttempts,omitempty"`
+	CacheTTLOverride     string       `yaml:"cacheTtlOverride,omitempty" json:"cacheTtlOverride,omitempty"`
+	Advisor              *AdvisorSpec `yaml:"advisor,omitempty" json:"advisor,omitempty"`
+	// AdvisorRoute is the legacy single-route spelling.
+	AdvisorRoute    string              `yaml:"advisorRoute,omitempty" json:"advisorRoute,omitempty"`
+	SemanticTiering SemanticTieringSpec `yaml:"semanticTiering,omitempty" json:"semanticTiering,omitempty"`
+}
+
+// AdvisorSpec authorizes the client model IDs that can request local advice.
+type AdvisorSpec struct {
+	Enabled bool              `yaml:"enabled" json:"enabled"`
+	Models  map[string]string `yaml:"models,omitempty" json:"models,omitempty"`
 }
 
 // EffectivePreset returns the route's preset name, defaulting to balanced.

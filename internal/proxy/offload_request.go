@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sort"
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/transform"
@@ -55,57 +54,22 @@ func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, ma
 	if err != nil {
 		return nil, err
 	}
-	// Values in discarded fields can also be repeated in otherwise permitted
-	// fields. Remove those copies as well as the fields themselves.
-	secrets := make(map[string]struct{})
-	for name, values := range src.Header {
-		for _, value := range values {
-			addOffloadSecret(secrets, value)
-			if strings.EqualFold(name, "Authorization") {
-				if i := strings.IndexAny(value, " \t"); i >= 0 {
-					addOffloadSecret(secrets, strings.TrimSpace(value[i:]))
-				}
-			}
-			if strings.EqualFold(name, "Cookie") {
-				for _, pair := range strings.Split(value, ";") {
-					if _, cookieValue, ok := strings.Cut(pair, "="); ok {
-						cookieValue = strings.TrimSpace(cookieValue)
-						addOffloadSecret(secrets, cookieValue)
-						addOffloadSecret(secrets, strings.Trim(cookieValue, `"`))
-					}
-				}
-			}
+	credentials := offloadCredentialsFromRequest(src)
+	if len(rewrites) > 0 {
+		credentials.collectBody(source, false)
+		if _, err := transform.ApplyJSONRewrites(source, rewrites, maxBody-int64(len(raw))); err != nil {
+			return nil, err
 		}
 	}
-	if src.URL != nil {
-		for _, values := range src.URL.Query() {
-			for _, value := range values {
-				addOffloadSecret(secrets, value)
-			}
-		}
-	}
-	allowedSet := make(map[string]bool, len(allowed))
-	for _, name := range allowed {
-		allowedSet[name] = true
-	}
-	redactModel := options.modelMap == nil && !options.preserveClientModel
-	collectOffloadBodySecrets(secrets, source, allowedSet, redactModel)
-	changed, err := transform.ApplyJSONRewrites(source, rewrites, maxBody-int64(len(raw)))
-	if err != nil {
-		return nil, err
-	}
-	if changed {
-		collectOffloadBodySecrets(secrets, source, allowedSet, redactModel)
-	}
-	values := make([]string, 0, len(secrets))
-	for value := range secrets {
-		values = append(values, value)
-	}
-	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	credentials.collectBody(source, true)
+	redact := credentials.replacer()
 	clean := make(map[string]any, len(allowed)+1)
 	for _, name := range allowed {
 		if value, ok := source[name]; ok {
-			clean[name] = cleanOffloadValue(value, values)
+			if err := redactOffloadContent(&value, redact, false); err != nil {
+				return nil, err
+			}
+			clean[name] = value
 		}
 	}
 	clientModel, _ := source["model"].(string)
@@ -124,6 +88,9 @@ func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, ma
 				}
 			}
 			if longest < 0 && options.preserveClientModel {
+				if redact != nil && redact.Replace(clientModel) != clientModel {
+					return nil, errOffloadCredentialInStructuredField
+				}
 				model = clientModel
 			}
 		}
@@ -142,93 +109,4 @@ func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, ma
 	}
 	req.Header.Set("Content-Type", "application/json")
 	return req, nil
-}
-
-func collectOffloadBodySecrets(secrets map[string]struct{}, source map[string]any, allowed map[string]bool, redactModel bool) {
-	for name, value := range source {
-		if allowed[name] {
-			collectNestedOffloadSecrets(secrets, value)
-		} else if sensitiveOffloadKey(name) || (name == "model" && redactModel) {
-			collectOffloadSecrets(secrets, value)
-		}
-	}
-}
-
-func addOffloadSecret(secrets map[string]struct{}, value string) {
-	if value != "" {
-		secrets[value] = struct{}{}
-	}
-}
-
-func collectOffloadSecrets(secrets map[string]struct{}, value any) {
-	switch v := value.(type) {
-	case string:
-		addOffloadSecret(secrets, v)
-	case []any:
-		for _, item := range v {
-			collectOffloadSecrets(secrets, item)
-		}
-	case map[string]any:
-		for _, item := range v {
-			collectOffloadSecrets(secrets, item)
-		}
-	}
-}
-
-func sensitiveOffloadKey(key string) bool {
-	key = strings.ToLower(key)
-	key = strings.NewReplacer("_", "", "-", "", ".", "").Replace(key)
-	if key == "maxtokens" || key == "maxoutputtokens" || key == "budgettokens" {
-		return false
-	}
-	for _, fragment := range []string{"metadata", "subscription", "account", "credential", "authorization", "apikey", "token", "cookie", "secret", "password"} {
-		if strings.Contains(key, fragment) {
-			return true
-		}
-	}
-	return false
-}
-
-func collectNestedOffloadSecrets(secrets map[string]struct{}, value any) {
-	switch v := value.(type) {
-	case []any:
-		for _, item := range v {
-			collectNestedOffloadSecrets(secrets, item)
-		}
-	case map[string]any:
-		for key, item := range v {
-			if sensitiveOffloadKey(key) {
-				collectOffloadSecrets(secrets, item)
-			} else {
-				collectNestedOffloadSecrets(secrets, item)
-			}
-		}
-	}
-}
-
-func cleanOffloadValue(value any, secrets []string) any {
-	switch v := value.(type) {
-	case string:
-		for _, secret := range secrets {
-			v = strings.ReplaceAll(v, secret, "[REDACTED]")
-		}
-		return v
-	case []any:
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = cleanOffloadValue(item, secrets)
-		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for key, item := range v {
-			if !sensitiveOffloadKey(key) {
-				cleanKey := cleanOffloadValue(key, secrets).(string)
-				out[cleanKey] = cleanOffloadValue(item, secrets)
-			}
-		}
-		return out
-	default:
-		return value
-	}
 }

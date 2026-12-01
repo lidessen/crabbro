@@ -769,3 +769,21 @@ Route resolution considers, in order: an explicit route override, matching non-c
 `direct.enabled` defaults to true; `direct.profiles` restricts direct access when nonempty. A model may declare `endpoints` to restrict the plan protocols that serve it; omission inherits all plan endpoints. Literal model names are resolved first. Recognized trailing context annotations such as `[1m]` and reasoning qualifiers such as `:high` are then stripped iteratively, followed by a unique case-insensitive lookup. Traces retain the original request while upstream calls use the canonical model key.
 
 Direct addressing is single-target (`maxAttempts: 1`) by default. Failover is strictly opt-in: `direct.fallbackRoute` names an enabled same-family route whose targets are appended after the direct target, extending the attempt budget by the fallback route's `policy.maxAttempts`. Omitting `fallbackRoute` keeps the old fail-closed behavior; a configured route that is missing, disabled, or from another family fails closed at resolution time.
+
+### Local Anthropic Advisor
+
+Enable the local Claude Code Advisor on a main Anthropic ingress route and map each selectable client model ID to a configured route.
+
+```yaml
+policy:
+  advisor:
+    enabled: true
+    models:
+      claude-sonnet-5-5: claude-code-advisor
+```
+
+Each entry names a separate enabled Anthropic ingress route with a generative target. The target route chooses the provider and model and must allow the main request's profile. If the client selects an unconfigured model, an Advisor call returns `model_not_found`. Set `enabled: false` to remove the server-tool declaration before the request reaches the primary model. An existing `policy.advisorRoute` remains usable for requests that name one of that route's target models.
+
+When the client declares the Anthropic `advisor_20260301` tool, the gateway offers the primary model an ordinary tool with `context_summary` and `question` arguments. Only these bounded text fields go to the advisor. The advisor runs without tools, and the gateway records its routing and usage as metadata. The primary model receives the advice as a tool result. Claude Code receives the corresponding `server_tool_use` and `advisor_tool_result` blocks inside the same reply. Ordinary client tools continue through Claude Code. A request can execute up to three advisor calls, or fewer if the declaration specifies a lower `max_uses`.
+
+Claude Code uses `advisorModel` or `/advisor` to select the model. `/advisor off` disables the tool in the client. Enable `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL` when advertising Advisor with a custom main model ID. A custom `modelPicker` entry with `behavesAs` lets Claude Code recognize the main model's capabilities while it continues sending the custom ID to the gateway.

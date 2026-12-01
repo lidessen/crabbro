@@ -56,9 +56,11 @@ type RequestDetailResponse struct {
 	Request Request `json:"request"`
 	// Body is the captured request body when include=body.
 	Body *string `json:"body,omitempty"`
-	// ResponseBody is the captured response body when include=body.
-	ResponseBody *string  `json:"responseBody,omitempty"`
-	Headers      *Headers `json:"headers,omitempty"`
+	// ResponseBody is the captured response preview, decoded for inspection.
+	ResponseBody *string `json:"responseBody,omitempty"`
+	// ResponseBodyUnavailableReason explains why a captured response has no text preview.
+	ResponseBodyUnavailableReason string   `json:"responseBodyUnavailableReason,omitempty"`
+	Headers                       *Headers `json:"headers,omitempty"`
 }
 
 // ---------------------------------------------------------------------------

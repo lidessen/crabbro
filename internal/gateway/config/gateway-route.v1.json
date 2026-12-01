@@ -54,6 +54,23 @@
         "allowEmulation": { "type": "boolean" },
         "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 16, "description": "Maximum upstream attempts for this route (default 3). Direct <plan>/<model> addresses use maxAttempts 1 unless the plan opts into direct.fallbackRoute." },
         "cacheTtlOverride": { "$ref": "#/$defs/duration" },
+        "advisorRoute": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$", "description": "Legacy single-route setting for local Anthropic Advisor." },
+        "advisor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "models": {
+              "type": "object",
+              "maxProperties": 16,
+              "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$" },
+              "additionalProperties": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" }
+            }
+          },
+          "if": { "properties": { "enabled": { "const": true } } },
+          "then": { "required": ["models"], "properties": { "models": { "minProperties": 1 } } }
+        },
         "semanticTiering": {
           "type": "object",
           "additionalProperties": false,

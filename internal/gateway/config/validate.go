@@ -212,6 +212,13 @@ func ValidateRouteBytes(filename, expectedID string, data []byte) (*Route, []sha
 		diags = append(diags, shared.Diagnostic{File: filename, Path: "$.id", Message: "id does not match the filename"})
 	}
 	fam := route.EffectiveFamily()
+	if (route.Policy.Advisor != nil || route.Policy.AdvisorRoute != "") && (fam != FamilyGenerative ||
+		(len(route.Match.Protocols) > 0 && !containsProtocol(route.Match.Protocols, ProtocolAnthropic))) {
+		diags = append(diags, shared.Diagnostic{File: filename, Path: "$.policy.advisor", Message: "advisor requires an Anthropic generative ingress"})
+	}
+	if route.Policy.Advisor != nil && route.Policy.AdvisorRoute != "" {
+		diags = append(diags, shared.Diagnostic{File: filename, Path: "$.policy.advisor", Message: "advisor and the legacy advisorRoute cannot be used together"})
+	}
 	for _, proto := range route.Match.Protocols {
 		pf := ProtocolFamily(proto)
 		if pf != "" && pf != fam {
@@ -335,6 +342,27 @@ func ValidateCrossFile(plans map[string]*Plan, routes map[string]*Route) []share
 					File:    file,
 					Path:    "$.policy.semanticTiering.decisionRoute",
 					Message: fmt.Sprintf("decisionRoute %q must name an enabled decision-family route", decName),
+				})
+			}
+		}
+		advisorRoutes := map[string]string{}
+		if name := route.Policy.AdvisorRoute; name != "" {
+			advisorRoutes["$.policy.advisorRoute"] = name
+		}
+		if advisor := route.Policy.Advisor; advisor != nil && advisor.Enabled {
+			for model, name := range advisor.Models {
+				advisorRoutes["$.policy.advisor.models."+model] = name
+			}
+		}
+		for path, name := range advisorRoutes {
+			advisor := routes[name]
+			if advisor == nil || !advisor.IsEnabled() || advisor.ID == route.ID ||
+				advisor.EffectiveFamily() != FamilyGenerative || advisor.Policy.AdvisorRoute != "" ||
+				(advisor.Policy.Advisor != nil && advisor.Policy.Advisor.Enabled) ||
+				(len(advisor.Match.Protocols) > 0 && !containsProtocol(advisor.Match.Protocols, ProtocolAnthropic)) {
+				diags = append(diags, shared.Diagnostic{
+					File: file, Path: path,
+					Message: "advisor must target a separate enabled Anthropic generative route without local advice enabled",
 				})
 			}
 		}

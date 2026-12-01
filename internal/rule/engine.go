@@ -37,8 +37,9 @@ type Result struct {
 	Error       string              `json:"error,omitempty"`
 	SchemaValid bool                `json:"schemaValid"`
 	SchemaErrs  []string            `json:"schemaErrors,omitempty"`
-	// Format is "yaml" or "js". The proxy runs a YAML response pipeline on a
-	// synthetic response; a JavaScript rule is evaluated again instead.
+	// HasResponsePipeline tells the proxy whether the document has response stages.
+	HasResponsePipeline bool `json:"-"`
+	// Format identifies the rule document format.
 	Format string              `json:"format,omitempty"`
 	Stages []shared.StageTrace `json:"stages,omitempty"`
 	Vars   map[string]any      `json:"vars,omitempty"`

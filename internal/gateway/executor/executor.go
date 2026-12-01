@@ -95,6 +95,7 @@ func New(rtr *router.Router, secrets *secret.Store, ldg *ledger.Store, sink capt
 func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *config.Snapshot, ingress codec.IngressInfo, rawBody []byte) {
 	started := time.Now()
 	sig := router.ExtractSignals(ingress.Profile, ingress.Protocol, ingress.Family, ingress.RequestedModel, ingress.SessionHint, rawBody)
+	sig.RouteOverride = ingress.RouteOverride
 
 	// Start capture record early (without secrets) if capture is enabled.
 	rec := e.startRecord(r, snap, ingress, sig, rawBody, started)

@@ -613,16 +613,16 @@ func makeWSObservation(ex *Exchange, direction string, opcode byte, payload []by
 	}
 	secrets := make(map[string]struct{})
 	for name, values := range ex.sourceHeader {
-		if sensitiveOffloadKey(name) || strings.EqualFold(name, "proxy-authorization") || strings.EqualFold(name, "x-api-key") || strings.EqualFold(name, "sec-websocket-protocol") {
+		if sensitiveWSPreviewKey(name) || strings.EqualFold(name, "proxy-authorization") || strings.EqualFold(name, "x-api-key") || strings.EqualFold(name, "sec-websocket-protocol") {
 			for _, value := range values {
-				addOffloadSecret(secrets, value)
+				addWSPreviewSecret(secrets, value)
 				if i := strings.IndexAny(value, " \t"); i >= 0 {
-					addOffloadSecret(secrets, strings.TrimSpace(value[i:]))
+					addWSPreviewSecret(secrets, strings.TrimSpace(value[i:]))
 				}
 				if strings.EqualFold(name, "cookie") {
 					for _, pair := range strings.Split(value, ";") {
 						if _, v, ok := strings.Cut(pair, "="); ok {
-							addOffloadSecret(secrets, strings.Trim(strings.TrimSpace(v), `"`))
+							addWSPreviewSecret(secrets, strings.Trim(strings.TrimSpace(v), `"`))
 						}
 					}
 				}
@@ -631,9 +631,9 @@ func makeWSObservation(ex *Exchange, direction string, opcode byte, payload []by
 	}
 	if ex.sourceURL != nil {
 		for key, values := range ex.sourceURL.Query() {
-			if sensitiveOffloadKey(key) || strings.EqualFold(key, "key") {
+			if sensitiveWSPreviewKey(key) || strings.EqualFold(key, "key") {
 				for _, value := range values {
-					addOffloadSecret(secrets, value)
+					addWSPreviewSecret(secrets, value)
 				}
 			}
 		}
@@ -650,7 +650,7 @@ func makeWSObservation(ex *Exchange, direction string, opcode byte, payload []by
 	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
 	preview := string(payload)
 	if validJSON {
-		clean := redactWSText(cleanOffloadValue(value, values))
+		clean := redactWSText(cleanWSPreview(value, values))
 		if data, err := json.Marshal(clean); err == nil {
 			preview = string(data)
 		} else {
@@ -682,12 +682,74 @@ func collectWSSecrets(secrets map[string]struct{}, value any) {
 		}
 	case map[string]any:
 		for key, item := range v {
-			if sensitiveOffloadKey(key) || strings.EqualFold(key, "key") || strings.EqualFold(key, "auth") {
-				collectOffloadSecrets(secrets, item)
+			if sensitiveWSPreviewKey(key) || strings.EqualFold(key, "key") || strings.EqualFold(key, "auth") {
+				collectWSPreviewSecretValues(secrets, item)
 			} else {
 				collectWSSecrets(secrets, item)
 			}
 		}
+	}
+}
+
+func addWSPreviewSecret(secrets map[string]struct{}, value string) {
+	if value != "" {
+		secrets[value] = struct{}{}
+	}
+}
+
+func collectWSPreviewSecretValues(secrets map[string]struct{}, value any) {
+	switch v := value.(type) {
+	case string:
+		addWSPreviewSecret(secrets, v)
+	case []any:
+		for _, item := range v {
+			collectWSPreviewSecretValues(secrets, item)
+		}
+	case map[string]any:
+		for _, item := range v {
+			collectWSPreviewSecretValues(secrets, item)
+		}
+	}
+}
+
+func sensitiveWSPreviewKey(key string) bool {
+	key = strings.ToLower(key)
+	key = strings.NewReplacer("_", "", "-", "", ".", "").Replace(key)
+	if key == "maxtokens" || key == "maxoutputtokens" || key == "budgettokens" {
+		return false
+	}
+	for _, fragment := range []string{"metadata", "subscription", "account", "credential", "authorization", "apikey", "token", "cookie", "secret", "password"} {
+		if strings.Contains(key, fragment) {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanWSPreview(value any, secrets []string) any {
+	switch v := value.(type) {
+	case string:
+		for _, secret := range secrets {
+			v = strings.ReplaceAll(v, secret, "[REDACTED]")
+		}
+		return v
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = cleanWSPreview(item, secrets)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, item := range v {
+			if !sensitiveWSPreviewKey(key) {
+				cleanKey := cleanWSPreview(key, secrets).(string)
+				out[cleanKey] = cleanWSPreview(item, secrets)
+			}
+		}
+		return out
+	default:
+		return value
 	}
 }
 

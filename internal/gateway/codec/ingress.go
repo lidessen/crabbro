@@ -28,6 +28,8 @@ type IngressInfo struct {
 	SessionHint    string
 	CleanPath      string
 	CleanQuery     string
+	// RouteOverride is assigned by internal gateway callers only.
+	RouteOverride string
 }
 
 // ParseIngress parses the HTTP path (including optional /p/{profile} prefix),

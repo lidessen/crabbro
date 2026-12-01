@@ -2,12 +2,83 @@ package proxy
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 )
+
+func TestOffloadPreservesImageAndTextWithPublicMetadata(t *testing.T) {
+	const image = "aajsnodeaclimaintruecustomModeZZ"
+	if _, err := base64.StdEncoding.DecodeString(image); err != nil {
+		t.Fatalf("invalid Base64 fixture: %v", err)
+	}
+	body := `{"model":"custom-model","metadata":{"token_count":"scroll"},"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + image + `"}},{"type":"text","text":"js node cli main true click check-text custom-model scroll synthetic-auth synthetic-query"}]}]}`
+	src, err := http.NewRequest(http.MethodPost, "https://subscription.example/v1/messages?beta=true&mode=check-text&token=synthetic-query", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Header.Set("X-Stainless-Lang", "js")
+	src.Header.Set("X-Client-Mode", "customModeZZ")
+	src.Header.Set("X-Stainless-Runtime", "node")
+	src.Header.Set("X-App", "cli")
+	src.Header.Set("X-Claude-1P-Request-Class", "main")
+	src.Header.Set("Anthropic-Dangerous-Direct-Browser-Access", "true")
+	src.Header.Set("Authorization", "Bearer synthetic-auth")
+	req, err := buildOffloadRequest(src, "anthropic-messages", "route/model", 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer req.Body.Close()
+	var out struct {
+		Messages []struct {
+			Content []struct {
+				Text   string
+				Source struct{ Data string }
+			}
+		}
+	}
+	if err := json.NewDecoder(req.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	parts := out.Messages[0].Content
+	if parts[0].Source.Data != image {
+		t.Fatal("SDK metadata corrupted the image Base64")
+	}
+	if parts[1].Text != "js node cli main true click check-text custom-model scroll [REDACTED] [REDACTED]" {
+		t.Fatal("public metadata or credential copies were handled incorrectly")
+	}
+	if req.URL.RawQuery != "" || len(req.Header) != 1 {
+		t.Fatal("discarded transport metadata leaked into the outbound request")
+	}
+}
+
+func TestOffloadRejectsConfirmedCredentialInStructuredField(t *testing.T) {
+	const credential = "aajsnode"
+	for _, tc := range []struct {
+		name, adapter, body string
+	}{
+		{"Anthropic image", "anthropic-messages", `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"aajsnodeaclimaintrue"}}]}]}`},
+		{"Responses image", "responses", `{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,aajsnodeaclimaintrue"}]}]}`},
+		{"tool schema key", "responses", `{"tools":[{"type":"function","name":"apply","parameters":{"properties":{"aajsnode":{"type":"string"}}}}]}`},
+		{"serialized arguments", "responses", `{"input":[{"type":"function_call","arguments":"{\"aajsnode\":true}"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, err := http.NewRequest(http.MethodPost, "https://subscription.example", strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			src.Header.Set("Authorization", "Bearer "+credential)
+			req, err := buildOffloadRequest(src, tc.adapter, "route/model", 4096)
+			if req != nil || !errors.Is(err, errOffloadCredentialInStructuredField) {
+				t.Fatal("expected the request to be rejected without changing its structured fields")
+			}
+		})
+	}
+}
 
 func TestBuildOffloadRequestIsolation(t *testing.T) {
 	for _, tc := range []struct{ adapter, path, body, field string }{
@@ -65,8 +136,8 @@ func TestBuildOffloadRequestRejectsInvalidInput(t *testing.T) {
 	}
 }
 
-func TestOffloadNestedIsolation(t *testing.T) {
-	src, _ := http.NewRequest(http.MethodPost, "https://subscription.example/v1/responses?token=synthetic-query", strings.NewReader(`{"input":[{"role":"user","content":"synthetic-auth synthetic-nested synthetic-query","metadata":{"access_token":"synthetic-nested"},"account_id":"synthetic-account"}],"tools":[{"type":"function","name":"example","parameters":{"properties":{"credential":{"value":"synthetic-credential"}}}}],"max_output_tokens":10}`))
+func TestOffloadStripsEnvelopeCredentialsAndPreservesToolSchema(t *testing.T) {
+	src, _ := http.NewRequest(http.MethodPost, "https://subscription.example/v1/responses?token=synthetic-query", strings.NewReader(`{"input":[{"role":"user","content":"synthetic-auth synthetic-nested synthetic-query synthetic-description","metadata":{"access_token":"synthetic-nested","description":"synthetic-description"},"account_id":"synthetic-account"}],"tools":[{"type":"function","name":"example","parameters":{"properties":{"credential":{"value":"synthetic-credential"},"token_count":{"type":"number"},"metadata":{"type":"object"}}}}],"max_output_tokens":10}`))
 	src.Header.Set("Authorization", "Bearer synthetic-auth")
 	req, err := buildOffloadRequest(src, "responses", "route/model", 4096)
 	if err != nil {
@@ -76,13 +147,15 @@ func TestOffloadNestedIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"synthetic-auth", "synthetic-nested", "synthetic-query", "synthetic-account", "synthetic-credential", "metadata", "account_id", "credential"} {
+	for _, value := range []string{"synthetic-auth", "synthetic-nested", "synthetic-query", "synthetic-account", "account_id", "access_token"} {
 		if strings.Contains(string(body), value) {
 			t.Fatalf("private value or field retained: %q", value)
 		}
 	}
-	if !strings.Contains(string(body), `"max_output_tokens":10`) {
-		t.Fatalf("protocol field missing: %s", body)
+	for _, value := range []string{`"max_output_tokens":10`, `"credential":{"value":"synthetic-credential"}`, `"token_count":{"type":"number"}`, `"metadata":{"type":"object"}`, "synthetic-description"} {
+		if !strings.Contains(string(body), value) {
+			t.Fatalf("expected legitimate content to survive: %q", value)
+		}
 	}
 }
 
@@ -90,8 +163,8 @@ func TestOffloadRedactsCredentialComponents(t *testing.T) {
 	for _, tc := range []struct {
 		adapter, body, field string
 	}{
-		{"responses", `{"input":"czNjcjN0 s3cr3t other=value query-secret"}`, "input"},
-		{"anthropic-messages", `{"messages":[{"role":"user","content":"czNjcjN0 s3cr3t other=value query-secret"}]}`, "messages"},
+		{"responses", `{"input":"czNjcjN0 s3cr3t other=value query-secret theme-dark cli"}`, "input"},
+		{"anthropic-messages", `{"messages":[{"role":"user","content":"czNjcjN0 s3cr3t other=value query-secret theme-dark cli"}]}`, "messages"},
 	} {
 		t.Run(tc.adapter, func(t *testing.T) {
 			src, err := http.NewRequest(http.MethodPost, "https://subscription.example/?key=query-secret", strings.NewReader(tc.body))
@@ -99,7 +172,7 @@ func TestOffloadRedactsCredentialComponents(t *testing.T) {
 				t.Fatal(err)
 			}
 			src.Header.Set("Authorization", "Basic czNjcjN0")
-			src.Header.Add("Cookie", "session=s3cr3t; second=other=value; empty=")
+			src.Header.Add("Cookie", "session=s3cr3t; auth_token=other=value; theme=theme-dark; session_id=cli")
 			req, err := buildOffloadRequest(src, tc.adapter, "route/model", 4096)
 			if err != nil {
 				t.Fatal(err)
@@ -120,6 +193,9 @@ func TestOffloadRedactsCredentialComponents(t *testing.T) {
 			}
 			if strings.Count(field, "[REDACTED]") != 4 {
 				t.Fatalf("unexpected sanitized field: %s", field)
+			}
+			if !strings.Contains(field, "theme-dark cli") {
+				t.Fatal("ordinary cookies and ambiguous short values must not redact text")
 			}
 		})
 	}
@@ -188,15 +264,14 @@ func TestOffloadModelOptions(t *testing.T) {
 	}
 }
 
-func TestOffloadClientModelScrubbing(t *testing.T) {
+func TestOffloadKeepsClientModelNamesInContent(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		options offloadOptions
-		want    string
 	}{
-		{"default", offloadOptions{}, "[REDACTED]"},
-		{"map enabled", offloadOptions{modelMap: map[string]string{}}, "client-model"},
-		{"preserve enabled", offloadOptions{preserveClientModel: true}, "client-model"},
+		{"default", offloadOptions{}},
+		{"map enabled", offloadOptions{modelMap: map[string]string{}}},
+		{"preserve enabled", offloadOptions{preserveClientModel: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src, _ := http.NewRequest(http.MethodPost, "http://example.test", strings.NewReader(`{"model":"client-model","input":"client-model"}`))
@@ -208,9 +283,32 @@ func TestOffloadClientModelScrubbing(t *testing.T) {
 			if err := json.NewDecoder(req.Body).Decode(&got); err != nil {
 				t.Fatal(err)
 			}
-			if got["input"] != tc.want {
-				t.Fatalf("input = %v, want %s", got["input"], tc.want)
+			if got["input"] != "client-model" {
+				t.Fatalf("input = %v, want client-model", got["input"])
 			}
 		})
+	}
+}
+
+func TestOffloadPreservesAdvisorToolTypeWithSDKCounter(t *testing.T) {
+	src, err := http.NewRequest(http.MethodPost, "https://subscription.example/v1/messages", strings.NewReader(
+		`{"messages":[{"role":"user","content":"10 synthetic-auth"}],"tools":[{"type":"advisor_20260301","name":"advisor","model":"claude-sonnet-5-5"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Header.Set("X-Stainless-Retry-Count", "0")
+	src.Header.Set("Authorization", "Bearer synthetic-auth")
+	req, err := buildOffloadRequest(src, "anthropic-messages", "route/model", 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := string(body)
+	if !strings.Contains(encoded, `"type":"advisor_20260301"`) || !strings.Contains(encoded, "10 [REDACTED]") ||
+		strings.Contains(encoded, "synthetic-auth") || req.Header.Get("X-Stainless-Retry-Count") != "" {
+		t.Fatal("advisor request was corrupted or private transport data was forwarded")
 	}
 }

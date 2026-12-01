@@ -3,6 +3,7 @@ module github.com/lidessen/crabbro
 go 1.27.3
 
 require (
+	github.com/andybalholm/brotli v1.3.0
 	github.com/dop251/goja v0.0.0-20261104161258-dcc568fddb28
 	github.com/egoist/mygo v0.7.4
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3

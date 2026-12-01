@@ -10,6 +10,7 @@ import (
 
 	"github.com/lidessen/crabbro/internal/ring"
 	"github.com/lidessen/crabbro/internal/rule"
+	"github.com/lidessen/crabbro/internal/shared"
 )
 
 func TestYAMLSelectParallelAndRunThroughProxy(t *testing.T) {
@@ -104,6 +105,64 @@ request:
 	}
 	if !tagged {
 		t.Fatal("password branch did not tag the exchange")
+	}
+}
+
+func TestYAMLRequestOnlyRuleForwardsSlowResponse(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("X-Request-Rule"); got != "applied" {
+			t.Errorf("X-Request-Rule = %q, want applied", got)
+		}
+		time.Sleep(shared.DefaultRuleBudget)
+		w.Header().Set("X-Upstream", "preserved")
+		io.WriteString(w, "upstream response")
+	}))
+	defer upstream.Close()
+
+	script := `
+version: 1
+id: request-only
+on:
+  request:
+    path: /v1/messages
+request:
+  pipeline:
+    - uses: crabbro.set-request-header
+      with:
+        name: X-Request-Rule
+        value: applied
+`
+	rs := rule.NewRuleStore()
+	rl, err := rs.Create("request-only", 10, script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rs.SetFailureMode(rl.ID, "fail-closed"); err != nil {
+		t.Fatal(err)
+	}
+	pxy := New(":0", ring.NewRequestBuffer(4), rs, rule.NewRuleEngine())
+	if err := pxy.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer pxy.Stop()
+	client := &http.Client{
+		Timeout:   5 * shared.DefaultRuleBudget,
+		Transport: &http.Transport{Proxy: http.ProxyURL(mustParse(t, "http://"+pxy.Addr()))},
+	}
+	resp, err := client.Get(upstream.URL + "/v1/messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || string(body) != "upstream response" {
+		t.Fatalf("status = %d, body = %q, want upstream response", resp.StatusCode, body)
+	}
+	if got := resp.Header.Get("X-Upstream"); got != "preserved" {
+		t.Errorf("X-Upstream = %q, want preserved", got)
 	}
 }
 

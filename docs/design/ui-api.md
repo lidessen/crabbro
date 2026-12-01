@@ -56,6 +56,8 @@ The view is `cmd/crabbro-ui`, in this module (`go` 1.27, which MyGo needs). A My
 
 `ListRequests` includes `hiddenCount` (how many exchanges the current scope removed) and `scopeActive`. Pass `RequestQuery.All` to keep hidden rows. `GetRequest` with `Include.Body` fills `body` and `responseBody` when the daemon still has the bytes.
 
+Response previews decode Brotli, gzip, and deflate before returning text. Decoding is bounded by the body preview limit and leaves the captured headers and wire bytes intact. Brotli uses the [pure-Go decoder](https://github.com/andybalholm/brotli) pinned in `go.mod`. The pin includes the decoder allocation fix from v1.2.7.
+
 `GET /v1/activity?session=&limit=` remains the tail of the timeline. The paged screen should use `/v1/trajectory`.
 
 ## Trajectory

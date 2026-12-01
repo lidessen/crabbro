@@ -459,7 +459,7 @@ func (m *ruleMiddleware) Wrap(next ExchangeHandler) ExchangeHandler {
 			if err := applyResponseActions(synthetic, respActions); err != nil {
 				return nil, err
 			}
-			if result.Format == "yaml" {
+			if result.HasResponsePipeline {
 				return m.applyResponsePhase(ex, synthetic)
 			}
 			return synthetic, nil
@@ -481,7 +481,10 @@ func (m *ruleMiddleware) Wrap(next ExchangeHandler) ExchangeHandler {
 			}
 			return resp, nil
 		}
-		return m.applyResponsePhase(ex, resp)
+		if result.HasResponsePipeline {
+			return m.applyResponsePhase(ex, resp)
+		}
+		return resp, nil
 	}
 }
 
@@ -688,6 +691,9 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 		}
 		p.startCapture(ex)
 		ex.failureStage = "gateway_offload"
+		if errors.Is(err, errOffloadCredentialInStructuredField) {
+			return nil, &errReject{status: http.StatusBadRequest, body: errOffloadCredentialInStructuredField.Error()}
+		}
 		return nil, errors.New("invalid gateway offload request")
 	}
 	if p.GatewayOffloader == nil {

@@ -519,6 +519,10 @@ func (a *app) detailBody(c *ui.Context, p *palette, d *api.RequestDetailResponse
 				a.bodyPane(c, p, "request", "Request body", d.Body, d.Request.RequestHeaders, d.Request.RequestHeaderList, d.Request.RequestBodyTruncated)
 			},
 			func() {
+				if reason := d.ResponseBodyUnavailableReason; reason != "" {
+					ui.Text(c, reason).FontSize(13).TextColor(p.muted)
+					return
+				}
 				a.bodyPane(c, p, "response", "Response body", d.ResponseBody, d.Request.ResponseHeaders, d.Request.ResponseHeaderList, d.Request.ResponseBodyTruncated)
 			})
 	case 2:

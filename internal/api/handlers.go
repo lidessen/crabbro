@@ -296,8 +296,7 @@ func (s *Server) handleRequestDetail(w http.ResponseWriter, r *http.Request) {
 			resp.Body = &bodyStr
 		}
 		if len(sb) > 0 {
-			bodyStr := string(sb)
-			resp.ResponseBody = &bodyStr
+			s.setResponseBodyPreview(&resp, sb)
 		}
 	}
 
