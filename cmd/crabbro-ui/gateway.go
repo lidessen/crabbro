@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -206,6 +207,14 @@ func gwOffUsageNote(c *ui.Context, p *palette, reported string) {
 
 func (a *app) gwPlansCard(c *ui.Context, p *palette, st store) {
 	plans := st.gwPlans
+	if a.gwFocusedPlan != "" {
+		if i := slices.IndexFunc(plans, func(p api.GatewayPlanStatus) bool { return p.ID == a.gwFocusedPlan }); i > 0 {
+			plans = slices.Clone(plans)
+			focused := plans[i]
+			copy(plans[1:i+1], plans[:i])
+			plans[0] = focused
+		}
+	}
 	ui.Column(c.Key("gw:plans")).FillWidth().Gap(12).Children(func() {
 		if st.gwPlansFetch == gwUnknown {
 			ui.Text(c, "Plans unknown: crabbrod has not answered the plans request, so no plan is asserted configured or absent.").

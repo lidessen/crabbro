@@ -18,14 +18,15 @@ func (u TokenUsage) Total() int64 {
 
 // CandidateScores records the multi-objective utility breakdown for one target.
 type CandidateScores struct {
-	Quality  float64 `json:"quality"`
-	Cache    float64 `json:"cache"`
-	Quota    float64 `json:"quota"`
-	Protocol float64 `json:"protocol"`
-	Priority float64 `json:"priority,omitempty"`
-	Weight   float64 `json:"weight,omitempty"`
-	Health   float64 `json:"health"`
-	Total    float64 `json:"total"`
+	Quality    float64 `json:"quality"`
+	Cache      float64 `json:"cache"`
+	Continuity float64 `json:"continuity,omitempty"`
+	Quota      float64 `json:"quota"`
+	Protocol   float64 `json:"protocol"`
+	Priority   float64 `json:"priority,omitempty"`
+	Weight     float64 `json:"weight,omitempty"`
+	Health     float64 `json:"health"`
+	Total      float64 `json:"total"`
 }
 
 // CandidateDecision describes one candidate evaluated by the gateway router.
@@ -270,16 +271,18 @@ type GatewayRouteTargetStatus struct {
 
 // GatewayRouteStatus describes a configured route and its match/policy summary.
 type GatewayRouteStatus struct {
-	ID          string                     `json:"id"`
-	Enabled     bool                       `json:"enabled"`
-	Description string                     `json:"description,omitempty"`
-	Priority    int                        `json:"priority"`
-	Family      string                     `json:"family"`
-	Profiles    []string                   `json:"profiles,omitempty"`
-	Protocols   []string                   `json:"protocols,omitempty"`
-	Models      []string                   `json:"models,omitempty"`
-	Preset      string                     `json:"preset,omitempty"`
-	Targets     []GatewayRouteTargetStatus `json:"targets"`
+	Operations    []string                   `json:"operations,omitempty"`
+	RequestedTier string                     `json:"requestedTier,omitempty"`
+	ID            string                     `json:"id"`
+	Enabled       bool                       `json:"enabled"`
+	Description   string                     `json:"description,omitempty"`
+	Priority      int                        `json:"priority"`
+	Family        string                     `json:"family"`
+	Profiles      []string                   `json:"profiles,omitempty"`
+	Protocols     []string                   `json:"protocols,omitempty"`
+	Models        []string                   `json:"models,omitempty"`
+	Preset        string                     `json:"preset,omitempty"`
+	Targets       []GatewayRouteTargetStatus `json:"targets"`
 }
 
 // GatewayRouteListResponse is returned by GET /v1/gateway/routes.
@@ -321,6 +324,7 @@ type GatewayUsageResponse struct {
 
 // GatewayPreviewRequest is the body for POST /v1/gateway/preview.
 type GatewayPreviewRequest struct {
+	Operation            string `json:"operation,omitempty"`
 	Profile              string `json:"profile,omitempty"`
 	Protocol             string `json:"protocol"`
 	Model                string `json:"model"`
@@ -328,6 +332,7 @@ type GatewayPreviewRequest struct {
 	TurnPhase            string `json:"turnPhase,omitempty"`
 	SessionKey           string `json:"sessionKey,omitempty"`
 	Tools                bool   `json:"tools,omitempty"`
+	WebSearch            bool   `json:"webSearch,omitempty"`
 	Vision               bool   `json:"vision,omitempty"`
 	Thinking             bool   `json:"thinking,omitempty"`
 }

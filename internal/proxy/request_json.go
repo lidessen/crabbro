@@ -51,6 +51,14 @@ func rewriteRequestJSON(ex *Exchange) error {
 		if err != nil || len(raw) > limit {
 			return errors.New("invalid rewritten request body")
 		}
+	}
+	ex.replaceRequestJSONBody(raw, changed)
+	return nil
+}
+
+func (ex *Exchange) replaceRequestJSONBody(raw []byte, changed bool) {
+	req := ex.outbound
+	if changed {
 		req.Header.Del("Content-Length")
 		req.TransferEncoding = nil
 		req.ContentLength = int64(len(raw))
@@ -63,5 +71,4 @@ func rewriteRequestJSON(ex *Exchange) error {
 	req.Body = io.NopCloser(ex.reqCapture)
 	ex.preview = raw[:min(len(raw), shared.MaxBodySize)]
 	ex.previewTruncated = len(raw) > shared.MaxBodySize
-	return nil
 }

@@ -224,6 +224,28 @@ func TestOffloadPreservesAnthropicThinkingBudget(t *testing.T) {
 	}
 }
 
+func TestOffloadPreservesAnthropicCacheControl(t *testing.T) {
+	const body = `{"model":"client-model","messages":[{"role":"user","content":"prompt"}],"cache_control":{"type":"ephemeral","ttl":"1h"}}`
+	src, err := http.NewRequest(http.MethodPost, "https://subscription.example/v1/messages", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := buildOffloadRequest(src, "anthropic-messages", "route/model", 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer req.Body.Close()
+	var got struct {
+		CacheControl map[string]string `json:"cache_control"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.CacheControl["type"] != "ephemeral" || got.CacheControl["ttl"] != "1h" {
+		t.Fatalf("automatic cache settings were not preserved: %+v", got.CacheControl)
+	}
+}
+
 func TestOffloadModelOptions(t *testing.T) {
 	mapping := map[string]string{"claude-*": "route/general", "claude-haiku-*": "route/small", "claude-haiku-exact": "route/exact"}
 	for _, tc := range []struct {

@@ -89,11 +89,13 @@ func normalizeReason(reason string) string {
 
 // SessionCacheEntry tracks the last warm upstream target for a session.
 type SessionCacheEntry struct {
-	SessionKey       string
-	LastPlan         string
-	LastModel        string
-	WarmPrefixTokens int64
-	LastSuccessAt    time.Time
+	SessionKey        string
+	LastPlan          string
+	LastModel         string
+	LastProtocol      string
+	LastCredentialRef string
+	WarmPrefixTokens  int64
+	LastSuccessAt     time.Time
 }
 
 // SessionCacheStore is a concurrency-safe LRU of recent session placements.

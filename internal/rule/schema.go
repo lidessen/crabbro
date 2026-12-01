@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -18,6 +19,8 @@ const MaxMockResponseBodyLen = 64 * 1024
 // MaxSerializedResultLen is the maximum allowed size for the serialized rule
 // result (the return value of the default function).
 const MaxSerializedResultLen = 64 * 1024
+
+var upstreamSearchModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // ruleOutput is the deserialized result of a rule evaluation.
 type ruleOutput struct {
@@ -164,6 +167,49 @@ func validateAction(a ruleAction) (shared.RuleAction, error) {
 			return shared.RuleAction{}, fmt.Errorf("gateway-offload requires a target model")
 		}
 		params := map[string]any{"protocol": protocol, "model": model}
+		if raw, exists := a.Params["clientModels"]; exists {
+			values, ok := raw.([]any)
+			if !ok || len(values) == 0 || len(values) > 64 {
+				return shared.RuleAction{}, fmt.Errorf("gateway-offload clientModels requires 1 to 64 client model IDs")
+			}
+			models := make([]string, 0, len(values))
+			for _, value := range values {
+				id, ok := value.(string)
+				if !ok || id == "" || len(id) > 128 || strings.TrimSpace(id) != id {
+					return shared.RuleAction{}, fmt.Errorf("gateway-offload clientModels requires non-empty trimmed model IDs")
+				}
+				models = append(models, id)
+			}
+			params["clientModels"] = models
+		}
+		if raw, exists := a.Params["fallbackToUpstreamOn"]; exists {
+			values, ok := raw.([]any)
+			originalModel, modelOK := a.Params["fallbackUpstreamModel"].(string)
+			if !ok || len(values) == 0 || len(values) > 3 || !modelOK || !upstreamSearchModelPattern.MatchString(originalModel) ||
+				(protocol != "anthropic-messages" && protocol != "anthropic-count-tokens") || a.Params["fallbackToUpstream"] == true {
+				return shared.RuleAction{}, fmt.Errorf("gateway-offload fallbackToUpstreamOn requires Anthropic, a fallbackUpstreamModel, and no legacy fallback")
+			}
+			reasons := make([]shared.OffloadFailure, 0, len(values))
+			for _, value := range values {
+				reason, _ := value.(string)
+				switch kind := shared.OffloadFailure(reason); kind {
+				case shared.OffloadGatewayUnavailable, shared.OffloadRoutingUnavailable, shared.OffloadUpstreamUnavailable:
+					reasons = append(reasons, kind)
+				default:
+					return shared.RuleAction{}, fmt.Errorf("gateway-offload fallbackToUpstreamOn contains an unsupported failure")
+				}
+			}
+			params["fallbackToUpstreamOn"], params["fallbackUpstreamModel"] = reasons, originalModel
+		} else if _, exists := a.Params["fallbackUpstreamModel"]; exists {
+			return shared.RuleAction{}, fmt.Errorf("gateway-offload fallbackUpstreamModel requires fallbackToUpstreamOn")
+		}
+		if raw, exists := a.Params["webSearchUpstreamModel"]; exists {
+			searchModel, ok := raw.(string)
+			if !ok || !upstreamSearchModelPattern.MatchString(searchModel) || protocol != "anthropic-messages" {
+				return shared.RuleAction{}, fmt.Errorf("gateway-offload webSearchUpstreamModel requires an Anthropic Messages model ID")
+			}
+			params["webSearchUpstreamModel"] = searchModel
+		}
 		if raw, exists := a.Params["modelMap"]; exists {
 			entries, ok := raw.(map[string]any)
 			if !ok {

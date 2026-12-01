@@ -293,11 +293,11 @@ Computed purely from request headers, route config, and JSON payload inspection 
    - `ColdStart`: first turn (`len(messages) <= 2` or no prior warm entry in `SessionCacheStore`).
    - `NewUserTurn`: subsequent user prompt in an existing session.
 3. **Baseline demand & capability flags**:
-   - `requestedTier`: inferred from requested model name (`haiku`/`mini`/`flash` -> `fast`, `sonnet`/`coder` -> `strong`, `opus`/`pro`/`max` -> `frontier`; defaults to `strong` for virtual aliases like `coding-main`).
+   - `requestedTier`: set by `route.policy.requestedTier` when present. Otherwise infer it from the requested model name and default to `strong`.
    - `requiredCapabilities`: `{tools, vision, thinking, structuredOutput}` detected from payload fields.
    - `estimatedInputTokens`: fast byte-length estimate (`utf8Bytes / 3.5` plus image token allowances).
 4. **Warm cache lookup**:
-   - Query in-memory `SessionCacheStore` (bounded LRU, e.g. 4,096 active sessions) for `(sessionKey)`: last `(planID, model)`, `warmPrefixTokens` (from last `cacheReadTokens + inputTokens` or prefix hash match), and `age = now - lastSuccessAt`.
+   - The session store tracks the last successful plan, model, protocol, and credential. Observed cached tokens are the upstream's cache reads plus cache writes. An explicit `capabilities.promptCache: false` disables cache scoring for the model.
 
 ### Stage 2: Optional cold-boundary semantic tiering
 
@@ -316,6 +316,7 @@ Execution rules:
 Eliminate any target `(plan, endpoint, model)` where:
 - Plan or target is disabled, or credential is missing from `internal/secret`.
 - `endpointProtocol` violates the semantic family matrix or `allowCrossProtocol == false`.
+- `count_tokens` requires an Anthropic endpoint. Set `capabilities.countTokens: false` for a model whose Anthropic endpoint does not count. Use `match.operations: [count_tokens]` to give the operation a dedicated route. An explicit model match with an operation takes precedence over an explicit match without one.
 - Plan is in active failure cooldown (`cooldownUntil > now`) or at `limits.concurrency`.
 - A `hard` rolling window in `usage.db` is >= 100% exhausted (unless **all** targets are exhausted, in which case `hard`-blocked targets remain ineligible while `soft`-throttled targets survive as graceful last-resort fallback).
 - `modelSpec.contextWindow` (or target `maxContextTokens` / `minContextTokens`) or `capabilities` cannot satisfy the request (`tools`, `vision`, `thinking`, `structuredOutput`).
@@ -328,6 +329,7 @@ Every surviving candidate `c = (plan, endpoint, model)` receives a normalized sc
 Score(c) =
     w.quality  * QualityMatch(c.model, demand)
   + w.cache    * CacheGravity(c, sessionState, turnPhase, estimatedInputTokens)
+  + w.cache    * ToolLoopContinuity(c, sessionState, turnPhase)
   + w.quota    * QuotaUrgency(c.plan)
   + w.protocol * NativeProtocolBonus(c.endpoint, ingressProtocol)
   + PriorityBias(c.target)
@@ -338,8 +340,8 @@ Score(c) =
 
 Let `ttl = firstNonZero(route.policy.cacheTtlOverride, model.cacheTtl, plan.cache.ttl, 5m)` and `age = now - sessionState.lastAt`.
 - If `c.(plan, model)` != `sessionState.(lastPlan, lastModel)` or `age >= ttl`: `CacheGravity = 0.0` (cache already expired upstream — **rebalancing is free**).
-- If `turnPhase == ToolLoop` and `age < ttl`: `CacheGravity = +10.0` (structural hard pin so tool loops never break reasoning/cache mid-turn unless the candidate fails hard constraints).
-- Otherwise (`NewUserTurn` while `age < ttl`):
+- If `turnPhase == ToolLoop` and `age < ttl`: the same model, protocol, and credential receive a separate `ToolLoopContinuity = +10.0` score, even without cache usage counters.
+- For `NewUserTurn` while `age < ttl` and with observed cache tokens:
   `overlapRatio = clamp(sessionState.warmPrefixTokens / max(estimatedInputTokens, 1), 0, 1)`
   `freshness = 1.0 - (age / ttl)` (exponential or linear decay; linear `1 - age/ttl` with a floor of `0.15` while `< ttl` keeps behavior predictable)
   `CacheGravity = overlapRatio * freshness` (in `[0, 1]`).
@@ -382,7 +384,7 @@ Maps tiers `fast=1`, `strong=2`, `frontier=3` (using `model.codingScore` as fine
 | `balanced` (default) | `1.5` | `2.0` | `1.2` | `0.3` | Protects warm cache, honors model tier, drains expiring quotas smoothly |
 | `quality-first` | `2.5` | `1.8` | `0.6` | `0.2` | Keeps best coding model unless hard-throttled |
 | `burn-expiring` | `1.0` | `1.5` | `2.5` | `0.2` | Aggressively drains coding plans with high positive `surplus` on cold boundaries |
-| `strict-failover` | `0.0` | `1.0` | `0.0` | `0.1` | Pure deterministic target `priority` order + warm cache pin (`ToolLoop`/`NewUserTurn`) |
+| `strict-failover` | `0.0` | `1.0` | `0.0` | `0.1` | Deterministic target priority with tool-loop continuity and observed cache preference |
 
 Explicit `policy.weights` override individual preset values. Candidates sort descending by `Score` (tie-broken by target `priority`, deterministic `plan/model` ID) to form the ordered **Failover Candidate List** for Stage 7.
 

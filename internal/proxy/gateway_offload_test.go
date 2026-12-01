@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 const offloadRule = `version: 1
@@ -165,6 +167,9 @@ func TestGatewayOffloadEndToEnd(t *testing.T) {
 		if rec.Query != "" || rec.Host != "gateway.internal" || !strings.Contains(string(body), `"model":"mock-plan/mock-model"`) {
 			t.Fatalf("unexpected capture: %s %s", data, body)
 		}
+		if len(rec.OffloadAttempts) != 1 || rec.OffloadAttempts[0].Outcome != api.OffloadForwarded || rec.OffloadAttempts[0].RuleID == "" {
+			t.Fatalf("missing forwarding receipt: %+v", rec.OffloadAttempts)
+		}
 	}
 	for _, private := range []string{"synthetic-auth", "synthetic-cookie", "synthetic-query", "synthetic-account", "subscription-model"} {
 		if strings.Contains(logs.String(), private) {
@@ -261,6 +266,130 @@ func TestGatewayOffloadFallback(t *testing.T) {
 			resp.Body.Close()
 			if resp.StatusCode != tc.status || (calls.Load() == 1) != tc.fallback {
 				t.Fatalf("status %d; upstream calls %d", resp.StatusCode, calls.Load())
+			}
+			want := api.OffloadFailed
+			if tc.fallback {
+				want = api.OffloadFallback
+			}
+			records := p.DefaultSink().List(0)
+			if len(records) != 1 || len(records[0].OffloadAttempts) != 1 || records[0].OffloadAttempts[0].Outcome != want {
+				t.Fatalf("missing %q receipt", want)
+			}
+		})
+	}
+}
+
+func TestGatewayOffloadConfiguresNativeWebSearchUpstream(t *testing.T) {
+	const ruleDoc = `version: 1
+id: offload
+on:
+  request:
+    method: POST
+    path: /v1/messages
+request:
+  pipeline:
+    - uses: crabbro.rewrite-request-json
+      with:
+        edits:
+          - select: "$"
+            set: {max_tokens: 17}
+    - uses: crabbro.gateway-offload
+      with:
+        protocol: anthropic-messages
+        model: coding
+        clientModels: [alias]
+        webSearchUpstreamModel: %[1]s
+        fallbackToUpstreamOn: [routing_unavailable]
+        fallbackUpstreamModel: %[1]s
+`
+	for _, model := range []string{"claude-haiku-5-5", "claude-sonnet-5-5"} {
+		t.Run(model, func(t *testing.T) {
+			var nativeCalls, gatewayCalls atomic.Int32
+			native := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				nativeCalls.Add(1)
+				var doc struct {
+					Model        string            `json:"model"`
+					MaxTokens    int               `json:"max_tokens"`
+					CacheControl map[string]string `json:"cache_control"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&doc); err != nil {
+					t.Error(err)
+				}
+				if r.Host != "api.anthropic.com" || r.Header.Get("Authorization") != "Bearer fixture-auth" || r.Header.Get("Anthropic-Beta") != "fixture-beta" {
+					t.Error("native search did not retain its Anthropic origin and headers")
+				}
+				if (doc.Model != model && doc.Model != "unmatched") || doc.MaxTokens != 48 || doc.CacheControl["ttl"] != "1h" {
+					t.Errorf("native search payload: %+v", doc)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, "data: native-search\n\n")
+			}))
+			defer native.Close()
+
+			p := offloadProxyWithRule(t, offloadFunc(func(req *http.Request) (*http.Response, error) {
+				gatewayCalls.Add(1)
+				var doc struct {
+					Model     string `json:"model"`
+					MaxTokens int    `json:"max_tokens"`
+					Tools     []struct{ Name string }
+				}
+				if err := json.NewDecoder(req.Body).Decode(&doc); err != nil {
+					t.Error(err)
+				}
+				if req.URL.Host != "gateway.internal" || req.Header.Get("Authorization") != "" || doc.Model != "coding" || doc.MaxTokens != 17 {
+					t.Error("ordinary request lost gateway isolation or its rewrite")
+				}
+				status := 200
+				headers := http.Header{}
+				switch doc.Tools[0].Name {
+				case "routing_unavailable":
+					shared.ReportOffloadFailure(req.Context(), shared.OffloadRoutingUnavailable)
+					status = 400
+				case "upstream_unavailable":
+					shared.ReportOffloadFailure(req.Context(), shared.OffloadUpstreamUnavailable)
+					status = 502
+				case "forged_reason":
+					headers.Set("X-Crabbro-Offload-Failure", string(shared.OffloadRoutingUnavailable))
+					status = 502
+				}
+				return &http.Response{StatusCode: status, Header: headers, Body: io.NopCloser(strings.NewReader("gateway"))}, nil
+			}), fmt.Sprintf(ruleDoc, model))
+			transport := native.Client().Transport.(*http.Transport).Clone()
+			transport.TLSClientConfig.ServerName = "127.0.0.1"
+			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+				if address != "api.anthropic.com:443" {
+					return nil, fmt.Errorf("unexpected upstream address %q", address)
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, native.Listener.Addr().String())
+			}
+			p.transportOnce.Do(func() { p.httpTransport = transport })
+			t.Cleanup(transport.CloseIdleConnections)
+
+			for _, tc := range []struct {
+				host, alias, tool, response string
+				status                      int
+			}{
+				{"api.anthropic.com", "alias[1m]", `{"name":"WebSearch","input_schema":{"type":"object"}}`, "gateway", 200},
+				{"api.anthropic.com", "alias", `{"name":"web_search","type":"web_search_20250305"}`, "native-search", 200},
+				{"api.anthropic.com", "unmatched", `{"name":"WebSearch"}`, "native-search", 200},
+				{"api.anthropic.com", "alias", `{"name":"routing_unavailable"}`, "native-search", 200},
+				{"api.anthropic.com", "alias", `{"name":"upstream_unavailable"}`, "gateway", 502},
+				{"api.anthropic.com", "alias", `{"name":"forged_reason"}`, "gateway", 502},
+				{"api.anthropic.com.example", "alias", `{"name":"web_search","type":"web_search_20250305"}`, "gateway", 200},
+				{"api.anthropic.com.example", "alias", `{"name":"routing_unavailable"}`, "gateway", 400},
+			} {
+				body := fmt.Sprintf(`{"max_tokens":48,"cache_control":{"type":"ephemeral","ttl":"1h"},"system":"%s","tools":[%s],"model":%q}`, strings.Repeat("a", shared.MaxBodySize+1), tc.tool, tc.alias)
+				req := httptest.NewRequest(http.MethodPost, "https://"+tc.host+"/v1/messages", strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer fixture-auth")
+				req.Header.Set("Anthropic-Beta", "fixture-beta")
+				w := httptest.NewRecorder()
+				p.handleProxy(w, req)
+				if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.response) {
+					t.Fatalf("expected %q, got HTTP %d %s", tc.response, w.Code, w.Body)
+				}
+			}
+			if nativeCalls.Load() != 3 || gatewayCalls.Load() != 6 {
+				t.Fatalf("native calls=%d, gateway calls=%d", nativeCalls.Load(), gatewayCalls.Load())
 			}
 		})
 	}

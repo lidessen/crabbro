@@ -198,6 +198,8 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		turnPhase := fs.String("turn-phase", "", "Turn phase override")
 		sessionKey := fs.String("session-key", "", "Session affinity key")
 		tools := fs.Bool("tools", false, "Request includes tool declarations")
+		operation := fs.String("operation", "", "Ingress operation, for example count_tokens")
+		webSearch := fs.Bool("web-search", false, "Request requires native Anthropic Web Search")
 		vision := fs.Bool("vision", false, "Request includes image parts")
 		thinking := fs.Bool("thinking", false, "Request enables extended thinking")
 		pretty := fs.Bool("pretty", false, "Human-readable output")
@@ -210,11 +212,13 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		body, _ := json.Marshal(shared.GatewayPreviewRequest{
 			Profile:              *profile,
 			Protocol:             *proto,
+			Operation:            *operation,
 			Model:                *model,
 			EstimatedInputTokens: *tokens,
 			TurnPhase:            *turnPhase,
 			SessionKey:           *sessionKey,
 			Tools:                *tools,
+			WebSearch:            *webSearch,
 			Vision:               *vision,
 			Thinking:             *thinking,
 		})
@@ -234,9 +238,9 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		if out.Decision != nil {
 			fmt.Printf("  resolution=%s\n", out.Decision.Resolution)
 			for _, c := range out.Decision.Candidates {
-				fmt.Printf("  %-18s model=%-22s protocol=%-14s eligible=%t total=%.3f (Q=%.2f C=%.2f U=%.2f P=%.2f W=%.2f H=%.2f) %s\n",
+				fmt.Printf("  %-18s model=%-22s protocol=%-14s eligible=%t total=%.3f (Q=%.2f C=%.2f continuity=%.2f U=%.2f P=%.2f W=%.2f H=%.2f) %s\n",
 					c.Plan, c.Model, c.Protocol, c.Eligible, c.Scores.Total,
-					c.Scores.Quality, c.Scores.Cache, c.Scores.Quota, c.Scores.Protocol, c.Scores.Weight, c.Scores.Health, c.RejectReason)
+					c.Scores.Quality, c.Scores.Cache, c.Scores.Continuity, c.Scores.Quota, c.Scores.Protocol, c.Scores.Weight, c.Scores.Health, c.RejectReason)
 			}
 		}
 		return nil
@@ -354,7 +358,7 @@ func printGatewayWhy(w io.Writer, trace *shared.GatewayTrace, plans []shared.Gat
 	} else {
 		fmt.Fprintf(w, "resolution=%s\n", trace.RouteDecision.Resolution)
 		for _, c := range trace.RouteDecision.Candidates {
-			fmt.Fprintf(w, "  candidate=%s/%s eligible=%t quality=%.3f cache=%.3f quota=%.3f total=%.3f reason=%s\n", c.Plan, c.Model, c.Eligible, c.Scores.Quality, c.Scores.Cache, c.Scores.Quota, c.Scores.Total, c.RejectReason)
+			fmt.Fprintf(w, "  candidate=%s/%s eligible=%t quality=%.3f cache=%.3f quota=%.3f total=%.3f continuity=%.3f reason=%s\n", c.Plan, c.Model, c.Eligible, c.Scores.Quality, c.Scores.Cache, c.Scores.Quota, c.Scores.Total, c.Scores.Continuity, c.RejectReason)
 		}
 	}
 	if len(trace.Attempts) == 0 {

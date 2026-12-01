@@ -96,6 +96,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	started := time.Now()
 	sig := router.ExtractSignals(ingress.Profile, ingress.Protocol, ingress.Family, ingress.RequestedModel, ingress.SessionHint, rawBody)
 	sig.RouteOverride = ingress.RouteOverride
+	sig.Operation = ingress.Action
 
 	// Start capture record early (without secrets) if capture is enabled.
 	rec := e.startRecord(r, snap, ingress, sig, rawBody, started)
@@ -111,6 +112,16 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		if err != nil {
 			errMsg = err.Error()
 		}
+		errKind := "gateway_routing_error"
+		if errors.Is(err, router.ErrWebSearchUnsupported) {
+			status = http.StatusBadRequest
+			errKind = "invalid_request_error"
+		}
+		if errors.Is(err, router.ErrCountTokensUnsupported) {
+			status = http.StatusBadRequest
+			errKind = "invalid_request_error"
+		}
+		shared.ReportOffloadFailure(r.Context(), shared.OffloadRoutingUnavailable)
 		var dec *shared.RouteDecision
 		var routeID string
 		if sel != nil {
@@ -129,7 +140,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 			rec.Gateway.TurnPhase = sig.TurnPhase
 			rec.Gateway.SessionKey = secret.ScrubText(sig.SessionKey, siwcValues(snap, e.Secrets)...)
 		}
-		e.writeFailure(w, rec, ingress.Protocol, status, "gateway_routing_error", errMsg, started)
+		e.writeFailure(w, rec, ingress.Protocol, status, errKind, errMsg, started)
 		return
 	}
 
@@ -200,6 +211,9 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	}
 	if rec != nil {
 		rec.Gateway.Attempts = attempts
+	}
+	if len(attempts) > 0 && attempts[len(attempts)-1].ErrorKind == ErrKindUpstreamUnavailable {
+		shared.ReportOffloadFailure(r.Context(), shared.OffloadUpstreamUnavailable)
 	}
 	if lastStatus > 0 && len(lastErrBody) > 0 {
 		e.writeUpstreamError(w, rec, attempts, lastStatus, lastHeaders, lastErrBody, started)
@@ -739,6 +753,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 	}
 	sig := router.ExtractSignals("", config.ProtocolTypeSafeJev, config.FamilyDecision, model, "", rawBody)
 	sig.RouteOverride = routeID
+	sig.Operation = "systemone"
 
 	sel, err := e.Router.Select(ctx, snap, sig)
 	if err != nil || sel == nil || len(sel.Candidates) == 0 {
@@ -1094,17 +1109,19 @@ func (e *Executor) recordSuccess(sel *router.Selection, cand router.Candidate, u
 			IsRetry:          accountedAttempts != nil && *accountedAttempts > 0,
 		})
 	}
-	if e.Router != nil && e.Router.Sessions != nil && sel.Signals.SessionKey != "" {
-		warm := usage.CacheReadTokens + usage.InputTokens
-		if warm <= 0 {
-			warm = int64(sel.Signals.EstimatedInputTokens)
+	if cacheKey := sel.Signals.CacheSessionKey(); e.Router != nil && e.Router.Sessions != nil && cacheKey != "" && sel.Signals.Operation != "count_tokens" {
+		var warm int64
+		if cand.ModelSpec.AllowsPromptCache() {
+			warm = usage.CacheReadTokens + usage.CacheWriteTokens
 		}
 		e.Router.Sessions.Update(router.SessionCacheEntry{
-			SessionKey:       sel.Signals.SessionKey,
-			LastPlan:         cand.Plan.ID,
-			LastModel:        cand.Target.Model,
-			WarmPrefixTokens: warm,
-			LastSuccessAt:    now,
+			SessionKey:        cacheKey,
+			LastPlan:          cand.Plan.ID,
+			LastModel:         cand.Target.Model,
+			LastProtocol:      cand.EndpointProto,
+			LastCredentialRef: cand.CredentialRef,
+			WarmPrefixTokens:  warm,
+			LastSuccessAt:     now,
 		})
 	}
 }

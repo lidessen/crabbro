@@ -135,7 +135,7 @@ func (e *Engine) Catalog() Catalog {
 				continue
 			}
 			x := m.Capabilities
-			item.Models = append(item.Models, Model{ID: id, Tier: m.EffectiveTier(), ContextWindow: m.ContextWindow, Capabilities: Capabilities{x.Tools, x.Vision, x.Thinking, x.StructuredOutput, x.PromptCache}})
+			item.Models = append(item.Models, Model{ID: id, Tier: m.EffectiveTier(), ContextWindow: m.ContextWindow, Capabilities: Capabilities{x.Tools, x.Vision, x.Thinking, x.StructuredOutput, x.PromptCache != nil && *x.PromptCache}})
 		}
 		sort.Slice(item.Models, func(i, j int) bool { return item.Models[i].ID < item.Models[j].ID })
 		c.Plans = append(c.Plans, item)

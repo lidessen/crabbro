@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/transform"
 )
 
@@ -29,9 +31,21 @@ func offloadOptionsFromParams(params map[string]any) offloadOptions {
 }
 
 func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, maxBody int64, options offloadOptions, rewrites ...transform.JSONRewrite) (*http.Request, error) {
-	if src == nil || src.Method != http.MethodPost || src.Body == nil || maxBody <= 0 {
-		return nil, errors.New("invalid offload request")
+	raw, source, err := readOffloadRequestJSON(src, maxBody)
+	if err != nil {
+		return nil, err
 	}
+	return buildOffloadRequestFromJSON(src, adapter, model, maxBody, options, raw, source, rewrites...)
+}
+
+func readOffloadRequestJSON(src *http.Request, maxBody int64) ([]byte, map[string]any, error) {
+	if src == nil || src.Method != http.MethodPost || src.Body == nil || maxBody <= 0 {
+		return nil, nil, errors.New("invalid offload request")
+	}
+	return readRequestJSON(src, maxBody)
+}
+
+func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBody int64, options offloadOptions, raw []byte, source map[string]any, rewrites ...transform.JSONRewrite) (*http.Request, error) {
 	if strings.TrimSpace(model) == "" || strings.TrimSpace(model) != model {
 		return nil, errors.New("invalid offload model")
 	}
@@ -43,16 +57,12 @@ func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, ma
 		allowed = []string{"input", "instructions", "tools", "tool_choice", "parallel_tool_calls", "text", "reasoning", "max_output_tokens", "temperature", "top_p", "stream", "truncation"}
 	case "anthropic-messages":
 		path = "/v1/messages"
-		allowed = []string{"messages", "system", "max_tokens", "tools", "tool_choice", "temperature", "top_p", "top_k", "stop_sequences", "stream", "thinking"}
+		allowed = []string{"messages", "system", "max_tokens", "tools", "tool_choice", "temperature", "top_p", "top_k", "stop_sequences", "stream", "thinking", "cache_control"}
 	case "anthropic-count-tokens":
 		path = "/v1/messages/count_tokens"
 		allowed = []string{"messages", "system", "tools", "tool_choice", "thinking"}
 	default:
 		return nil, errors.New("unsupported offload adapter")
-	}
-	raw, source, err := readRequestJSON(src, maxBody)
-	if err != nil {
-		return nil, err
 	}
 	credentials := offloadCredentialsFromRequest(src)
 	if len(rewrites) > 0 {
@@ -109,4 +119,31 @@ func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, ma
 	}
 	req.Header.Set("Content-Type", "application/json")
 	return req, nil
+}
+
+func matchesOffloadClientModel(body map[string]any, models []string) bool {
+	id, _ := body["model"].(string)
+	return slices.Contains(models, id) || slices.Contains(models, protocol.NormalizeModelName(id))
+}
+
+func isOriginalAnthropicRequest(src *http.Request, adapter string) bool {
+	u := src.URL
+	if u == nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), "api.anthropic.com") ||
+		(u.Port() != "" && u.Port() != "443") || u.User != nil {
+		return false
+	}
+	return adapter == "anthropic-messages" && u.EscapedPath() == "/v1/messages" ||
+		adapter == "anthropic-count-tokens" && u.EscapedPath() == "/v1/messages/count_tokens"
+}
+
+func hasNativeWebSearchTool(body map[string]any) bool {
+	tools, _ := body["tools"].([]any)
+	for _, raw := range tools {
+		tool, _ := raw.(map[string]any)
+		toolType, _ := tool["type"].(string)
+		if protocol.IsAnthropicWebSearchTool(toolType) {
+			return true
+		}
+	}
+	return false
 }

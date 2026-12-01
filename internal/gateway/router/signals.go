@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
 )
 
 const (
@@ -20,6 +21,7 @@ const (
 
 // Signals contains zero-latency deterministic attributes extracted from an incoming request.
 type Signals struct {
+	Operation            string
 	Profile              string
 	RouteOverride        string
 	Protocol             string
@@ -31,12 +33,16 @@ type Signals struct {
 	RequestedTier        string
 	EstimatedInputTokens int
 	NeedTools            bool
+	NeedWebSearch        bool
 	NeedVision           bool
 	NeedThinking         bool
 	NeedStructuredOutput bool
 	SummaryText          string
 	textInputTokens      int
 	images               []requestImage
+	toolPrefix           [sha256.Size]byte
+	mayBeAuxiliary       bool
+	hasAuxiliaryPrompt   bool
 }
 
 // ExtractSignals inspects headers and JSON payload bytes without calling any external model.
@@ -85,19 +91,27 @@ func ExtractSignals(profile, proto, family, requestedModel, sessionHint string, 
 
 	sig.SessionKey = deriveSessionKey(profile, proto, sessionHint, sysPrefix, firstUser)
 
-	switch {
-	case isToolLoop:
+	sig.mayBeAuxiliary = !sig.NeedTools && !sig.NeedWebSearch && sig.EstimatedInputTokens < 4000
+	sig.hasAuxiliaryPrompt = sig.mayBeAuxiliary && looksAuxPrompt(lastUser)
+	if isToolLoop {
 		sig.TurnPhase = PhaseToolLoop
-	case !sig.NeedTools && sig.EstimatedInputTokens < 4000 && (sig.RequestedTier == config.TierFast || looksAuxPrompt(lastUser)):
+	} else {
+		sig.classifyUserTurn()
+	}
+
+	sig.SummaryText = buildSummary(sysPrefix, lastUser, sig.NeedTools, sig.EstimatedInputTokens)
+	return sig
+}
+
+func (sig *Signals) classifyUserTurn() {
+	switch {
+	case sig.mayBeAuxiliary && (sig.RequestedTier == config.TierFast || sig.hasAuxiliaryPrompt):
 		sig.TurnPhase = PhaseAuxSubcall
 	case sig.MessageCount <= 1:
 		sig.TurnPhase = PhaseColdStart
 	default:
 		sig.TurnPhase = PhaseNewUserTurn
 	}
-
-	sig.SummaryText = buildSummary(sysPrefix, lastUser, sig.NeedTools, sig.EstimatedInputTokens)
-	return sig
 }
 
 func deriveSessionKey(profile, proto, hint, sysPrefix, firstUser string) string {
@@ -119,6 +133,16 @@ func deriveSessionKey(profile, proto, hint, sysPrefix, firstUser string) string 
 	}
 	sum := sha256.Sum256([]byte(profile + "|" + proto + "|" + sysPrefix + "|" + firstUser))
 	return "ses_" + hex.EncodeToString(sum[:8])
+}
+
+// CacheSessionKey scopes prompt affinity to the Anthropic tool prefix while
+// keeping the conversation identifier used by traces and accounting stable.
+func (s Signals) CacheSessionKey() string {
+	if s.SessionKey == "" || s.toolPrefix == ([sha256.Size]byte{}) {
+		return s.SessionKey
+	}
+	sum := sha256.Sum256([]byte(s.Profile + "\x00" + s.Protocol + "\x00" + s.SessionKey + "\x00" + string(s.toolPrefix[:])))
+	return "cache_" + hex.EncodeToString(sum[:])
 }
 
 func inferTierFromModel(model string) string {
@@ -160,8 +184,15 @@ func inspectAnthropic(doc map[string]any, sig *Signals) (msgCount int, sysPrefix
 	if doc == nil {
 		return
 	}
-	if tools, ok := doc["tools"].([]any); ok && len(tools) > 0 {
-		sig.NeedTools = true
+	tools, _ := doc["tools"].([]any)
+	for _, raw := range tools {
+		tool, _ := raw.(map[string]any)
+		typ, _ := tool["type"].(string)
+		if protocol.IsAnthropicWebSearchTool(typ) {
+			sig.NeedWebSearch = true
+		} else {
+			sig.NeedTools = true
+		}
 	}
 	if _, ok := doc["thinking"]; ok {
 		sig.NeedThinking = true
@@ -188,8 +219,31 @@ func inspectAnthropic(doc map[string]any, sig *Signals) (msgCount int, sysPrefix
 		if i == len(msgs)-1 && hasAnthropicToolResult(content) {
 			toolLoop = true
 		}
+		if role == "assistant" && hasAnthropicWebSearch(content) {
+			sig.NeedWebSearch = true
+			toolLoop = toolLoop || i == len(msgs)-1
+		}
+	}
+	if len(tools) > 0 || sig.NeedWebSearch || doc["tool_choice"] != nil {
+		// Maps are serialized with sorted keys. Preserve tool array order,
+		// definitions and options, all of which can affect the cached prefix.
+		if prefix, err := json.Marshal([]any{tools, doc["tool_choice"], sig.NeedWebSearch}); err == nil {
+			sig.toolPrefix = sha256.Sum256(prefix)
+		}
 	}
 	return
+}
+
+func hasAnthropicWebSearch(content any) bool {
+	blocks, _ := content.([]any)
+	for _, raw := range blocks {
+		block, _ := raw.(map[string]any)
+		if block["type"] == "web_search_tool_result" ||
+			(block["type"] == "server_tool_use" && block["name"] == "web_search") {
+			return true
+		}
+	}
+	return false
 }
 
 func inspectOpenAIChat(doc map[string]any, sig *Signals) (msgCount int, sysPrefix, firstUser, lastUser string, toolLoop bool) {

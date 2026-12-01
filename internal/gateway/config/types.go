@@ -513,11 +513,23 @@ func (m *ModelSpec) EffectiveCacheTTL(plan *Plan) time.Duration {
 
 // Capabilities declares feature support for a model.
 type Capabilities struct {
-	Tools            bool `yaml:"tools,omitempty" json:"tools,omitempty"`
-	Vision           bool `yaml:"vision,omitempty" json:"vision,omitempty"`
-	Thinking         bool `yaml:"thinking,omitempty" json:"thinking,omitempty"`
-	StructuredOutput bool `yaml:"structuredOutput,omitempty" json:"structuredOutput,omitempty"`
-	PromptCache      bool `yaml:"promptCache,omitempty" json:"promptCache,omitempty"`
+	Tools            bool  `yaml:"tools,omitempty" json:"tools,omitempty"`
+	CountTokens      *bool `yaml:"countTokens,omitempty" json:"countTokens,omitempty"`
+	WebSearch        bool  `yaml:"webSearch,omitempty" json:"webSearch,omitempty"`
+	Vision           bool  `yaml:"vision,omitempty" json:"vision,omitempty"`
+	Thinking         bool  `yaml:"thinking,omitempty" json:"thinking,omitempty"`
+	StructuredOutput bool  `yaml:"structuredOutput,omitempty" json:"structuredOutput,omitempty"`
+	PromptCache      *bool `yaml:"promptCache,omitempty" json:"promptCache,omitempty"`
+}
+
+// AllowsPromptCache permits cache affinity unless the model explicitly disables it.
+func (m *ModelSpec) AllowsPromptCache() bool {
+	return m != nil && (m.Capabilities.PromptCache == nil || *m.Capabilities.PromptCache)
+}
+
+// AllowsCountTokens preserves native counting for existing Anthropic models.
+func (m *ModelSpec) AllowsCountTokens() bool {
+	return m != nil && (m.Capabilities.CountTokens == nil || *m.Capabilities.CountTokens)
 }
 
 // Route maps incoming client requests onto an ordered pool of plan/model targets.
@@ -548,13 +560,15 @@ func (r *Route) EffectiveFamily() string {
 
 // RouteMatch selects requests by profile, protocol, and requested model glob.
 type RouteMatch struct {
-	Profiles  []string `yaml:"profiles,omitempty" json:"profiles,omitempty"`
-	Protocols []string `yaml:"protocols,omitempty" json:"protocols,omitempty"`
-	Models    []string `yaml:"models,omitempty" json:"models,omitempty"`
+	Operations []string `yaml:"operations,omitempty" json:"operations,omitempty"`
+	Profiles   []string `yaml:"profiles,omitempty" json:"profiles,omitempty"`
+	Protocols  []string `yaml:"protocols,omitempty" json:"protocols,omitempty"`
+	Models     []string `yaml:"models,omitempty" json:"models,omitempty"`
 }
 
 // RoutePolicy configures scheduling weights, translation, failover, and tiering.
 type RoutePolicy struct {
+	RequestedTier        string       `yaml:"requestedTier,omitempty" json:"requestedTier,omitempty"`
 	Preset               string       `yaml:"preset,omitempty" json:"preset,omitempty"`
 	Weights              WeightsSpec  `yaml:"weights,omitempty" json:"weights,omitempty"`
 	PreferNativeProtocol *bool        `yaml:"preferNativeProtocol,omitempty" json:"preferNativeProtocol,omitempty"`

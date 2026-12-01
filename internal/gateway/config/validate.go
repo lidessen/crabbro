@@ -12,6 +12,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
 
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/shared"
 )
@@ -212,6 +213,12 @@ func ValidateRouteBytes(filename, expectedID string, data []byte) (*Route, []sha
 		diags = append(diags, shared.Diagnostic{File: filename, Path: "$.id", Message: "id does not match the filename"})
 	}
 	fam := route.EffectiveFamily()
+	for i, operation := range route.Match.Operations {
+		proto := protocol.IngressProtocolForOperation(operation)
+		if ProtocolFamily(proto) != fam || (len(route.Match.Protocols) > 0 && !containsProtocol(route.Match.Protocols, proto)) {
+			diags = append(diags, shared.Diagnostic{File: filename, Path: fmt.Sprintf("$.match.operations[%d]", i), Message: "operation is incompatible with the route's protocol or family"})
+		}
+	}
 	if (route.Policy.Advisor != nil || route.Policy.AdvisorRoute != "") && (fam != FamilyGenerative ||
 		(len(route.Match.Protocols) > 0 && !containsProtocol(route.Match.Protocols, ProtocolAnthropic))) {
 		diags = append(diags, shared.Diagnostic{File: filename, Path: "$.policy.advisor", Message: "advisor requires an Anthropic generative ingress"})

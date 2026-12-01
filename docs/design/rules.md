@@ -86,7 +86,7 @@ Built-ins:
 | `crabbro.remove-request-header` | request | mutate |
 | `crabbro.rewrite-url` | request | mutate |
 | `crabbro.rewrite-request-json` | request | mutate. Applies ordered field changes to selected JSON objects. |
-| `crabbro.gateway-offload` | request or frame | mutate. Terminates forwarding and sends a sanitized request to the local gateway using `with.protocol` (`responses` or `anthropic-messages`) and `with.model` (a gateway route model or `plan/model`). Errors do not fall back to the original upstream. |
+| `crabbro.gateway-offload` | request or frame | mutate. Sends an isolated request to the configured gateway model. With `webSearchUpstreamModel`, native Web Search declarations in HTTPS Messages requests to `api.anthropic.com` use the configured model at that same origin. |
 | `crabbro.mock-response` | request | mutate. Later stages in that pipeline do not run. The response pipeline of this rule still runs on the synthetic response. |
 | `crabbro.block` | request | mutate. Same short-circuit. |
 | `crabbro.abort` | request | mutate. HTTP 403. |

@@ -136,7 +136,37 @@
         },
         {
           "if": { "properties": { "uses": { "const": "crabbro.gateway-offload" } }, "required": ["uses"] },
-          "then": { "required": ["with"], "properties": { "with": { "type": "object", "required": ["protocol", "model"], "properties": { "protocol": { "enum": ["responses", "anthropic-messages", "anthropic-count-tokens"] }, "model": { "type": "string", "pattern": "^\\S(.*\\S)?$" }, "modelMap": { "type": "object", "propertyNames": { "pattern": "^\\S(.*\\S)?$" }, "additionalProperties": { "type": "string", "pattern": "^\\S(.*\\S)?$" } }, "preserveClientModel": { "type": "boolean" }, "fallbackToUpstream": { "type": "boolean", "default": false } } } } }
+          "then": {
+            "required": ["with"],
+            "properties": {
+              "with": {
+                "type": "object",
+                "required": ["protocol", "model"],
+                "dependentSchemas": {
+                  "webSearchUpstreamModel": { "properties": { "protocol": { "const": "anthropic-messages" } } },
+                  "fallbackToUpstreamOn": {
+                    "required": ["fallbackUpstreamModel"],
+                    "properties": {
+                      "protocol": { "enum": ["anthropic-messages", "anthropic-count-tokens"] },
+                      "fallbackToUpstream": { "const": false }
+                    }
+                  },
+                  "fallbackUpstreamModel": { "required": ["fallbackToUpstreamOn"] }
+                },
+                "properties": {
+                "clientModels": { "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": { "type": "string", "maxLength": 128, "pattern": "^\\S(.*\\S)?$" } },
+                "fallbackToUpstreamOn": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["gateway_unavailable", "routing_unavailable", "upstream_unavailable"] } },
+                "fallbackUpstreamModel": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+                "protocol": {"enum":["responses","anthropic-messages","anthropic-count-tokens"]},
+                "model": {"type":"string","pattern":"^\\S(.*\\S)?$"},
+                "modelMap": {"type":"object","propertyNames":{"pattern":"^\\S(.*\\S)?$"},"additionalProperties":{"type":"string","pattern":"^\\S(.*\\S)?$"}},
+                "preserveClientModel": {"type":"boolean"},
+                "webSearchUpstreamModel": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+                "fallbackToUpstream": {"type":"boolean","default":false}
+                }
+              }
+            }
+          }
         },
         {
           "if": { "properties": { "uses": { "const": "crabbro.respond-frame" } }, "required": ["uses"] },

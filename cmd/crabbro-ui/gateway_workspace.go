@@ -39,7 +39,11 @@ func (a *app) gatewayPage(c *ui.Context, p *palette) {
 	ui.Row(c.Key("gateway-workspace")).Grow(1).FillWidth().MinHeight(0).AlignItems(ui.Stretch).Background(p.chrome).Clip().Children(func() {
 		a.gatewaySidebar(c, p)
 		section := a.gwSection
-		ui.Scroll(c.Key(fmt.Sprintf("gw-scroll:%d", section))).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+		scrollKey := fmt.Sprintf("gw-scroll:%d", section)
+		if section == gwPlans && a.gwFocusedPlan != "" {
+			scrollKey += ":" + a.gwFocusedPlan
+		}
+		ui.Scroll(c.Key(scrollKey)).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().MaxWidth(gwContentWidth).AlignSelf(ui.Center).Padding(28, gwContentInset, 36).Gap(16).Children(func() {
 				if section != gwUsage {
 					ui.Text(c, gatewaySections[section].title).FontSize(26).FontWeight(600).TextColor(p.text).SingleLine()
@@ -47,6 +51,7 @@ func (a *app) gatewayPage(c *ui.Context, p *palette) {
 				switch section {
 				case gwOverview:
 					a.gwStatusCard(c, p, st)
+					a.gwOffloads(c, p, st)
 					a.gwOverviewHealth(c, p, st)
 					a.gwOverviewUsage(c, p, st)
 				case gwPlans:
@@ -88,6 +93,7 @@ func (a *app) gatewaySidebar(c *ui.Context, p *palette) {
 				ui.Text(c, section.title).FontSize(13).FontWeight(500).TextColor(tone).SingleLine()
 			})
 			if b.Clicked() {
+				a.gwFocusedPlan = ""
 				a.gwSection = gatewaySection(i)
 			}
 		}
@@ -139,7 +145,10 @@ func (a *app) gwOverviewHealth(c *ui.Context, p *palette, st store) {
 		return
 	}
 	a.gwCard(c, p, "attention", "Plan health", iconSliders, func() {
-		a.quietButton(c, "gw-open-plans", "View plans", nil).Clicked(func() { a.gwSection = gwPlans })
+		a.quietButton(c, "gw-open-plans", "View plans", nil).Clicked(func() {
+			a.gwFocusedPlan = ""
+			a.gwSection = gwPlans
+		})
 	}, func() {
 		total := 0
 		for _, plan := range st.gwPlans {

@@ -47,6 +47,7 @@ type RequestSummary struct {
 	GatewayPlan                string             `json:"gatewayPlan,omitempty"`
 	GatewayModel               string             `json:"gatewayModel,omitempty"`
 	GatewayRoute               string             `json:"gatewayRoute,omitempty"`
+	OffloadAttempts            []OffloadAttempt   `json:"offloadAttempts,omitempty"`
 	WebSocketMessages          []WebSocketMessage `json:"webSocketMessages,omitempty"`
 	WebSocketMessagesTruncated bool               `json:"webSocketMessagesTruncated,omitempty"`
 }

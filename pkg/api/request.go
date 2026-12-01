@@ -75,6 +75,23 @@ type Request struct {
 
 	// Gateway is populated when Kind == "gateway".
 	Gateway *GatewayTrace `json:"gateway,omitempty"`
+
+	// OffloadAttempts records the proxy rules that attempted gateway offload.
+	OffloadAttempts []OffloadAttempt `json:"offloadAttempts,omitempty"`
+}
+
+type OffloadOutcome string
+
+const (
+	OffloadForwarded OffloadOutcome = "forwarded"
+	OffloadFallback  OffloadOutcome = "fallback"
+	OffloadFailed    OffloadOutcome = "failed"
+)
+
+// OffloadAttempt carries rule identity and outcome without source request data.
+type OffloadAttempt struct {
+	RuleID  RuleID         `json:"ruleId"`
+	Outcome OffloadOutcome `json:"outcome"`
 }
 
 // WebSocketMessage is a bounded, redacted observation of one logical message.

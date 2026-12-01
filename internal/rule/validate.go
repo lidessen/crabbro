@@ -379,6 +379,18 @@ func checkAction(path string, st Stage, phase string, known map[string]bool, inP
 			out = append(out, Diagnostic{Path: path + ".with.edits", Message: err.Error()})
 		}
 	}
+	if st.Uses == "crabbro.gateway-offload" {
+		if _, ok := st.With["webSearchUpstreamModel"]; ok && (phase != "request" || st.With["protocol"] != "anthropic-messages") {
+			out = append(out, Diagnostic{Path: path + ".with.webSearchUpstreamModel", Message: "requires an Anthropic Messages HTTP request"})
+		}
+		if phase != "request" {
+			for _, key := range []string{"clientModels", "fallbackToUpstreamOn"} {
+				if _, ok := st.With[key]; ok {
+					out = append(out, Diagnostic{Path: path + ".with." + key, Message: "requires an HTTP request"})
+				}
+			}
+		}
+	}
 	out = append(out, checkTemplates(path+".with", st.With, false, known)...)
 	out = append(out, checkTemplates(path+".env", st.Env, false, known)...)
 	out = append(out, checkTemplates(path+".instance", map[string]any{"instance": st.Instance}, false, known)...)

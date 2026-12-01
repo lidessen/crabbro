@@ -229,6 +229,7 @@ func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 			Tags:                       req.Tags,
 			Hidden:                     req.Hidden,
 			HiddenReason:               req.HiddenReason,
+			OffloadAttempts:            req.OffloadAttempts,
 			WebSocketMessages:          req.WebSocketMessages,
 			WebSocketMessagesTruncated: req.WebSocketMessagesTruncated,
 		}

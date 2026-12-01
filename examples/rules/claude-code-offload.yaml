@@ -13,3 +13,7 @@ request:
       with:
         protocol: anthropic-messages
         model: coding-main
+        # Optional. Offload only the listed client model IDs.
+        # clientModels: [crabbro-deepseek]
+        # Optional. Use a model available on the original Claude subscription.
+        # webSearchUpstreamModel: claude-haiku-5-5

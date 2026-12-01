@@ -4,19 +4,23 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/inspect"
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/transform"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 // Exchange is one logical HTTP request/response. CONNECT passthrough does not
@@ -42,16 +46,17 @@ type Exchange struct {
 	failureStage string
 	bypass       bool
 
-	matched        []*shared.Rule
-	upgradeConn    net.Conn
-	clientPreface  []byte
-	captureStarted bool
-	offloaded      bool
-	events         []exchangeEvent
-	activities     []exchangeActivity
-	sourceHeader   http.Header
-	sourceURL      *url.URL
-	jsonRewrites   []transform.JSONRewrite
+	matched         []*shared.Rule
+	upgradeConn     net.Conn
+	clientPreface   []byte
+	captureStarted  bool
+	offloaded       bool
+	offloadAttempts []api.OffloadAttempt
+	events          []exchangeEvent
+	activities      []exchangeActivity
+	sourceHeader    http.Header
+	sourceURL       *url.URL
+	jsonRewrites    []transform.JSONRewrite
 }
 
 type exchangeActivity struct {
@@ -74,6 +79,7 @@ func (p *Proxy) startCapture(ex *Exchange) {
 		return
 	}
 	ex.captureStarted = true
+	ex.record.OffloadAttempts = ex.offloadAttempts
 	if p.Sink != nil {
 		ex.record = p.Sink.Start(ex.record)
 	}
@@ -433,6 +439,7 @@ func (m *ruleMiddleware) Wrap(next ExchangeHandler) ExchangeHandler {
 		})
 
 		reqActions, respActions := splitStage(result.Actions)
+		priorRewrites := len(ex.jsonRewrites)
 		for _, action := range reqActions {
 			switch action.Type {
 			case shared.ActionRewriteRequestJSON:
@@ -443,7 +450,26 @@ func (m *ruleMiddleware) Wrap(next ExchangeHandler) ExchangeHandler {
 				ex.jsonRewrites = append(ex.jsonRewrites, edits...)
 			case shared.ActionGatewayOffload:
 				resp, err := m.proxy.offload(ex, action)
-				if errors.Is(err, errOffloadFallback) {
+				if errors.Is(err, errOffloadClientModelUnmatched) {
+					ex.jsonRewrites = ex.jsonRewrites[:priorRewrites]
+					return next(ex)
+				}
+				if errors.Is(err, errOffloadNativeWebSearch) {
+					m.proxy.noteApply(ex, m.rule, "request")
+					return m.proxy.upstreamTerminal(ex)
+				}
+				attempt := api.OffloadAttempt{RuleID: m.rule.ID, Outcome: api.OffloadForwarded}
+				switch {
+				case errors.Is(err, errOffloadFallback), errors.Is(err, errOffloadConfiguredFallback):
+					attempt.Outcome = api.OffloadFallback
+				case err != nil:
+					attempt.Outcome = api.OffloadFailed
+				}
+				ex.offloadAttempts = append(ex.offloadAttempts, attempt)
+				if errors.Is(err, errOffloadConfiguredFallback) {
+					return m.proxy.upstreamTerminal(ex)
+				}
+				if attempt.Outcome == api.OffloadFallback {
 					return next(ex)
 				}
 				return resp, err
@@ -622,7 +648,12 @@ func (ex *Exchange) viewRequest() *shared.Request {
 	}
 }
 
-var errOffloadFallback = errors.New("gateway offload fallback")
+var (
+	errOffloadFallback             = errors.New("gateway offload fallback")
+	errOffloadNativeWebSearch      = errors.New("gateway offload uses original upstream for native web search")
+	errOffloadClientModelUnmatched = errors.New("client model does not match offload rule")
+	errOffloadConfiguredFallback   = errors.New("gateway offload uses configured original upstream fallback")
+)
 
 type replayBody struct {
 	io.Reader
@@ -644,7 +675,37 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 	if fallback && source.Body != nil {
 		source.Body = &replayBody{Reader: io.TeeReader(source.Body, &consumed), Closer: source.Body}
 	}
-	clean, err := buildOffloadRequestWithOptions(source, protocol, model, shared.DefaultMaxGatewayRequestBody, offloadOptionsFromParams(action.Params), ex.jsonRewrites...)
+	const maxBody = shared.DefaultMaxGatewayRequestBody
+	raw, document, err := readOffloadRequestJSON(source, maxBody)
+	fallbackOn, _ := action.Params["fallbackToUpstreamOn"].([]shared.OffloadFailure)
+	fallbackModel, _ := action.Params["fallbackUpstreamModel"].(string)
+	originalAnthropic := isOriginalAnthropicRequest(source, protocol)
+	tryConfiguredFallback := func(reason shared.OffloadFailure) (bool, error) {
+		if !originalAnthropic || fallbackModel == "" || document == nil || ex.ctx.Err() != nil || !slices.Contains(fallbackOn, reason) {
+			return false, nil
+		}
+		*ex = saved
+		if err := ex.useOriginalAnthropic(source, raw, fallbackModel, "gateway-offload-fallback", "anthropic-offload-fallback"); err != nil {
+			return true, err
+		}
+		return true, errOffloadConfiguredFallback
+	}
+	var clean *http.Request
+	if err == nil {
+		if models, _ := action.Params["clientModels"].([]string); len(models) > 0 && !matchesOffloadClientModel(document, models) {
+			*ex = saved
+			ex.replaceRequestJSONBody(raw, false)
+			return nil, errOffloadClientModelUnmatched
+		}
+		searchModel, _ := action.Params["webSearchUpstreamModel"].(string)
+		if protocol == "anthropic-messages" && searchModel != "" && originalAnthropic && hasNativeWebSearchTool(document) {
+			if err := ex.useOriginalAnthropic(source, raw, searchModel, "native-web-search", "anthropic-native-web-search"); err != nil {
+				return nil, err
+			}
+			return nil, errOffloadNativeWebSearch
+		}
+		clean, err = buildOffloadRequestFromJSON(source, protocol, model, maxBody, offloadOptionsFromParams(action.Params), raw, document, ex.jsonRewrites...)
+	}
 	if fallback && saved.outbound.Body != nil {
 		original := saved.outbound.Body
 		saved.outbound.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(consumed.Bytes()), original), Closer: original}
@@ -689,7 +750,6 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 		if fallback {
 			return tryFallback()
 		}
-		p.startCapture(ex)
 		ex.failureStage = "gateway_offload"
 		if errors.Is(err, errOffloadCredentialInStructuredField) {
 			return nil, &errReject{status: http.StatusBadRequest, body: errOffloadCredentialInStructuredField.Error()}
@@ -697,24 +757,64 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 		return nil, errors.New("invalid gateway offload request")
 	}
 	if p.GatewayOffloader == nil {
+		if selected, err := tryConfiguredFallback(shared.OffloadGatewayUnavailable); selected {
+			return nil, err
+		}
 		if fallback {
 			return tryFallback()
 		}
-		p.startCapture(ex)
 		ex.failureStage = "gateway_offload"
 		return nil, errors.New("gateway unavailable")
 	}
+	var reported atomic.Pointer[shared.OffloadFailure]
+	if len(fallbackOn) > 0 {
+		clean = clean.WithContext(shared.WithOffloadFailureObserver(clean.Context(), func(reason shared.OffloadFailure) {
+			reported.Store(&reason)
+		}))
+	}
 	resp, err := p.GatewayOffloader.Offload(clean)
 	if err != nil {
+		if selected, err := tryConfiguredFallback(shared.OffloadGatewayUnavailable); selected {
+			return nil, err
+		}
 		if fallback {
 			return tryFallback()
 		}
-		p.startCapture(ex)
 		ex.failureStage = "gateway_offload"
 		return nil, errors.New("gateway offload failed")
 	}
-	p.startCapture(ex)
+	if reason := reported.Load(); reason != nil && resp != nil && resp.StatusCode >= 400 {
+		if selected, err := tryConfiguredFallback(*reason); selected {
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			return nil, err
+		}
+	}
 	return resp, nil
+}
+
+func (ex *Exchange) useOriginalAnthropic(source *http.Request, raw []byte, model, decision, tag string) error {
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &document); err != nil {
+		return &errReject{status: http.StatusBadRequest, body: "cannot prepare original Anthropic request"}
+	}
+	document["model"], _ = json.Marshal(model)
+	body, err := json.Marshal(document)
+	if err != nil || int64(len(body)) > shared.DefaultMaxGatewayRequestBody {
+		return &errReject{status: http.StatusBadRequest, body: "cannot prepare original Anthropic request"}
+	}
+	stripHopByHop(source.Header)
+	inspect.StripStamps(source.Header)
+	source.Host = source.URL.Host
+	ex.outbound = source
+	ex.record.EffectiveURL = source.URL.String()
+	ex.offloaded = false
+	ex.decision = decision
+	ex.tags = append(ex.tags, tag)
+	ex.jsonRewrites = nil
+	ex.replaceRequestJSONBody(body, true)
+	return nil
 }
 
 func (p *Proxy) upstreamTerminal(ex *Exchange) (*http.Response, error) {

@@ -20,6 +20,7 @@ request:
         protocol: responses
         model: plan/model
 `
+	anthropic := strings.Replace(base, "protocol: responses", "protocol: anthropic-messages", 1)
 	for _, tc := range []struct {
 		name, script string
 		valid        bool
@@ -28,6 +29,10 @@ request:
 		{"fallback true", base + "        fallbackToUpstream: true\n", true},
 		{"fallback false", base + "        fallbackToUpstream: false\n", true},
 		{"invalid fallback", base + "        fallbackToUpstream: yes\n", false},
+		{"native search model", anthropic + "        webSearchUpstreamModel: claude-haiku-5-5\n", true},
+		{"native search on other protocol", base + "        webSearchUpstreamModel: claude-sonnet-5-5\n", false},
+		{"native search gateway model", anthropic + "        webSearchUpstreamModel: plan/model\n", false},
+		{"native search empty model", anthropic + "        webSearchUpstreamModel: ''\n", false},
 		{"count tokens and options", strings.Replace(base, "protocol: responses", "protocol: anthropic-count-tokens", 1) + "        modelMap:\n          'claude-*': route/small\n        preserveClientModel: true\n", true},
 		{"empty map key", base + "        modelMap:\n          '': route/small\n", false},
 		{"untrimmed map value", base + "        modelMap:\n          'claude-*': ' route/small'\n", false},

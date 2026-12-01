@@ -1,0 +1,328 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/lidessen/crabbro/internal/rule"
+	"github.com/lidessen/crabbro/pkg/api"
+)
+
+type gatewayOffloadRule struct {
+	id         api.RuleID
+	name       string
+	match      string
+	targets    []string
+	enabled    bool
+	createdAt  time.Time
+	usesClaude bool
+}
+
+func describeGatewayOffloads(rules []api.Rule) []gatewayOffloadRule {
+	var offloads []gatewayOffloadRule
+	for _, r := range rules {
+		if !strings.Contains(r.Script, "crabbro.gateway-offload") {
+			continue
+		}
+		doc, err := rule.ParseYAML(r.Script)
+		if err != nil || doc.Request == nil || doc.On.Request == nil {
+			continue
+		}
+		offload := gatewayOffloadRule{id: r.ID, enabled: r.Enabled}
+		offload.addStages(doc.Request.Pipeline)
+		if len(offload.targets) == 0 {
+			continue
+		}
+		m := doc.On.Request
+		path := m.Path
+		if path == "" && m.PathPrefix != "" {
+			path = m.PathPrefix + "*"
+		}
+		match := strings.TrimSpace(m.Method + " " + m.Host + path)
+		if match == "" {
+			match = "Any request"
+		}
+		name := r.Name
+		if name == "" {
+			name = string(r.ID)
+		}
+		offload.name, offload.match = name, match
+		if r.Source != "file" {
+			offload.createdAt = r.CreatedAt
+		}
+		offloads = append(offloads, offload)
+	}
+	return offloads
+}
+
+func (r *gatewayOffloadRule) addStages(stages []rule.Stage) {
+	for _, stage := range stages {
+		if stage.Uses == "crabbro.gateway-offload" {
+			target, _ := stage.With["model"].(string)
+			if !slices.Contains(r.targets, target) {
+				r.targets = append(r.targets, target)
+			}
+			r.usesClaude = r.usesClaude || stage.With["protocol"] == "anthropic-messages"
+		}
+		if stage.Select != nil {
+			for _, option := range stage.Select.Cases {
+				r.addStages(option.Pipeline)
+			}
+			if stage.Select.Default != nil {
+				r.addStages(stage.Select.Default.Pipeline)
+			}
+		}
+	}
+}
+
+func (st *store) applyOffloadInputs(rules []api.Rule, offloads []gatewayOffloadRule, rulesErr error, requests []api.RequestSummary, traceErr error) {
+	st.rulesFetch = gwNext(st.rulesFetch, rulesErr == nil)
+	if rulesErr == nil {
+		st.rules = rules
+		st.offloadRules = offloads
+	}
+	st.traceReqsFetch = gwNext(st.traceReqsFetch, traceErr == nil)
+	if traceErr == nil {
+		st.traceReqs = requests
+	}
+}
+
+type gatewayOffloadHit struct {
+	at      time.Time
+	status  int
+	outcome api.OffloadOutcome
+}
+
+func latestOffloadHits(requests []api.RequestSummary) map[api.RuleID]gatewayOffloadHit {
+	hits := make(map[api.RuleID]gatewayOffloadHit)
+	for _, request := range requests {
+		if len(request.OffloadAttempts) == 0 {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, request.StartedAt)
+		if err != nil {
+			continue
+		}
+		for _, attempt := range request.OffloadAttempts {
+			if previous := hits[attempt.RuleID]; !at.Before(previous.at) {
+				hits[attempt.RuleID] = gatewayOffloadHit{at: at, status: request.Status, outcome: attempt.Outcome}
+			}
+		}
+	}
+	return hits
+}
+
+func (a *app) gwOffloads(c *ui.Context, p *palette, st store) {
+	hits := latestOffloadHits(st.traceReqs)
+	a.gwCard(c, p, "offloads", "Offload", iconRoute, nil, func() {
+		switch st.rulesFetch {
+		case gwUnknown:
+			ui.Text(c, "Offload rules unavailable").FontSize(13).TextColor(p.muted)
+			return
+		case gwStale:
+			gwStaleNote(c, p, "rules")
+		}
+		if len(st.offloadRules) == 0 {
+			ui.Text(c, "No gateway offload rules reported").FontSize(13).TextColor(p.muted)
+			return
+		}
+		switch {
+		case st.conn != connConnected:
+			ui.Text(c, "Daemon disconnected").FontSize(12).TextColor(p.warning())
+		case gwOffNow(st):
+			ui.Text(c, "Gateway is off").FontSize(12).TextColor(p.warning())
+		case st.gwStatusFetch != gwFresh:
+			ui.Text(c, "Gateway status unavailable").FontSize(12).TextColor(p.muted)
+		case !st.status.MITMEnabled:
+			ui.Text(c, "HTTPS interception is off").FontSize(12).TextColor(p.warning())
+		case st.mitmKnown && st.mitm.EmptyAllowDenies && len(st.mitm.AllowPatterns) == 0:
+			ui.Text(c, "HTTPS interception has no allowed hosts").FontSize(12).TextColor(p.warning())
+		}
+		for i, r := range st.offloadRules {
+			if i > 0 {
+				hairline(c, p)
+			}
+			a.gwOffloadRow(c.Key("gw-offload:"+string(r.id)), p, st, r, hits[r.id])
+		}
+		ui.Text(c, "Rule switches apply at runtime. File-backed rules reload their saved settings.").
+			FontSize(11.5).TextColor(p.faint).FillWidth()
+		if slices.ContainsFunc(st.offloadRules, func(r gatewayOffloadRule) bool { return r.usesClaude }) {
+			hairline(c, p)
+			a.gwClaudeSubscription(c, p)
+		}
+	})
+}
+
+func (a *app) gwOffloadRow(c *ui.Context, p *palette, st store, r gatewayOffloadRule, hit gatewayOffloadHit) {
+	ui.Column(c).FillWidth().Gap(5).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, r.name).Grow(1).MinWidth(0).FontSize(13).FontWeight(600).TextColor(p.text)
+			state, tone, action := "Disabled", p.muted, "Enable rule"
+			if r.enabled {
+				state, tone, action = "Enabled", p.added, "Disable rule"
+			}
+			if st.rulesFetch != gwFresh || st.conn != connConnected {
+				tone = p.muted
+				state = "Last seen " + strings.ToLower(state)
+			}
+			ui.Text(c, state).FontSize(11.5).FontWeight(500).TextColor(tone).SingleLine().Shrink(0)
+			a.ghostButton(c, "offload-toggle", action, iconSwitch).
+				Disabled(a.busy != "" || st.rulesFetch != gwFresh || st.conn != connConnected).
+				Clicked(func() { a.actToggleRule(string(r.id), !r.enabled) })
+		})
+		targets := slices.Clone(r.targets)
+		for i, target := range targets {
+			if target == "" || strings.Contains(target, "${{") {
+				targets[i] = "Dynamic target"
+			}
+		}
+		ui.Text(c, r.match+" → "+strings.Join(targets, " · ")).
+			FontSize(12).Font(mono()).TextColor(p.muted).FillWidth()
+		ui.Text(c, offloadHitLabel(st.traceReqsFetch, hit, r.createdAt)).
+			FontSize(11.5).TextColor(p.muted).FillWidth()
+		for _, target := range configuredOffloadPlans(st, r.targets) {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				stale := st.gwPlansFetch == gwStale || st.gwRoutesFetch == gwStale
+				summary := offloadQuotaLabel(target, stale)
+				if !stale && (!target.plan.Enabled || !target.plan.Healthy || !target.plan.HasSecret) {
+					state, _ := gwPlanState(p, target.plan)
+					summary += " · " + state
+				}
+				ui.Text(c, summary).
+					Grow(1).MinWidth(0).FontSize(11.5).TextColor(p.muted)
+				a.quietButton(c, "offload-plan:"+target.plan.ID, "View plan", nil).Clicked(func() {
+					a.gwFocusedPlan = target.plan.ID
+					a.gwSection = gwPlans
+				})
+			})
+		}
+	})
+}
+
+func offloadHitLabel(freshness gwFetch, hit gatewayOffloadHit, createdAt time.Time) string {
+	if hit.at.IsZero() || hit.at.Before(createdAt) {
+		if freshness != gwFresh {
+			return "Recent captures unavailable"
+		}
+		return "No offload hit in recent captures"
+	}
+	label := "Last captured hit · " + hit.at.Local().Format("Jan 2, 15:04:05")
+	switch hit.outcome {
+	case api.OffloadForwarded:
+		if hit.status > 0 {
+			label += fmt.Sprintf(" · Gateway HTTP %d", hit.status)
+		}
+	case api.OffloadFallback:
+		label += " · Offload fallback"
+	case api.OffloadFailed:
+		label += " · Offload failed"
+	}
+	return label
+}
+
+// Use statically identifiable plans from the current gateway config. A
+// wildcard or computed routing target does not prove which plan owns quota.
+type gatewayOffloadPlan struct {
+	plan   api.GatewayPlanStatus
+	models []string
+}
+
+func configuredOffloadPlans(st store, targets []string) []gatewayOffloadPlan {
+	if gwOffNow(st) || st.gwPlansFetch == gwUnknown || st.gwRoutesFetch == gwUnknown {
+		return nil
+	}
+	models := make(map[string][]string)
+	for _, target := range targets {
+		if target == "" || strings.Contains(target, "${{") {
+			continue
+		}
+		matched := false
+		for _, route := range st.gwRoutes {
+			if !route.Enabled || !slices.Contains(route.Models, target) {
+				continue
+			}
+			matched = true
+			for _, candidate := range route.Targets {
+				if candidate.Enabled && !slices.Contains(models[candidate.Plan], candidate.Model) {
+					models[candidate.Plan] = append(models[candidate.Plan], candidate.Model)
+				}
+			}
+		}
+		if !matched {
+			if plan, model, ok := strings.Cut(target, "/"); ok {
+				for _, candidate := range st.gwPlans {
+					if candidate.ID == plan && candidate.DirectEnabled && slices.Contains(candidate.Models, model) &&
+						!slices.Contains(models[plan], model) {
+						models[plan] = append(models[plan], model)
+					}
+				}
+			}
+		}
+	}
+	var plans []gatewayOffloadPlan
+	for _, plan := range st.gwPlans {
+		if len(models[plan.ID]) != 0 {
+			plans = append(plans, gatewayOffloadPlan{plan: plan, models: models[plan.ID]})
+		}
+	}
+	return plans
+}
+
+func offloadQuotaLabel(target gatewayOffloadPlan, stale bool) string {
+	plan := target.plan
+	summary := "Quota unavailable"
+	if quota := plan.RemoteQuota; quota != nil {
+		var tightest api.RemoteQuotaWindow
+		for _, window := range quota.Windows {
+			applies := len(window.Models) == 0 || slices.ContainsFunc(target.models, func(model string) bool {
+				return slices.Contains(window.Models, model)
+			})
+			if applies && window.UsagePct != nil && (tightest.UsagePct == nil || *window.UsagePct > *tightest.UsagePct) {
+				tightest = window
+			}
+		}
+		if len(quota.Windows) == 0 && quota.UsagePct != nil {
+			tightest = api.RemoteQuotaWindow{UsagePct: quota.UsagePct, ResetAt: quota.ResetAt}
+		}
+		switch {
+		case tightest.UsagePct != nil:
+			summary = fmt.Sprintf("Provider quota · %.0f%% left", 100-max(0, min(100, *tightest.UsagePct)))
+			if tightest.Name != "" {
+				summary += " (" + tightest.Name + ")"
+			}
+			if len(tightest.Models) > 0 {
+				summary += " · " + strings.Join(tightest.Models, ", ")
+			}
+			if tightest.ResetAt != nil {
+				summary += " · Resets " + tightest.ResetAt.Local().Format("Jan 2, 15:04")
+			}
+		case quota.Balance != "":
+			summary = "Provider balance · " + quota.Balance
+		}
+		stale = stale || (quota.Stale && summary != "Quota unavailable")
+	}
+	if summary == "Quota unavailable" && len(plan.Windows) > 0 {
+		tightest := slices.MinFunc(plan.Windows, func(a, b api.GatewayWindowUsage) int {
+			switch {
+			case a.RemainingRatio < b.RemainingRatio:
+				return -1
+			case a.RemainingRatio > b.RemainingRatio:
+				return 1
+			default:
+				return 0
+			}
+		})
+		summary = fmt.Sprintf("Local limit · %.0f%% left", max(0, min(1, tightest.RemainingRatio))*100)
+		if reset, err := time.Parse(time.RFC3339, tightest.ResetAt); err == nil {
+			summary += " · Resets " + reset.Local().Format("Jan 2, 15:04")
+		}
+	}
+	if stale {
+		summary += " · Stale"
+	}
+	return plan.ID + " · " + summary
+}

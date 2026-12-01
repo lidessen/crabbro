@@ -133,7 +133,10 @@ type store struct {
 	detailID        string
 	detailErr       string
 	traceReqs       []api.RequestSummary // every exchange, oldest first, for the trace
+	traceReqsFetch  gwFetch
 	rules           []api.Rule
+	rulesFetch      gwFetch
+	offloadRules    []gatewayOffloadRule
 	scope           api.ScopeState
 	hasScope        bool
 	session         *api.Session
@@ -185,32 +188,34 @@ type app struct {
 	refreshPending bool
 
 	// View state, read and written only on the main thread.
-	page             string
-	search           string
-	searchSeen       string
-	searchSent       string
-	searchAt         time.Time
-	showHidden       bool
-	reqState         ui.ListState
-	reqSel           int
-	reqShownID       string
-	pendingRequestID string
-	detailTab        int
-	ruleState        ui.ListState
-	ruleSel          int
-	ruleShownID      string
-	ruleEditMode     int // 0 overview, 1 code
-	scriptDraft      string
-	section          int // the daemon pane's segmented choice
-	sessionName      string
-	reqKindIdx       int // 0: all, 1: proxy, 2: gateway
-	gwSection        gatewaySection
-	gwExpandedRoute  string
-	gwSelectedUsage  string
-	gwUsageRevision  uint64
-	gwUsageWinIdx    int // 0: 1h, 1: 24h, 2: 7d
-	gwSecretName     string
-	gwSecretVal      string
+	page               string
+	search             string
+	searchSeen         string
+	searchSent         string
+	searchAt           time.Time
+	showHidden         bool
+	reqState           ui.ListState
+	reqSel             int
+	reqShownID         string
+	pendingRequestID   string
+	detailTab          int
+	ruleState          ui.ListState
+	ruleSel            int
+	ruleShownID        string
+	ruleEditMode       int // 0 overview, 1 code
+	scriptDraft        string
+	section            int // the daemon pane's segmented choice
+	sessionName        string
+	reqKindIdx         int // 0: all, 1: proxy, 2: gateway
+	gwSection          gatewaySection
+	gwFocusedPlan      string
+	claudeSubscription claudeSubscriptionState
+	gwExpandedRoute    string
+	gwSelectedUsage    string
+	gwUsageRevision    uint64
+	gwUsageWinIdx      int // 0: 1h, 1: 24h, 2: 7d
+	gwSecretName       string
+	gwSecretVal        string
 
 	// mirror* are the view thread's search, hidden switch and page as of the
 	// last frame, under mu: the sync goroutine reads these, never the fields
@@ -461,8 +466,9 @@ func (a *app) snapshot(ctx context.Context, query string) error {
 		query = currentQuery(a)
 	}
 	reqs, reqErr := a.c.SearchRequests(ctx, query, client.RequestQuery{Limit: requestListLimit, All: a.showHiddenNow(), Kind: a.currentKind()})
-	traceReqs, _ := a.traceRequests(ctx, query, reqs, reqErr)
-	rules, _ := a.c.ListRules(ctx)
+	traceReqs, traceErr := a.traceRequests(ctx, query, reqs, reqErr)
+	rules, rulesErr := a.c.ListRules(ctx)
+	offloads := describeGatewayOffloads(rules)
 	mitm, mitmErr := a.c.CAStatus(ctx)
 	hist, _ := a.c.History(ctx)
 	traj, _ := a.c.Activity(ctx, "", "", trajFetch)
@@ -482,14 +488,13 @@ func (a *app) snapshot(ctx context.Context, query string) error {
 	a.st.requests = reverseRequests(reqs.Requests)
 	a.st.listHiddenCount = reqs.HiddenCount
 	a.st.listScopeActive = reqs.ScopeActive
-	a.st.rules = rules
+	a.st.applyOffloadInputs(rules, offloads, rulesErr, traceReqs, traceErr)
 	a.st.scope = scope
 	a.st.hasScope = hasScope
 	a.st.session = sess
 	a.st.mitm, a.st.mitmKnown = mitm, mitmErr == nil
 	a.st.history = hist
 	a.st.traj = reverseActivity(traj.Items)
-	a.st.traceReqs = traceReqs
 	a.st.applyGateway(gwAnswers{
 		status:       gwSt,
 		statusOK:     gwStErr == nil,
@@ -513,7 +518,7 @@ func (a *app) snapshot(ctx context.Context, query string) error {
 // what the table shows, not what the trace can describe. When the table's
 // own fetch already is that list, it is reused.
 func (a *app) traceRequests(ctx context.Context, query string, table api.ListRequestsResponse, tableErr error) ([]api.RequestSummary, error) {
-	if tableErr == nil && query == "" && a.showHiddenNow() {
+	if tableErr == nil && query == "" && a.showHiddenNow() && a.currentKind() == "" {
 		return table.Requests, nil
 	}
 	all, err := a.c.ListRequests(ctx, client.RequestQuery{Limit: requestListLimit, All: true})
@@ -577,6 +582,7 @@ func (a *app) refreshNow(ctx context.Context) {
 	status, err := a.c.Status(ctx)
 	reqs, reqErr := a.c.SearchRequests(ctx, query, client.RequestQuery{Limit: requestListLimit, All: a.showHiddenNow(), Kind: a.currentKind()})
 	rules, rulesErr := a.c.ListRules(ctx)
+	offloads := describeGatewayOffloads(rules)
 	sess, sessErr := a.c.CurrentSession(ctx)
 	scope, hasScope := a.scopeIfNeeded(ctx, sess)
 	mitm, mitmErr := a.c.CAStatus(ctx)
@@ -600,11 +606,7 @@ func (a *app) refreshNow(ctx context.Context) {
 		a.st.listHiddenCount = reqs.HiddenCount
 		a.st.listScopeActive = reqs.ScopeActive
 	}
-	// A failed fetch keeps what the screen had: an empty answer from a
-	// hiccup would read as "no rules" or "not recording".
-	if rulesErr == nil {
-		a.st.rules = rules
-	}
+	a.st.applyOffloadInputs(rules, offloads, rulesErr, traceReqs, traceErr)
 	if sessErr == nil {
 		a.st.session = sess
 		a.st.scope = scope
@@ -613,9 +615,6 @@ func (a *app) refreshNow(ctx context.Context) {
 	a.st.mitmKnown = mitmErr == nil
 	if mitmErr == nil {
 		a.st.mitm = mitm
-	}
-	if traceErr == nil {
-		a.st.traceReqs = traceReqs
 	}
 	a.st.applyGateway(gwAnswers{
 		status:       gwSt,

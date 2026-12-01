@@ -211,6 +211,8 @@
           "additionalProperties": false,
           "properties": {
             "tools": { "type": "boolean" },
+            "countTokens": { "type": "boolean" },
+            "webSearch": { "type": "boolean" },
             "vision": { "type": "boolean" },
             "thinking": { "type": "boolean" },
             "structuredOutput": { "type": "boolean" },

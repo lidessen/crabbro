@@ -31,6 +31,12 @@
           "type": "array",
           "maxItems": 64,
           "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "operations": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["messages", "count_tokens", "chat", "responses", "systemone", "decisions", "generateContent", "streamGenerateContent"] }
         }
       }
     },
@@ -39,6 +45,7 @@
       "additionalProperties": false,
       "properties": {
         "preset": { "enum": ["balanced", "quality-first", "burn-expiring", "strict-failover"] },
+        "requestedTier": { "$ref": "#/$defs/tier" },
         "weights": {
           "type": "object",
           "additionalProperties": false,

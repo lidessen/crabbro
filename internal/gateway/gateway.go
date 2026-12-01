@@ -621,16 +621,18 @@ func (g *Gateway) Routes() shared.GatewayRouteListResponse {
 			})
 		}
 		out = append(out, shared.GatewayRouteStatus{
-			ID:          rt.ID,
-			Enabled:     rt.IsEnabled(),
-			Description: rt.Description,
-			Priority:    rt.Priority,
-			Family:      rt.EffectiveFamily(),
-			Profiles:    rt.Match.Profiles,
-			Protocols:   rt.Match.Protocols,
-			Models:      rt.Match.Models,
-			Preset:      rt.Policy.EffectivePreset(),
-			Targets:     tgts,
+			ID:            rt.ID,
+			Enabled:       rt.IsEnabled(),
+			Description:   rt.Description,
+			Priority:      rt.Priority,
+			Family:        rt.EffectiveFamily(),
+			Profiles:      rt.Match.Profiles,
+			Protocols:     rt.Match.Protocols,
+			Operations:    rt.Match.Operations,
+			RequestedTier: rt.Policy.RequestedTier,
+			Models:        rt.Match.Models,
+			Preset:        rt.Policy.EffectivePreset(),
+			Targets:       tgts,
 		})
 	}
 	return shared.GatewayRouteListResponse{Routes: out}

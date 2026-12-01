@@ -2,8 +2,10 @@ package router
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/ir"
 	"github.com/lidessen/crabbro/internal/gateway/ledger"
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
@@ -126,6 +129,13 @@ const (
 	ResolutionFallback = "fallback"
 )
 
+// ErrWebSearchUnsupported indicates the route has no configured candidate
+// that can execute the Anthropic server tool.
+var ErrWebSearchUnsupported = errors.New("no target with Anthropic Web Search enabled")
+
+// ErrCountTokensUnsupported indicates that the route has no Anthropic endpoint.
+var ErrCountTokensUnsupported = errors.New("no target with an Anthropic count_tokens endpoint")
+
 // ResolveRoute resolves overrides, explicit matches, direct addresses, and fallback routes.
 func (r *Router) ResolveRoute(snap *config.Snapshot, sig Signals) (*config.Route, string, error) {
 	if sig.RouteOverride != "" {
@@ -147,10 +157,14 @@ func (r *Router) ResolveRoute(snap *config.Snapshot, sig Signals) (*config.Route
 			return routes[i].ID < routes[j].ID
 		})
 		matches := func(rt *config.Route) bool {
-			return rt.IsEnabled() && matchListOrEmpty(rt.Match.Profiles, sig.Profile) && (len(rt.Match.Protocols) == 0 || containsStr(rt.Match.Protocols, sig.Protocol))
+			return rt.IsEnabled() && matchListOrEmpty(rt.Match.Profiles, sig.Profile) &&
+				matchListOrEmpty(rt.Match.Protocols, sig.Protocol) && matchListOrEmpty(rt.Match.Operations, sig.Operation)
 		}
-		for _, rt := range routes {
-			if matches(rt) {
+		for _, operationSpecific := range []bool{true, false} {
+			for _, rt := range routes {
+				if (len(rt.Match.Operations) > 0) != operationSpecific || !matches(rt) {
+					continue
+				}
 				for _, pat := range rt.Match.Models {
 					if pat != "*" && matchModelAny([]string{pat}, sig.RequestedModel) {
 						return rt, ResolutionExplicit, nil
@@ -196,9 +210,11 @@ func (r *Router) ResolveRoute(snap *config.Snapshot, sig Signals) (*config.Route
 				return rt, ResolutionDirect, nil
 			}
 		}
-		for _, rt := range routes {
-			if matches(rt) && (len(rt.Match.Models) == 0 || containsStr(rt.Match.Models, "*")) {
-				return rt, ResolutionFallback, nil
+		for _, operationSpecific := range []bool{true, false} {
+			for _, rt := range routes {
+				if (len(rt.Match.Operations) > 0) == operationSpecific && matches(rt) && (len(rt.Match.Models) == 0 || containsStr(rt.Match.Models, "*")) {
+					return rt, ResolutionFallback, nil
+				}
 			}
 		}
 	}
@@ -298,11 +314,17 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 	if err != nil {
 		return nil, err
 	}
+	if rt.Policy.RequestedTier != "" {
+		sig.RequestedTier = rt.Policy.RequestedTier
+		if sig.TurnPhase != PhaseToolLoop && sig.TurnPhase != PhaseDecisionCall && sig.mayBeAuxiliary {
+			sig.classifyUserTurn()
+		}
+	}
 
 	// Stage 1 refinement: distinguish ColdStart vs NewUserTurn with SessionCacheStore.
 	warm, hasWarm := SessionCacheEntry{}, false
-	if r.Sessions != nil && sig.SessionKey != "" {
-		warm, hasWarm = r.Sessions.Get(sig.SessionKey)
+	if r.Sessions != nil {
+		warm, hasWarm = r.Sessions.Get(sig.CacheSessionKey())
 	}
 	if sig.TurnPhase == PhaseColdStart && hasWarm && sig.MessageCount > 1 {
 		sig.TurnPhase = PhaseNewUserTurn
@@ -351,7 +373,15 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 	}
 	if len(eligible) == 0 {
 		selectionErr := fmt.Errorf("no eligible targets for route %q", rt.ID)
-		if resolution == ResolutionDirect && len(evaluated) > 0 {
+		if sig.Operation == "count_tokens" && !slices.ContainsFunc(evaluated, func(c Candidate) bool {
+			return c.EndpointProto == config.ProtocolAnthropic && c.ModelSpec.AllowsCountTokens()
+		}) {
+			selectionErr = fmt.Errorf("%w on route %q", ErrCountTokensUnsupported, rt.ID)
+		} else if sig.NeedWebSearch && !slices.ContainsFunc(evaluated, func(c Candidate) bool {
+			return c.EndpointProto == config.ProtocolAnthropic && c.ModelSpec.Capabilities.WebSearch
+		}) {
+			selectionErr = fmt.Errorf("%w on route %q", ErrWebSearchUnsupported, rt.ID)
+		} else if resolution == ResolutionDirect && len(evaluated) > 0 {
 			selectionErr = fmt.Errorf("no eligible targets for route %q: %s", rt.ID, evaluated[0].RejectReason)
 		}
 		return &Selection{
@@ -425,6 +455,12 @@ func (r *Router) Preview(ctx context.Context, snap *config.Snapshot, req shared.
 	if fam == "" {
 		return shared.GatewayPreviewResponse{Matched: false, Error: fmt.Sprintf("unknown protocol %q", proto)}
 	}
+	if req.WebSearch && proto != config.ProtocolAnthropic {
+		return shared.GatewayPreviewResponse{Error: "webSearch preview requires the anthropic protocol"}
+	}
+	if req.Operation != "" && protocol.IngressProtocolForOperation(req.Operation) != proto {
+		return shared.GatewayPreviewResponse{Error: "operation is incompatible with the ingress protocol"}
+	}
 	phase := req.TurnPhase
 	if phase == "" {
 		if fam == config.FamilyDecision {
@@ -444,6 +480,7 @@ func (r *Router) Preview(ctx context.Context, snap *config.Snapshot, req shared.
 		est = 1000
 	}
 	sig := Signals{
+		Operation:            req.Operation,
 		Profile:              req.Profile,
 		Protocol:             proto,
 		Family:               fam,
@@ -454,6 +491,7 @@ func (r *Router) Preview(ctx context.Context, snap *config.Snapshot, req shared.
 		RequestedTier:        inferTierFromModel(req.Model),
 		EstimatedInputTokens: est,
 		NeedTools:            req.Tools,
+		NeedWebSearch:        req.WebSearch,
 		NeedVision:           req.Vision,
 		NeedThinking:         req.Thinking,
 	}
@@ -551,8 +589,32 @@ func (r *Router) estimateWarmGravity(rt *config.Route, snap *config.Snapshot, wa
 		return 0
 	}
 	ms := plan.Models[warm.LastModel]
-	ttl := effectiveCacheTTL(rt, plan, ms)
-	return computeCacheGravity(warm.LastPlan, warm.LastModel, plan.ID, warm.LastModel, warm, sig, ttl, now)
+	if !ms.AllowsPromptCache() || effectiveWeights(rt.Policy).cache == 0 {
+		return 0
+	}
+	if ref := warm.LastCredentialRef; ref != "" {
+		if !slices.Contains(plan.CredentialRefs(), ref) ||
+			(r.Secrets != nil && !r.Secrets.Has(ref)) ||
+			(r.Health != nil && r.Health.IsKeyCooling(plan.ID, ref, now)) {
+			return 0
+		}
+		if r.Quotas != nil {
+			q, _ := r.Quotas.Get(plan.ID + "/" + ref)
+			if remoteQuotaExhausted(q) {
+				return 0
+			}
+		}
+	}
+	for _, target := range rt.Targets {
+		if !target.IsEnabled() || target.Plan != warm.LastPlan || target.Model != warm.LastModel {
+			continue
+		}
+		proto, _, reason := chooseEndpoint(rt, plan, target, ms, sig.Protocol)
+		if reason == "" && (sig.Operation != "count_tokens" || (proto == config.ProtocolAnthropic && ms.AllowsCountTokens())) && checkWebSearch(sig, proto, ms) == "" && (warm.LastProtocol == "" || warm.LastProtocol == proto) {
+			return computeCacheGravity(warm.LastPlan, warm.LastModel, plan.ID, warm.LastModel, warm, sig, effectiveCacheTTL(rt, plan, ms), now)
+		}
+	}
+	return 0
 }
 
 func (r *Router) evaluateCandidates(snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time) []Candidate {
@@ -581,6 +643,35 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			continue
 		}
 		cand.Plan = plan
+
+		ms := plan.Models[tgt.Model]
+		if ms == nil {
+			cand.RejectReason = "model not declared on plan"
+			out = append(out, cand)
+			continue
+		}
+		cand.ModelSpec = ms
+
+		epProto, ep, rej := chooseEndpoint(rt, plan, tgt, ms, sig.Protocol)
+		if rej != "" {
+			cand.RejectReason = rej
+			out = append(out, cand)
+			continue
+		}
+		cand.EndpointProto = epProto
+		cand.Endpoint = ep
+		cand.NativeProtocol = epProto == sig.Protocol
+		if sig.Operation == "count_tokens" && (epProto != config.ProtocolAnthropic || !ms.AllowsCountTokens()) {
+			cand.RejectReason = "model endpoint does not support Anthropic count_tokens"
+			out = append(out, cand)
+			continue
+		}
+		if rej := checkWebSearch(sig, epProto, ms); rej != "" {
+			cand.RejectReason = rej
+			out = append(out, cand)
+			continue
+		}
+
 		for _, ref := range plan.CredentialRefs() {
 			if (r.Secrets == nil || r.Secrets.Has(ref)) && (r.Health == nil || !r.Health.IsKeyCooling(plan.ID, ref, now)) {
 				cand.CredentialRefs = append(cand.CredentialRefs, ref)
@@ -627,23 +718,6 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 				return r.keyRemaining(plan.ID, cand.CredentialRefs[i]) > r.keyRemaining(plan.ID, cand.CredentialRefs[j])
 			})
 		}
-		ms := plan.Models[tgt.Model]
-		if ms == nil {
-			cand.RejectReason = "model not declared on plan"
-			out = append(out, cand)
-			continue
-		}
-		cand.ModelSpec = ms
-
-		epProto, ep, rej := chooseEndpoint(rt, plan, tgt, ms, sig.Protocol)
-		if rej != "" {
-			cand.RejectReason = rej
-			out = append(out, cand)
-			continue
-		}
-		cand.EndpointProto = epProto
-		cand.Endpoint = ep
-		cand.NativeProtocol = epProto == sig.Protocol
 		if rt.EffectiveFamily() == config.FamilyDecision {
 			if config.ProtocolFamily(epProto) == config.FamilyDecision {
 				cand.DecisionMode = "native"
@@ -738,10 +812,22 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			}
 		}
 
-		var cacheRaw float64
-		if hasWarm {
+		var cacheRaw, continuity float64
+		warmKeyIndex := slices.Index(cand.CredentialRefs, warm.LastCredentialRef)
+		if hasWarm && (warm.LastProtocol == "" || warm.LastProtocol == epProto) && (warm.LastCredentialRef == "" || warmKeyIndex >= 0) {
 			ttl := effectiveCacheTTL(rt, plan, ms)
-			cacheRaw = computeCacheGravity(warm.LastPlan, warm.LastModel, plan.ID, tgt.Model, warm, sig, ttl, now)
+			if ms.AllowsPromptCache() {
+				cacheRaw = computeCacheGravity(warm.LastPlan, warm.LastModel, plan.ID, tgt.Model, warm, sig, ttl, now)
+			}
+			if sig.TurnPhase == PhaseToolLoop && warm.LastPlan == plan.ID && warm.LastModel == tgt.Model && now.Sub(warm.LastSuccessAt) < ttl {
+				continuity = 10
+			}
+			if (cacheRaw > 0 || continuity > 0) && weights.cache > 0 && warmKeyIndex > 0 {
+				// Prefer the warm account, retaining the configured order for
+				// remaining credentials and excluding cooled or exhausted keys.
+				copy(cand.CredentialRefs[1:warmKeyIndex+1], cand.CredentialRefs[:warmKeyIndex])
+				cand.CredentialRefs[0] = warm.LastCredentialRef
+			}
 		}
 		qualRaw := computeQualityMatch(ms, demandTier)
 		protoRaw := 0.0
@@ -757,15 +843,16 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		}
 
 		scores := shared.CandidateScores{
-			Quality:  weights.quality * qualRaw,
-			Cache:    weights.cache * cacheRaw,
-			Quota:    weights.quota * quotaScore,
-			Protocol: weights.protocol * protoRaw,
-			Priority: priBias,
-			Weight:   weightBias,
-			Health:   healthPen,
+			Quality:    weights.quality * qualRaw,
+			Cache:      weights.cache * cacheRaw,
+			Continuity: weights.cache * continuity,
+			Quota:      weights.quota * quotaScore,
+			Protocol:   weights.protocol * protoRaw,
+			Priority:   priBias,
+			Weight:     weightBias,
+			Health:     healthPen,
 		}
-		scores.Total = scores.Quality + scores.Cache + scores.Quota + scores.Protocol + scores.Priority + scores.Weight - scores.Health
+		scores.Total = scores.Quality + scores.Cache + scores.Continuity + scores.Quota + scores.Protocol + scores.Priority + scores.Weight - scores.Health
 
 		cand.Scores = scores
 		cand.Eligible = true
@@ -833,46 +920,45 @@ func chooseEndpoint(rt *config.Route, plan *config.Plan, tgt config.Target, ms *
 	return "", nil, "no compatible endpoint configured for model"
 }
 
+func checkWebSearch(sig Signals, endpointProto string, ms *config.ModelSpec) string {
+	if !sig.NeedWebSearch {
+		return ""
+	}
+	if endpointProto != config.ProtocolAnthropic {
+		return "Anthropic Web Search requires an Anthropic endpoint"
+	}
+	if !ms.Capabilities.WebSearch {
+		return "model does not enable Anthropic Web Search"
+	}
+	return ""
+}
+
 func checkCapabilities(sig Signals, ms *config.ModelSpec) string {
-	// Only enforce capabilities explicitly declared when false? Wait: if a model
-	// has Capabilities explicitly configured, check them when true/false makes sense:
-	// Wait: if someone configures a basic model without setting `capabilities.tools: true`,
-	// wait: in YAML examples `typesafe-jev` only sets `structuredOutput: true` (tools=false),
-	// whereas `glm-4.7` sets `tools: true, vision: false, ...`.
-	// If Vision is requested and model explicitly didn't enable vision, reject if other candidates can satisfy,
-	// wait: checking `Capabilities` directly requires plan authors to declare `tools: true` / `vision: true`!
-	// Wait: let's check schemas/gateway-plan.v1.json and gateway.md:
-	// "modelSpec.contextWindow ... or capabilities cannot satisfy the request (tools, vision, thinking, structuredOutput)"
-	// Wait: what if `models` in a minimal test omits `capabilities` completely (zero-struct)?
-	// Look at TestCrossFileValidationRejectsUnknownTargetAndMissingEmulation in config_test.go!
-	// If Capabilities is completely zero-value (`!Tools && !Vision && !Thinking && !StructuredOutput && !PromptCache`),
-	// wait: for `vision` it's safer to require `Capabilities.Vision`, or if `Capabilities` has any field set vs omitted?
-	// Actually, let's check: in `Capabilities` struct, if ALL booleans are false (none declared),
-	// wait: if someone has `vision: false` and `tools: true`, at least one capability is declared; if `Capabilities == (Capabilities{})` (none declared at all), should we assume tools/structuredOutput default or enforce strictly?
-	// Let's check: in `gateway.md` §6 Stage 3: "`modelSpec.contextWindow` (or target `maxContextTokens` / `minContextTokens`) or `capabilities` cannot satisfy the request (`tools`, `vision`, `thinking`, `structuredOutput`)."
-	// Even cleaner: use pointer bools or check `if sig.NeedVision && !ms.Capabilities.Vision` when Capabilities are declared, OR make Capabilities check strict! Let's check `gateway.md` YAML examples:
-	// `glm-4.7` sets `tools: true, vision: false, thinking: true, structuredOutput: true, promptCache: true`.
-	// `typesafe-jev` sets `structuredOutput: true`.
-	// Let's keep it clean: if `ms.Capabilities` has zero value (`ms.Capabilities == (config.Capabilities{})`), only `NeedVision` rejects (since vision is special); otherwise check each required flag strictly! That way minimal test plans without a `capabilities` block still work for text/tools, while any plan declaring capabilities enforces them strictly!
 	if ms == nil {
 		return ""
 	}
-	if ms.Capabilities == (config.Capabilities{}) {
+	caps := ms.Capabilities
+	// Vision requires opt-in even when legacy capabilities are unspecified.
+	// Web Search is checked separately and does not change those defaults.
+	caps.WebSearch = false
+	caps.CountTokens = nil
+	caps.PromptCache = nil
+	if caps == (config.Capabilities{}) {
 		if sig.NeedVision {
 			return "model does not declare vision capability"
 		}
 		return ""
 	}
-	if sig.NeedTools && !ms.Capabilities.Tools {
+	if sig.NeedTools && !caps.Tools {
 		return "model lacks tools capability"
 	}
-	if sig.NeedVision && !ms.Capabilities.Vision {
+	if sig.NeedVision && !caps.Vision {
 		return "model lacks vision capability"
 	}
-	if sig.NeedThinking && !ms.Capabilities.Thinking {
+	if sig.NeedThinking && !caps.Thinking {
 		return "model lacks thinking capability"
 	}
-	if sig.NeedStructuredOutput && !ms.Capabilities.StructuredOutput {
+	if sig.NeedStructuredOutput && !caps.StructuredOutput {
 		return "model lacks structuredOutput capability"
 	}
 	return ""
@@ -898,10 +984,7 @@ func computeCacheGravity(warmPlan, warmModel, candPlan, candModel string, warm S
 	if age >= ttl {
 		return 0.0
 	}
-	if sig.TurnPhase == PhaseToolLoop {
-		return 10.0
-	}
-	if sig.TurnPhase != PhaseNewUserTurn {
+	if sig.TurnPhase != PhaseNewUserTurn || warm.WarmPrefixTokens <= 0 {
 		return 0.0
 	}
 	overlap := 1.0

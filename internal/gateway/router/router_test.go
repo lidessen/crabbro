@@ -46,7 +46,7 @@ func setupRouterFixture(t *testing.T) (*Router, *config.Snapshot, *ledger.Store,
 			config.ProtocolAnthropic: {BaseURL: "https://api.kimi.example/anthropic"},
 		},
 		Models: map[string]*config.ModelSpec{
-			"kimi-k2.5": {Tier: config.TierStrong, CodingScore: &scoreStrong, ContextWindow: 200000, Capabilities: config.Capabilities{Tools: true, Thinking: true, PromptCache: true}},
+			"kimi-k2.5": {Tier: config.TierStrong, CodingScore: &scoreStrong, ContextWindow: 200000, Capabilities: config.Capabilities{Tools: true, Thinking: true}},
 		},
 	}
 	p2 := &config.Plan{
@@ -60,7 +60,7 @@ func setupRouterFixture(t *testing.T) (*Router, *config.Snapshot, *ledger.Store,
 			config.ProtocolOpenAIChat: {BaseURL: "https://api.glm.example/v4"},
 		},
 		Models: map[string]*config.ModelSpec{
-			"glm-4.7": {Tier: config.TierStrong, CodingScore: &scoreStrong, ContextWindow: 200000, Capabilities: config.Capabilities{Tools: true, Thinking: true, PromptCache: true}},
+			"glm-4.7": {Tier: config.TierStrong, CodingScore: &scoreStrong, ContextWindow: 200000, Capabilities: config.Capabilities{Tools: true, Thinking: true}},
 		},
 	}
 	p3 := &config.Plan{

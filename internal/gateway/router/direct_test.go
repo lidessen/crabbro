@@ -207,8 +207,8 @@ func TestStrictFailoverCacheStickinessAndDirectFallbackPriority(t *testing.T) {
 	if sel.Candidates[0].Plan.ID != "kimi-coding" {
 		t.Fatalf("ToolLoop warm-cache pin lost with preferNativeProtocol=false: got %s (%+v)", sel.Candidates[0].Plan.ID, sel.Decision.Candidates)
 	}
-	if sel.Candidates[0].Scores.Cache != 10 {
-		t.Fatalf("ToolLoop cache score = %v, want 10", sel.Candidates[0].Scores.Cache)
+	if sel.Candidates[0].Scores.Continuity != 10 || sel.Candidates[0].Scores.Cache != 0 {
+		t.Fatalf("ToolLoop should use continuity separately from cache: %+v", sel.Candidates[0].Scores)
 	}
 
 	turnBody := []byte(`{"model":"coding-main","messages":[{"role":"user","content":"first"},{"role":"assistant","content":"ok"},{"role":"user","content":"next step"}]}`)

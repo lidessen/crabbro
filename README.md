@@ -151,12 +151,19 @@ crabbro gateway status --pretty
 crabbro gateway plans --pretty
 crabbro gateway routes --pretty
 crabbro gateway preview --protocol anthropic --model coding-main --tools --pretty
+crabbro gateway preview --protocol anthropic --model coding-main --web-search --pretty
 crabbro gateway usage --window 24h --pretty
 
 # Redeem a provider reset coupon (opt-in autoReset policy lives on the plan)
 crabbro gateway quotas refresh
 crabbro gateway quotas reset glm-coding --scope fiveHour --dry-run
 ```
+
+For Claude Code's built-in Web Search, set `capabilities.webSearch: true` on a
+verified Anthropic model and include it in the same route as the regular coding
+model. Crabbro requires both that flag and the Anthropic endpoint for requests
+with a native web search declaration or search history.
+See [the Claude Code offload recipe](docs/recipes/claude-code-offload.md#web-search).
 
 Endpoint and model specs can normalize requests for custom gateways. For example:
 

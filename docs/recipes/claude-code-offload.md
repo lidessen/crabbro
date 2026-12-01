@@ -52,7 +52,7 @@ may differ from the target model's tokenization.
 
 For `anthropic-messages`, offload retains only these top-level fields:
 `messages`, `system`, `max_tokens`, `tools`, `tool_choice`, `temperature`,
-`top_p`, `top_k`, `stop_sequences`, `stream`, and `thinking`. It sets `model`
+`top_p`, `top_k`, `stop_sequences`, `stream`, `thinking`, and `cache_control`. It sets `model`
 to `with.model` and drops all other top-level fields, including `metadata`.
 It creates a new gateway request rather than forwarding the subscription URL,
 query, headers, or transport metadata. Nested sensitive keys and copies of
@@ -64,8 +64,84 @@ target supports every field.
 The Anthropic bridge recognizes `thinking` with `type: enabled` and
 `budget_tokens`; other shapes, such as adaptive thinking, are not equivalent
 when converted to another protocol. Signed or redacted thinking history is
-provider-specific and may be stripped when changing upstreams. Anthropic
-server tools such as `web_search_*` are not portable client tool declarations:
-the bridge does not preserve their server-side semantics on non-Anthropic
-targets. Test the actual target and workload, or keep requests requiring those
-features on a compatible native upstream.
+provider-specific and may be stripped when changing upstreams.
+
+## Web Search
+
+Claude Code declares `web_search_*` in the request. The Anthropic upstream
+executes the search. Set `capabilities.webSearch: true` on a model after
+verifying that its Anthropic endpoint and account accept the server tool.
+Omitting the flag leaves the capability disabled. A custom search tool or an
+MCP search tool uses the ordinary client tool path.
+
+Claude Code can expose a client tool named `WebSearch` on the main request
+and send a separate Messages request with `web_search_*` when the tool runs.
+To send that search through the original Claude subscription, set
+`webSearchUpstreamModel` on the offload action:
+
+```yaml
+- uses: crabbro.gateway-offload
+  with:
+    protocol: anthropic-messages
+    model: coding-main
+    clientModels: [crabbro-deepseek, llm-gateway/deepseek-v4.1-flash]
+    webSearchUpstreamModel: claude-haiku-5-5
+```
+
+Choose a model available on your subscription, such as `claude-sonnet-5-5`.
+Crabbro checks the original HTTPS Messages destination and reads the full JSON
+body. For a native search declaration it changes the model and forwards the
+request using the original Anthropic headers and cache settings. Other requests
+continue to the configured gateway model. Omitting `webSearchUpstreamModel`
+leaves native searches on the gateway route.
+
+`clientModels` is optional. It matches model IDs in the full request JSON,
+including IDs with recognized client suffixes such as `[1m]`. Requests
+outside the list continue upstream without the JSON rewrites from that offload
+rule. To handle `/v1/messages/count_tokens`, use a separate rule with
+`protocol: anthropic-count-tokens` and point it at a route with
+`match.operations: [count_tokens]` and an Anthropic target.
+
+Enable subscription fallback explicitly with `fallbackToUpstreamOn` and
+`fallbackUpstreamModel`. Allowed reasons are `gateway_unavailable` (the local
+offloader could not run), `routing_unavailable` (the gateway could not select
+an eligible target), and `upstream_unavailable` (the last gateway attempt
+failed due to an unavailable upstream). Only the original Anthropic HTTPS
+Messages or count endpoint can receive the request. Crabbro never switches after the
+gateway has started streaming a successful response. The existing
+`fallbackToUpstream: true` setting keeps its original behavior and cannot be
+combined with the new reason list.
+
+If the gateway should handle searches, include both models in the same route.
+This example prefers the coding target
+on cold requests without native search. The search-capable model named here
+must be configured on the `native` plan.
+
+```yaml
+policy:
+  preset: strict-failover
+  preferNativeProtocol: false
+targets:
+  - plan: coding
+    model: deepseek
+    endpointProtocol: openai-chat
+    priority: 10
+  - plan: native
+    model: claude-sonnet
+    endpointProtocol: anthropic
+    priority: 20
+```
+
+Crabbro evaluates the tool declaration before forwarding. Requests that declare
+native search or carry its server tool blocks in history stay on eligible
+Anthropic targets. If a client declares the server tool on every turn, every
+turn needs a compatible target. A route without a search-capable target returns
+a client error. Use `crabbro gateway preview --model coding-main --web-search`
+to verify the capability filter.
+
+Keep tool declarations stable to reuse the upstream prompt cache. Routing
+tracks warm placements per Anthropic tool prefix, endpoint protocol and
+credential. The native upstream receives the client's top-level
+`cache_control` and cache breakpoints. Scope request rewrites to inputs that
+work for every possible target, and use endpoint or model transforms for
+provider-specific edits.

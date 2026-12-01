@@ -17,11 +17,169 @@ import (
 	"github.com/lidessen/crabbro/internal/decision"
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/ir"
+	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/ring"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/session"
 	"github.com/lidessen/crabbro/internal/shared"
 )
+
+func TestE2EAnthropicWebSearchRouting(t *testing.T) {
+	dir := t.TempDir()
+	sec := secret.New(filepath.Join(dir, "secrets"))
+	if err := sec.Set("routing-test", "fixture-key"); err != nil {
+		t.Fatal(err)
+	}
+
+	var chatCalls, anthropicCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			chatCalls.Add(1)
+			io.WriteString(w, `{"id":"chat","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"chat"}}],"usage":{"prompt_tokens":100,"completion_tokens":5}}`)
+		case "/v1/messages":
+			anthropicCalls.Add(1)
+			var received struct {
+				Model string `json:"model"`
+				Tools []struct {
+					Type string `json:"type"`
+				} `json:"tools"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+				t.Error(err)
+			}
+			if received.Model != "search-model" || len(received.Tools) != 1 || received.Tools[0].Type != "web_search_20250305" {
+				t.Errorf("unexpected Anthropic target or tool: %+v", received)
+			}
+			io.WriteString(w, `{"id":"anthropic","model":"search-model","stop_reason":"end_turn","content":[{"type":"text","text":"native search"}],"usage":{"input_tokens":25,"cache_read_input_tokens":200,"cache_creation_input_tokens":50,"output_tokens":5}}`)
+		case "/v1/messages/count_tokens":
+			io.WriteString(w, `{"input_tokens":42}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	gw, err := New(Options{RootDir: filepath.Join(dir, "gateway")}, sec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Stop()
+
+	plan := fmt.Sprintf(`version: 1
+id: provider
+credential: routing-test
+endpoints:
+  openai-chat: {baseUrl: %s}
+  anthropic: {baseUrl: %s}
+models:
+  deepseek: {capabilities: {tools: true, webSearch: false}}
+  anthropic-without-counts: {capabilities: {countTokens: false}}
+  compatible-messages: {capabilities: {tools: true}}
+  search-model: {capabilities: {webSearch: true}}
+`, upstream.URL, upstream.URL)
+	route := `version: 1
+id: coding
+match:
+  protocols: [anthropic]
+  models: [coding]
+policy: {preset: strict-failover, preferNativeProtocol: false}
+targets:
+  - {plan: provider, model: deepseek, endpointProtocol: openai-chat, priority: 10}
+  - {plan: provider, model: anthropic-without-counts, endpointProtocol: anthropic, priority: 15}
+  - {plan: provider, model: compatible-messages, endpointProtocol: anthropic, priority: 20}
+`
+	for _, file := range []struct{ kind, id, body string }{
+		{config.KindPlan, "provider", plan},
+		{config.KindRoute, "coding", route},
+	} {
+		if err := gw.Config.Draft(file.kind, file.id, []byte(file.body)); err != nil {
+			t.Fatal(err)
+		}
+		if err := gw.Config.Commit(file.kind, file.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const plain = `{"model":"coding","max_tokens":64,"messages":[{"role":"user","content":"turn one"}]}`
+	const search = `{"model":"coding","max_tokens":64,"messages":[{"role":"user","content":"turn one"}],"tools":[{"type":"web_search_20250305","name":"web_search"}]}`
+	var failure shared.OffloadFailure
+	request := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+		req.Header.Set("X-Crabbro-Session", "web-search-session")
+		req = req.WithContext(shared.WithOffloadFailureObserver(req.Context(), func(reason shared.OffloadFailure) { failure = reason }))
+		w := httptest.NewRecorder()
+		gw.ServeHTTP(w, req)
+		return w
+	}
+	if got := request(search); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "no target with Anthropic Web Search enabled") {
+		t.Fatalf("expected actionable client error, got %d: %s", got.Code, got.Body)
+	}
+	if failure != shared.OffloadRoutingUnavailable {
+		t.Fatalf("unsupported search should report a routing failure before responding, got %q", failure)
+	}
+	if chatCalls.Load() != 0 || anthropicCalls.Load() != 0 {
+		t.Fatal("unsupported search request reached an upstream")
+	}
+
+	route += "  - {plan: provider, model: search-model, endpointProtocol: anthropic, priority: 30}\n"
+	if err := gw.Config.Draft(config.KindRoute, "coding", []byte(route)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Config.Commit(config.KindRoute, "coding"); err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range []struct{ body, result string }{
+		{plain, "chat"}, {search, "native search"}, {plain, "chat"}, {search, "native search"},
+	} {
+		if got := request(turn.body); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), turn.result) {
+			t.Fatalf("expected %s, got %d: %s", turn.result, got.Code, got.Body)
+		}
+	}
+	if chatCalls.Load() != 2 || anthropicCalls.Load() != 2 {
+		t.Fatalf("upstream calls: chat=%d, Anthropic=%d", chatCalls.Load(), anthropicCalls.Load())
+	}
+	count := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", strings.NewReader(plain))
+		w := httptest.NewRecorder()
+		gw.ServeHTTP(w, req)
+		return w
+	}
+	if got := count(); got.Code != 200 || got.Header().Get("X-Crabbro-Model") != "compatible-messages" {
+		t.Fatalf("count_tokens must skip Chat and try native Messages: %d %v", got.Code, got.Header())
+	}
+	const countRoute = `version: 1
+id: coding-count
+match:
+  protocols: [anthropic]
+  models: [coding]
+  operations: [count_tokens]
+policy: {requestedTier: fast}
+targets:
+  - {plan: provider, model: search-model, endpointProtocol: anthropic, whenTier: [fast]}
+`
+	if err := gw.Config.Draft(config.KindRoute, "coding-count", []byte(countRoute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Config.Commit(config.KindRoute, "coding-count"); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(); got.Code != 200 || got.Header().Get("X-Crabbro-Route") != "coding-count" {
+		t.Fatalf("operation route and requested tier override not applied: %d %v", got.Code, got.Header())
+	}
+	for _, want := range []struct {
+		body, model string
+		prefix      int64
+	}{
+		{plain, "deepseek", 0}, {search, "search-model", 250},
+	} {
+		sig := router.ExtractSignals("", config.ProtocolAnthropic, config.FamilyGenerative, "coding", "web-search-session", []byte(want.body))
+		entry, ok := gw.Executor.Router.Sessions.Get(sig.CacheSessionKey())
+		if !ok || entry.LastModel != want.model || entry.WarmPrefixTokens != want.prefix {
+			t.Fatalf("wrong cache placement for %s: %+v", want.model, entry)
+		}
+	}
+}
 
 func TestE2ECrossProtocolStreamingToolLoopAndUsageWithoutHistory(t *testing.T) {
 	dir := t.TempDir()

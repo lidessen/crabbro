@@ -811,6 +811,13 @@ func builtinCall(uses string, with map[string]any, scope map[string]any, phase s
 	if ph != "any" && ph != phase && !(uses == "crabbro.gateway-offload" && phase == "frame") {
 		return nil, nil, "", fmt.Errorf("wrong phase")
 	}
+	if uses == "crabbro.gateway-offload" && phase != "request" {
+		for _, key := range []string{"clientModels", "webSearchUpstreamModel", "fallbackToUpstreamOn"} {
+			if _, ok := with[key]; ok {
+				return nil, nil, "", fmt.Errorf("%s requires an HTTP request", key)
+			}
+		}
+	}
 	effect := builtinEffect(uses)
 	if effect == "observe" {
 		return nil, observeOutputs(uses, with, scope), effect, nil
