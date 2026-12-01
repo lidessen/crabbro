@@ -35,6 +35,8 @@ type Signals struct {
 	NeedThinking         bool
 	NeedStructuredOutput bool
 	SummaryText          string
+	textInputTokens      int
+	images               []requestImage
 }
 
 // ExtractSignals inspects headers and JSON payload bytes without calling any external model.
@@ -73,6 +75,12 @@ func ExtractSignals(profile, proto, family, requestedModel, sessionHint string, 
 		sig.MessageCount, sysPrefix, firstUser, lastUser, isToolLoop = inspectOpenAIResponses(doc, &sig)
 	case config.ProtocolGemini:
 		sig.MessageCount, sysPrefix, firstUser, lastUser, isToolLoop = inspectGemini(doc, &sig)
+	}
+	media := extractRequestImages(proto, doc)
+	if len(media.images) > 0 {
+		sig.textInputTokens = int(float64(max(0, len(body)-media.transportBytes)) / 3.5)
+		sig.images = media.images
+		sig.EstimatedInputTokens = sig.inputTokensForModel("")
 	}
 
 	sig.SessionKey = deriveSessionKey(profile, proto, sessionHint, sysPrefix, firstUser)

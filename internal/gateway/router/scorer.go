@@ -677,17 +677,18 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			out = append(out, cand)
 			continue
 		}
-		if tgt.MinContextTokens > 0 && sig.EstimatedInputTokens < tgt.MinContextTokens {
+		inputTokens := sig.inputTokensForModel(tgt.Model)
+		if tgt.MinContextTokens > 0 && inputTokens < tgt.MinContextTokens {
 			cand.RejectReason = "below target minContextTokens"
 			out = append(out, cand)
 			continue
 		}
-		if tgt.MaxContextTokens > 0 && sig.EstimatedInputTokens > tgt.MaxContextTokens {
+		if tgt.MaxContextTokens > 0 && inputTokens > tgt.MaxContextTokens {
 			cand.RejectReason = "exceeds target maxContextTokens"
 			out = append(out, cand)
 			continue
 		}
-		if ms.ContextWindow > 0 && sig.EstimatedInputTokens > ms.ContextWindow {
+		if ms.ContextWindow > 0 && inputTokens > ms.ContextWindow {
 			cand.RejectReason = "exceeds model contextWindow"
 			out = append(out, cand)
 			continue
