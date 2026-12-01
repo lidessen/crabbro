@@ -1,0 +1,55 @@
+internal/gateway/openai_decisions_failover_test.go
+  s_4b9df3ca2b32a9::t_0395628e450127 10,171-177
+cmd/crabbro-ui/store.go
+  cc67929c05675af0 398
+  s_4b9df3ca2b32a9::t_5cbf6a5f0434e6 171-179,218-232,263,335,338,426-434,877
+cmd/crabbro-ui/tray_test.go
+  s_a3d5c1d98c81f4::t_36a2d25490633e 1-74
+cmd/crabbro-ui/gateway.go
+  s_4b9df3ca2b32a9::t_93a1dfdf4aa1a2 307,318-334
+cmd/crabbro/cmd_loop.go
+  190723f062d9e5c3 125
+  190723f062d9e5c3 126-128
+  s_4b9df3ca2b32a9::t_6f876759304dfe 17,129-132
+internal/shared/aliases.go
+  s_4b9df3ca2b32a9::t_143a8f5903b308 78
+cmd/crabbro-ui/gateway_test.go
+  s_4b9df3ca2b32a9::t_607cfcd6e79f42 49-56,182-189
+README.md
+  s_a3d5c1d98c81f4::t_bdff685d18f197 418-423
+internal/gateway/gateway.go
+  s_4b9df3ca2b32a9::t_03b52712982bb4 13,507-514,542-550
+pkg/api/gateway.go
+  s_4b9df3ca2b32a9::t_07bd291affa067 216-221,233
+cmd/crabbro-ui/main.go
+  s_a3d5c1d98c81f4::t_7f4e7e94a87490 86-92
+  s_4b9df3ca2b32a9::t_a751b18e37ffc6 62-64,66
+cmd/crabbro-ui/tray.go
+  s_a3d5c1d98c81f4::t_36d7b7eb39593b 1-281
+internal/daemonctl/stop.go
+  s_4b9df3ca2b32a9::t_fef567c97cb567 1-88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "34bddeb00ee9c688677590d7702b03df1919ce4a",
+  "prompts": {},
+  "sessions": {
+    "s_4b9df3ca2b32a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22f66-b0ef-7391-aa20-1a4faabbfb31",
+        "model": "unknown"
+      },
+      "human_author": "Lidessen <ztytotoro@outlook.com>"
+    },
+    "s_a3d5c1d98c81f4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c86733bb-125d-4692-ac29-53209d28c406",
+        "model": "claude-code-deepseek"
+      },
+      "human_author": "Lidessen <ztytotoro@outlook.com>"
+    }
+  }
+}
