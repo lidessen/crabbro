@@ -1,0 +1,23 @@
+README.md
+  s_4b9df3ca2b32a9::t_285045db2dca43 420-424
+cmd/crabbro-ui/tray.go
+  s_4b9df3ca2b32a9::t_6197dd529732e5 68,145
+cmd/crabbro-ui/tray_test.go
+  s_4b9df3ca2b32a9::t_e8d662d8af6dc7 15-17,21-23,26-27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "d08db553e8e5b50aa33e2389e4bfc1daeebc8a76",
+  "prompts": {},
+  "sessions": {
+    "s_4b9df3ca2b32a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22f66-b0ef-7391-aa20-1a4faabbfb31",
+        "model": "unknown"
+      },
+      "human_author": "Lidessen <ztytotoro@outlook.com>"
+    }
+  }
+}
