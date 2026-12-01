@@ -1,0 +1,25 @@
+internal/gateway/codec/passthrough_test.go
+  s_4b9df3ca2b32a9::t_9b31af1fca8eca 116-134
+internal/gateway/codec/usage_tap.go
+  s_4b9df3ca2b32a9::t_88ee554130b26a 90-101,110-114,116,127,129,132,136,145,148,151,158,214
+internal/gateway/executor/executor.go
+  s_4b9df3ca2b32a9::t_38c6aba79173e8 38-40,43-44,103-106,165-167,196-199,373-378,392,403-405,464-467,517-519,630-633,641-643,652-654,665-667,680-694,696,699,705-706,712,1256-1259,1332,1335,1339-1341,1343-1346,1357-1362,1364,1372,1374-1375,1392-1398
+internal/gateway/executor/stream_test.go
+  s_4b9df3ca2b32a9::t_8424db8a25a681 1-150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "84a9b8753537cdfd09765d8a93fa17f7940e317d",
+  "prompts": {},
+  "sessions": {
+    "s_4b9df3ca2b32a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22f66-b0ef-7391-aa20-1a4faabbfb31",
+        "model": "unknown"
+      },
+      "human_author": "Tianyang Zhou <tianyang.zhou@zoom.us>"
+    }
+  }
+}

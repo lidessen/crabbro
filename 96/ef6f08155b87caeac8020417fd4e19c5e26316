@@ -1,0 +1,65 @@
+internal/proxy/request_json.go
+  s_16b91bdf71b1e2::t_e45545562e2417 1-67
+internal/rule/pipeline.go
+  s_d9793a8acb7da4::t_a672ea314a1acd 19,869-870
+internal/shared/aliases.go
+  s_d9793a8acb7da4::t_6717aef8c4897f 126
+README.md
+  s_4b9df3ca2b32a9::t_aa5494d1eabf3e 289
+docs/design/rules.md
+  s_4b9df3ca2b32a9::t_579a58e32b6d37 88,114-152
+internal/proxy/exchange.go
+  s_4b9df3ca2b32a9::t_5da2d24dad319c 19,54,437-444,627,676-680
+internal/proxy/offload_request.go
+  s_4b9df3ca2b32a9::t_681fbc7fb14a9b 10-11,17,36,38,73-79,108-117
+internal/proxy/request_json_test.go
+  s_4b9df3ca2b32a9::t_58290cc4ac7daf 1-175
+internal/rule/rule.v1.json
+  s_4b9df3ca2b32a9::t_fdfbb810b83983 117-136,151-189
+internal/rule/schema.go
+  s_4b9df3ca2b32a9::t_8d31c719e2ef3c 12,181-185
+internal/rule/schema_test.go
+  s_4b9df3ca2b32a9::t_6ceda1c7b65ee9 4,10-35
+internal/rule/validate.go
+  s_4b9df3ca2b32a9::t_226ad5ffc0b103 6,8,14-15,377-381,391-412
+internal/transform/json_rewrite.go
+  s_4b9df3ca2b32a9::t_798b4aa9bc0e65 1-262
+internal/transform/json_rewrite_test.go
+  s_4b9df3ca2b32a9::t_1d6805c0a57d43 1-91
+pkg/api/rule.go
+  s_4b9df3ca2b32a9::t_e2348f2eafd71c 79-80
+schemas/rule.v1.json
+  s_4b9df3ca2b32a9::t_5845da864fb413 117-136,151-189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "96ef6f08155b87caeac8020417fd4e19c5e26316",
+  "prompts": {},
+  "sessions": {
+    "s_16b91bdf71b1e2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5751a3ab-cb11-4856-9c2c-c2e868bce379",
+        "model": "llm-gateway/claude-haiku-5-5"
+      },
+      "human_author": "Tianyang Zhou <tianyang.zhou@zoom.us>"
+    },
+    "s_4b9df3ca2b32a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22f66-b0ef-7391-aa20-1a4faabbfb31",
+        "model": "unknown"
+      },
+      "human_author": "Tianyang Zhou <tianyang.zhou@zoom.us>"
+    },
+    "s_d9793a8acb7da4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7e34b33e-9493-47a7-9adf-0df7e5028c38",
+        "model": "llm-gateway/claude-haiku-5-5"
+      },
+      "human_author": "Tianyang Zhou <tianyang.zhou@zoom.us>"
+    }
+  }
+}
