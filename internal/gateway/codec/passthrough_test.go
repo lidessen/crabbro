@@ -113,6 +113,25 @@ func TestBuildUpstreamURLAndInjectAuth(t *testing.T) {
 	}
 }
 
+func TestUsageTapStopsOnlyAtCompleteChatDone(t *testing.T) {
+	tap := NewUsageTap(config.ProtocolOpenAIChat)
+	usage := `data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}` + "\r\n\r\n"
+	first := usage + "data: [DO"
+	if n, done := tap.FeedThroughChatDone([]byte(first)); n != len(first) || done {
+		t.Fatalf("first read: n=%d, done=%v", n, done)
+	}
+	second := "NE]\r\n"
+	if n, done := tap.FeedThroughChatDone([]byte(second)); n != len(second) || done {
+		t.Fatalf("second read: n=%d, done=%v", n, done)
+	}
+	if n, done := tap.FeedThroughChatDone([]byte("\r\n: ignored\r\n\r\n")); n != 2 || !done {
+		t.Fatalf("third read: n=%d, done=%v", n, done)
+	}
+	if u := tap.Usage(); u.InputTokens != 10 || u.OutputTokens != 5 {
+		t.Fatalf("usage = %+v", u)
+	}
+}
+
 func TestUsageTapAndSSEErrorDetection(t *testing.T) {
 	tap := NewUsageTap(config.ProtocolAnthropic)
 	sse := strings.Join([]string{

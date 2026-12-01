@@ -35,8 +35,12 @@ const (
 	CaptureMetadataOnly = "metadata-only"
 	CaptureOff          = "off"
 
-	maxSSEPeekBytes = 64 * 1024
+	maxSSEPeekBytes           = 64 * 1024
+	statusClientClosedRequest = 499
+	clientCanceled            = "client_canceled"
 )
+
+var errChatStreamDone = errors.New("chat stream complete")
 
 // BridgeHandler adapts cross-protocol Generative requests and Decision->Generative
 // emulation requests across the canonical IRs.
@@ -96,6 +100,10 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	rec := e.startRecord(r, snap, ingress, sig, rawBody, started)
 
 	sel, err := e.Router.Select(r.Context(), snap, sig)
+	if r.Context().Err() != nil {
+		e.finalizeCanceledRequest(rec, nil, started)
+		return
+	}
 	if err != nil || sel == nil || len(sel.Candidates) == 0 {
 		status := http.StatusBadGateway
 		errMsg := "no matching gateway route"
@@ -154,6 +162,9 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	var lastErrMsg string
 
 	for i := 0; i < len(sel.Candidates) && len(attempts) < maxAttempts; i++ {
+		if r.Context().Err() != nil {
+			break
+		}
 		cand := sel.Candidates[i]
 		if e.candidateCooling(cand) {
 			continue
@@ -182,6 +193,10 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		}
 	}
 
+	if r.Context().Err() != nil {
+		e.finalizeCanceledRequest(rec, attempts, started)
+		return
+	}
 	if rec != nil {
 		rec.Gateway.Attempts = attempts
 	}
@@ -355,6 +370,12 @@ func (e *Executor) tryCandidate(
 
 	ttftTimer.Stop()
 	ttftMs := time.Since(attStart).Milliseconds()
+	if r.Context().Err() != nil {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return attemptOutcome{}
+	}
 	if err != nil {
 		fc := ClassifyHTTPFailure(0, []byte(secret.ScrubText(err.Error(), scrubVals...)), nil, cand.Plan.ID, e.health(), cand.CredentialRef)
 		e.applyFailure(cand, fc, ttftMs, sel.Route.ID, sel.Signals.SessionKey, 0, accountedAttempts)
@@ -368,7 +389,7 @@ func (e *Executor) tryCandidate(
 			LatencyMs:       ttftMs,
 			CooldownApplied: fc.CooldownLabel,
 		})
-		return attemptOutcome{retryable: r.Context().Err() == nil, errMsg: secret.ScrubText(err.Error(), scrubVals...)}
+		return attemptOutcome{retryable: true, errMsg: secret.ScrubText(err.Error(), scrubVals...)}
 	}
 
 	if e.Ledger != nil && e.Ledger.Calibrator != nil {
@@ -379,6 +400,9 @@ func (e *Executor) tryCandidate(
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, readErr := transform.ReadResponse(resp.Body)
 		resp.Body.Close()
+		if r.Context().Err() != nil {
+			return attemptOutcome{}
+		}
 		if readErr == nil && !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 			resp.Header, errBody, readErr = transform.Response(resp.Header, errBody, cand.Endpoint.AuthHeader, cand.Endpoint.ResponseTransform, cand.ModelSpec.ResponseTransform)
 			resp.Header = scrub.ScrubHeaders(resp.Header, scrubVals, cand.Endpoint.AuthHeader)
@@ -437,6 +461,10 @@ func (e *Executor) tryCandidate(
 	isSSE := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 	if isSSE {
 		peeked, sseRest, sseErrCode, sseErrMsg, hasSSEErr, emptyEOF := peekFirstSSE(resp.Body, cand.EndpointProto)
+		if r.Context().Err() != nil {
+			resp.Body.Close()
+			return attemptOutcome{}
+		}
 		if hasSSEErr || emptyEOF {
 			resp.Body.Close()
 			latMs := time.Since(attStart).Milliseconds()
@@ -486,6 +514,9 @@ func (e *Executor) tryCandidate(
 	}
 	latMs := time.Since(attStart).Milliseconds()
 	if readErr != nil {
+		if r.Context().Err() != nil {
+			return attemptOutcome{}
+		}
 		fc := ClassifyHTTPFailure(http.StatusBadGateway, []byte(readErr.Error()), nil, cand.Plan.ID, e.health(), cand.CredentialRef)
 		e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts)
 		*attempts = append(*attempts, shared.GatewayAttempt{
@@ -596,17 +627,20 @@ func (e *Executor) commitStream(
 	setTraceHeaders(w.Header(), sel.Route.ID, cand, len(attempts), needBridge)
 	w.WriteHeader(http.StatusOK)
 
-	flusher, _ := w.(http.Flusher)
-	if flusher != nil {
+	timed := &streamTimingWriter{w: w, tap: codec.NewStreamDeltaTap(ingress.Protocol)}
+	var flusher http.Flusher
+	if _, ok := w.(http.Flusher); ok {
+		flusher = timed
 		flusher.Flush()
 	}
 
 	var usage shared.TokenUsage
 	var preview bytes.Buffer
 	var streamErr error
-	timed := &streamTimingWriter{w: w, tap: codec.NewStreamDeltaTap(ingress.Protocol)}
 
-	if !needBridge {
+	if timed.writeErr != nil {
+		streamErr = timed.writeErr
+	} else if !needBridge {
 		tap := codec.NewUsageTap(cand.EndpointProto)
 		var sigTap *codec.SignatureStreamTap
 		if e.Signatures != nil {
@@ -615,6 +649,9 @@ func (e *Executor) commitStream(
 		dst := &streamSinkWriter{w: timed, f: flusher, tap: tap, preview: &preview, sigTap: sigTap}
 		src := io.MultiReader(bytes.NewReader(peeked), sseRest)
 		_, streamErr = io.Copy(dst, src)
+		if errors.Is(streamErr, errChatStreamDone) {
+			streamErr = nil
+		}
 		sigTap.Close()
 		usage = tap.Usage()
 	} else {
@@ -624,6 +661,9 @@ func (e *Executor) commitStream(
 			io.Closer
 		}{Reader: sseRest, Closer: resp.Body}
 		usage, streamErr = e.Bridge.TranslateStream(cand, ingress, bridgeState, peeked, srcRC, capW, flusher)
+	}
+	if timed.writeErr != nil {
+		streamErr = timed.writeErr
 	}
 
 	finished := time.Now()
@@ -637,27 +677,39 @@ func (e *Executor) commitStream(
 	attempts[len(attempts)-1].LatencyMs = ttftMs
 	totalDur := finished.Sub(exStarted).Milliseconds()
 	if streamErr != nil {
-		if e.health() != nil {
-			e.health().RecordOutcome(cand.Plan.ID, true, totalDur)
-			e.health().EnterPlanCooldown(cand.Plan.ID, "plan", "mid-stream drop", 10*time.Second, time.Now().UTC())
+		failureStage := "upstream_stream"
+		failureStatus := http.StatusBadGateway
+		switch {
+		case r.Context().Err() != nil:
+			failureStage = clientCanceled
+			failureStatus = statusClientClosedRequest
+		case timed.writeErr != nil:
+			failureStage = "downstream_stream"
+		default:
+			if health := e.health(); health != nil {
+				health.RecordOutcome(cand.Plan.ID, true, totalDur)
+				health.EnterPlanCooldown(cand.Plan.ID, "plan", "mid-stream drop", 10*time.Second, finished.UTC())
+				attempts[len(attempts)-1].CooldownApplied = "plan:10s"
+			}
+			writeMidStreamError(w, flusher, ingress.Protocol, secret.ScrubText(streamErr.Error(), scrubVals...))
 		}
+		attempts[len(attempts)-1].ErrorKind = failureStage
 		if e.Ledger != nil {
 			_ = e.Ledger.Record(ledger.UsageEntry{
-				Timestamp:  time.Now().UTC(),
+				Timestamp:  finished.UTC(),
 				PlanID:     cand.Plan.ID,
 				Model:      cand.Target.Model,
 				Protocol:   cand.EndpointProto,
 				RouteID:    sel.Route.ID,
 				SessionKey: sel.Signals.SessionKey,
-				Status:     502,
-				ErrorKind:  "downstream_stream",
+				Status:     failureStatus,
+				ErrorKind:  failureStage,
 				TTFTMs:     ttftMs,
 				DurationMs: totalDur,
 				IsRetry:    *accountedAttempts > 0,
 			})
 		}
-		writeMidStreamError(w, flusher, ingress.Protocol, secret.ScrubText(streamErr.Error(), scrubVals...))
-		e.finalizeRecord(rec, cand, attempts, usage, http.StatusOK, w.Header(), preview.Bytes(), needBridge, scrubVals, exStarted, "downstream_stream")
+		e.finalizeRecord(rec, cand, attempts, usage, http.StatusOK, w.Header(), preview.Bytes(), needBridge, scrubVals, exStarted, failureStage)
 		return
 	}
 
@@ -1201,6 +1253,10 @@ func (e *Executor) writeFailure(w http.ResponseWriter, rec *shared.Request, prot
 	e.finalizeRecord(rec, router.Candidate{}, nil, shared.TokenUsage{}, status, w.Header(), payload, false, nil, started, "gateway")
 }
 
+func (e *Executor) finalizeCanceledRequest(rec *shared.Request, attempts []shared.GatewayAttempt, started time.Time) {
+	e.finalizeRecord(rec, router.Candidate{}, attempts, shared.TokenUsage{}, statusClientClosedRequest, nil, nil, false, nil, started, clientCanceled)
+}
+
 func (e *Executor) writeUpstreamError(w http.ResponseWriter, rec *shared.Request, attempts []shared.GatewayAttempt, status int, hdr http.Header, body []byte, started time.Time) {
 	copyResponseHeaders(w.Header(), hdr)
 	w.Header().Del("Content-Length")
@@ -1273,13 +1329,21 @@ func flattenHeaders(h http.Header) ([]shared.HeaderField, shared.Headers) {
 }
 
 type streamTimingWriter struct {
-	w          io.Writer
+	w          http.ResponseWriter
 	tap        *codec.StreamDeltaTap
 	firstDelta time.Time
+	writeErr   error
 }
 
 func (s *streamTimingWriter) Write(p []byte) (int, error) {
+	if s.writeErr != nil {
+		return 0, s.writeErr
+	}
 	n, err := s.w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	s.writeErr = err
 	if s.firstDelta.IsZero() && n > 0 {
 		written := time.Now()
 		_, _ = s.tap.Write(p[:n])
@@ -1290,8 +1354,14 @@ func (s *streamTimingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func (s *streamTimingWriter) Flush() {
+	if s.writeErr == nil {
+		s.writeErr = http.NewResponseController(s.w).Flush()
+	}
+}
+
 type streamSinkWriter struct {
-	w       io.Writer
+	w       *streamTimingWriter
 	f       http.Flusher
 	tap     *codec.UsageTap
 	sigTap  *codec.SignatureStreamTap
@@ -1299,8 +1369,10 @@ type streamSinkWriter struct {
 }
 
 func (s *streamSinkWriter) Write(p []byte) (int, error) {
+	var done bool
 	if s.tap != nil {
-		_, _ = s.tap.Write(p)
+		n, terminal := s.tap.FeedThroughChatDone(p)
+		p, done = p[:n], terminal
 	}
 	if s.sigTap != nil {
 		_, _ = s.sigTap.Write(p)
@@ -1316,6 +1388,13 @@ func (s *streamSinkWriter) Write(p []byte) (int, error) {
 	n, err := s.w.Write(p)
 	if s.f != nil {
 		s.f.Flush()
+	}
+	if err == nil {
+		err = s.w.writeErr
+	}
+	if err == nil && done {
+		// Stop io.Copy once the terminal event has reached the client.
+		return n, errChatStreamDone
 	}
 	return n, err
 }
