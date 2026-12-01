@@ -14,9 +14,8 @@ import (
 
 // EnsureDaemon returns when /v1/status answers. If the daemon is not running
 // it starts crabbrod from beside the current executable, then from PATH, with
-// the client's socket and TCP address. MITM and proxy-address flags are left
-// at the daemon defaults; the CLI `daemon start` command remains the place
-// for those.
+// the client's socket and TCP address. The daemon loads its startup MITM
+// policy from its state directory.
 func (c *Client) EnsureDaemon(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()

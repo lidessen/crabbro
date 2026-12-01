@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lidessen/crabbro/internal/daemonctl"
+	"github.com/lidessen/crabbro/internal/mitm"
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
@@ -40,11 +41,15 @@ func cmdDaemon(cfg *clientConfig, args []string) error {
 
 func cmdDaemonStart(cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("daemon start", flag.ContinueOnError)
-	mitmOn := fs.Bool("mitm", false, "Enable HTTPS MITM")
-	allow := fs.String("mitm-allow", "", "Comma-separated MITM allow patterns")
+	fs.Bool("mitm", false, "Override the saved HTTPS MITM enabled setting")
+	fs.String("mitm-allow", "", "Override the saved MITM allow patterns with a comma-separated list")
+	fs.String("mitm-deny", "", "Override the saved MITM deny patterns with a comma-separated list")
 	proxyAddr := fs.String("proxy-addr", shared.DefaultProxyAddr, "Proxy listen address")
 	gatewayAddr := fs.String("gateway-addr", shared.DefaultGatewayAddr, "Gateway listen address ('off' disables)")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if _, err := mitm.LoadStartupPolicy(filepath.Dir(expandPath(cfg.UDS))); err != nil {
 		return err
 	}
 
@@ -59,12 +64,12 @@ func cmdDaemonStart(cfg *clientConfig, args []string) error {
 	if *gatewayAddr != "" && *gatewayAddr != shared.DefaultGatewayAddr {
 		argv = append(argv, "--gateway-addr", *gatewayAddr)
 	}
-	if *mitmOn {
-		argv = append(argv, "--mitm")
-	}
-	if *allow != "" {
-		argv = append(argv, "--mitm-allow", *allow)
-	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "mitm", "mitm-allow", "mitm-deny":
+			argv = append(argv, "--"+f.Name+"="+f.Value.String())
+		}
+	})
 	logPath := filepath.Join(filepath.Dir(cfg.UDS), "crabbrod.log")
 	if err := os.MkdirAll(filepath.Dir(cfg.UDS), 0700); err != nil {
 		return err

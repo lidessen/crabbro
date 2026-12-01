@@ -95,6 +95,22 @@ crabbro rules test ./mock-login.yaml --fixture login-ok
 MITM is off until you enable it. An empty allowlist intercepts nothing; add a
 pattern (a bare `*` is explicit).
 
+For a policy that survives closing and reopening the desktop app, save
+`mitm.yaml` beside the daemon's control socket (normally `~/.crabbro/mitm.yaml`):
+
+```yaml
+version: 1
+enabled: true
+allow:
+  - api.example.com
+```
+
+The daemon reads the file at startup. An optional `deny` list takes precedence
+over `allow`. Explicit `--mitm`, `--mitm-allow`, and `--mitm-deny` flags
+override their respective saved fields for the current launch. Runtime
+`crabbro mitm` commands change the running policy. To keep those changes
+across restarts, update the file.
+
 ```sh
 crabbro daemon start --mitm --mitm-allow '*.example.com'
 crabbro mitm status

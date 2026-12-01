@@ -63,6 +63,12 @@ func run() error {
 	gatewayUsageRetention := flag.Duration("gateway-usage-retention", shared.DefaultGatewayUsageRetention, "How long to retain gateway usage records")
 	flag.Parse()
 
+	homeDir := filepath.Dir(expandDaemonPath(*udsPath))
+	mitmStartup, err := resolveMITMStartup(flag.CommandLine, homeDir, *mitmEnabled, *mitmAllow, *mitmDeny)
+	if err != nil {
+		return err
+	}
+
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 
 	log.Printf("crabbrod starting (version %s)", version.String())
@@ -74,7 +80,6 @@ func run() error {
 	rb := ring.NewRequestBuffer(*ringSize)
 	ruleStore := rule.NewRuleStore()
 	ruleEngine := rule.NewRuleEngine()
-	homeDir := filepath.Dir(expandDaemonPath(*udsPath))
 	secretStore := secret.New(filepath.Join(homeDir, "secrets"))
 	rulesDir := rule.OpenDir(filepath.Join(homeDir, "rules"))
 	if diags, complete := rulesDir.Sync(ruleStore); !complete {
@@ -92,7 +97,7 @@ func run() error {
 	// MITM initialization (Milestone 3)
 	// -----------------------------------------------------------------------
 	var mitmHandler *mitm.MITMHandler
-	if *mitmEnabled || *mitmAllow != "" || *mitmDeny != "" {
+	if mitmStartup.Enabled || len(mitmStartup.Allow) > 0 || len(mitmStartup.Deny) > 0 {
 		certDir := mitm.DefaultCertDir
 		certPath := certDir + "/" + mitm.DefaultCertFile
 		keyPath := certDir + "/" + mitm.DefaultKeyFile
@@ -115,28 +120,12 @@ func run() error {
 		}
 
 		mitmHandler = mitm.NewMITMHandler(ca, 1024)
-		mitmHandler.SetEnabled(*mitmEnabled)
-
-		// Apply initial domain patterns.
-		if *mitmAllow != "" {
-			for _, p := range strings.Split(*mitmAllow, ",") {
-				p = strings.TrimSpace(p)
-				if p != "" {
-					mitmHandler.Matcher.AddAllow(p)
-				}
-			}
-		}
-		if *mitmDeny != "" {
-			for _, p := range strings.Split(*mitmDeny, ",") {
-				p = strings.TrimSpace(p)
-				if p != "" {
-					mitmHandler.Matcher.AddDeny(p)
-				}
-			}
-		}
+		mitmHandler.SetEnabled(mitmStartup.Enabled)
+		mitmHandler.Matcher.SetAllow(mitmStartup.Allow)
+		mitmHandler.Matcher.SetDeny(mitmStartup.Deny)
 
 		log.Printf("MITM: enabled=%t, allow=%q, deny=%q",
-			*mitmEnabled, mitmHandler.Matcher.AllowPatterns(), mitmHandler.Matcher.DenyPatterns())
+			mitmStartup.Enabled, mitmHandler.Matcher.AllowPatterns(), mitmHandler.Matcher.DenyPatterns())
 	}
 
 	// Shared exchange observation sink.
@@ -166,7 +155,7 @@ func run() error {
 	} else {
 		pxy.PublishPolicy(proxy.NetworkPolicy{Enabled: false, EmptyAllowDenies: true})
 	}
-	if mitmHandler != nil && *mitmEnabled && len(mitmHandler.Matcher.AllowPatterns()) == 0 {
+	if mitmHandler != nil && mitmStartup.Enabled && len(mitmHandler.Matcher.AllowPatterns()) == 0 {
 		log.Printf("MITM: enabled with an empty allowlist; no host will be intercepted until a pattern is added")
 	}
 
