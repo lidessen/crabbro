@@ -304,7 +304,7 @@ func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 			a.gwWindowBar(c, p, fmt.Sprintf("%s:%d", pl.ID, wi), w)
 		}
 		hairline(c, p)
-		gwMetadata(c, p, "Credential", []string{pl.Credential})
+		gwPlanCredentials(c, p, pl)
 		gwMetadata(c, p, "Endpoints", pl.Endpoints)
 		gwMetadata(c, p, "Models", pl.Models)
 		if !pl.Healthy {
@@ -313,6 +313,23 @@ func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 			})
 		}
 	})
+}
+
+func gwPlanCredentials(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
+	pool := pl.CredentialPool
+	if pool == nil || len(pool.Refs) == 0 {
+		gwMetadata(c, p, "Credential", []string{pl.Credential})
+		return
+	}
+	switch pool.Strategy {
+	case "priority":
+		gwMetadata(c, p, "Key pool", []string{"Priority failover"})
+	case "round-robin":
+		gwMetadata(c, p, "Key pool", []string{"Round robin"})
+	case "quota-weighted":
+		gwMetadata(c, p, "Key pool", []string{"Quota weighted"})
+	}
+	gwMetadata(c, p, "Keys", pool.Refs)
 }
 
 func gwQuotaTone(p *palette, remaining float64) ui.Color {

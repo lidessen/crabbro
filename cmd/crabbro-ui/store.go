@@ -168,11 +168,15 @@ type app struct {
 	c   *client.Client
 	ctx context.Context
 
-	mu    sync.Mutex
-	st    store
-	queue []func()
-	sv    ui.Services
-	hasSV bool
+	daemonMu       sync.Mutex
+	daemonStopping bool
+
+	mu     sync.Mutex
+	st     store
+	queue  []func()
+	sv     ui.Services
+	hasSV  bool
+	traySV ui.Services
 
 	// refresh asks the sync goroutine for a new snapshot; the query of the
 	// search box rides along. It holds one pending ask at a time.
@@ -211,16 +215,21 @@ type app struct {
 	// mirror* are the view thread's search, hidden switch and page as of the
 	// last frame, under mu: the sync goroutine reads these, never the fields
 	// the widgets write.
-	mirrorSearch string
-	mirrorHidden bool
-	mirrorPage   string
-	mirrorKind   string
-	mirrorUsage  gwUsageRequest
-	trajAt       time.Time
-	notes        []string
-	busy         string // what an action is doing, shown in the status bar
-	win          *mygo.Window
-	pal          *palette // the frame's look, set as each frame begins
+	mirrorSearch      string
+	mirrorHidden      bool
+	mirrorPage        string
+	mirrorKind        string
+	mirrorUsage       gwUsageRequest
+	trajAt            time.Time
+	notes             []string
+	busy              string // what an action is doing, shown in the status bar
+	win               *mygo.Window
+	tray              *mygo.Tray
+	trayPanel         *mygo.Window
+	trayDaemonSocket  string
+	trayStopPending   bool
+	trayQuitRequested bool
+	pal               *palette // the frame's look, set as each frame begins
 }
 
 var hoverFade = ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond}
@@ -250,9 +259,8 @@ func (a *app) snapshotState() store {
 func (a *app) post(fn func()) {
 	a.mu.Lock()
 	a.queue = append(a.queue, fn)
-	sv := a.sv
 	a.mu.Unlock()
-	sv.Invalidate()
+	a.invalidate()
 }
 
 // drainQueue runs what was posted since the last frame. Main thread only.
@@ -324,9 +332,10 @@ func (a *app) setServices(sv ui.Services) {
 // invalidate draws a new frame. Safe from any goroutine.
 func (a *app) invalidate() {
 	a.mu.Lock()
-	sv := a.sv
+	sv, traySV := a.sv, a.traySV
 	a.mu.Unlock()
 	sv.Invalidate()
+	traySV.Invalidate()
 }
 
 // note queues a message for the next frame's toast.
@@ -386,7 +395,7 @@ func (a *app) run(ctx context.Context) {
 		a.setConn(connConnecting, "")
 		if first {
 			first = false
-			if err := a.c.EnsureDaemon(ctx); err != nil {
+			if err := a.ensureDaemon(ctx); err != nil {
 				a.setConn(connDown, err.Error())
 				if !sleepCtx(ctx, 3*time.Second) {
 					return
@@ -412,6 +421,15 @@ func (a *app) run(ctx context.Context) {
 		}
 		a.follow(ctx, events)
 	}
+}
+
+func (a *app) ensureDaemon(ctx context.Context) error {
+	a.daemonMu.Lock()
+	defer a.daemonMu.Unlock()
+	if a.daemonStopping {
+		return nil
+	}
+	return a.c.EnsureDaemon(ctx)
 }
 
 // setConn records how the daemon is and draws the change.
@@ -856,7 +874,7 @@ func (a *app) actScopeReset() {
 func (a *app) actStartDaemon() {
 	a.setBusy("starting daemon")
 	go func() {
-		err := a.c.EnsureDaemon(a.ctx)
+		err := a.ensureDaemon(a.ctx)
 		a.post(func() {
 			a.setBusy("")
 			if err != nil {

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -503,10 +504,17 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 		}
 		hs := g.Health.SnapshotWithCredentials(id, usableRefs, now)
 		hasSec := g.Secrets != nil && planHasAnySecret(p, g.Secrets)
+		auth := p.EffectiveAuth()
+		var credentialPool *shared.GatewayKeyPool
+		if auth != nil && auth.Kind == provider.KeyPool {
+			credentialPool = &shared.GatewayKeyPool{
+				Strategy: p.CredentialStrategy(),
+				Refs:     slices.Clone(auth.Refs),
+			}
+		}
 		out = append(out, shared.GatewayPlanStatus{
 			ID: p.ID,
 			SIWC: func() *shared.GatewaySIWCRefs {
-				auth := p.EffectiveAuth()
 				if auth == nil || auth.Kind != provider.OAuthSIWC {
 					return nil
 				}
@@ -531,14 +539,15 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 				}
 				return p.Direct.Profiles
 			}(),
-			Description:   p.Description,
-			Credential:    p.Credential,
-			HasSecret:     hasSec,
-			Endpoints:     eps,
-			Models:        mods,
-			Healthy:       hs.Healthy,
-			CooldownUntil: hs.CooldownUntil,
-			CooldownScope: hs.CooldownScope,
+			Description:    p.Description,
+			Credential:     p.Credential,
+			CredentialPool: credentialPool,
+			HasSecret:      hasSec,
+			Endpoints:      eps,
+			Models:         mods,
+			Healthy:        hs.Healthy,
+			CooldownUntil:  hs.CooldownUntil,
+			CooldownScope:  hs.CooldownScope,
 			LastError: func() string {
 				if !hs.Healthy {
 					return hs.LastError

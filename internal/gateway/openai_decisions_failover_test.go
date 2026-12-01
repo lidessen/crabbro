@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -166,5 +167,12 @@ targets:
 	plans := gw.Plans().Plans
 	if !configured || len(plans) != 1 || !plans[0].HasSecret {
 		t.Fatalf("configured=%v plans=%+v", configured, plans)
+	}
+	pool := plans[0].CredentialPool
+	if pool == nil || pool.Strategy != "priority" || !slices.Equal(pool.Refs, []string{"missing", "working"}) {
+		t.Fatalf("plan status lost its configured credential order or strategy: %+v", pool)
+	}
+	if plans[0].Credential != "missing" {
+		t.Fatal("the existing credential field should still name the first reference")
 	}
 }

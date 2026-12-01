@@ -213,6 +213,12 @@ type GatewaySIWCRefs struct {
 	HostIDRef  string `json:"hostIdRef"`
 }
 
+// GatewayKeyPool contains the configured strategy and ordered secret references.
+type GatewayKeyPool struct {
+	Strategy string   `json:"strategy"`
+	Refs     []string `json:"refs"`
+}
+
 // GatewayPlanStatus is a redacted view of one configured plan and its live state.
 type GatewayPlanStatus struct {
 	SIWC                *GatewaySIWCRefs     `json:"siwc"`
@@ -224,6 +230,7 @@ type GatewayPlanStatus struct {
 	Enabled             bool                 `json:"enabled"`
 	Description         string               `json:"description,omitempty"`
 	Credential          string               `json:"credential"`
+	CredentialPool      *GatewayKeyPool      `json:"credentialPool,omitempty"`
 	HasSecret           bool                 `json:"hasSecret"`
 	Endpoints           []string             `json:"endpoints"`
 	Models              []string             `json:"models"`

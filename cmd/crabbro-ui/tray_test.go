@@ -1,0 +1,74 @@
+package main
+
+import (
+	"context"
+	"testing"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/lidessen/crabbro/pkg/api"
+)
+
+func TestMainWindowAndAppQuitKeepTrayUntilExplicitTrayQuit(t *testing.T) {
+	a := newApp(nil, context.Background())
+	a.tray = &mygo.Tray{}
+
+	closeEvent := &mygo.CloseEvent{}
+	a.onMainWindowClose(closeEvent)
+	quitEvent := &mygo.QuitEvent{}
+	a.onBeforeQuit(quitEvent)
+	if !closeEvent.DefaultPrevented() || !quitEvent.DefaultPrevented() {
+		t.Fatal("window close and ordinary quit should leave the tray running")
+	}
+
+	a.trayQuitRequested = true
+	closeEvent, quitEvent = &mygo.CloseEvent{}, &mygo.QuitEvent{}
+	a.onMainWindowClose(closeEvent)
+	a.onBeforeQuit(quitEvent)
+	if closeEvent.DefaultPrevented() || quitEvent.DefaultPrevented() {
+		t.Fatal("an explicit tray quit should close the desktop application")
+	}
+}
+
+func TestTrayShowsStatusAndCopiesProxyAddress(t *testing.T) {
+	a := newApp(nil, context.Background())
+	a.st = store{
+		conn: connConnected,
+		status: api.DaemonStatus{
+			ProxyAddr: "127.0.0.1:8080", GatewayEnabled: true, GatewayAddr: "127.0.0.1:8081",
+		},
+		mitmKnown: true,
+		mitm:      api.MITMStatusResponse{Enabled: true, EmptyAllowDenies: true},
+	}
+	view := ui.NewTester(a.trayView, trayWidth, trayHeight)
+	view.Frame()
+	for _, label := range []string{"Running", "127.0.0.1:8080", "No hosts allowed", "127.0.0.1:8081", "Start recording", "Open Crabbro"} {
+		if !view.HasText(label) {
+			t.Errorf("tray is missing %q", label)
+		}
+	}
+	if quit, ok := view.Find("Quit Crabbro"); !ok || quit.Y+quit.H > trayHeight {
+		t.Fatal("quit must fit in the tray footer")
+	}
+	if err := view.Click("Copy proxy address"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	if got := view.Clipboard(); got != "127.0.0.1:8080" {
+		t.Fatalf("clipboard = %q, want proxy address", got)
+	}
+
+	a.st.session = &api.Session{ID: "ses_1", Recording: true}
+	view.Frame()
+	if !view.HasText("Stop recording") {
+		t.Fatal("an open recording should offer Stop recording")
+	}
+
+	a.st.conn = connDown
+	view.SetDark(true)
+	view.Frame()
+	if !view.HasText("Disconnected") || !view.HasText("Start daemon") ||
+		view.HasText("127.0.0.1:8080") || view.HasText("Stop recording") {
+		t.Fatal("the offline tray should offer to start the daemon and hide stale state")
+	}
+}

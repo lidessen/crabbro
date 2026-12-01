@@ -59,9 +59,11 @@ func main() {
 		*token = readToken(*udsPath)
 	}
 
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	uds := expandPath(*udsPath)
 	a := newApp(client.New(client.Options{
-		UDS:   expandPath(*udsPath),
+		UDS:   uds,
 		TCP:   *tcpAddr,
 		Token: *token,
 	}), ctx)
@@ -81,7 +83,13 @@ func main() {
 			Content:              ui.View(a.view),
 		})
 		a.win = win
-		win.OnClosed(func() { mygo.App.Quit() })
+		a.setupTray(uds)
+		win.OnClose(a.onMainWindowClose)
+		win.OnClosed(func() {
+			if a.tray == nil {
+				mygo.App.Quit()
+			}
+		})
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

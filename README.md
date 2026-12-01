@@ -415,7 +415,12 @@ The window has five pages:
 A goroutine keeps the state fresh: ensure the daemon (`EnsureDaemon` starts `crabbrod` when
 `/v1/status` does not answer), take a snapshot, follow the event stream, and start over when the
 stream drops. The frame function only reads that state and calls client methods for clicks.
-Closing the window leaves capture, rules, and MITM running.
+On macOS, the Crabbro menu bar icon opens a compact panel with the proxy
+address, HTTPS interception and gateway status, and recording controls. Closing
+the window or using the app's Quit command hides the window and keeps the menu
+bar panel available. Choose Quit in the tray to stop the local detached daemon
+and exit the desktop app. A daemon run by a service manager keeps running under
+that manager.
 
 `scripts/install.sh` builds the UI and installs it as the app's executable
 (`Contents/MacOS/crabbro-ui`); when the UI does not build, the app keeps a launcher that starts
