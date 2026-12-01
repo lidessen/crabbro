@@ -65,6 +65,7 @@ func (a *app) onBeforeQuit(e *mygo.QuitEvent) {
 	if a.tray != nil && !a.trayQuitRequested {
 		e.PreventDefault()
 		a.hideMainWindow()
+		mygo.App.Dock.Hide()
 	}
 }
 
@@ -141,6 +142,7 @@ func (a *app) closeTrayPanel() {
 }
 
 func (a *app) showWindow() {
+	mygo.App.Dock.Show()
 	if a.win.IsMinimized() {
 		a.win.Restore()
 	}

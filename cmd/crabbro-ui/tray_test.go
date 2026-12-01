@@ -12,13 +12,19 @@ import (
 func TestMainWindowAndAppQuitKeepTrayUntilExplicitTrayQuit(t *testing.T) {
 	a := newApp(nil, context.Background())
 	a.tray = &mygo.Tray{}
+	previousPolicy := mygo.App.ActivationPolicy()
+	t.Cleanup(func() { mygo.App.SetActivationPolicy(previousPolicy) })
+	mygo.App.Dock.Show()
 
 	closeEvent := &mygo.CloseEvent{}
 	a.onMainWindowClose(closeEvent)
+	if !closeEvent.DefaultPrevented() || mygo.App.ActivationPolicy() != mygo.ActivationPolicyRegular {
+		t.Fatal("window close should keep the Dock icon and the tray")
+	}
 	quitEvent := &mygo.QuitEvent{}
 	a.onBeforeQuit(quitEvent)
-	if !closeEvent.DefaultPrevented() || !quitEvent.DefaultPrevented() {
-		t.Fatal("window close and ordinary quit should leave the tray running")
+	if !quitEvent.DefaultPrevented() || mygo.App.ActivationPolicy() != mygo.ActivationPolicyAccessory {
+		t.Fatal("ordinary quit should leave the app running without a Dock icon")
 	}
 
 	a.trayQuitRequested = true

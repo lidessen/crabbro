@@ -417,10 +417,11 @@ A goroutine keeps the state fresh: ensure the daemon (`EnsureDaemon` starts `cra
 stream drops. The frame function only reads that state and calls client methods for clicks.
 On macOS, the Crabbro menu bar icon opens a compact panel with the proxy
 address, HTTPS interception and gateway status, and recording controls. Closing
-the window or using the app's Quit command hides the window and keeps the menu
-bar panel available. Choose Quit in the tray to stop the local detached daemon
-and exit the desktop app. A daemon run by a service manager keeps running under
-that manager.
+the window keeps the Dock icon and menu bar panel available. Quitting from the
+Dock or pressing Cmd+Q hides the window and Dock icon while the tray and daemon
+keep running. Open Crabbro from the tray to restore the Dock icon and window.
+Choose Quit in the tray to stop the local detached daemon and exit the desktop
+app. A daemon run by a service manager keeps running under that manager.
 
 `scripts/install.sh` builds the UI and installs it as the app's executable
 (`Contents/MacOS/crabbro-ui`); when the UI does not build, the app keeps a launcher that starts
