@@ -4,17 +4,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
+
+	"github.com/lidessen/crabbro/internal/transform"
 )
 
 // buildOffloadRequest constructs a gateway ingress request without inheriting
 // the subscription request's URL, headers, host, or transport metadata.
 // Only protocol fields explicitly listed below are retained.
-func buildOffloadRequest(src *http.Request, adapter, model string, maxBody int64) (*http.Request, error) {
-	return buildOffloadRequestWithOptions(src, adapter, model, maxBody, offloadOptions{})
+func buildOffloadRequest(src *http.Request, adapter, model string, maxBody int64, rewrites ...transform.JSONRewrite) (*http.Request, error) {
+	return buildOffloadRequestWithOptions(src, adapter, model, maxBody, offloadOptions{}, rewrites...)
 }
 
 type offloadOptions struct {
@@ -28,12 +29,9 @@ func offloadOptionsFromParams(params map[string]any) offloadOptions {
 	return offloadOptions{modelMap: modelMap, preserveClientModel: preserve}
 }
 
-func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, maxBody int64, options offloadOptions) (*http.Request, error) {
+func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, maxBody int64, options offloadOptions, rewrites ...transform.JSONRewrite) (*http.Request, error) {
 	if src == nil || src.Method != http.MethodPost || src.Body == nil || maxBody <= 0 {
 		return nil, errors.New("invalid offload request")
-	}
-	if enc := strings.TrimSpace(src.Header.Get("Content-Encoding")); enc != "" && !strings.EqualFold(enc, "identity") {
-		return nil, errors.New("unsupported request content encoding")
 	}
 	if strings.TrimSpace(model) == "" || strings.TrimSpace(model) != model {
 		return nil, errors.New("invalid offload model")
@@ -53,21 +51,9 @@ func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, ma
 	default:
 		return nil, errors.New("unsupported offload adapter")
 	}
-	raw, err := io.ReadAll(io.LimitReader(src.Body, maxBody+1))
+	raw, source, err := readRequestJSON(src, maxBody)
 	if err != nil {
-		return nil, errors.New("failed reading offload body")
-	}
-	if int64(len(raw)) > maxBody {
-		return nil, errors.New("offload body exceeds limit")
-	}
-	var source map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&source); err != nil || source == nil {
-		return nil, errors.New("invalid offload JSON object")
-	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return nil, errors.New("invalid offload JSON object")
+		return nil, err
 	}
 	// Values in discarded fields can also be repeated in otherwise permitted
 	// fields. Remove those copies as well as the fields themselves.
@@ -102,14 +88,14 @@ func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, ma
 	for _, name := range allowed {
 		allowedSet[name] = true
 	}
-	for name, value := range source {
-		if !allowedSet[name] {
-			if sensitiveOffloadKey(name) || (name == "model" && options.modelMap == nil && !options.preserveClientModel) {
-				collectOffloadSecrets(secrets, value)
-			}
-		} else {
-			collectNestedOffloadSecrets(secrets, value)
-		}
+	redactModel := options.modelMap == nil && !options.preserveClientModel
+	collectOffloadBodySecrets(secrets, source, allowedSet, redactModel)
+	changed, err := transform.ApplyJSONRewrites(source, rewrites, maxBody-int64(len(raw)))
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		collectOffloadBodySecrets(secrets, source, allowedSet, redactModel)
 	}
 	values := make([]string, 0, len(secrets))
 	for value := range secrets {
@@ -156,6 +142,16 @@ func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, ma
 	}
 	req.Header.Set("Content-Type", "application/json")
 	return req, nil
+}
+
+func collectOffloadBodySecrets(secrets map[string]struct{}, source map[string]any, allowed map[string]bool, redactModel bool) {
+	for name, value := range source {
+		if allowed[name] {
+			collectNestedOffloadSecrets(secrets, value)
+		} else if sensitiveOffloadKey(name) || (name == "model" && redactModel) {
+			collectOffloadSecrets(secrets, value)
+		}
+	}
 }
 
 func addOffloadSecret(secrets map[string]struct{}, value string) {

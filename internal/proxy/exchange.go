@@ -16,6 +16,7 @@ import (
 	"github.com/lidessen/crabbro/internal/inspect"
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/internal/shared"
+	"github.com/lidessen/crabbro/internal/transform"
 )
 
 // Exchange is one logical HTTP request/response. CONNECT passthrough does not
@@ -50,6 +51,7 @@ type Exchange struct {
 	activities     []exchangeActivity
 	sourceHeader   http.Header
 	sourceURL      *url.URL
+	jsonRewrites   []transform.JSONRewrite
 }
 
 type exchangeActivity struct {
@@ -432,7 +434,14 @@ func (m *ruleMiddleware) Wrap(next ExchangeHandler) ExchangeHandler {
 
 		reqActions, respActions := splitStage(result.Actions)
 		for _, action := range reqActions {
-			if action.Type == shared.ActionGatewayOffload {
+			switch action.Type {
+			case shared.ActionRewriteRequestJSON:
+				edits, err := transform.ParseJSONRewrites(action.Params)
+				if err != nil {
+					return nil, err
+				}
+				ex.jsonRewrites = append(ex.jsonRewrites, edits...)
+			case shared.ActionGatewayOffload:
 				resp, err := m.proxy.offload(ex, action)
 				if errors.Is(err, errOffloadFallback) {
 					return next(ex)
@@ -632,7 +641,7 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 	if fallback && source.Body != nil {
 		source.Body = &replayBody{Reader: io.TeeReader(source.Body, &consumed), Closer: source.Body}
 	}
-	clean, err := buildOffloadRequestWithOptions(source, protocol, model, shared.DefaultMaxGatewayRequestBody, offloadOptionsFromParams(action.Params))
+	clean, err := buildOffloadRequestWithOptions(source, protocol, model, shared.DefaultMaxGatewayRequestBody, offloadOptionsFromParams(action.Params), ex.jsonRewrites...)
 	if fallback && saved.outbound.Body != nil {
 		original := saved.outbound.Body
 		saved.outbound.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(consumed.Bytes()), original), Closer: original}
@@ -703,6 +712,11 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 }
 
 func (p *Proxy) upstreamTerminal(ex *Exchange) (*http.Response, error) {
+	if len(ex.jsonRewrites) > 0 {
+		if err := rewriteRequestJSON(ex); err != nil {
+			return nil, &errReject{status: http.StatusBadRequest, body: "cannot rewrite request JSON"}
+		}
+	}
 	p.startCapture(ex)
 	if ex.outbound.Body == nil {
 		ex.outbound.Body = http.NoBody

@@ -76,6 +76,8 @@ const (
 	ActionTag RuleActionType = "tag"
 	// ActionRewriteURL changes the upstream URL before forwarding.
 	ActionRewriteURL RuleActionType = "rewriteURL"
+	// ActionRewriteRequestJSON applies ordered field edits to selected request JSON objects.
+	ActionRewriteRequestJSON RuleActionType = "rewriteRequestJSON"
 	// ActionSetResponseHeader sets a response header on the way back to the client.
 	ActionSetResponseHeader RuleActionType = "setResponseHeader"
 	// ActionRemoveResponseHeader removes a response header.

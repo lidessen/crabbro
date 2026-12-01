@@ -123,6 +123,7 @@ const (
 	ActionSetRequestHeader     = api.ActionSetRequestHeader
 	ActionTag                  = api.ActionTag
 	ActionRewriteURL           = api.ActionRewriteURL
+	ActionRewriteRequestJSON   = api.ActionRewriteRequestJSON
 	ActionSetResponseHeader    = api.ActionSetResponseHeader
 	ActionRemoveResponseHeader = api.ActionRemoveResponseHeader
 	ActionRewriteResponseBody  = api.ActionRewriteResponseBody

@@ -85,6 +85,7 @@ Built-ins:
 | `crabbro.set-request-header` | request | mutate |
 | `crabbro.remove-request-header` | request | mutate |
 | `crabbro.rewrite-url` | request | mutate |
+| `crabbro.rewrite-request-json` | request | mutate. Applies ordered field changes to selected JSON objects. |
 | `crabbro.gateway-offload` | request or frame | mutate. Terminates forwarding and sends a sanitized request to the local gateway using `with.protocol` (`responses` or `anthropic-messages`) and `with.model` (a gateway route model or `plan/model`). Errors do not fall back to the original upstream. |
 | `crabbro.mock-response` | request | mutate. Later stages in that pipeline do not run. The response pipeline of this rule still runs on the synthetic response. |
 | `crabbro.block` | request | mutate. Same short-circuit. |
@@ -111,6 +112,45 @@ For Claude Code setup and offload limitations, see the [recipe](../recipes/claud
 Frame offload applies to complete client messages, including fragmented messages. The message must be a JSON object with fields supported by the selected gateway protocol; subscription headers, query values and nested credentials are removed using the same isolation as HTTP offload. A JSON response becomes one text message; each SSE data event becomes one text message, excluding the `[DONE]` sentinel. Gateway failures produce a generic error text message and never forward the intercepted message upstream. Server messages are not intercepted by these terminal actions. Rules should use frame conditions to select the intended messages.
 
 ## 4. Examples
+
+### Edit Anthropic request JSON before offload
+
+```yaml
+request:
+  pipeline:
+    - uses: crabbro.rewrite-request-json
+      with:
+        edits:
+          - select: "$.messages[*]"
+            where: {role: system}
+            set: {role: user}
+            remove: [clear_at]
+          - select: "$.messages[*].content[*].cache_control"
+            where: {ttl: "1h"}
+            set: {ttl: "5m"}
+    - uses: crabbro.gateway-offload
+      with:
+        protocol: anthropic-messages
+        model: deepseek-anthropic
+```
+
+`select` uses a JSONPath subset: `$` for the root, `.field` for a member, and
+`[*]` or a zero-based index such as `[0]` for array elements. Only selected
+objects can be edited. An optional `where` matches when every named field
+exists and equals its JSON scalar value. Numeric matches preserve the exact
+JSON number representation. An omitted `where` matches all selected objects.
+
+`set` adds or replaces fields with JSON values, including null. `remove`
+deletes fields when present. Both refer to direct fields of the selected object,
+and the same field cannot appear in both. Each edit evaluates `where` before
+changing its object. Later edits see earlier changes. The example changes the
+message's instruction priority, removes its turn-scoped expiry, and adjusts
+the cache TTL in message content.
+
+Rewrites run in rule, stage, and edit order at dispatch, before forwarding or
+offloading. A stage accepts up to 32 edits. The uncompressed JSON request body
+can be up to 32 MiB. A body that cannot be rewritten is rejected before
+dispatch. Subscription credentials are scrubbed when offloading.
 
 ### Mock a login
 

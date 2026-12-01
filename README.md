@@ -286,6 +286,7 @@ request:
 | `crabbro.set-request-header` | `name`, `value` | Set a request header |
 | `crabbro.remove-request-header` | `name` | Remove a request header |
 | `crabbro.rewrite-url` | `url` (http/https, no userinfo) | Change URL, dial host, TLS name, and Host together |
+| `crabbro.rewrite-request-json` | `edits` with `select`, optional `where`, and `set` or `remove` | Apply ordered field changes to selected JSON objects |
 | `crabbro.gateway-offload` | `protocol: responses` or `anthropic-messages`, `model: plan/model` or a gateway route model | Send a sanitized request to the local gateway and skip the subscription upstream |
 | `crabbro.mock-response` | `status`, optional `headers`, optional `body` | Skip upstream |
 | `crabbro.block` | `status`, optional `body` | Skip upstream with that status |

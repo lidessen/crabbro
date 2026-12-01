@@ -1,10 +1,37 @@
 package rule
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/lidessen/crabbro/internal/shared"
 )
+
+func TestValidateRequestJSONEdits(t *testing.T) {
+	const prefix = `version: 1
+id: edit-request
+on:
+  request:
+    host: example.com
+request:
+  pipeline:
+    - uses: crabbro.rewrite-request-json
+      with:
+`
+	for _, tc := range []struct{ name, with, want string }{
+		{"legacy shape", "        path: messages.*.role\n        from: system\n        to: user\n", "schema"},
+		{"conflicting fields", "        edits:\n          - select: '$'\n            set: {role: user}\n            remove: [role]\n", "conflicting remove field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, d := range Validate(prefix+tc.with, true, nil) {
+				if strings.Contains(d.Message, tc.want) {
+					return
+				}
+			}
+			t.Fatalf("missing validation diagnostic %q", tc.want)
+		})
+	}
+}
 
 func TestValidateOutput_NoMatch(t *testing.T) {
 	out := ruleOutput{Match: false}

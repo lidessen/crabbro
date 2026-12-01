@@ -16,6 +16,7 @@ var builtinPhase = map[string]string{
 	"crabbro.set-request-header":     "request",
 	"crabbro.remove-request-header":  "request",
 	"crabbro.rewrite-url":            "request",
+	"crabbro.rewrite-request-json":   "request",
 	"crabbro.mock-response":          "request",
 	"crabbro.block":                  "request",
 	"crabbro.abort":                  "request",
@@ -865,6 +866,8 @@ func builtinAction(uses string, with map[string]any) (shared.RuleAction, error) 
 		typ = shared.ActionRemoveRequestHeader
 	case "crabbro.rewrite-url":
 		typ = shared.ActionRewriteURL
+	case "crabbro.rewrite-request-json":
+		typ = shared.ActionRewriteRequestJSON
 	case "crabbro.mock-response":
 		typ = shared.ActionMockResponse
 	case "crabbro.block":

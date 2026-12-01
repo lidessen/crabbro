@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lidessen/crabbro/internal/shared"
+	"github.com/lidessen/crabbro/internal/transform"
 )
 
 // MaxMockResponseBodyLen is the maximum allowed size for a mockResponse body.
@@ -209,6 +210,11 @@ func validateAction(a ruleAction) (shared.RuleAction, error) {
 		return validateAbort(a.Params)
 	case shared.ActionRewriteURL:
 		return validateRewriteURL(a.Params)
+	case shared.ActionRewriteRequestJSON:
+		if _, err := transform.ParseJSONRewrites(a.Params); err != nil {
+			return shared.RuleAction{}, err
+		}
+		return shared.RuleAction{Type: actionType, Params: a.Params}, nil
 	case shared.ActionSetResponseHeader:
 		return validateHeaderAction(shared.ActionSetResponseHeader, a.Params)
 	case shared.ActionRemoveResponseHeader:

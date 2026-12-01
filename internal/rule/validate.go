@@ -3,12 +3,16 @@ package rule
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
 	_ "embed"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/lidessen/crabbro/internal/transform"
 )
 
 //go:embed rule.v1.json
@@ -370,6 +374,11 @@ func checkAction(path string, st Stage, phase string, known map[string]bool, inP
 			}
 		}
 	}
+	if st.Uses == "crabbro.rewrite-request-json" {
+		if err := checkRequestJSONEdits(st.With); err != nil {
+			out = append(out, Diagnostic{Path: path + ".with.edits", Message: err.Error()})
+		}
+	}
 	out = append(out, checkTemplates(path+".with", st.With, false, known)...)
 	out = append(out, checkTemplates(path+".env", st.Env, false, known)...)
 	out = append(out, checkTemplates(path+".instance", map[string]any{"instance": st.Instance}, false, known)...)
@@ -377,6 +386,28 @@ func checkAction(path string, st Stage, phase string, known map[string]bool, inP
 		known[st.ID] = true
 	}
 	return out
+}
+
+func checkRequestJSONEdits(with map[string]any) error {
+	edits, _ := with["edits"].([]any)
+	literals := slices.Clone(edits)
+	for i, value := range edits {
+		edit, _ := value.(map[string]any)
+		selector, _ := edit["select"].(string)
+		if _, template := wholeExpr(selector); template {
+			// checkTemplates validates the expression. The action validates the
+			// resolved selector before dispatch.
+			literal := maps.Clone(edit)
+			literal["select"] = "$"
+			literals[i] = literal
+		}
+	}
+	params := maps.Clone(with)
+	if params != nil {
+		params["edits"] = literals
+	}
+	_, err := transform.ParseJSONRewrites(params)
+	return err
 }
 
 func checkIf(path, src string) []Diagnostic {

@@ -115,6 +115,26 @@
       },
       "allOf": [
         {
+          "if": { "properties": { "uses": { "const": "crabbro.rewrite-request-json" } }, "required": ["uses"] },
+          "then": {
+            "required": ["with"],
+            "properties": {
+              "with": {
+                "additionalProperties": false,
+                "required": ["edits"],
+                "properties": {
+                  "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 32,
+                    "items": { "$ref": "#/$defs/requestJSONEdit" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
           "if": { "properties": { "uses": { "const": "crabbro.gateway-offload" } }, "required": ["uses"] },
           "then": { "required": ["with"], "properties": { "with": { "type": "object", "required": ["protocol", "model"], "properties": { "protocol": { "enum": ["responses", "anthropic-messages", "anthropic-count-tokens"] }, "model": { "type": "string", "pattern": "^\\S(.*\\S)?$" }, "modelMap": { "type": "object", "propertyNames": { "pattern": "^\\S(.*\\S)?$" }, "additionalProperties": { "type": "string", "pattern": "^\\S(.*\\S)?$" } }, "preserveClientModel": { "type": "boolean" }, "fallbackToUpstream": { "type": "boolean", "default": false } } } } }
         },
@@ -127,6 +147,45 @@
         { "required": ["uses"], "not": { "required": ["run"] } },
         { "required": ["run"], "not": { "required": ["uses"] } }
       ]
+    },
+    "requestJSONField": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+    "requestJSONEdit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["select"],
+      "anyOf": [
+        { "required": ["set"] },
+        { "required": ["remove"] }
+      ],
+      "properties": {
+        "select": {
+          "type": "string",
+          "maxLength": 256,
+          "anyOf": [
+            { "pattern": "^\\$(\\.[A-Za-z_][A-Za-z0-9_]{0,63}|\\[(\\*|0|[1-9][0-9]{0,8})\\])*$" },
+            { "pattern": "^\\$\\{\\{.*\\}\\}$" }
+          ]
+        },
+        "where": {
+          "type": "object",
+          "maxProperties": 16,
+          "propertyNames": { "$ref": "#/$defs/requestJSONField" },
+          "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
+        },
+        "set": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "propertyNames": { "$ref": "#/$defs/requestJSONField" }
+        },
+        "remove": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/requestJSONField" }
+        }
+      }
     },
     "select": {
       "type": "object",
