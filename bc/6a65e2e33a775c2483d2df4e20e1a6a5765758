@@ -1,0 +1,45 @@
+README.md
+  s_a3d5c1d98c81f4::t_bdff685d18f197 418-422
+cmd/crabbro-ui/main.go
+  s_a3d5c1d98c81f4::t_7f4e7e94a87490 84-90
+cmd/crabbro-ui/tray.go
+  s_a3d5c1d98c81f4::t_36d7b7eb39593b 1-236
+cmd/crabbro-ui/tray_test.go
+  s_a3d5c1d98c81f4::t_36a2d25490633e 1-74
+cmd/crabbro-ui/gateway.go
+  s_4b9df3ca2b32a9::t_93a1dfdf4aa1a2 307,318-334
+cmd/crabbro-ui/gateway_test.go
+  s_4b9df3ca2b32a9::t_607cfcd6e79f42 49-56,182-189
+internal/gateway/gateway.go
+  s_4b9df3ca2b32a9::t_03b52712982bb4 13,507-514,542-550
+internal/gateway/openai_decisions_failover_test.go
+  s_4b9df3ca2b32a9::t_0395628e450127 10,171-177
+internal/shared/aliases.go
+  s_4b9df3ca2b32a9::t_143a8f5903b308 78
+pkg/api/gateway.go
+  s_4b9df3ca2b32a9::t_07bd291affa067 216-221,233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "bc6a65e2e33a775c2483d2df4e20e1a6a5765758",
+  "prompts": {},
+  "sessions": {
+    "s_4b9df3ca2b32a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22f66-b0ef-7391-aa20-1a4faabbfb31",
+        "model": "unknown"
+      },
+      "human_author": "Lidessen <ztytotoro@outlook.com>"
+    },
+    "s_a3d5c1d98c81f4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c86733bb-125d-4692-ac29-53209d28c406",
+        "model": "claude-code-deepseek"
+      },
+      "human_author": "Lidessen <ztytotoro@outlook.com>"
+    }
+  }
+}

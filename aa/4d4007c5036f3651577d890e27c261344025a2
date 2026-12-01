@@ -1,0 +1,85 @@
+cmd/crabbro-ui/requests.go
+  s_a3d5c1d98c81f4::t_8cc43b0225ce4a 522-525
+docs/design/ui-api.md
+  s_a3d5c1d98c81f4::t_4e0c39fda97bc0 59-60
+go.mod
+  s_a3d5c1d98c81f4::t_69a8b6e3da8b2b 6
+go.sum
+  s_a3d5c1d98c81f4::t_0b6afc81ba3cfc 3-4
+internal/api/handlers.go
+  s_a3d5c1d98c81f4::t_65c9d7f9cd402a 299
+internal/api/response_body.go
+  s_a3d5c1d98c81f4::t_c288001aeccc4b 1-83
+internal/api/response_body_test.go
+  s_a3d5c1d98c81f4::t_f3be6ebd08024f 1-90
+internal/proxy/yaml_rules_test.go
+  s_a3d5c1d98c81f4::t_28395da8ffead6 13,111-168
+internal/rule/engine.go
+  s_a3d5c1d98c81f4::t_6d6264b528c393 40-42
+internal/rule/pipeline.go
+  s_a3d5c1d98c81f4::t_39cdd6bcc19718 57
+pkg/api/api.go
+  s_a3d5c1d98c81f4::t_492451477cf3c4 59-63
+docs/design/gateway.md
+  s_4b9df3ca2b32a9::t_a7cd1074858446 772-789
+docs/design/rules.md
+  s_4b9df3ca2b32a9::t_4fd0c0bc25a635 112,153-158
+internal/gateway/advisor.go
+  s_4b9df3ca2b32a9::t_b91e49ce2f58b3 1-402
+internal/gateway/advisor_stream.go
+  s_4b9df3ca2b32a9::t_a63419e7e2d975 1-375
+internal/gateway/advisor_test.go
+  s_4b9df3ca2b32a9::t_d88c5b5a4045b9 1-249
+internal/gateway/codec/bridge.go
+  s_4b9df3ca2b32a9::t_9761e2067366c1 525-534
+internal/gateway/codec/ingress.go
+  s_4b9df3ca2b32a9::t_f53ffb908a94f9 31-32
+internal/gateway/config/gateway-route.v1.json
+  s_4b9df3ca2b32a9::t_08fea63cb1327b 57-73
+internal/gateway/config/types.go
+  s_4b9df3ca2b32a9::t_cff3894fc95bb9 558-574
+internal/gateway/config/validate.go
+  s_4b9df3ca2b32a9::t_8489235dc1b429 215-221,348-368
+internal/gateway/executor/executor.go
+  s_4b9df3ca2b32a9::t_23cd7a831e00a1 98
+internal/gateway/gateway.go
+  s_4b9df3ca2b32a9::t_2b4e9707df9c9f 283-285
+internal/gateway/offload.go
+  s_4b9df3ca2b32a9::t_a924438cd48574 13-16,37
+internal/proxy/exchange.go
+  s_4b9df3ca2b32a9::t_73cfe7c98bdfc0 462,484-487,694-696
+internal/proxy/offload_credentials.go
+  s_4b9df3ca2b32a9::t_ab8c0065e5d424 1-173
+internal/proxy/offload_request.go
+  s_4b9df3ca2b32a9::t_7b0b90a56d855a 57-61,64-65,69-72
+internal/proxy/offload_request_test.go
+  s_4b9df3ca2b32a9::t_a75d75dbad4b69 5,7,14-82,139-140,150,155-158,166-167,175,197-199,226,293-314
+internal/proxy/websocket.go
+  s_4b9df3ca2b32a9::t_dab6d0b6e796c5 616,618,620,625,634,636,653,685-686,694-755
+schemas/gateway-route.v1.json
+  s_4b9df3ca2b32a9::t_3838ac5c2fbb4b 57-73
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "aa4d4007c5036f3651577d890e27c261344025a2",
+  "prompts": {},
+  "sessions": {
+    "s_4b9df3ca2b32a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22f66-b0ef-7391-aa20-1a4faabbfb31",
+        "model": "unknown"
+      },
+      "human_author": "Lidessen <ztytotoro@outlook.com>"
+    },
+    "s_a3d5c1d98c81f4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c86733bb-125d-4692-ac29-53209d28c406",
+        "model": "claude-code-deepseek"
+      },
+      "human_author": "Lidessen <ztytotoro@outlook.com>"
+    }
+  }
+}
