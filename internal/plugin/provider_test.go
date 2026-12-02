@@ -64,7 +64,12 @@ func TestProviderRegistrationAndAuthRPC(t *testing.T) {
 				t.Fatal("unrelated credential accepted")
 			}
 			req.CredentialRef = "assigned"
-			listener, err := net.Listen("unix", filepath.Join(t.TempDir(), "probe.sock"))
+			probeDir, err := os.MkdirTemp("/tmp", "cb-probe-*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(probeDir)
+			listener, err := net.Listen("unix", filepath.Join(probeDir, "probe.sock"))
 			if errors.Is(err, syscall.EPERM) {
 				t.Skip("sandbox denies Unix socket listeners")
 			}

@@ -4,7 +4,7 @@ Status: Implemented
 Date: 2026-11-19  
 Scope: Prerequisite shared-core refactoring and an independent local LLM & Decision gateway subsystem inside `crabbrod` that aggregates API-key coding plans across `openai-chat`, `openai-responses`, `anthropic`, `gemini`, `typesafe-jev`, and `openai-decisions`.
 
-Cross-references: [NETWORK_PIPELINE_DESIGN.md](../../NETWORK_PIPELINE_DESIGN.md), [rules.md](./rules.md), [plugins.md](./plugins.md), [ui-api.md](./ui-api.md), [gateway-plan.v1.json](../../schemas/gateway-plan.v1.json), [gateway-route.v1.json](../../schemas/gateway-route.v1.json).
+Cross-references: [NETWORK_PIPELINE_DESIGN.md](./NETWORK_PIPELINE_DESIGN.md), [rules.md](./rules.md), [plugins.md](./plugins.md), [ui-api.md](./ui-api.md), [gateway-plan.v1.json](../../schemas/gateway-plan.v1.json), [gateway-route.v1.json](../../schemas/gateway-route.v1.json).
 
 ---
 

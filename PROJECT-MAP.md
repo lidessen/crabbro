@@ -1,7 +1,7 @@
 # Crabbro Project Map
 
 - Status: current
-- Last verified: `3a8f3bb` / 2026-11-21
+- Last verified: `6af36ea` / 2026-12-03
 - Maintainer: crabbro
 - Strategic health: Watch — forward HTTP/MITM proxy, YAML pipelines, MyGo desktop UI, and multi-protocol LLM/Decision gateway are implemented; browser-extension attribution and >256 KiB response rewrites remain out of tree.
 - Purpose: Help technical decision-makers judge architectural integrity and project health; no daily todo lists or unverified claims.
@@ -65,6 +65,8 @@ internal/secret | ExchangeSink (ring/history.db) | usage.db | internal/decision 
 | `scripts/install.sh` | Build CLI, daemon, and `Crabbro.app` (macOS) / CLI (Linux) | Available | [scripts/install.sh](scripts/install.sh) |
 
 ## 6. Changes, Risks & Health
+
+- Phase 1 adds authoritative local endpoint discovery via `GET /v1/status`, the `daemon start` bound snapshot, and `gateway client-env`, with explicit `--uds-path` isolation; related code is split across `internal/api`, `cmd/crabbro`, `internal/gateway/router`, and `internal/gateway/executor`.
 
 - Recent changes: Renamed from Chiling to Crabbro (`dc469ae`, 2026-11-19) and landed the multi-protocol LLM & Decision Gateway with shared core refactoring (`3a8f3bb`, 2026-11-20).
 - Drift risk: Adding proxy rewrite features to gateway streams or bypassing atomic config validation would collapse the clean two-plane architecture.
