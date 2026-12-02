@@ -30,6 +30,8 @@ type IngressInfo struct {
 	CleanQuery     string
 	// RouteOverride is assigned by internal gateway callers only.
 	RouteOverride string
+	// AdvisorMaxTokens marks a local Advisor subcall. Zero uses the selected model's limit.
+	AdvisorMaxTokens *int
 }
 
 // ParseIngress parses the HTTP path (including optional /p/{profile} prefix),

@@ -97,6 +97,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	sig := router.ExtractSignals(ingress.Profile, ingress.Protocol, ingress.Family, ingress.RequestedModel, ingress.SessionHint, rawBody)
 	sig.RouteOverride = ingress.RouteOverride
 	sig.Operation = ingress.Action
+	sig.NeedAdvisorOutputLimit = ingress.AdvisorMaxTokens != nil && *ingress.AdvisorMaxTokens == 0
 
 	// Start capture record early (without secrets) if capture is enabled.
 	rec := e.startRecord(r, snap, ingress, sig, rawBody, started)
@@ -252,6 +253,17 @@ func (e *Executor) tryCandidate(
 	exStarted time.Time,
 ) attemptOutcome {
 	attStart := time.Now()
+	if ingress.AdvisorMaxTokens != nil {
+		body, err := advisorCandidateBody(cand, rawBody, *ingress.AdvisorMaxTokens)
+		if err != nil {
+			*attempts = append(*attempts, shared.GatewayAttempt{
+				Plan: cand.Plan.ID, Model: cand.Target.Model, Protocol: cand.EndpointProto,
+				ErrorKind: "advisor_output_limit", ErrorMessage: err.Error(),
+			})
+			return attemptOutcome{retryable: true, errMsg: err.Error()}
+		}
+		rawBody = body
+	}
 	auth := e.authenticator(cand)
 	err := auth.Load(r.Context())
 	scrubVals := auth.ScrubValues()
@@ -409,6 +421,12 @@ func (e *Executor) tryCandidate(
 
 	if e.Ledger != nil && e.Ledger.Calibrator != nil {
 		e.Ledger.Calibrator.UpdateHeaders(cand.Plan.ID, resp.Header, time.Now().UTC())
+	}
+	if ingress.AdvisorMaxTokens != nil {
+		idle := cand.Plan.Timeout.IdleDuration()
+		timer := time.AfterFunc(idle, cancelReq)
+		defer timer.Stop()
+		resp.Body = &advisorIdleBody{ReadCloser: resp.Body, timer: timer, idle: idle}
 	}
 
 	// Non-2xx response -> read bounded body, classify, cooldown, failover if retryable.

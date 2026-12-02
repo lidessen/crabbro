@@ -43,6 +43,9 @@ type Signals struct {
 	toolPrefix           [sha256.Size]byte
 	mayBeAuxiliary       bool
 	hasAuxiliaryPrompt   bool
+
+	// A local Advisor without a caller budget needs a model limit for Anthropic.
+	NeedAdvisorOutputLimit bool
 }
 
 // ExtractSignals inspects headers and JSON payload bytes without calling any external model.

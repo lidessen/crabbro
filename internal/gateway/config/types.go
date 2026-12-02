@@ -582,10 +582,13 @@ type RoutePolicy struct {
 	SemanticTiering SemanticTieringSpec `yaml:"semanticTiering,omitempty" json:"semanticTiering,omitempty"`
 }
 
-// AdvisorSpec authorizes the client model IDs that can request local advice.
+const AdvisorContextConversation = "conversation"
+
+// AdvisorSpec authorizes the client model IDs and context used for local advice.
 type AdvisorSpec struct {
-	Enabled bool              `yaml:"enabled" json:"enabled"`
-	Models  map[string]string `yaml:"models,omitempty" json:"models,omitempty"`
+	Enabled     bool              `yaml:"enabled" json:"enabled"`
+	ContextMode string            `yaml:"contextMode,omitempty" json:"contextMode,omitempty"`
+	Models      map[string]string `yaml:"models,omitempty" json:"models,omitempty"`
 }
 
 // EffectivePreset returns the route's preset name, defaulting to balanced.

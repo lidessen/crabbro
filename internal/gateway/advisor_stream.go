@@ -144,7 +144,7 @@ func (g *Gateway) readAdvisorRound(req *http.Request, snap *config.Snapshot, ing
 			output.writer.Header().Set("Content-Type", value)
 		}
 		output.writer.WriteHeader(response.StatusCode)
-		_, _ = io.Copy(output.writer, io.LimitReader(response.Body, maxAdvisorReplyBytes))
+		_, _ = io.Copy(output.writer, response.Body)
 		return nil, errAdvisorResponseForwarded
 	}
 	if !strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
@@ -282,7 +282,7 @@ func (b *advisorBlock) fullBlock() map[string]any {
 	return b.data
 }
 
-func (t *advisorTurn) finishRound(round *advisorRound, output *advisorOutput, consult func(json.RawMessage) advisorReply) (advised, externalTool bool, err error) {
+func (t *advisorTurn) finishRound(round *advisorRound, output *advisorOutput, consult func(json.RawMessage, []map[string]any) advisorReply) (advised, externalTool bool, err error) {
 	assistant := make([]map[string]any, 0, len(round.blocks))
 	var results []map[string]any
 	for _, block := range round.blocks {
@@ -298,7 +298,10 @@ func (t *advisorTurn) finishRound(round *advisorRound, output *advisorOutput, co
 			}
 		default:
 			advised = true
-			result, err := t.runAdvisorTool(output, block, consult)
+			if t.conversation {
+				full["input"] = map[string]any{}
+			}
+			result, err := t.runAdvisorTool(output, block, assistant[:len(assistant)-1], consult)
 			if err != nil {
 				return false, false, err
 			}
@@ -329,7 +332,7 @@ func slicesWithoutAdvisor(tools []json.RawMessage) []json.RawMessage {
 	return kept
 }
 
-func (t *advisorTurn) runAdvisorTool(output *advisorOutput, block *advisorBlock, consult func(json.RawMessage) advisorReply) (map[string]any, error) {
+func (t *advisorTurn) runAdvisorTool(output *advisorOutput, block *advisorBlock, before []map[string]any, consult func(json.RawMessage, []map[string]any) advisorReply) (map[string]any, error) {
 	id := "srvtoolu_" + rand.Text()
 	call := map[string]any{"type": "server_tool_use", "id": id, "name": advisorToolName, "input": map[string]any{}}
 	if err := output.appendBlock(call); err != nil {
@@ -338,14 +341,23 @@ func (t *advisorTurn) runAdvisorTool(output *advisorOutput, block *advisorBlock,
 	reply := advisorReply{code: "max_uses_exceeded"}
 	if t.uses < t.maxUses {
 		t.uses++
-		input := mustAdvisorJSON(block.data["input"])
-		if block.value.Len() > 0 {
-			input = json.RawMessage(block.value.String())
+		var input json.RawMessage
+		if !t.conversation {
+			input = mustAdvisorJSON(block.data["input"])
+			if block.value.Len() > 0 {
+				input = json.RawMessage(block.value.String())
+			}
 		}
-		reply = consult(input)
+		reply = consult(input, before)
 	}
-	content := map[string]any{"type": "advisor_result", "text": reply.text, "stop_reason": "end_turn"}
-	result := map[string]any{"type": "tool_result", "tool_use_id": block.id, "content": reply.text}
+	content := map[string]any{"type": "advisor_result", "text": reply.text}
+	if reply.stopReason != "" {
+		content["stop_reason"] = reply.stopReason
+	}
+	result := map[string]any{"type": "tool_result", "tool_use_id": block.id, "content": advisorGuidance(reply.text, reply.stopReason)}
+	if reply.text == "" && reply.stopReason == "max_tokens" {
+		result["is_error"] = true
+	}
 	if reply.code != "" {
 		content = map[string]any{"type": "advisor_tool_result_error", "error_code": reply.code}
 		result["is_error"] = true

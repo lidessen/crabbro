@@ -68,6 +68,7 @@
           "required": ["enabled"],
           "properties": {
             "enabled": { "type": "boolean" },
+            "contextMode": { "enum": ["summary", "conversation"], "default": "summary", "description": "Pass model-written summary arguments or bounded conversation text to the advisor route." },
             "models": {
               "type": "object",
               "maxProperties": 16,

@@ -661,6 +661,11 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		cand.EndpointProto = epProto
 		cand.Endpoint = ep
 		cand.NativeProtocol = epProto == sig.Protocol
+		if sig.NeedAdvisorOutputLimit && epProto == config.ProtocolAnthropic && ms.MaxOutputTokens <= 0 {
+			cand.RejectReason = "Anthropic advisor model needs maxOutputTokens"
+			out = append(out, cand)
+			continue
+		}
 		if sig.Operation == "count_tokens" && (epProto != config.ProtocolAnthropic || !ms.AllowsCountTokens()) {
 			cand.RejectReason = "model endpoint does not support Anthropic count_tokens"
 			out = append(out, cand)

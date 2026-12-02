@@ -18,12 +18,16 @@ import (
 
 func TestLocalAdvisorRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		stream bool
-		mixed  bool
-		fail   bool
-		model  string
-		off    bool
+		name         string
+		stream       bool
+		mixed        bool
+		fail         bool
+		model        string
+		off          bool
+		conversation bool
+		emptyInput   bool
+		maxTokens    int
+		truncated    string
 	}{
 		{name: "stream", stream: true},
 		{name: "JSON", fail: true},
@@ -31,6 +35,10 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 		{name: "select alternate advisor", stream: true, model: "sonnet-alternate[1m]"},
 		{name: "unknown advisor model", stream: true, model: "uncatalogued"},
 		{name: "advisor disabled", stream: true, off: true},
+		{name: "empty input with conversation", stream: true, conversation: true, emptyInput: true},
+		{name: "empty input with summary", stream: true, emptyInput: true},
+		{name: "explicit advisor budget with partial streamed advice", stream: true, maxTokens: 2048, truncated: "partial"},
+		{name: "advisor budget above model limit with no visible advice", stream: true, maxTokens: 256000, truncated: "empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mainCalls, adviceCalls atomic.Int32
@@ -49,13 +57,32 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 				case "/v1/messages":
 					adviceCalls.Add(1)
 					wantModel := "sonnet"
+					wantMaxTokens := 128000
 					if tc.model == "sonnet-alternate[1m]" {
 						wantModel = "sonnet-alternate"
+						wantMaxTokens = 32000
 					}
-					if !strings.Contains(b, "context digest") || !strings.Contains(b, "latest question") ||
-						strings.Contains(b, "private full history") || strings.Contains(b, `"tools"`) ||
-						!strings.Contains(b, `"model":"`+wantModel+`"`) {
+					if tc.maxTokens > 0 {
+						wantMaxTokens = min(wantMaxTokens, tc.maxTokens)
+					}
+					var request struct {
+						Stream    bool `json:"stream"`
+						MaxTokens int  `json:"max_tokens"`
+					}
+					if err := json.Unmarshal(raw, &request); err != nil || !request.Stream || request.MaxTokens != wantMaxTokens {
+						t.Errorf("advisor request stream=%t max_tokens=%d, want streaming with %d", request.Stream, request.MaxTokens, wantMaxTokens)
+					}
+					if strings.Contains(b, `"tools"`) || !strings.Contains(b, `"model":"`+wantModel+`"`) {
 						t.Error("advisor received the wrong context")
+					}
+					if tc.conversation {
+						checkAdvisorConversation(t, raw)
+					} else if !strings.Contains(b, "context digest") || !strings.Contains(b, "latest question") || strings.Contains(b, "private full history") {
+						t.Error("summary route did not preserve its context boundary")
+					}
+					if tc.truncated != "" {
+						writeTruncatedAdvisor(w, tc.truncated == "partial")
+						return
 					}
 					w.Header().Set("Content-Type", "application/json")
 					if tc.fail {
@@ -73,22 +100,33 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 						}
 						chatAdvisorFrame(w, `{"delta":{"content":"Direct answer."},"finish_reason":"stop"}`)
 					} else if attempt == 1 {
-						if !strings.Contains(b, `"context_summary"`) || strings.Contains(b, advisorToolType) {
+						if strings.Contains(b, `"context_summary"`) == tc.conversation || strings.Contains(b, advisorToolType) {
 							t.Error("advisor declaration was not converted")
 						}
 						chatAdvisorFrame(w, `{"delta":{"content":"Before advice. "}}`)
-						chatAdvisorFrame(w, `{"delta":{"tool_calls":[{"index":0,"id":"call_advisor","type":"function","function":{"name":"advisor","arguments":"{\"context_summary\":\"context digest\","}}]}}`)
-						chatAdvisorFrame(w, `{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"question\":\"latest question\"}"}}]}}`)
+						if tc.emptyInput {
+							chatAdvisorFrame(w, `{"delta":{"tool_calls":[{"index":0,"id":"call_advisor","type":"function","function":{"name":"advisor","arguments":"{}"}}]}}`)
+						} else {
+							chatAdvisorFrame(w, `{"delta":{"tool_calls":[{"index":0,"id":"call_advisor","type":"function","function":{"name":"advisor","arguments":"{\"context_summary\":\"context digest\","}}]}}`)
+							chatAdvisorFrame(w, `{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"question\":\"latest question\"}"}}]}}`)
+						}
+						if tc.conversation {
+							chatAdvisorFrame(w, `{"delta":{"content":"After the consultation request."}}`)
+						}
 						if tc.mixed {
 							chatAdvisorFrame(w, `{"delta":{"tool_calls":[{"index":1,"id":"call_client","type":"function","function":{"name":"client_tool","arguments":"{\"x\":1}"}}]}}`)
 						}
 						chatAdvisorFrame(w, `{"delta":{},"finish_reason":"tool_calls"}`)
 					} else {
 						want := "check the edge case"
-						if tc.fail {
+						if tc.emptyInput && !tc.conversation {
+							want = "unavailable"
+						} else if tc.fail {
 							want = "too_many_requests"
 						} else if tc.model == "uncatalogued" {
 							want = "model_not_found"
+						} else if tc.truncated != "" {
+							want = "Advisor reached its output token limit"
 						}
 						if !strings.Contains(b, want) || !strings.Contains(b, `"tool_call_id":"call_advisor"`) {
 							t.Error("primary model did not receive the advice result")
@@ -103,7 +141,7 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 			}))
 			defer up.Close()
 
-			g := setupAdvisorGateway(t, up.URL, tc.off)
+			g := setupAdvisorGateway(t, up.URL, tc.off, tc.conversation)
 			model := tc.model
 			if model == "" {
 				model = "sonnet"
@@ -112,9 +150,22 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 			if tc.off {
 				choice = `,"tool_choice":{"type":"tool","name":"advisor"}`
 			}
-			reqBody := fmt.Sprintf(`{"model":"main","stream":%t,"max_tokens":64,"messages":[{"role":"user","content":"private full history"}],
-				"tools":[{"type":"advisor_20260301","name":"advisor","model":%q},
-				{"name":"client_tool","input_schema":{"type":"object"}}]%s}`, tc.stream, model, choice)
+			messages := `[{"role":"user","content":"private full history"}]`
+			if tc.conversation {
+				messages = fmt.Sprintf(`[
+					{"role":"user","content":[{"type":"text","text":%[1]q},{"type":"text","text":%[1]q},{"type":"text","text":%[1]q},{"type":"text","text":%[1]q}]},
+					{"role":"assistant","content":[{"type":"thinking","thinking":"private reasoning"},{"type":"tool_use","name":"client_tool","id":"read_design","input":{"file":"private tool arguments"}}]},
+					{"role":"user","content":[{"type":"tool_result","tool_use_id":"read_design","content":[{"type":"text","text":"Design material with synthetic-review-key"}]}]},
+					{"role":"user","content":[{"type":"text","text":"Review the atomic-write design"}]}
+				]`, strings.Repeat("旧", 125000)+"older transcript tail")
+			}
+			budget := ""
+			if tc.maxTokens > 0 {
+				budget = fmt.Sprintf(`,"max_tokens":%d`, tc.maxTokens)
+			}
+			reqBody := fmt.Sprintf(`{"model":"main","stream":%t,"max_tokens":64,"system":"private system instructions","messages":%s,
+				"tools":[{"type":"advisor_20260301","name":"advisor","model":%q%s},
+				{"name":"client_tool","input_schema":{"type":"object"}}]%s}`, tc.stream, messages, model, budget, choice)
 			req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(reqBody))
 			req.Header.Set("X-Client-Context", "synthetic")
 			w := httptest.NewRecorder()
@@ -130,7 +181,7 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 			if tc.off {
 				wantCalls = 1
 			}
-			if tc.off || tc.model == "uncatalogued" {
+			if tc.off || tc.model == "uncatalogued" || (tc.emptyInput && !tc.conversation) {
 				wantAdvice = 0
 			}
 			if mainCalls.Load() != wantCalls || adviceCalls.Load() != wantAdvice {
@@ -144,6 +195,21 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 			}
 			if tc.model == "uncatalogued" && !strings.Contains(wire, `"error_code":"model_not_found"`) {
 				t.Fatalf("unconfigured Advisor did not return model_not_found: %s", wire)
+			}
+			if tc.conversation && (!strings.Contains(wire, `"type":"advisor_result"`) || strings.Contains(wire, `"error_code"`)) {
+				t.Fatal("zero-argument Advisor did not return advice")
+			}
+			if tc.emptyInput && !tc.conversation && !strings.Contains(wire, `"error_code":"unavailable"`) {
+				t.Fatal("summary route accepted an empty call")
+			}
+			if tc.truncated != "" {
+				want := `"stop_reason":"max_tokens","text":"","type":"advisor_result"`
+				if tc.truncated == "partial" {
+					want = `"stop_reason":"max_tokens","text":"check the edge case","type":"advisor_result"`
+				}
+				if !strings.Contains(wire, want) || strings.Contains(wire, "private child thinking") {
+					t.Fatal("truncated advice lost its stop reason or exposed thinking")
+				}
 			}
 			if !strings.Contains(wire, `"type":"server_tool_use"`) || !strings.Contains(wire, `"type":"advisor_tool_result"`) ||
 				!strings.Contains(wire, `"stop_reason":"`+wantStop+`"`) || strings.Contains(wire, `"name":"advisor","type":"tool_use"`) {
@@ -170,11 +236,58 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 	}
 }
 
+func checkAdvisorConversation(t *testing.T, raw []byte) {
+	t.Helper()
+	var request struct {
+		Messages []struct{ Content string }
+	}
+	if err := json.Unmarshal(raw, &request); err != nil || len(request.Messages) != 1 {
+		t.Error("invalid conversation request")
+		return
+	}
+	content := request.Messages[0].Content
+	if len(content) > maxAdvisorContextBytes {
+		t.Errorf("advisor context was %d bytes", len(content))
+	}
+	for _, want := range []string{"Review the atomic-write design", "Design material with [REDACTED]", "Before advice.", "旧旧"} {
+		if !strings.Contains(content, want) {
+			t.Errorf("advisor context missed %q", want)
+		}
+	}
+	for _, excluded := range []string{"private reasoning", "private tool arguments", "private system instructions", "After the consultation request.", "older transcript tail", "synthetic-review-key", "\ufffd"} {
+		if strings.Contains(string(raw), excluded) {
+			t.Errorf("advisor request included %q", excluded)
+		}
+	}
+}
+
 func chatAdvisorFrame(w http.ResponseWriter, choice string) {
 	fmt.Fprintf(w, "data: {\"id\":\"chat\",\"model\":\"deepseek\",\"choices\":[%s]}\n\n", choice)
 }
 
-func setupAdvisorGateway(t *testing.T, upstream string, off bool) *Gateway {
+func writeTruncatedAdvisor(w http.ResponseWriter, partial bool) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	send := func(kind string, fields map[string]any) {
+		fields["type"] = kind
+		_ = codec.WriteSSE(w, kind, fields)
+	}
+	send("message_start", map[string]any{"message": map[string]any{"id": "adv", "role": "assistant", "model": "sonnet", "usage": map[string]int{"input_tokens": 10}}})
+	send("content_block_start", map[string]any{"index": 0, "content_block": map[string]string{"type": "thinking", "thinking": ""}})
+	thinking := strings.Repeat("private child thinking ", 600)
+	for range 22 {
+		send("content_block_delta", map[string]any{"index": 0, "delta": map[string]string{"type": "thinking_delta", "thinking": thinking}})
+	}
+	send("content_block_stop", map[string]any{"index": 0})
+	if partial {
+		send("content_block_start", map[string]any{"index": 1, "content_block": map[string]string{"type": "text", "text": "check the "}})
+		send("content_block_delta", map[string]any{"index": 1, "delta": map[string]string{"type": "text_delta", "text": "edge case"}})
+		send("content_block_stop", map[string]any{"index": 1})
+	}
+	send("message_delta", map[string]any{"delta": map[string]string{"stop_reason": "max_tokens"}, "usage": map[string]int{"output_tokens": 2048}})
+	send("message_stop", map[string]any{})
+}
+
+func setupAdvisorGateway(t *testing.T, upstream string, off, conversation bool) *Gateway {
 	t.Helper()
 	dir := t.TempDir()
 	sec := secret.New(filepath.Join(dir, "secrets"))
@@ -189,6 +302,10 @@ func setupAdvisorGateway(t *testing.T, upstream string, off bool) *Gateway {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = g.Stop() })
+	contextMode := ""
+	if conversation {
+		contextMode = "\n    contextMode: conversation"
+	}
 	for _, cfg := range []struct{ kind, id, yaml string }{
 		{config.KindPlan, "test-plan", fmt.Sprintf(`version: 1
 id: test-plan
@@ -204,8 +321,8 @@ credential: review-key
 endpoints:
   anthropic: {baseUrl: %s}
 models:
-  sonnet: {endpoints: [anthropic]}
-  sonnet-alternate: {endpoints: [anthropic]}
+  sonnet: {endpoints: [anthropic], maxOutputTokens: 128000}
+  sonnet-alternate: {endpoints: [anthropic], maxOutputTokens: 32000}
 `, upstream)},
 		{config.KindRoute, "review", `version: 1
 id: review
@@ -230,13 +347,13 @@ match:
   models: [main]
 policy:
   advisor:
-    enabled: %t
+    enabled: %t%s
     models:
       sonnet: review
       sonnet-alternate: review-alternate
 targets:
   - {plan: test-plan, model: deepseek, endpointProtocol: openai-chat}
-`, !off)},
+`, !off, contextMode)},
 	} {
 		if err := g.Config.Draft(cfg.kind, cfg.id, []byte(cfg.yaml)); err != nil {
 			t.Fatal(err)
