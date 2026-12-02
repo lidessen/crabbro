@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log"
 	"maps"
 	"net/http"
 	"slices"
@@ -322,6 +324,11 @@ func (g *Gateway) askAdvisor(ctx context.Context, snap *config.Snapshot, profile
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		errorBody, readErr := io.ReadAll(io.LimitReader(response.Body, 1024))
+		if readErr != nil {
+			errorBody = append(errorBody, []byte(" [body read failed]")...)
+		}
+		log.Printf("gateway advisor subcall failed: route=%s status=%d body=%q", route, response.StatusCode, secret.ScrubText(string(errorBody), secrets...))
 		return advisorReply{code: advisorHTTPError(ctx, response.StatusCode)}
 	}
 	reply, err := readAdvisorReply(response)
