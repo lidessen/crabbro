@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/lidessen/crabbro/internal/claudecfg"
 	"github.com/lidessen/crabbro/pkg/api"
 	"github.com/lidessen/crabbro/pkg/client"
 )
@@ -144,9 +145,11 @@ type store struct {
 	mitm            api.MITMStatusResponse
 	// mitmKnown is false while the daemon has no MITM to report on: one
 	// started without its flags answers 404 for the status.
-	mitmKnown bool
-	history   api.HistoryStatus
-	lastEvent int64
+	mitmKnown      bool
+	claudeCfg      claudecfg.Status
+	claudeCfgKnown bool
+	history        api.HistoryStatus
+	lastEvent      int64
 
 	gwStatus      api.GatewayStatusResponse
 	gwStatusFetch gwFetch
@@ -480,8 +483,14 @@ func (a *app) snapshot(ctx context.Context, query string) error {
 	usageRequest := a.currentUsageRequest()
 	gwUsage, gwUsageErr := a.c.GatewayUsage(ctx, usageRequest.window, "")
 	gwSecrets, gwSecretsErr := a.c.ListSecrets(ctx)
+	var claudeCfg claudecfg.Status
+	claudeCfgKnown := err == nil && status.ProxyAddr != ""
+	if claudeCfgKnown {
+		claudeCfg = claudecfg.InspectDefault(status.ProxyAddr)
+	}
 
 	a.mu.Lock()
+	a.st.claudeCfg, a.st.claudeCfgKnown = claudeCfg, claudeCfgKnown
 	a.st.status = status
 	a.st.connErr = ""
 	// Requests come oldest first; the table shows the newest at the top.
@@ -595,9 +604,15 @@ func (a *app) refreshNow(ctx context.Context) {
 	usageRequest := a.currentUsageRequest()
 	gwUsage, gwUsageErr := a.c.GatewayUsage(ctx, usageRequest.window, "")
 	gwSecrets, gwSecretsErr := a.c.ListSecrets(ctx)
+	var claudeCfg claudecfg.Status
+	claudeCfgKnown := err == nil && status.ProxyAddr != ""
+	if claudeCfgKnown {
+		claudeCfg = claudecfg.InspectDefault(status.ProxyAddr)
+	}
 
 	a.mu.Lock()
 	if err == nil {
+		a.st.claudeCfg, a.st.claudeCfgKnown = claudeCfg, claudeCfgKnown
 		a.st.status = status
 		a.st.connErr = ""
 	}

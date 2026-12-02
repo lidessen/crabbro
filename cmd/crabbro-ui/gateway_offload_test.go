@@ -185,3 +185,75 @@ func TestGatewayOffloadQuotaAndEvidenceStates(t *testing.T) {
 		t.Fatalf("unrelated remote quota should not hide the local limit: %q", label)
 	}
 }
+
+func TestGatewayOffloadRouteIDMatchesPlan(t *testing.T) {
+	st := store{gwPlansFetch: gwFresh, gwRoutesFetch: gwFresh,
+		gwRoutes: []api.GatewayRouteStatus{{ID: "coding-main", Enabled: true, Models: []string{"other"}, Targets: []api.GatewayRouteTargetStatus{{Enabled: true, Plan: "plan", Model: "model"}}}},
+		gwPlans:  []api.GatewayPlanStatus{{ID: "plan"}},
+	}
+	plans := configuredOffloadPlans(st, []string{"coding-main"})
+	if len(plans) != 1 || plans[0].plan.ID != "plan" || len(plans[0].models) != 1 || plans[0].models[0] != "model" {
+		t.Fatalf("route ID did not resolve its plan: %+v", plans)
+	}
+}
+
+func TestGatewayOffloadEmptySetup(t *testing.T) {
+	a := newAppForTest(store{conn: connConnected, rulesFetch: gwFresh}, 1)
+	a.gwSection = gwOverview
+	tt := ui.NewTester(a.view, 900, 740)
+	tt.Frame()
+	for _, label := range []string{"No gateway offload rules reported", "Open Rules", "crabbro rules create examples/rules/claude-code-offload.yaml --name claude-code-offload --priority 100", "Configure Claude Code proxy"} {
+		if !tt.HasText(label) {
+			t.Errorf("missing %q", label)
+		}
+	}
+	if err := tt.Click("Open Rules"); err != nil {
+		t.Fatal(err)
+	}
+	if a.page != pageRules {
+		t.Fatal("Open Rules did not navigate")
+	}
+}
+
+func TestGatewayOffloadReadinessAndClaudeStatus(t *testing.T) {
+	rules := []api.Rule{{ID: "offload", Enabled: true, Script: offloadOverviewRule}}
+	st := store{conn: connConnected, rulesFetch: gwFresh, rules: rules, offloadRules: describeGatewayOffloads(rules), gwStatusFetch: gwFresh, gwStatus: api.GatewayStatusResponse{Enabled: true}, mitmKnown: true, claudeCfgKnown: true}
+	st.claudeCfg.Detail = "Claude Code CA bundle is missing"
+	a := newAppForTest(st, 1)
+	a.gwSection = gwOverview
+	tt := ui.NewTester(a.view, 900, 740)
+	tt.Frame()
+	for _, label := range []string{"HTTPS interception is off", "Enable HTTPS interception", "Claude Code CA bundle is missing", "Configure Claude Code proxy"} {
+		if !tt.HasText(label) {
+			t.Errorf("missing %q", label)
+		}
+	}
+	a.st.status.MITMEnabled = true
+	a.st.claudeCfg.Configured = true
+	a.st.claudeCfg.ProxyURL = "http://127.0.0.1:23880"
+	tt.Frame()
+	for _, label := range []string{"HTTPS interception does not allow api.anthropic.com", "Claude Code proxy configured (http://127.0.0.1:23880)", "Reconfigure Claude Code proxy"} {
+		if !tt.HasText(label) {
+			t.Errorf("missing %q", label)
+		}
+	}
+	if tt.HasText("Claude Code CA bundle is missing") {
+		t.Error("configured status showed stale detail")
+	}
+}
+
+func TestGatewayOffloadEditRuleSelectsRule(t *testing.T) {
+	rules := []api.Rule{{ID: "other"}, {ID: "offload", Enabled: true, Script: offloadOverviewRule}}
+	st := store{conn: connConnected, rulesFetch: gwFresh, rules: rules, offloadRules: describeGatewayOffloads(rules)}
+	a := newAppForTest(st, 1)
+	a.c = client.New(client.Options{BaseURL: "http://127.0.0.1:1"})
+	a.gwSection = gwOverview
+	tt := ui.NewTester(a.view, 900, 740)
+	tt.Frame()
+	if err := tt.Click("Edit rule"); err != nil {
+		t.Fatal(err)
+	}
+	if a.page != pageRules || a.ruleSel != 1 {
+		t.Fatalf("page = %q, selected = %d", a.page, a.ruleSel)
+	}
+}

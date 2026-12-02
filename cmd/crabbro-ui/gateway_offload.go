@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/lidessen/crabbro/internal/claudecfg"
+	"github.com/lidessen/crabbro/internal/mitm"
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/pkg/api"
 )
@@ -17,6 +18,7 @@ type gatewayOffloadRule struct {
 	id         api.RuleID
 	name       string
 	match      string
+	host       string
 	targets    []string
 	enabled    bool
 	createdAt  time.Time
@@ -39,6 +41,7 @@ func describeGatewayOffloads(rules []api.Rule) []gatewayOffloadRule {
 			continue
 		}
 		m := doc.On.Request
+		offload.host = m.Host
 		path := m.Path
 		if path == "" && m.PathPrefix != "" {
 			path = m.PathPrefix + "*"
@@ -140,6 +143,11 @@ func (a *app) gwOffloads(c *ui.Context, p *palette, st store) {
 		}
 		if len(st.offloadRules) == 0 {
 			ui.Text(c, "No gateway offload rules reported").FontSize(13).TextColor(p.muted)
+			ui.Text(c, "1. Create the example rule.  2. Review it in Rules.  3. Configure Claude Code.").FontSize(12).TextColor(p.muted).FillWidth()
+			ui.Text(c, "crabbro rules create examples/rules/claude-code-offload.yaml --name claude-code-offload --priority 100").FontSize(12).Font(mono()).TextColor(p.text).Selectable().FillWidth()
+			a.ghostButton(c, "offload-open-rules", "Open Rules", nil).Clicked(func() { a.setPage(pageRules) })
+			a.ghostButton(c, "offload-setup-claude", "Configure Claude Code proxy", iconSwitch).
+				Disabled(a.busy != "" || st.conn != connConnected).Clicked(a.actSetupClaudeCode)
 			return
 		}
 		switch {
@@ -151,8 +159,17 @@ func (a *app) gwOffloads(c *ui.Context, p *palette, st store) {
 			ui.Text(c, "Gateway status unavailable").FontSize(12).TextColor(p.muted)
 		case !st.status.MITMEnabled:
 			ui.Text(c, "HTTPS interception is off").FontSize(12).TextColor(p.warning())
+			a.quietButton(c, "offload-enable-mitm", "Enable HTTPS interception", nil).
+				Disabled(a.busy != "").Clicked(func() { a.actSetMITMEnabled(true) })
 		case st.mitmKnown && st.mitm.EmptyAllowDenies && len(st.mitm.AllowPatterns) == 0:
 			ui.Text(c, "HTTPS interception has no allowed hosts").FontSize(12).TextColor(p.warning())
+		}
+		if st.conn == connConnected && !gwOffNow(st) && st.gwStatusFetch == gwFresh && st.status.MITMEnabled && st.mitmKnown {
+			for _, r := range st.offloadRules {
+				if r.enabled && r.host != "" && (slices.ContainsFunc(st.mitm.DenyPatterns, func(pattern string) bool { return mitm.HostMatches(r.host, pattern) }) || !allowsOffloadHost(st.mitm.AllowPatterns, r.host)) {
+					ui.Text(c, "HTTPS interception does not allow "+r.host).FontSize(12).TextColor(p.warning()).FillWidth()
+				}
+			}
 		}
 		for i, r := range st.offloadRules {
 			if i > 0 {
@@ -164,13 +181,26 @@ func (a *app) gwOffloads(c *ui.Context, p *palette, st store) {
 			FontSize(11.5).TextColor(p.faint).FillWidth()
 		if slices.ContainsFunc(st.offloadRules, func(r gatewayOffloadRule) bool { return r.usesClaude }) {
 			hairline(c, p)
-			a.ghostButton(c, "setup-claude-code", "Configure Claude Code proxy", iconSwitch).
+			label := "Configure Claude Code proxy"
+			if st.claudeCfgKnown {
+				if st.claudeCfg.Configured {
+					ui.Text(c, "Claude Code proxy configured ("+st.claudeCfg.ProxyURL+")").FontSize(12).TextColor(p.added).FillWidth()
+					label = "Reconfigure Claude Code proxy"
+				} else if st.claudeCfg.Detail != "" {
+					ui.Text(c, st.claudeCfg.Detail).FontSize(12).TextColor(p.warning()).FillWidth()
+				}
+			}
+			a.ghostButton(c, "setup-claude-code", label, iconSwitch).
 				Disabled(a.busy != "" || st.conn != connConnected).
 				Clicked(a.actSetupClaudeCode)
 			ui.Text(c, "Updates Claude Code user settings and enables HTTPS interception for api.anthropic.com.").FontSize(12).TextColor(p.muted).FillWidth()
 			a.gwClaudeSubscription(c, p)
 		}
 	})
+}
+
+func allowsOffloadHost(patterns []string, host string) bool {
+	return slices.ContainsFunc(patterns, func(pattern string) bool { return mitm.HostMatches(host, pattern) })
 }
 
 func (a *app) gwOffloadRow(c *ui.Context, p *palette, st store, r gatewayOffloadRule, hit gatewayOffloadHit) {
@@ -186,6 +216,15 @@ func (a *app) gwOffloadRow(c *ui.Context, p *palette, st store, r gatewayOffload
 				state = "Last seen " + strings.ToLower(state)
 			}
 			ui.Text(c, state).FontSize(11.5).FontWeight(500).TextColor(tone).SingleLine().Shrink(0)
+			a.quietButton(c, "offload-edit", "Edit rule", nil).Clicked(func() {
+				for i, rule := range st.rules {
+					if rule.ID == r.id {
+						a.ruleSel = i
+						break
+					}
+				}
+				a.setPage(pageRules)
+			})
 			a.ghostButton(c, "offload-toggle", action, iconSwitch).
 				Disabled(a.busy != "" || st.rulesFetch != gwFresh || st.conn != connConnected).
 				Clicked(func() { a.actToggleRule(string(r.id), !r.enabled) })
@@ -258,7 +297,7 @@ func configuredOffloadPlans(st store, targets []string) []gatewayOffloadPlan {
 		}
 		matched := false
 		for _, route := range st.gwRoutes {
-			if !route.Enabled || !slices.Contains(route.Models, target) {
+			if !route.Enabled || (route.ID != target && !slices.Contains(route.Models, target)) {
 				continue
 			}
 			matched = true
