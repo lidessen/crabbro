@@ -68,7 +68,7 @@
           "required": ["enabled"],
           "properties": {
             "enabled": { "type": "boolean" },
-            "contextMode": { "enum": ["summary", "conversation", "transcript"], "default": "summary", "description": "Share model-written summary arguments, bounded conversation text, or the full conversation messages with the advisor route." },
+            "contextMode": { "enum": ["summary", "conversation", "transcript"], "default": "summary", "description": "Share model-written summary arguments, bounded conversation text, or the executor request including its system prompt, tools, and messages with the advisor route." },
             "models": {
               "type": "object",
               "maxProperties": 16,

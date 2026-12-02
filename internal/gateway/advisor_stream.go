@@ -361,7 +361,11 @@ func (t *advisorTurn) runAdvisorTool(output *advisorOutput, block *advisorBlock,
 	if reply.code != "" {
 		content = map[string]any{"type": "advisor_tool_result_error", "error_code": reply.code}
 		result["is_error"] = true
-		result["content"] = "Advisor unavailable (" + reply.code + "). Continue without advice."
+		message := "Advisor unavailable (" + reply.code + ")."
+		if reply.detail != "" {
+			message += " " + reply.detail
+		}
+		result["content"] = message + " Continue without advice."
 	}
 	wire := map[string]any{"type": "advisor_tool_result", "tool_use_id": id, "content": content}
 	return result, output.appendBlock(wire)

@@ -27,6 +27,8 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 		mode        string
 		emptyInput  bool
 		legacyLimit bool
+		forced      bool
+		reviewTool  bool
 		maxTokens   int
 		truncated   string
 	}{
@@ -37,6 +39,9 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 		{name: "unknown advisor model", stream: true, model: "uncatalogued"},
 		{name: "advisor disabled", stream: true, off: true},
 		{name: "empty input with compacted transcript", stream: true, mode: config.AdvisorContextTranscript, emptyInput: true},
+		{name: "transcript with mixed client tools", stream: true, mode: config.AdvisorContextTranscript, emptyInput: true, mixed: true},
+		{name: "transcript with forced Advisor choice", stream: true, mode: config.AdvisorContextTranscript, emptyInput: true, forced: true},
+		{name: "advisor returns a client tool call", stream: true, mode: config.AdvisorContextTranscript, emptyInput: true, reviewTool: true},
 		{name: "empty input with legacy conversation", stream: true, mode: config.AdvisorContextConversation, emptyInput: true},
 		{name: "oversized legacy conversation", stream: true, mode: config.AdvisorContextConversation, emptyInput: true, legacyLimit: true},
 		{name: "empty input with summary", stream: true, emptyInput: true},
@@ -76,7 +81,7 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 					if err := json.Unmarshal(raw, &request); err != nil || !request.Stream || request.MaxTokens != wantMaxTokens {
 						t.Errorf("advisor request stream=%t max_tokens=%d, want streaming with %d", request.Stream, request.MaxTokens, wantMaxTokens)
 					}
-					if strings.Contains(b, `"tools"`) || !strings.Contains(b, `"model":"`+wantModel+`"`) {
+					if (tc.mode != config.AdvisorContextTranscript && strings.Contains(b, `"tools"`)) || !strings.Contains(b, `"model":"`+wantModel+`"`) {
 						t.Error("advisor received the wrong context")
 					}
 					switch tc.mode {
@@ -94,6 +99,10 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 						return
 					}
 					w.Header().Set("Content-Type", "application/json")
+					if tc.reviewTool {
+						io.WriteString(w, `{"id":"adv","type":"message","role":"assistant","content":[{"type":"text","text":"Partial review."},{"type":"tool_use","id":"toolu_read","name":"client_tool","input":{}}],"model":"sonnet","stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":5}}`)
+						return
+					}
 					if tc.fail {
 						w.WriteHeader(http.StatusTooManyRequests)
 						io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"upstream diagnostics"}}`)
@@ -130,6 +139,10 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 						want := "check the edge case"
 						if tc.legacyLimit {
 							want = "prompt_too_long"
+						} else if tc.forced {
+							want = "The original tool_choice forces Advisor"
+						} else if tc.reviewTool {
+							want = "The advisor requested a client tool"
 						} else if tc.emptyInput && !zeroArgs {
 							want = "unavailable"
 						} else if tc.fail {
@@ -158,8 +171,10 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 				model = "sonnet"
 			}
 			choice := ""
-			if tc.off {
+			if tc.off || tc.forced {
 				choice = `,"tool_choice":{"type":"tool","name":"advisor"}`
+			} else if tc.mode == config.AdvisorContextTranscript {
+				choice = `,"tool_choice":{"type":"auto","disable_parallel_tool_use":true}`
 			}
 			messages := `[{"role":"user","content":"private full history"}]`
 			if zeroArgs {
@@ -178,9 +193,9 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 			if tc.maxTokens > 0 {
 				budget = fmt.Sprintf(`,"max_tokens":%d`, tc.maxTokens)
 			}
-			reqBody := fmt.Sprintf(`{"model":"main","stream":%t,"max_tokens":64,"system":"private system instructions","messages":%s,
+			reqBody := fmt.Sprintf(`{"model":"main","stream":%t,"max_tokens":64,"system":[{"type":"text","text":"private system instructions","cache_control":{"type":"ephemeral"}}],"messages":%s,"top_p":0.85,
 				"tools":[{"type":"advisor_20260301","name":"advisor","model":%q%s},
-				{"name":"client_tool","input_schema":{"type":"object"}}]%s}`, tc.stream, messages, model, budget, choice)
+				{"name":"client_tool","description":"Read project evidence","input_schema":{"type":"object","properties":{"file":{"type":"string"}}}}]%s}`, tc.stream, messages, model, budget, choice)
 			req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(reqBody))
 			req.Header.Set("X-Client-Context", "synthetic")
 			w := httptest.NewRecorder()
@@ -196,7 +211,7 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 			if tc.off {
 				wantCalls = 1
 			}
-			if tc.off || tc.model == "uncatalogued" || (tc.emptyInput && !zeroArgs) || tc.legacyLimit {
+			if tc.off || tc.model == "uncatalogued" || (tc.emptyInput && !zeroArgs) || tc.legacyLimit || tc.forced {
 				wantAdvice = 0
 			}
 			if mainCalls.Load() != wantCalls || adviceCalls.Load() != wantAdvice {
@@ -211,8 +226,14 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 			if tc.model == "uncatalogued" && !strings.Contains(wire, `"error_code":"model_not_found"`) {
 				t.Fatalf("unconfigured Advisor did not return model_not_found: %s", wire)
 			}
-			if zeroArgs && !tc.legacyLimit && (!strings.Contains(wire, `"type":"advisor_result"`) || strings.Contains(wire, `"error_code"`)) {
+			if zeroArgs && !tc.legacyLimit && !tc.forced && !tc.reviewTool && (!strings.Contains(wire, `"type":"advisor_result"`) || strings.Contains(wire, `"error_code"`)) {
 				t.Fatal("zero-argument Advisor did not return advice")
+			}
+			if (tc.forced || tc.reviewTool) && (!strings.Contains(wire, `"error_code":"unavailable"`) || strings.Contains(wire, "Partial review.")) {
+				t.Fatal("advisor returned an incompatible tool call or choice as successful advice")
+			}
+			if tc.mixed && !strings.Contains(wire, `"name":"client_tool","type":"tool_use"`) {
+				t.Fatal("the executor's client tool call was not forwarded")
 			}
 			if tc.emptyInput && !zeroArgs && !strings.Contains(wire, `"error_code":"unavailable"`) {
 				t.Fatal("summary route accepted an empty call")
@@ -296,7 +317,7 @@ func checkAdvisorTranscript(t *testing.T, raw []byte) {
 		{"user", `"tool_use_id":"toolu_read_design"`},
 		{"user", "Current task: Review the atomic-write design"},
 		{"assistant", "Before advice."},
-		{"user", "Review the conversation above"},
+		{"user", "Answer that consultation directly"},
 	} {
 		message := request.Messages[i]
 		if message.Role != want.role || !strings.Contains(string(message.Content), want.evidence) {
@@ -309,7 +330,17 @@ func checkAdvisorTranscript(t *testing.T, raw []byte) {
 		!strings.Contains(string(request.Messages[2].Content), "Design material with [REDACTED]") {
 		t.Error("advisor did not receive the compacted message and tool result intact")
 	}
-	for _, excluded := range []string{"private reasoning", "private system instructions", "After the consultation request.", "synthetic-review-key", "Most recent user request"} {
+	for _, expected := range []string{
+		`"system":[{"cache_control":{"type":"ephemeral"},"text":"private system instructions","type":"text"}]`,
+		`"tools":[{"description":"Read project evidence","input_schema":{"properties":{"file":{"type":"string"}},"type":"object"},"name":"client_tool"}]`,
+		`"tool_choice":{"disable_parallel_tool_use":true,"type":"auto"}`,
+		`"top_p":0.85`,
+	} {
+		if !strings.Contains(string(raw), expected) {
+			t.Errorf("advisor transcript lost original request field %s", expected)
+		}
+	}
+	for _, excluded := range []string{advisorToolType, "private reasoning", "After the consultation request.", "synthetic-review-key", "Most recent user request"} {
 		if strings.Contains(string(raw), excluded) {
 			t.Errorf("advisor transcript included %q", excluded)
 		}

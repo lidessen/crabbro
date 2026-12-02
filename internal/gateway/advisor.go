@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -42,6 +43,7 @@ type advisorTurn struct {
 	maxTokens        int64
 	advisorMaxTokens int
 	contextMode      string
+	removeToolChoice bool
 }
 
 func advisorWithoutArguments(mode string) bool {
@@ -231,16 +233,20 @@ func (t *advisorTurn) roundBody() []byte {
 }
 
 func (t *advisorTurn) requestBody() []byte {
-	t.body["tools"] = mustAdvisorJSON(t.tools)
-	t.body["messages"] = mustAdvisorJSON(t.messages)
-	return mustAdvisorJSON(t.body)
+	body := maps.Clone(t.body)
+	body["tools"] = mustAdvisorJSON(t.tools)
+	body["messages"] = mustAdvisorJSON(t.messages)
+	if t.removeToolChoice {
+		delete(body, "tool_choice")
+	}
+	return mustAdvisorJSON(body)
 }
 
 func (t *advisorTurn) clearAdvisorChoice() {
 	var choice struct{ Type, Name string }
 	_ = json.Unmarshal(t.body["tool_choice"], &choice)
 	if len(t.tools) == 0 || (choice.Type == "tool" && choice.Name == advisorToolName) {
-		delete(t.body, "tool_choice")
+		t.removeToolChoice = true
 	}
 }
 
@@ -248,6 +254,7 @@ type advisorReply struct {
 	text       string
 	code       string
 	stopReason string
+	detail     string
 }
 
 func advisorSummary(raw json.RawMessage, secrets []string) string {
@@ -285,9 +292,9 @@ func (g *Gateway) askAdvisor(ctx context.Context, snap *config.Snapshot, profile
 	if g.Executor.Secrets != nil {
 		secrets = append(secrets, g.Executor.Secrets.AllValues()...)
 	}
-	body, code := turn.advisorRequest(route, raw, before, secrets, g.maxBody)
-	if code != "" {
-		return advisorReply{code: code}
+	body, failure := turn.advisorRequest(route, raw, before, secrets, g.maxBody)
+	if failure.code != "" {
+		return failure
 	}
 	ctx, cancel := context.WithCancel(shared.WithOffloadFailureObserver(ctx, nil))
 	defer cancel()
