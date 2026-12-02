@@ -1,0 +1,19 @@
+.gitignore
+  s_dc9a83f174c59b::t_7a3b97ecba639d 8-10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "717bbe1656bf48be792f3a26d933b10ac84b9009",
+  "prompts": {},
+  "sessions": {
+    "s_dc9a83f174c59b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3aabcd6d-2f61-4262-89b7-6594e8542bc4",
+        "model": "claude-code-deepseek"
+      },
+      "human_author": "Lidessen <ztytotoro@outlook.com>"
+    }
+  }
+}
