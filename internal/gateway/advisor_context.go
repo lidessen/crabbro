@@ -33,10 +33,19 @@ func (t *advisorTurn) conversationContext(before []map[string]any, secrets []str
 	remaining := maxAdvisorContextEntry
 	var parts []string
 	add := func(label, text string) {
+		if remaining <= 0 {
+			return
+		}
 		limit := min(maxAdvisorContextEntry, remaining-len(label)-2)
+		if limit <= 0 {
+			return
+		}
 		if text = advisorContextExcerpt(text, limit, secrets); text != "" {
 			parts = append(parts, label+text)
 			remaining -= len(label) + len(text) + 2
+			if remaining < 0 {
+				remaining = 0
+			}
 		}
 	}
 	for _, block := range slices.Backward(before) {
@@ -44,7 +53,11 @@ func (t *advisorTurn) conversationContext(before []map[string]any, secrets []str
 			add("Assistant before consulting:\n", stringField(block, "text"))
 		}
 	}
+	remaining = max(0, remaining)
 	remaining += maxAdvisorContextBytes - maxAdvisorTaskBytes - len(taskHeader) - 2 - maxAdvisorContextEntry
+	if remaining < 0 {
+		remaining = 0
+	}
 	var task string
 	for _, message := range slices.Backward(t.messages) {
 		if remaining <= 0 && task != "" {

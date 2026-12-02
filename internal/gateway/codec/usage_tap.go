@@ -99,6 +99,10 @@ func (t *UsageTap) FeedThroughChatDone(p []byte) (int, bool) {
 }
 
 func (t *UsageTap) feed(p []byte, stopAtDone bool) (int, bool) {
+	// Bytes carried over from an earlier chunk. The buffer never contains a
+	// newline between calls, so everything after the terminal event is a
+	// suffix of p and the leftover only shifts the absolute offset.
+	prevLen := len(t.buf)
 	t.buf = append(t.buf, p...)
 	for {
 		idx := bytes.IndexByte(t.buf, '\n')
@@ -108,7 +112,16 @@ func (t *UsageTap) feed(p []byte, stopAtDone bool) (int, bool) {
 		line := string(bytes.TrimRight(t.buf[:idx], "\r"))
 		t.buf = t.buf[idx+1:]
 		if t.processLine(line) && stopAtDone {
-			n := len(p) - len(t.buf)
+			// Total bytes consumed from the carried-over buffer plus p.
+			consumed := prevLen + len(p) - len(t.buf)
+			// Bytes of this chunk that belong to the prefix ending at [DONE].
+			n := consumed - prevLen
+			if n < 0 {
+				n = 0
+			}
+			if n > len(p) {
+				n = len(p)
+			}
 			t.buf = nil
 			return n, true
 		}
