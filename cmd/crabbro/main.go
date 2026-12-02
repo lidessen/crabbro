@@ -128,6 +128,7 @@ Commands:
   gateway status|plans|routes    Inspect multi-protocol LLM & Decision gateway
   gateway auth <login|status|logout>  Manage gateway account authentication
   gateway usage|preview|reload  View quota usage, dry-run router, or reload config
+  gateway offload [status|setup-claude|enable|disable]  Manage offload readiness
   gateway why <request-id>  Explain a recorded gateway route
   gateway cooldown-clear <plan> Clear an active plan cooldown
   config status             List rule, scope, or gateway config files and drafts
