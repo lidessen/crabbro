@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/shared"
@@ -26,15 +28,9 @@ func gatewayClientEnv(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("usage: crabbro gateway client-env <claude|codex> [--model target] [--base-url url] [--token token] [--json]")
 	}
 	if *base == "" {
-		addr := shared.DefaultGatewayAddr
-		if raw, err := gatewayFetch(cfg, http.MethodGet, "/v1/gateway/status", nil); err == nil {
-			var status shared.GatewayStatusResponse
-			if json.Unmarshal(raw, &status) == nil && status.ListenAddr != "" {
-				addr = status.ListenAddr
-			}
-		}
-		if host, port, err := net.SplitHostPort(addr); err == nil && (host == "" || host == "0.0.0.0" || host == "::") {
-			addr = net.JoinHostPort("127.0.0.1", port)
+		addr, err := discoverGatewayAddr(cfg)
+		if err != nil {
+			return err
 		}
 		*base = "http://" + addr
 	}
@@ -75,4 +71,75 @@ func gatewayClientEnv(cfg *clientConfig, args []string) error {
 
 func gatewayShellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+// discoverGatewayAddr pins legacy follow-up requests to the transport that
+// answered the status request, so they cannot discover a different daemon.
+func discoverGatewayAddr(cfg *clientConfig) (string, error) {
+	selected := *cfg
+	selected.UDSExplicit = true
+	resp, err := doRequest(&selected, http.MethodGet, "/v1/status", nil)
+	if err != nil && !cfg.UDSExplicit && cfg.TCP != "" {
+		selected.UDS = ""
+		selected.UDSExplicit = false
+		resp, err = doRequest(&selected, http.MethodGet, "/v1/status", nil)
+	}
+	if err != nil {
+		if cfg.UDSExplicit {
+			return "", fmt.Errorf("gateway discovery: %w", err)
+		}
+		return shared.DefaultGatewayAddr, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("gateway discovery: status returned %s", resp.Status)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("gateway discovery: %w", err)
+	}
+	var status struct {
+		GatewayEnabled *bool  `json:"gatewayEnabled"`
+		GatewayAddr    string `json:"gatewayAddr"`
+	}
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return "", fmt.Errorf("gateway discovery: %w", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return "", fmt.Errorf("gateway discovery: invalid status response")
+	}
+	_, present := fields["gatewayEnabled"]
+	if present && status.GatewayEnabled == nil {
+		return "", fmt.Errorf("gateway discovery: invalid gatewayEnabled")
+	}
+	addr := status.GatewayAddr
+	if !present {
+		raw, err := gatewayFetch(&selected, http.MethodGet, "/v1/gateway/status", nil)
+		if err != nil {
+			return "", fmt.Errorf("gateway discovery: %w", err)
+		}
+		var legacy shared.GatewayStatusResponse
+		if err := json.Unmarshal(raw, &legacy); err != nil {
+			return "", fmt.Errorf("gateway discovery: %w", err)
+		}
+		if !legacy.Enabled {
+			return "", fmt.Errorf("gateway is disabled")
+		}
+		addr = legacy.ListenAddr
+	} else if !*status.GatewayEnabled {
+		return "", fmt.Errorf("gateway is disabled")
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("gateway discovery: invalid gateway address %q", addr)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("gateway discovery: invalid gateway address %q", addr)
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port), nil
 }

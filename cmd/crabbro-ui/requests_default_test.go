@@ -14,6 +14,7 @@ func TestRequestsEmptyProxyAddress(t *testing.T) {
 	}{
 		{"default", "", "export HTTP_PROXY=http://127.0.0.1:23880"},
 		{"explicit", "localhost:8080", "export HTTP_PROXY=http://localhost:8080"},
+		{"ipv6", "[::1]:45678", "export HTTP_PROXY=http://[::1]:45678"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newApp(nil, context.Background())

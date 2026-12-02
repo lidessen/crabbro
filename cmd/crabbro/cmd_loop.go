@@ -109,8 +109,16 @@ func cmdDaemonStart(cfg *clientConfig, args []string) error {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK && decodeErr == nil && status.PID == cmd.Process.Pid {
 				ready = true
-				fmt.Printf("{\"pid\":%d,\"proxyAddr\":%q,\"uds\":%q}\n", cmd.Process.Pid, *proxyAddr, cfg.UDS)
-				return nil
+				if !status.GatewayEnabled {
+					status.GatewayAddr = ""
+				}
+				return json.NewEncoder(os.Stdout).Encode(struct {
+					PID            int    `json:"pid"`
+					ProxyAddr      string `json:"proxyAddr"`
+					UDS            string `json:"uds"`
+					GatewayEnabled bool   `json:"gatewayEnabled"`
+					GatewayAddr    string `json:"gatewayAddr,omitempty"`
+				}{status.PID, status.ProxyAddr, cfg.UDS, status.GatewayEnabled, status.GatewayAddr})
 			}
 		}
 		last = err

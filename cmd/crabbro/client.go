@@ -15,9 +15,10 @@ import (
 
 // clientConfig holds the connection configuration for the control API.
 type clientConfig struct {
-	UDS   string
-	TCP   string
-	Token string
+	UDSExplicit bool
+	UDS         string
+	TCP         string
+	Token       string
 }
 
 func (cfg *clientConfig) apiToken() string {
@@ -43,9 +44,13 @@ func (cfg *clientConfig) apiToken() string {
 }
 
 func (cfg *clientConfig) apiClient() *client.Client {
+	tcp := cfg.TCP
+	if cfg.UDSExplicit {
+		tcp = ""
+	}
 	return client.New(client.Options{
 		UDS:     cfg.UDS,
-		TCP:     cfg.TCP,
+		TCP:     tcp,
 		Token:   cfg.apiToken(),
 		Timeout: 10 * time.Second,
 	})
@@ -54,6 +59,9 @@ func (cfg *clientConfig) apiClient() *client.Client {
 // doRequest performs an HTTP request to the control API, trying UDS first then
 // falling back to TCP.
 func doRequest(cfg *clientConfig, method, path string, body io.Reader) (*http.Response, error) {
+	if cfg.UDSExplicit && cfg.UDS == "" {
+		return nil, fmt.Errorf("explicit Unix socket path is empty")
+	}
 	return cfg.apiClient().Do(context.Background(), method, path, body)
 }
 

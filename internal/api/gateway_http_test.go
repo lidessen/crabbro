@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway"
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
+	"github.com/lidessen/crabbro/internal/proxy"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
 )
@@ -387,5 +389,68 @@ func TestGatewayPlansSIWCProjection(t *testing.T) {
 	}
 	if len(out.Plans) != 3 {
 		t.Fatal("missing plans")
+	}
+}
+
+func TestStatusBoundListeners(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		t.Run(host, func(t *testing.T) {
+			address := net.JoinHostPort(host, "0")
+			p := &proxy.Proxy{ListenAddr: address}
+			if err := p.Start(); err != nil {
+				if host == "::1" {
+					t.Skipf("IPv6 unavailable: %v", err)
+				}
+				t.Fatal(err)
+			}
+			defer p.Stop()
+			g, err := gateway.New(gateway.Options{RootDir: t.TempDir(), ListenAddr: address}, secret.New(t.TempDir()), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer g.Stop()
+			if err := g.Start(); err != nil {
+				t.Fatal(err)
+			}
+			s := testMITMServer(t)
+			s.ProxyAddr, s.Gateway = p.Addr(), g
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
+			var result shared.StatusResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if !result.GatewayEnabled || result.ProxyAddr != p.Addr() || result.GatewayAddr != g.Addr() || result.ProxyAddr == result.GatewayAddr {
+				t.Fatalf("status = %s", w.Body.String())
+			}
+			for _, addr := range []string{result.ProxyAddr, result.GatewayAddr} {
+				h, port, err := net.SplitHostPort(addr)
+				if err != nil || h != host || port == "0" || port == "" {
+					t.Fatalf("bound address = %q, %v", addr, err)
+				}
+			}
+			s.Gateway = nil
+			w = httptest.NewRecorder()
+			s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
+			if strings.Contains(w.Body.String(), "gatewayAddr") || !strings.Contains(w.Body.String(), `"gatewayEnabled":false`) {
+				t.Fatalf("disabled status = %s", w.Body.String())
+			}
+		})
+	}
+}
+
+func TestGatewayOccupiedPortFails(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	g, err := gateway.New(gateway.Options{RootDir: t.TempDir(), ListenAddr: ln.Addr().String()}, secret.New(t.TempDir()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Stop()
+	if err := g.Start(); err == nil {
+		t.Fatal("occupied port accepted")
 	}
 }

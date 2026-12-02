@@ -34,11 +34,18 @@ func run() error {
 		return nil
 	}
 
+	explicitUDS := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "uds-path" {
+			explicitUDS = true
+		}
+	})
 	cmd := flag.Arg(0)
 	cfg := &clientConfig{
-		UDS:   expandPath(*udsPath),
-		TCP:   *tcpAddr,
-		Token: *apiToken,
+		UDSExplicit: explicitUDS,
+		UDS:         expandPath(*udsPath),
+		TCP:         *tcpAddr,
+		Token:       *apiToken,
 	}
 
 	switch cmd {

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -154,5 +156,70 @@ func TestFindDaemonBinResolvesAppLink(t *testing.T) {
 	want, _ := filepath.EvalSymlinks(filepath.Join(app, "crabbrod"))
 	if err != nil || got != want {
 		t.Fatalf("daemon = %q, %v", got, err)
+	}
+}
+
+func TestDaemonStartSnapshotHelper(t *testing.T) {
+	if os.Getenv("CB_START_HELPER") != "1" {
+		return
+	}
+	ln, err := net.Listen("unix", os.Getenv("CB_START_SOCKET"))
+	if err != nil {
+		os.Exit(2)
+	}
+	var requests atomic.Int32
+	_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pid := os.Getpid()
+		if requests.Add(1) == 1 {
+			pid++
+		}
+		fmt.Fprintf(w, `{"pid":%d,"proxyAddr":"127.0.0.1:34567","gatewayEnabled":%s,"gatewayAddr":%q}`, pid, os.Getenv("CB_GATEWAY_ENABLED"), "[::1]:45678")
+	}))
+	os.Exit(0)
+}
+
+func TestDaemonStartSnapshot(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			dir, err := os.MkdirTemp("/tmp", "cb-*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			path := filepath.Join(dir, "s")
+			bin := filepath.Join(dir, "crabbrod")
+			script := "#!/bin/sh\nexec " + strconv.Quote(os.Args[0]) + " -test.run=^TestDaemonStartSnapshotHelper$\n"
+			if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			t.Setenv("CB_START_HELPER", "1")
+			t.Setenv("CB_START_SOCKET", path)
+			t.Setenv("CB_GATEWAY_ENABLED", strconv.FormatBool(enabled))
+			cfg := &clientConfig{UDS: path, UDSExplicit: true}
+			var startErr error
+			out := captureStdout(func() {
+				startErr = cmdDaemonStart(cfg, []string{"--proxy-addr", "127.0.0.1:0", "--gateway-addr", "127.0.0.1:0"})
+			})
+			if startErr != nil {
+				t.Fatal(startErr)
+			}
+			var snapshot struct {
+				PID     int    `json:"pid"`
+				Proxy   string `json:"proxyAddr"`
+				Gateway bool   `json:"gatewayEnabled"`
+				Addr    string `json:"gatewayAddr"`
+			}
+			if err := json.Unmarshal([]byte(out), &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			defer syscall.Kill(snapshot.PID, syscall.SIGKILL)
+			if snapshot.PID == 0 || snapshot.Proxy != "127.0.0.1:34567" || snapshot.Gateway != enabled {
+				t.Fatalf("snapshot = %s", out)
+			}
+			if enabled && snapshot.Addr != "[::1]:45678" || !enabled && strings.Contains(out, "gatewayAddr") {
+				t.Fatalf("snapshot = %s", out)
+			}
+		})
 	}
 }

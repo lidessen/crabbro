@@ -41,14 +41,14 @@ func TestTrayShowsStatusAndCopiesProxyAddress(t *testing.T) {
 	a.st = store{
 		conn: connConnected,
 		status: api.DaemonStatus{
-			ProxyAddr: "127.0.0.1:8080", GatewayEnabled: true, GatewayAddr: "127.0.0.1:8081",
+			ProxyAddr: "[::1]:45678", GatewayEnabled: true, GatewayAddr: "127.0.0.1:45679",
 		},
 		mitmKnown: true,
 		mitm:      api.MITMStatusResponse{Enabled: true, EmptyAllowDenies: true},
 	}
 	view := ui.NewTester(a.trayView, trayWidth, trayHeight)
 	view.Frame()
-	for _, label := range []string{"Running", "127.0.0.1:8080", "No hosts allowed", "127.0.0.1:8081", "Start recording", "Open Crabbro"} {
+	for _, label := range []string{"Running", "[::1]:45678", "No hosts allowed", "127.0.0.1:45679", "Start recording", "Open Crabbro"} {
 		if !view.HasText(label) {
 			t.Errorf("tray is missing %q", label)
 		}
@@ -60,8 +60,14 @@ func TestTrayShowsStatusAndCopiesProxyAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.Frame()
-	if got := view.Clipboard(); got != "127.0.0.1:8080" {
+	if got := view.Clipboard(); got != "[::1]:45678" {
 		t.Fatalf("clipboard = %q, want proxy address", got)
+	}
+
+	a.st.status.GatewayEnabled = false
+	view.Frame()
+	if !view.HasText("Off") || view.HasText("127.0.0.1:45679") {
+		t.Fatal("disabled gateway should hide its address")
 	}
 
 	a.st.session = &api.Session{ID: "ses_1", Recording: true}
@@ -74,7 +80,7 @@ func TestTrayShowsStatusAndCopiesProxyAddress(t *testing.T) {
 	view.SetDark(true)
 	view.Frame()
 	if !view.HasText("Disconnected") || !view.HasText("Start daemon") ||
-		view.HasText("127.0.0.1:8080") || view.HasText("Stop recording") {
+		view.HasText("[::1]:45678") || view.HasText("Stop recording") {
 		t.Fatal("the offline tray should offer to start the daemon and hide stale state")
 	}
 }

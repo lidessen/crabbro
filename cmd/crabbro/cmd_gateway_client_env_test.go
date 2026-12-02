@@ -2,8 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -46,5 +53,77 @@ func TestGatewayClientEnvInvalid(t *testing.T) {
 		if err := gatewayClientEnv(&clientConfig{}, args); err == nil {
 			t.Errorf("accepted %q", args)
 		}
+	}
+}
+
+func TestGatewayDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, legacy, want, errText string
+	}{
+		{"custom", `{"gatewayEnabled":true,"gatewayAddr":"127.0.0.1:12345"}`, "", "127.0.0.1:12345", ""},
+		{"ipv6", `{"gatewayEnabled":true,"gatewayAddr":"[::1]:12345"}`, "", "[::1]:12345", ""},
+		{"wildcard", `{"gatewayEnabled":true,"gatewayAddr":"[::]:12345"}`, "", "127.0.0.1:12345", ""},
+		{"disabled", `{"gatewayEnabled":false}`, "", "", "disabled"},
+		{"zero", `{"gatewayEnabled":true,"gatewayAddr":"127.0.0.1:0"}`, "", "", "invalid"},
+		{"legacy", `{}`, `{"enabled":true,"listenAddr":"[::1]:23456"}`, "[::1]:23456", ""},
+		{"legacy disabled", `{}`, `{"enabled":false}`, "", "disabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("/tmp", "cb-*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			path := filepath.Join(dir, "s")
+			ln, err := net.Listen("unix", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/status" {
+					fmt.Fprint(w, tc.status)
+				} else if r.URL.Path == "/v1/gateway/status" {
+					fmt.Fprint(w, tc.legacy)
+				} else {
+					http.NotFound(w, r)
+				}
+			})}
+			go srv.Serve(ln)
+			defer srv.Close()
+			got, err := discoverGatewayAddr(&clientConfig{UDS: path, UDSExplicit: true})
+			if tc.errText != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.errText) {
+					t.Fatalf("error = %v", err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestGatewayDiscoveryExplicitSocketDoesNotFallback(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, `{"gatewayEnabled":true,"gatewayAddr":"127.0.0.1:5555"}`)
+	}))
+	defer srv.Close()
+	cfg := &clientConfig{UDS: "/nonexistent/cb.sock", TCP: strings.TrimPrefix(srv.URL, "http://"), UDSExplicit: true}
+	if _, err := discoverGatewayAddr(cfg); err == nil || !strings.Contains(err.Error(), "discovery") {
+		t.Fatalf("error = %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatal("fell back to TCP")
+	}
+	out := captureStdout(func() {
+		if err := gatewayClientEnv(cfg, []string{"claude", "--base-url", "http://example.test"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "http://example.test") || calls.Load() != 0 {
+		t.Fatalf("explicit base output: %s", out)
 	}
 }
