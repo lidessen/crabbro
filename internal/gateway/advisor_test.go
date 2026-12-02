@@ -92,6 +92,32 @@ func TestPrepareAdvisorTranscriptDropsEmptyText(t *testing.T) {
 	}
 }
 
+func TestPrepareAdvisorTranscriptDropsPrivateBlocks(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"system","content":[{"type":"tool_addition","name":"private"},{"type":"text","text":"instructions"}]},
+		{"role":"assistant","content":[{"type":"tool_addition"},{"type":"tool_use","id":"tool_1","name":"example","input":{}},{"type":"server_tool_use"}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool_1","content":"result"},{"type":"image"},{"type":"document"},{"type":"search_result"},{"type":"advisor_tool_result"},{"type":"web_search_tool_result"},{"type":"tool_addition"},{"type":"unknown"},{}]}
+	]}`)
+	got, err := prepareAdvisorTranscript(body, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual, expected map[string]any
+	if err := json.Unmarshal(got, &actual); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"messages":[
+		{"role":"user","content":[{"type":"text","text":"instructions"}]},
+		{"role":"assistant","content":[{"type":"tool_use","id":"tool_1","name":"example","input":{}},{"type":"server_tool_use"}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool_1","content":"result"},{"type":"image"},{"type":"document"},{"type":"search_result"},{"type":"advisor_tool_result"},{"type":"web_search_tool_result"}]}
+	]}`), &expected); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(actual, expected) {
+		t.Errorf("unexpected transcript: %s", got)
+	}
+}
+
 func TestTranscriptRequestMergesAdjacentRoles(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

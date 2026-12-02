@@ -211,6 +211,12 @@ func advisorContentBlocks(content any) ([]any, bool) {
 		for _, block := range value {
 			if fields, ok := block.(map[string]any); ok {
 				blockType, _ := fields["type"].(string)
+				switch blockType {
+				case "text", "image", "document", "tool_use", "tool_result", "search_result",
+					"server_tool_use", "advisor_tool_result", "web_search_tool_result":
+				default:
+					continue
+				}
 				blockText, isText := fields["text"].(string)
 				if blockType == "text" && isText && blockText == "" {
 					continue
