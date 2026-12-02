@@ -172,12 +172,21 @@ func mergeAdvisorTranscriptMessages(document map[string]any) error {
 		if !ok || (role != "user" && role != "assistant") {
 			return errors.New("invalid advisor transcript role")
 		}
+		second, ok := advisorContentBlocks(message["content"])
+		if !ok {
+			return errors.New("invalid advisor transcript content")
+		}
+		if len(second) == 0 {
+			continue
+		}
+		if _, isString := message["content"].(string); !isString {
+			message["content"] = second
+		}
 		if len(merged) > 0 {
 			previous := merged[len(merged)-1].(map[string]any)
 			if previous["role"] == role {
 				first, okFirst := advisorContentBlocks(previous["content"])
-				second, okSecond := advisorContentBlocks(message["content"])
-				if !okFirst || !okSecond {
+				if !okFirst {
 					return errors.New("invalid advisor transcript content")
 				}
 				previous["content"] = append(first, second...)
@@ -193,9 +202,23 @@ func mergeAdvisorTranscriptMessages(document map[string]any) error {
 func advisorContentBlocks(content any) ([]any, bool) {
 	switch value := content.(type) {
 	case string:
+		if value == "" {
+			return nil, true
+		}
 		return []any{map[string]any{"type": "text", "text": value}}, true
 	case []any:
-		return value, true
+		blocks := make([]any, 0, len(value))
+		for _, block := range value {
+			if fields, ok := block.(map[string]any); ok {
+				blockType, _ := fields["type"].(string)
+				blockText, isText := fields["text"].(string)
+				if blockType == "text" && isText && blockText == "" {
+					continue
+				}
+			}
+			blocks = append(blocks, block)
+		}
+		return blocks, true
 	default:
 		return nil, false
 	}

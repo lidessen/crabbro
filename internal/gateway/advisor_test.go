@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -61,6 +62,33 @@ func TestTranscriptRequestFields(t *testing.T) {
 				t.Errorf("unexpected tools: %s", fields["tools"])
 			}
 		})
+	}
+}
+
+func TestPrepareAdvisorTranscriptDropsEmptyText(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"user","content":""},
+		{"role":"user","content":[{"type":"text","text":""},{"type":"text","text":"first"}]},
+		{"role":"assistant","content":[{"type":"text","text":""}]},
+		{"role":"user","content":[{"type":"text","text":""},{"type":"text","text":"second"}]},
+		{"role":"assistant","content":[{"type":"text","text":""},{"type":"tool_use","id":"tool_1","name":"example","input":{}}]}
+	]}`)
+	got, err := prepareAdvisorTranscript(body, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual, expected map[string]any
+	if err := json.Unmarshal(got, &actual); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"messages":[
+		{"role":"user","content":[{"type":"text","text":"first"},{"type":"text","text":"second"}]},
+		{"role":"assistant","content":[{"type":"tool_use","id":"tool_1","name":"example","input":{}}]}
+	]}`), &expected); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(actual, expected) {
+		t.Errorf("unexpected transcript: %s", got)
 	}
 }
 
