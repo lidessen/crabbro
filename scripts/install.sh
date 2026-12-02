@@ -450,7 +450,7 @@ Next:
   crabbro mitm install-ca
 
 Point a client at the proxy when you want to capture traffic:
-  export HTTP_PROXY=http://localhost:8080 HTTPS_PROXY=http://localhost:8080
+  export HTTP_PROXY=http://localhost:23880 HTTPS_PROXY=http://localhost:23880
 EOF
 }
 

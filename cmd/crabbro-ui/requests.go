@@ -146,7 +146,7 @@ func (a *app) requestsEmpty(c *ui.Context, p *palette, st store) {
 	// copied as it stands.
 	addr := st.status.ProxyAddr
 	if addr == "" {
-		addr = "127.0.0.1:8080"
+		addr = strings.Replace(api.DefaultProxyAddr, "localhost:", "127.0.0.1:", 1)
 	}
 	emptyState(c, p, iconList, "No traffic yet",
 		"Point a client at the proxy and send a request. Every exchange shows up here as it happens.",

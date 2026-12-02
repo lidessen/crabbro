@@ -15,7 +15,7 @@ const (
 	DefaultTCPAddr = api.DefaultTCPAddr
 
 	// DefaultProxyAddr is the default address for the HTTP proxy listener.
-	DefaultProxyAddr = "localhost:8080"
+	DefaultProxyAddr = api.DefaultProxyAddr
 
 	// DefaultGatewayAddr is the default loopback listener for the LLM & Decision gateway.
 	DefaultGatewayAddr = api.DefaultGatewayAddr

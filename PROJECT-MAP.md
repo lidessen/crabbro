@@ -11,7 +11,7 @@
 ## 1. Strategic Goals
 
 - Problem: Agents and developers need an inspectable, programmable local HTTP proxy and unified multi-provider LLM/Decision gateway without mutating third-party CLI configurations.
-- Target state: One cohesive local daemon (`crabbrod`) serving a CLI (`crabbro`) and native desktop UI (`crabbro-ui`), cleanly separating forward proxy capture/rules (`:8080`) from the LLM & Decision gateway (`:8081`) over shared core infrastructure.
+- Target state: One cohesive local daemon (`crabbrod`) serving a CLI (`crabbro`) and native desktop UI (`crabbro-ui`), cleanly separating forward proxy capture/rules (`:23880`) from the LLM & Decision gateway (`:23881`) over shared core infrastructure.
 - Non-goals: OAuth/cookie scraping for consumer web subscriptions, auto-editing external configs (`~/.claude/settings.json`), non-text media modalities, or running forward-proxy rewrite rules over gateway SSE streams.
 - Success criteria: Captured flows and gateway attempts are deterministically inspectable, replayable, secret-scrubbed, and explainable (`crabbro gateway preview`, `verify replay`).
 
@@ -22,7 +22,7 @@ CLI (cmd/crabbro) / Native MyGo Desktop UI (cmd/crabbro-ui)
                  ↕  /v1 control API (Unix socket 0600 / loopback TCP)
                        crabbrod (cmd/crabbrod)
    ┌──────────────────────────┴──────────────────────────┐
-Forward Proxy (:8080)                     LLM & Decision Gateway (:8081)
+Forward Proxy (:23880)                     LLM & Decision Gateway (:23881)
 HTTP / CONNECT / MITM / WS                6 codecs + Fast/IR paths + Router
 YAML pipelines + Goja fallback            SSE pre-commit peek + failover
    └──────────────────────────┬──────────────────────────┘

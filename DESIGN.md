@@ -407,7 +407,7 @@ Two separate `main` packages in one Go module:
 |---|---|---|
 | Control API UDS | `~/.crabbro/proxy.sock` | `--uds-path` |
 | Control API TCP | `localhost:16379` | `--tcp-addr` |
-| Proxy listener | `localhost:8080` | `--proxy-addr` |
+| Proxy listener | `localhost:23880` | `--proxy-addr` |
 | Ring buffer capacity | 1024 entries | `--ring-buffer-size` |
 | Rule execution timeout | 500 ms | `--rule-timeout` |
 
@@ -1212,7 +1212,7 @@ Output (JSON by default, `--pretty` for human-readable):
 {
   "daemonRunning": true,
   "proxyListening": true,
-  "proxyAddr": "localhost:8080",
+  "proxyAddr": "localhost:23880",
   "mitmConfigured": true,
   "mitmEnabled": false,
   "mitmCertExists": true,

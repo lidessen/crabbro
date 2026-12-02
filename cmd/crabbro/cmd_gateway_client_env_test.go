@@ -14,7 +14,7 @@ func TestGatewayClientEnv(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	want := "export ANTHROPIC_BASE_URL='http://127.0.0.1:8081'\nexport ANTHROPIC_AUTH_TOKEN=\"$CRABBRO_GATEWAY_TOKEN\"\nexport ANTHROPIC_MODEL='route/test'\n"
+	want := "export ANTHROPIC_BASE_URL='http://127.0.0.1:23881'\nexport ANTHROPIC_AUTH_TOKEN=\"$CRABBRO_GATEWAY_TOKEN\"\nexport ANTHROPIC_MODEL='route/test'\n"
 	if out != want {
 		t.Fatalf("output = %q, want %q", out, want)
 	}

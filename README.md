@@ -57,12 +57,12 @@ mv ~/.chiling ~/.crabbro
 JSON is the default output. Add `--pretty` where a command supports it for a short text view.
 
 ```sh
-# 1. Record. The daemon proxies on localhost:8080.
-crabbro daemon start --proxy-addr localhost:8080
+# 1. Record. The daemon proxies on localhost:23880.
+crabbro daemon start --proxy-addr localhost:23880
 crabbro record start --name login-hunt
 
 # Point the client under test at the proxy, then reproduce the call.
-export HTTP_PROXY=http://localhost:8080 HTTPS_PROXY=http://localhost:8080
+export HTTP_PROXY=http://localhost:23880 HTTPS_PROXY=http://localhost:23880
 
 # 2. Inspect. IDs are stable (`req_1`, …). A unique prefix works.
 crabbro requests search --method POST --path /v1/login
@@ -144,7 +144,7 @@ gateway credentials are required to route requests to a gateway model.
 
 ## LLM & Decision Gateway
 
-`crabbrod` embeds an API-key LLM & Decision Gateway on `127.0.0.1:8081` (`--gateway-addr`, or `off` to disable) alongside the forward HTTP proxy. It exposes six wire protocols (with optional `/p/{profile}` path scoping):
+`crabbrod` embeds an API-key LLM & Decision Gateway on `127.0.0.1:23881` (`--gateway-addr`, or `off` to disable) alongside the forward HTTP proxy. It exposes six wire protocols (with optional `/p/{profile}` path scoping):
 
 - **Generative (`family: generative`)**:
   - `openai-chat`: `POST /v1/chat/completions`

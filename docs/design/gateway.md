@@ -10,7 +10,7 @@ Cross-references: [NETWORK_PIPELINE_DESIGN.md](../../NETWORK_PIPELINE_DESIGN.md)
 
 ## 1. Decision summary
 
-1. **Peer data planes, not forward-proxy rules.** The LLM gateway is a dedicated origin-form reverse proxy subsystem (`internal/gateway`, default listener `127.0.0.1:8081`) inside `crabbrod`. It does not run inside `internal/proxy`'s forward-proxy rule onion (64 KiB body previews, 256 KiB buffered response transforms, 60 s response-header timeouts).
+1. **Peer data planes, not forward-proxy rules.** The LLM gateway is a dedicated origin-form reverse proxy subsystem (`internal/gateway`, default listener `127.0.0.1:23881`) inside `crabbrod`. It does not run inside `internal/proxy`'s forward-proxy rule onion (64 KiB body previews, 256 KiB buffered response transforms, 60 s response-header timeouts).
 2. **Extract four shared core capabilities first.** Before adding gateway data-plane code, extract `internal/secret`, an `ExchangeSink` observation interface, a non-pruned quota ledger (`usage.db`), and unify `internal/decision` over the gateway's `decision` route.
 3. **Four orthogonal primitives.** Separate **Protocol** (wire codec), **Plan** (one API key + shared quota windows + 1..N protocol endpoints + declared model specs), **Route** (virtual model matching + scheduling policy + ordered targets), and **Profile** (`/p/{profile}/...` URL scope).
 4. **Never mutate external agent config files.** Clients (`Claude Code`, `Codex`, `OpenCode`, `Gemini CLI`, or custom tools) point their `*_BASE_URL` env var or setting at the gateway or a `/p/{profile}/` prefix. `crabbrod` never edits `~/.claude/settings.json` or `~/.codex/config.toml`.
@@ -58,7 +58,7 @@ Today `crabbrod` couples capture stores (`RingBuffer`, `BodyCache`, `EventHub`, 
 │                                crabbrod                                 │
 │                                                                         │
 │  ┌───────────────────────────────┐  ┌────────────────────────────────┐  │
-│  │ Forward Proxy (:8080)         │  │ LLM & Decision Gateway (:8081) │  │
+│  │ Forward Proxy (:23880)        │  │ LLM & Decision Gateway (:23881)│  │
 │  │ • HTTP / CONNECT / MITM / WS  │  │ • Origin-form + /p/{profile}/  │  │
 │  │ • YAML pipeline + plugins     │  │ • 6 Codecs + Fast/IR paths     │  │
 │  │ • 64K preview / 256K rewrite  │  │ • Unified Router + Peek Retry  │  │
@@ -156,7 +156,7 @@ Unification plan:
 | Package | Owns | Must NOT own |
 |---|---|---|
 | `internal/secret` | `~/.crabbro/secrets/` `0600` file store, URL/header/text scrubbing | HTTP listeners, YAML config parsing |
-| `internal/gateway` | Listener (`:8081`), profile/path routing (`/p/{profile}/...`), `ExchangeSink` recording, lifecycle (`Start`/`Stop`) | Forward-proxy CONNECT/MITM, Goja/Node plugin evaluation |
+| `internal/gateway` | Listener (`:23881`), profile/path routing (`/p/{profile}/...`), `ExchangeSink` recording, lifecycle (`Start`/`Stop`) | Forward-proxy CONNECT/MITM, Goja/Node plugin evaluation |
 | `internal/gateway/config` | Plan & route YAML loading, Draft 2020-12 schema validation, cross-file checks, `draft/validate/commit/discard`, immutable `Snapshot` | Live cooldowns, token counters, HTTP transport |
 | `internal/gateway/ir` | Canonical `GenRequest`, `GenResponse`, `StreamEvent`, `TokenUsage`, `DecisionRequest`, `DecisionResponse`, `DecisionIR -> GenIR` adapter | Wire JSON serialization or vendor HTTP headers |
 | `internal/gateway/codec` | 6 wire codecs (`openai-chat`, `openai-responses`, `anthropic`, `gemini`, `typesafe-jev`, `openai-decisions`): Fast Path `"model"` patcher + `UsageTap`, and Bridge Path `Decode`/`Encode`/stream state machines | Retry loops, plan selection, SQLite writes |
@@ -719,7 +719,7 @@ JSON output by default; `--pretty` for operator tables:
 - `crabbro secrets set <name>` (reads from stdin or `--from-env VAR`, never a plain CLI value flag in `ps`), `secrets list`, `secrets delete <name>`.
 - `crabbro gateway status`, `crabbro gateway plans`, `crabbro gateway routes`, `crabbro gateway usage [--window 5h|24h|7d]`, `crabbro gateway quotas refresh`, `crabbro gateway quotas reset <plan> [--scope fiveHour|weekly] [--dry-run]`, `crabbro gateway cooldown-clear <plan>`, `crabbro gateway preview --protocol anthropic --model coding-main --tokens 42000`.
 - `crabbro config draft|validate|commit|discard --gateway-plan <id>` / `--gateway-route <id>`.
-- `crabbrod` startup flags: `--gateway-addr` (default `127.0.0.1:8081`, `"off"` disables), `--gateway-token`, `--gateway-capture` (`preview | metadata-only | off`, default `preview`), `--gateway-max-request-body` (default `32MiB`), `--gateway-usage-retention` (default `90d`).
+- `crabbrod` startup flags: `--gateway-addr` (default `127.0.0.1:23881`, `"off"` disables), `--gateway-token`, `--gateway-capture` (`preview | metadata-only | off`, default `preview`), `--gateway-max-request-body` (default `32MiB`), `--gateway-usage-retention` (default `90d`).
 
 ### 9.3 Desktop UI (`cmd/crabbro-ui`)
 
@@ -731,7 +731,7 @@ Using only `pkg/api` and `pkg/client` (no `internal/` imports):
 
 ## 10. Security and privacy boundaries
 
-- **Loopback by default:** Gateway listens on `127.0.0.1:8081`. Binding a non-loopback address requires an explicit gateway auth token (`--gateway-token`).
+- **Loopback by default:** Gateway listens on `127.0.0.1:23881`. Binding a non-loopback address requires an explicit gateway auth token (`--gateway-token`).
 - **Strict key separation:** Clients send a local placeholder or gateway token (`ANTHROPIC_API_KEY=crabbro` or `--gateway-token`); upstream plan keys are injected only inside `executor` immediately before dialing upstream.
 - **Scrubbing before capture:** Every captured request/response preview, trace, and SSE event passes through `secret.Scrubber` (headers, resolved credential strings, and Gemini `?key=` query strings).
 - **Capture minimization:** `--gateway-capture metadata-only` records headers, token counts, and `RouteDecision` without storing prompt/completion bodies in `RingBuffer` or `history.db`, suitable for sensitive codebases.
