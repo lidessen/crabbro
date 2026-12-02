@@ -5,6 +5,9 @@
 /crabbro-plugin-host
 /bin/
 
+# macOS
+.DS_Store
+
 # go
 *.out
 coverage.*
