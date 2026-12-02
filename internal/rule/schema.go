@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/transform"
 )
@@ -162,11 +163,25 @@ func validateAction(a ruleAction) (shared.RuleAction, error) {
 		if !ok || (protocol != "responses" && protocol != "anthropic-messages" && protocol != "anthropic-count-tokens") {
 			return shared.RuleAction{}, fmt.Errorf("gateway-offload requires a supported protocol")
 		}
-		model, ok := a.Params["model"].(string)
-		if !ok || strings.TrimSpace(model) != model || model == "" {
-			return shared.RuleAction{}, fmt.Errorf("gateway-offload requires a target model")
+		params := map[string]any{"protocol": protocol}
+		if raw, exists := a.Params["modelOverrides"]; exists {
+			for _, key := range []string{"model", "modelMap", "clientModels", "preserveClientModel"} {
+				if _, exists := a.Params[key]; exists {
+					return shared.RuleAction{}, fmt.Errorf("gateway-offload modelOverrides cannot be combined with %s", key)
+				}
+			}
+			mapping, err := compileOffloadModelOverrides(raw)
+			if err != nil {
+				return shared.RuleAction{}, err
+			}
+			params["modelOverrides"] = mapping
+		} else {
+			model, ok := a.Params["model"].(string)
+			if !ok || strings.TrimSpace(model) != model || model == "" {
+				return shared.RuleAction{}, fmt.Errorf("gateway-offload requires a target model or modelOverrides")
+			}
+			params["model"] = model
 		}
-		params := map[string]any{"protocol": protocol, "model": model}
 		if raw, exists := a.Params["clientModels"]; exists {
 			values, ok := raw.([]any)
 			if !ok || len(values) == 0 || len(values) > 64 {
@@ -286,6 +301,35 @@ func validateAction(a ruleAction) (shared.RuleAction, error) {
 	default:
 		return shared.RuleAction{}, fmt.Errorf("unknown action type %q", a.Type)
 	}
+}
+
+func compileOffloadModelOverrides(raw any) (map[string]string, error) {
+	groups, ok := raw.([]any)
+	if !ok || len(groups) == 0 || len(groups) > 64 {
+		return nil, fmt.Errorf("gateway-offload modelOverrides requires 1 to 64 groups")
+	}
+	mapping := make(map[string]string)
+	for i, rawGroup := range groups {
+		group, _ := rawGroup.(map[string]any)
+		models, _ := group["models"].([]any)
+		target, _ := group["target"].(string)
+		if len(group) != 2 || len(models) == 0 || len(models) > 64 ||
+			target == "" || len(target) > 128 || strings.TrimSpace(target) != target {
+			return nil, fmt.Errorf("gateway-offload modelOverrides group %d requires models and a target", i+1)
+		}
+		for _, rawModel := range models {
+			model, _ := rawModel.(string)
+			id := protocol.NormalizeModelName(model)
+			if id == "" || len(model) > 128 || strings.TrimSpace(model) != model {
+				return nil, fmt.Errorf("gateway-offload modelOverrides group %d has an invalid client model ID", i+1)
+			}
+			if _, exists := mapping[id]; exists {
+				return nil, fmt.Errorf("gateway-offload modelOverrides group %d repeats a client model ID", i+1)
+			}
+			mapping[id] = target
+		}
+	}
+	return mapping, nil
 }
 
 func validateTag(params map[string]any) (shared.RuleAction, error) {

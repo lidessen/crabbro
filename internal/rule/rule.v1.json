@@ -141,7 +141,21 @@
             "properties": {
               "with": {
                 "type": "object",
-                "required": ["protocol", "model"],
+                "required": ["protocol"],
+                "oneOf": [
+                  { "required": ["model"], "not": { "required": ["modelOverrides"] } },
+                  {
+                    "required": ["modelOverrides"],
+                    "not": {
+                      "anyOf": [
+                        { "required": ["model"] },
+                        { "required": ["modelMap"] },
+                        { "required": ["clientModels"] },
+                        { "required": ["preserveClientModel"] }
+                      ]
+                    }
+                  }
+                ],
                 "dependentSchemas": {
                   "webSearchUpstreamModel": { "properties": { "protocol": { "const": "anthropic-messages" } } },
                   "fallbackToUpstreamOn": {
@@ -154,6 +168,20 @@
                   "fallbackUpstreamModel": { "required": ["fallbackToUpstreamOn"] }
                 },
                 "properties": {
+                "modelOverrides": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["models", "target"],
+                    "properties": {
+                      "models": { "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": { "type": "string", "maxLength": 128, "pattern": "^\\S(.*\\S)?$" } },
+                      "target": { "type": "string", "maxLength": 128, "pattern": "^\\S(.*\\S)?$" }
+                    }
+                  }
+                },
                 "clientModels": { "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": { "type": "string", "maxLength": 128, "pattern": "^\\S(.*\\S)?$" } },
                 "fallbackToUpstreamOn": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["gateway_unavailable", "routing_unavailable", "upstream_unavailable"] } },
                 "fallbackUpstreamModel": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },

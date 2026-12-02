@@ -380,11 +380,16 @@ func checkAction(path string, st Stage, phase string, known map[string]bool, inP
 		}
 	}
 	if st.Uses == "crabbro.gateway-offload" {
+		if mapping, ok := st.With["modelOverrides"]; ok {
+			if _, err := compileOffloadModelOverrides(mapping); err != nil {
+				out = append(out, Diagnostic{Path: path + ".with.modelOverrides", Message: err.Error()})
+			}
+		}
 		if _, ok := st.With["webSearchUpstreamModel"]; ok && (phase != "request" || st.With["protocol"] != "anthropic-messages") {
 			out = append(out, Diagnostic{Path: path + ".with.webSearchUpstreamModel", Message: "requires an Anthropic Messages HTTP request"})
 		}
 		if phase != "request" {
-			for _, key := range []string{"clientModels", "fallbackToUpstreamOn"} {
+			for _, key := range []string{"clientModels", "modelOverrides", "fallbackToUpstreamOn"} {
 				if _, ok := st.With[key]; ok {
 					out = append(out, Diagnostic{Path: path + ".with." + key, Message: "requires an HTTP request"})
 				}

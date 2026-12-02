@@ -24,16 +24,25 @@ including when the gateway returns an error.
 
 ## Model selection and failover
 
-The current offload action requires a single `with.model`. It replaces the
-client model for every matching request, so the example sends both
-`claude-haiku-*` and main-model requests to `coding-main`. This version does
-not implement `with.modelMap` or `with.preserveClientModel`; adding them to a
-rule does not provide per-model routing. Separate Haiku and main routes require
-support for selecting on the client model that this action does not currently
-provide. Check support before adopting a configuration that assumes those
-options exist.
+Use `with.modelOverrides` to send groups of client model names to different
+gateway routes. Each group has a `models` list and one `target`.
 
-Use a gateway route name for `with.model` when failover is needed: the route
+```yaml
+modelOverrides:
+  - models: [coding-fast, crabbro-deepseek]
+    target: coding-fast-route
+  - models: [coding-strong, crabbro-sonnet]
+    target: coding-strong-route
+```
+
+An HTTP request whose model is outside the listed groups continues upstream
+without this rule's request JSON edits. Model names are matched after
+removing recognized client suffixes such as `[1m]`. Each normalized model may
+appear once. Existing rules can still use `with.model`, `clientModels`,
+`modelMap`, and `preserveClientModel` with their original behavior. Use
+`modelOverrides` by itself for model selection.
+
+Use a gateway route name for the target when failover is needed. The route
 chooses among its targets according to its policy. A direct `plan/model`
 address normally has one target and `maxAttempts=1`. A plan can explicitly opt
 into a same-family `direct.fallbackRoute`; without that opt-in, a direct
@@ -42,18 +51,17 @@ address does not gain route failover.
 ## Token counting
 
 The exact-path example leaves `POST /v1/messages/count_tokens` on the
-subscription upstream. The gateway itself supports this endpoint only for
-native Anthropic targets, but the proxy offload action does not currently offer
-an `anthropic-count-tokens` adapter. Do not use `anthropic-messages` for that
-path: it builds a `/v1/messages` request. Token counts from the subscription
-may differ from the target model's tokenization.
+subscription upstream. Use the `anthropic-count-tokens` adapter to offload it
+to a gateway route with an Anthropic target that supports counting. Token
+counts may differ between models.
 
 ## Request isolation and compatibility
 
 For `anthropic-messages`, offload retains only these top-level fields:
 `messages`, `system`, `max_tokens`, `tools`, `tool_choice`, `temperature`,
-`top_p`, `top_k`, `stop_sequences`, `stream`, `thinking`, and `cache_control`. It sets `model`
-to `with.model` and drops all other top-level fields, including `metadata`.
+`top_p`, `top_k`, `stop_sequences`, `stream`, `thinking`, and `cache_control`.
+It sets `model` to the selected gateway target and drops all other top-level
+fields, including `metadata`.
 It creates a new gateway request rather than forwarding the subscription URL,
 query, headers, or transport metadata. Nested sensitive keys and copies of
 identified secrets are also removed or redacted. This whitelist limits
@@ -83,8 +91,9 @@ To send that search through the original Claude subscription, set
 - uses: crabbro.gateway-offload
   with:
     protocol: anthropic-messages
-    model: coding-main
-    clientModels: [crabbro-deepseek, llm-gateway/deepseek-v4.1-flash]
+    modelOverrides:
+      - models: [crabbro-deepseek, llm-gateway/deepseek-v4.1-flash]
+        target: coding-main
     webSearchUpstreamModel: claude-haiku-5-5
 ```
 
@@ -95,10 +104,7 @@ request using the original Anthropic headers and cache settings. Other requests
 continue to the configured gateway model. Omitting `webSearchUpstreamModel`
 leaves native searches on the gateway route.
 
-`clientModels` is optional. It matches model IDs in the full request JSON,
-including IDs with recognized client suffixes such as `[1m]`. Requests
-outside the list continue upstream without the JSON rewrites from that offload
-rule. To handle `/v1/messages/count_tokens`, use a separate rule with
+To handle `/v1/messages/count_tokens`, use a separate rule with
 `protocol: anthropic-count-tokens` and point it at a route with
 `match.operations: [count_tokens]` and an Anthropic target.
 

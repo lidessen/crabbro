@@ -62,9 +62,13 @@ func describeGatewayOffloads(rules []api.Rule) []gatewayOffloadRule {
 func (r *gatewayOffloadRule) addStages(stages []rule.Stage) {
 	for _, stage := range stages {
 		if stage.Uses == "crabbro.gateway-offload" {
-			target, _ := stage.With["model"].(string)
-			if !slices.Contains(r.targets, target) {
-				r.targets = append(r.targets, target)
+			if groups, ok := stage.With["modelOverrides"].([]any); ok {
+				for _, group := range groups {
+					fields, _ := group.(map[string]any)
+					r.addTarget(fields["target"])
+				}
+			} else {
+				r.addTarget(stage.With["model"])
 			}
 			r.usesClaude = r.usesClaude || stage.With["protocol"] == "anthropic-messages"
 		}
@@ -76,6 +80,13 @@ func (r *gatewayOffloadRule) addStages(stages []rule.Stage) {
 				r.addStages(stage.Select.Default.Pipeline)
 			}
 		}
+	}
+}
+
+func (r *gatewayOffloadRule) addTarget(value any) {
+	target, _ := value.(string)
+	if !slices.Contains(r.targets, target) {
+		r.targets = append(r.targets, target)
 	}
 }
 

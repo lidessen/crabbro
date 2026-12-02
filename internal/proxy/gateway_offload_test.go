@@ -279,6 +279,70 @@ func TestGatewayOffloadFallback(t *testing.T) {
 	}
 }
 
+func TestGatewayOffloadGroupedModels(t *testing.T) {
+	const script = `version: 1
+id: offload
+on:
+  request:
+    method: POST
+    path: /v1/messages
+request:
+  pipeline:
+    - uses: crabbro.rewrite-request-json
+      with:
+        edits:
+          - select: "$"
+            set: {max_tokens: 17}
+    - uses: crabbro.gateway-offload
+      with:
+        protocol: anthropic-messages
+        modelOverrides:
+          - models: [fast, coding]
+            target: fast-route
+          - models: [strong, review]
+            target: plan/strong
+`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var payload struct {
+			Model     string `json:"model"`
+			MaxTokens int    `json:"max_tokens"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload.Model != "native" || payload.MaxTokens != 48 || req.Header.Get("Authorization") != "Bearer fixture-auth" {
+			t.Error("unmatched request was modified")
+		}
+		_, _ = io.WriteString(w, "original")
+	}))
+	defer upstream.Close()
+	p := offloadProxyWithRule(t, offloadFunc(func(req *http.Request) (*http.Response, error) {
+		var payload struct {
+			Model     string `json:"model"`
+			MaxTokens int    `json:"max_tokens"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+		if payload.MaxTokens != 17 || req.Header.Get("Authorization") != "" {
+			t.Error("gateway request did not apply JSON edits and credential isolation")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(payload.Model))}, nil
+	}), script)
+	for _, tc := range []struct{ model, response string }{
+		{"fast", "fast-route"}, {"coding[1m]", "fast-route"}, {"strong", "plan/strong"}, {"review", "plan/strong"}, {"native", "original"},
+	} {
+		body := fmt.Sprintf(`{"max_tokens":48,"system":"%s","model":%q}`, strings.Repeat("x", shared.MaxBodySize+1), tc.model)
+		req := httptest.NewRequest(http.MethodPost, upstream.URL+"/v1/messages", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer fixture-auth")
+		w := httptest.NewRecorder()
+		p.handleProxy(w, req)
+		if w.Code != http.StatusOK || w.Body.String() != tc.response {
+			t.Fatalf("model %s got %d %q, want %q", tc.model, w.Code, w.Body.String(), tc.response)
+		}
+	}
+}
+
 func TestGatewayOffloadConfiguresNativeWebSearchUpstream(t *testing.T) {
 	const ruleDoc = `version: 1
 id: offload

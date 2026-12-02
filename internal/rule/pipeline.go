@@ -812,7 +812,7 @@ func builtinCall(uses string, with map[string]any, scope map[string]any, phase s
 		return nil, nil, "", fmt.Errorf("wrong phase")
 	}
 	if uses == "crabbro.gateway-offload" && phase != "request" {
-		for _, key := range []string{"clientModels", "webSearchUpstreamModel", "fallbackToUpstreamOn"} {
+		for _, key := range []string{"clientModels", "modelOverrides", "webSearchUpstreamModel", "fallbackToUpstreamOn"} {
 			if _, ok := with[key]; ok {
 				return nil, nil, "", fmt.Errorf("%s requires an HTTP request", key)
 			}

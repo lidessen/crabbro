@@ -126,6 +126,11 @@ func matchesOffloadClientModel(body map[string]any, models []string) bool {
 	return slices.Contains(models, id) || slices.Contains(models, protocol.NormalizeModelName(id))
 }
 
+func mappedOffloadTarget(body map[string]any, mapping map[string]string) string {
+	id, _ := body["model"].(string)
+	return mapping[protocol.NormalizeModelName(id)]
+}
+
 func isOriginalAnthropicRequest(src *http.Request, adapter string) bool {
 	u := src.URL
 	if u == nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), "api.anthropic.com") ||

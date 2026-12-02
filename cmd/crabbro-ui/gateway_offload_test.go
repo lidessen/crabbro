@@ -30,6 +30,18 @@ request:
         model: claude-code-deepseek
 `
 
+func TestGatewayOffloadOverviewShowsGroupedTargets(t *testing.T) {
+	script := strings.Replace(offloadOverviewRule, "        model: claude-code-deepseek", `        modelOverrides:
+          - models: [fast, coding]
+            target: fast-route
+          - models: [review]
+            target: plan/strong`, 1)
+	got := describeGatewayOffloads([]api.Rule{{ID: "claude-offload", Enabled: true, Script: script}})
+	if len(got) != 1 || strings.Join(got[0].targets, ",") != "fast-route,plan/strong" {
+		t.Fatalf("unexpected grouped gateway targets: %+v", got)
+	}
+}
+
 func TestGatewayOffloadOverview(t *testing.T) {
 	at := time.Date(2026, time.December, 1, 12, 8, 34, 0, time.UTC)
 	used := 68.0

@@ -692,7 +692,12 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 	}
 	var clean *http.Request
 	if err == nil {
-		if models, _ := action.Params["clientModels"].([]string); len(models) > 0 && !matchesOffloadClientModel(document, models) {
+		mapping, _ := action.Params["modelOverrides"].(map[string]string)
+		models, _ := action.Params["clientModels"].([]string)
+		if len(mapping) > 0 {
+			model = mappedOffloadTarget(document, mapping)
+		}
+		if (len(mapping) > 0 && model == "") || (len(models) > 0 && !matchesOffloadClientModel(document, models)) {
 			*ex = saved
 			ex.replaceRequestJSONBody(raw, false)
 			return nil, errOffloadClientModelUnmatched

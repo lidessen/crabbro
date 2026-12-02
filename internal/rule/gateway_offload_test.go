@@ -7,6 +7,38 @@ import (
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
+func TestOffloadModelOverridesValidation(t *testing.T) {
+	const base = `version: 1
+id: offload
+on:
+  request:
+    method: POST
+request:
+  pipeline:
+    - uses: crabbro.gateway-offload
+      with:
+        protocol: anthropic-messages
+        modelOverrides:
+          - models: [fast, coding]
+            target: fast-route
+          - models: [strong]
+            target: strong-route
+`
+	if got := Validate(base, true, nil); len(got) > 0 {
+		t.Fatalf("valid mapping: %+v", got)
+	}
+	for _, doc := range []string{
+		base + "        model: default\n",
+		base + "        clientModels: [fast]\n",
+		strings.Replace(base, "models: [strong]", "models: ['fast[1m]']", 1),
+		strings.Replace(base, "models: [strong]", "models: []", 1),
+	} {
+		if got := Validate(doc, true, nil); len(got) == 0 {
+			t.Fatal("accepted an invalid model mapping")
+		}
+	}
+}
+
 func TestGatewayOffloadRuleValidation(t *testing.T) {
 	base := `version: 1
 id: offload
