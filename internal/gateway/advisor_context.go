@@ -129,6 +129,9 @@ func prepareAdvisorTranscript(body []byte, secrets []string) ([]byte, error) {
 	if err := dec.Decode(&document); err != nil {
 		return nil, err
 	}
+	if err := mergeAdvisorTranscriptMessages(document); err != nil {
+		return nil, err
+	}
 	body, err = json.Marshal(secret.ScrubAny(document, secrets...))
 	if err != nil {
 		return nil, err
@@ -147,6 +150,48 @@ func prepareAdvisorTranscript(body []byte, secrets []string) ([]byte, error) {
 		return nil, errors.New("advisor transcript contains a credential in a structured field")
 	}
 	return body, nil
+}
+
+// Merge after removing private thinking, since that can remove an entire turn.
+func mergeAdvisorTranscriptMessages(document map[string]any) error {
+	messages, ok := document["messages"].([]any)
+	if !ok {
+		return errors.New("invalid advisor transcript messages")
+	}
+	merged := make([]any, 0, len(messages))
+	for _, item := range messages {
+		message, ok := item.(map[string]any)
+		if !ok {
+			return errors.New("invalid advisor transcript message")
+		}
+		if len(merged) > 0 {
+			previous := merged[len(merged)-1].(map[string]any)
+			role, ok := message["role"].(string)
+			if ok && role != "" && previous["role"] == role {
+				first, okFirst := advisorContentBlocks(previous["content"])
+				second, okSecond := advisorContentBlocks(message["content"])
+				if !okFirst || !okSecond {
+					return errors.New("invalid advisor transcript content")
+				}
+				previous["content"] = append(first, second...)
+				continue
+			}
+		}
+		merged = append(merged, message)
+	}
+	document["messages"] = merged
+	return nil
+}
+
+func advisorContentBlocks(content any) ([]any, bool) {
+	switch value := content.(type) {
+	case string:
+		return []any{map[string]any{"type": "text", "text": value}}, true
+	case []any:
+		return value, true
+	default:
+		return nil, false
+	}
 }
 
 // conversationText honors the older route's text-only sharing boundary. It

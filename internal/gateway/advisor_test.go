@@ -64,6 +64,58 @@ func TestTranscriptRequestFields(t *testing.T) {
 	}
 }
 
+func TestTranscriptRequestMergesAdjacentRoles(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		messages []advisorMessage
+		want     []string
+	}{
+		{
+			name:     "no visible assistant text",
+			messages: []advisorMessage{{Role: "user", Content: json.RawMessage(`"original message"`)}},
+			want:     []string{"original message", advisorConsultation},
+		},
+		{
+			name: "thinking only turn removed",
+			messages: []advisorMessage{
+				{Role: "user", Content: json.RawMessage(`"first"`)},
+				{Role: "assistant", Content: json.RawMessage(`[{"type":"thinking","thinking":"private"}]`)},
+				{Role: "user", Content: json.RawMessage(`[{"type":"text","text":"second"}]`)},
+			},
+			want: []string{"first", "second", advisorConsultation},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := advisorTurn{body: map[string]json.RawMessage{"tools": json.RawMessage(`[]`)}, messages: tc.messages}
+			body, failure := turn.transcriptRequest("reviewer", nil, nil)
+			if failure.code != "" {
+				t.Fatalf("transcript request failed: %+v", failure)
+			}
+			var request struct {
+				Messages []struct {
+					Role    string             `json:"role"`
+					Content []advisorTextBlock `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.Unmarshal(body, &request); err != nil {
+				t.Fatal(err)
+			}
+			if len(request.Messages) != 1 || request.Messages[0].Role != "user" {
+				t.Fatalf("unexpected messages: %s", body)
+			}
+			blocks := request.Messages[0].Content
+			if len(blocks) != len(tc.want) {
+				t.Fatalf("unexpected content: %s", body)
+			}
+			for i, want := range tc.want {
+				if blocks[i].Type != "text" || blocks[i].Text != want {
+					t.Errorf("block %d = %+v, want text %q", i, blocks[i], want)
+				}
+			}
+		})
+	}
+}
+
 func TestLocalAdvisorRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
