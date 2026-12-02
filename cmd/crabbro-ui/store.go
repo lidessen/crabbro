@@ -781,6 +781,20 @@ func (a *app) actStopRecording() {
 	}()
 }
 
+func (a *app) actSetMITMEnabled(enabled bool) {
+	a.setBusy("changing HTTPS interception")
+	go func() {
+		err := a.c.SetMITMEnabled(a.ctx, enabled)
+		a.post(func() {
+			a.setBusy("")
+			if err != nil {
+				a.note("HTTPS interception: %v", err)
+			}
+			a.nudge("")
+		})
+	}()
+}
+
 func (a *app) actToggleRule(id string, enable bool) {
 	a.setBusy(map[bool]string{true: "enabling", false: "disabling"}[enable] + " " + id)
 	go func() {

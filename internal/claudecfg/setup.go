@@ -1,0 +1,209 @@
+// Package claudecfg configures Claude Code from a local Crabbro client.
+package claudecfg
+
+import (
+	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/lidessen/crabbro/internal/mitm"
+	"github.com/lidessen/crabbro/pkg/client"
+	"gopkg.in/yaml.v3"
+)
+
+// Setup applies Claude Code settings and enables interception for Anthropic.
+func Setup(ctx context.Context, c *client.Client) error {
+	const host = "api.anthropic.com"
+	status, err := c.Status(ctx)
+	if err != nil {
+		return err
+	}
+	policy, err := c.CAStatus(ctx)
+	if err != nil {
+		return err
+	}
+	for _, pattern := range policy.DenyPatterns {
+		if mitm.HostMatches(host, pattern) {
+			return errors.New("MITM denylist blocks api.anthropic.com")
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	stateDir := filepath.Join(home, ".crabbro")
+	saved, err := mitm.LoadStartupPolicy(stateDir)
+	if err != nil {
+		return err
+	}
+	for _, pattern := range saved.Deny {
+		if mitm.HostMatches(host, pattern) {
+			return errors.New("saved MITM denylist blocks api.anthropic.com")
+		}
+	}
+	saved.Version = 1
+	saved.Enabled = true
+	if !allowsHost(saved.Allow, host) {
+		saved.Allow = append(saved.Allow, host)
+	}
+	data, err := yaml.Marshal(saved)
+	if err != nil {
+		return err
+	}
+	if err := apply(home, status.ProxyAddr); err != nil {
+		return err
+	}
+	if err := writeConfig(filepath.Join(stateDir, "mitm.yaml"), data); err != nil {
+		return fmt.Errorf("Claude Code files saved; save MITM policy: %w", err)
+	}
+	if !allowsHost(policy.AllowPatterns, host) {
+		if err := c.AddMITMAllowedHost(ctx, host); err != nil {
+			return fmt.Errorf("Claude Code files saved; add MITM host: %w", err)
+		}
+	}
+	if !policy.Enabled {
+		if err := c.SetMITMEnabled(ctx, true); err != nil {
+			return fmt.Errorf("Claude Code files saved; enable MITM: %w", err)
+		}
+	}
+	return nil
+}
+
+func allowsHost(patterns []string, host string) bool {
+	for _, pattern := range patterns {
+		if mitm.HostMatches(host, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+// apply sets Claude Code's local proxy and extends its existing CA bundle.
+func apply(home, proxyAddr string) error {
+	host, port, err := net.SplitHostPort(proxyAddr)
+	if err != nil {
+		return fmt.Errorf("invalid Crabbro proxy address: %w", err)
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	if ip := net.ParseIP(host); (ip == nil || !ip.IsLoopback()) && host != "localhost" {
+		return errors.New("Claude Code setup requires a loopback proxy")
+	}
+	proxyURL := "http://" + net.JoinHostPort(host, port)
+	configPath := filepath.Join(home, ".claude", "settings.json")
+	rootPath := filepath.Join(home, ".crabbro", "certs", "rootCA.pem")
+	bundlePath := filepath.Join(home, ".crabbro", "claude-offload-ca.pem")
+
+	settings := make(map[string]json.RawMessage)
+	if data, err := os.ReadFile(configPath); err == nil {
+		if err := json.Unmarshal(data, &settings); err != nil || settings == nil {
+			return errors.New("Claude Code settings must be a JSON object")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	env := make(map[string]json.RawMessage)
+	if raw, ok := settings["env"]; ok {
+		if err := json.Unmarshal(raw, &env); err != nil || env == nil {
+			return errors.New("Claude Code settings env must be a JSON object")
+		}
+	}
+	var existingPath string
+	if raw, ok := env["NODE_EXTRA_CA_CERTS"]; ok {
+		if err := json.Unmarshal(raw, &existingPath); err != nil {
+			return errors.New("NODE_EXTRA_CA_CERTS must be a path")
+		}
+	}
+	root, err := os.ReadFile(rootPath)
+	if err != nil {
+		return fmt.Errorf("read local Crabbro root certificate: %w", err)
+	}
+	rootBlock, _ := pem.Decode(root)
+	if rootBlock == nil || rootBlock.Type != "CERTIFICATE" {
+		return errors.New("invalid Crabbro root certificate PEM")
+	}
+	if cert, err := x509.ParseCertificate(rootBlock.Bytes); err != nil || !cert.IsCA {
+		return errors.New("invalid Crabbro CA certificate")
+	}
+
+	var bundle []byte
+	useDefaultBundle := existingPath == ""
+	if useDefaultBundle {
+		existingPath = bundlePath
+	}
+	if strings.HasPrefix(existingPath, "~/") {
+		existingPath = filepath.Join(home, existingPath[2:])
+	}
+	if !filepath.IsAbs(existingPath) {
+		return errors.New("NODE_EXTRA_CA_CERTS must use an absolute path")
+	}
+	bundle, err = os.ReadFile(existingPath)
+	if err != nil && !(errors.Is(err, os.ErrNotExist) && useDefaultBundle) {
+		return fmt.Errorf("read existing Claude Code CA bundle: %w", err)
+	}
+	present := false
+	for rest := bundle; len(rest) > 0; {
+		block, next := pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return errors.New("existing Claude Code CA bundle contains a non-certificate PEM block")
+		}
+		present = present || bytes.Equal(block.Bytes, rootBlock.Bytes)
+		rest = next
+	}
+	if !present {
+		bundle = append(bytes.TrimRight(bundle, "\r\n"), '\n')
+		bundle = append(bundle, pem.EncodeToMemory(rootBlock)...)
+	}
+
+	env["HTTPS_PROXY"], _ = json.Marshal(proxyURL)
+	if _, ok := env["https_proxy"]; ok {
+		env["https_proxy"] = env["HTTPS_PROXY"]
+	}
+	env["NODE_EXTRA_CA_CERTS"], _ = json.Marshal(bundlePath)
+	settings["env"], _ = json.Marshal(env)
+	data, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeConfig(bundlePath, bundle); err != nil {
+		return err
+	}
+	return writeConfig(configPath, append(data, '\n'))
+}
+
+func writeConfig(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	// Resolve a settings symlink so a dotfiles-managed path keeps its link.
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	} else if info, statErr := os.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".crabbro-config-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
+}

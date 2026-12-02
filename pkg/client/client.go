@@ -638,3 +638,17 @@ func (c *Client) CAStatus(ctx context.Context) (api.MITMStatusResponse, error) {
 	err := c.getJSON(ctx, "/v1/mitm/status", &out)
 	return out, err
 }
+
+// SetMITMEnabled changes the daemon's runtime HTTPS interception state.
+func (c *Client) SetMITMEnabled(ctx context.Context, enabled bool) error {
+	path := "/v1/mitm/disable"
+	if enabled {
+		path = "/v1/mitm/enable"
+	}
+	return c.postJSON(ctx, path, nil, nil)
+}
+
+// AddMITMAllowedHost adds a host pattern to the runtime allowlist.
+func (c *Client) AddMITMAllowedHost(ctx context.Context, pattern string) error {
+	return c.postJSON(ctx, "/v1/mitm/allow", api.MITMDomainRequest{Pattern: pattern}, nil)
+}

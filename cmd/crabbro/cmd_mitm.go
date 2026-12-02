@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,19 +13,29 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/lidessen/crabbro/internal/claudecfg"
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
 // cmdMITM dispatches mitm subcommands.
 func cmdMITM(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro mitm <command> [options]\n\nCommands: enable, disable, status, cert, install-ca, uninstall-ca, allow, deny")
+		return fmt.Errorf("usage: crabbro mitm <command> [options]\n\nCommands: enable, disable, status, cert, install-ca, uninstall-ca, setup-claude, allow, deny")
 	}
 
 	sub := args[0]
 	subArgs := args[1:]
 
 	switch sub {
+	case "setup-claude":
+		if len(subArgs) != 0 {
+			return fmt.Errorf("usage: crabbro mitm setup-claude")
+		}
+		if err := claudecfg.Setup(context.Background(), cfg.apiClient()); err != nil {
+			return err
+		}
+		fmt.Println("Claude Code proxy and CA configured. Restart Claude Code to apply.")
+		return nil
 	case "enable":
 		return cmdMITMEnable(cfg, subArgs)
 	case "disable":

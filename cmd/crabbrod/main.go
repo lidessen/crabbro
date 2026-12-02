@@ -96,34 +96,16 @@ func run() error {
 	// -----------------------------------------------------------------------
 	// MITM initialization (Milestone 3)
 	// -----------------------------------------------------------------------
-	var mitmHandler *mitm.MITMHandler
-	if mitmStartup.Enabled || len(mitmStartup.Allow) > 0 || len(mitmStartup.Deny) > 0 {
-		certDir := mitm.DefaultCertDir
-		certPath := certDir + "/" + mitm.DefaultCertFile
-		keyPath := certDir + "/" + mitm.DefaultKeyFile
-
-		// Try loading existing CA, or generate a new one.
-		var ca *mitm.CAStore
-		ca, loadErr := mitm.LoadPEM(certPath, keyPath)
-		if loadErr != nil {
-			log.Printf("MITM: no existing CA found (%v), generating a new one", loadErr)
-			ca, loadErr = mitm.GenerateCA()
-			if loadErr != nil {
-				return fmt.Errorf("generating root CA: %w", loadErr)
-			}
-			if err := mitm.SavePEM(ca, certPath, keyPath); err != nil {
-				return fmt.Errorf("saving root CA: %w", err)
-			}
-			log.Printf("MITM: root CA generated and saved to %s", certDir)
-		} else {
-			log.Printf("MITM: root CA loaded from %s", certDir)
+	mitmHandler, err := prepareMITM()
+	if err != nil {
+		if mitmStartup.Enabled || len(mitmStartup.Allow) > 0 || len(mitmStartup.Deny) > 0 {
+			return err
 		}
-
-		mitmHandler = mitm.NewMITMHandler(ca, 1024)
+		log.Printf("MITM unavailable: %v", err)
+	} else {
 		mitmHandler.SetEnabled(mitmStartup.Enabled)
 		mitmHandler.Matcher.SetAllow(mitmStartup.Allow)
 		mitmHandler.Matcher.SetDeny(mitmStartup.Deny)
-
 		log.Printf("MITM: enabled=%t, allow=%q, deny=%q",
 			mitmStartup.Enabled, mitmHandler.Matcher.AllowPatterns(), mitmHandler.Matcher.DenyPatterns())
 	}
@@ -337,4 +319,24 @@ func loadOrCreateToken(path string) (string, error) {
 		return "", err
 	}
 	return tok, nil
+}
+
+func prepareMITM() (*mitm.MITMHandler, error) {
+	certDir := mitm.DefaultCertDir
+	ca, err := mitm.LoadPEM(certDir+"/"+mitm.DefaultCertFile, certDir+"/"+mitm.DefaultKeyFile)
+	if err == nil {
+		log.Printf("MITM: root CA loaded from %s", certDir)
+		return mitm.NewMITMHandler(ca, 1024), nil
+	}
+
+	log.Printf("MITM: no existing CA found (%v), generating a new one", err)
+	ca, err = mitm.GenerateCA()
+	if err != nil {
+		return nil, fmt.Errorf("generating root CA: %w", err)
+	}
+	if err := mitm.SavePEM(ca, certDir+"/"+mitm.DefaultCertFile, certDir+"/"+mitm.DefaultKeyFile); err != nil {
+		return nil, fmt.Errorf("saving root CA: %w", err)
+	}
+	log.Printf("MITM: root CA generated and saved to %s", certDir)
+	return mitm.NewMITMHandler(ca, 1024), nil
 }

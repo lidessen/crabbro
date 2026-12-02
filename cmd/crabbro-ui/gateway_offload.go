@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/lidessen/crabbro/internal/claudecfg"
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/pkg/api"
 )
@@ -163,6 +164,10 @@ func (a *app) gwOffloads(c *ui.Context, p *palette, st store) {
 			FontSize(11.5).TextColor(p.faint).FillWidth()
 		if slices.ContainsFunc(st.offloadRules, func(r gatewayOffloadRule) bool { return r.usesClaude }) {
 			hairline(c, p)
+			a.ghostButton(c, "setup-claude-code", "Configure Claude Code proxy", iconSwitch).
+				Disabled(a.busy != "" || st.conn != connConnected).
+				Clicked(a.actSetupClaudeCode)
+			ui.Text(c, "Updates Claude Code user settings and enables HTTPS interception for api.anthropic.com.").FontSize(12).TextColor(p.muted).FillWidth()
 			a.gwClaudeSubscription(c, p)
 		}
 	})
@@ -336,4 +341,20 @@ func offloadQuotaLabel(target gatewayOffloadPlan, stale bool) string {
 		summary += " · Stale"
 	}
 	return plan.ID + " · " + summary
+}
+
+func (a *app) actSetupClaudeCode() {
+	a.setBusy("configuring Claude Code")
+	go func() {
+		err := claudecfg.Setup(a.ctx, a.c)
+		a.post(func() {
+			a.setBusy("")
+			if err != nil {
+				a.note("Claude Code setup: %v", err)
+			} else {
+				a.note("Claude Code proxy and CA configured. Restart Claude Code to apply.")
+			}
+			a.nudge("")
+		})
+	}()
 }

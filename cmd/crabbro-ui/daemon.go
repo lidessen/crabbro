@@ -120,11 +120,19 @@ func (a *app) daemonPage(c *ui.Context, p *palette) {
 					}
 					a.daemonSection(c, p, "MITM", iconLock, mitmLabel, mitmCol, func() {
 						if !st.mitmKnown {
-							ui.Text(c, "This daemon was started without MITM, so HTTPS passes through unread. Restart it to read HTTPS:").
+							ui.Text(c, "HTTPS interception is unavailable. Use a daemon with MITM support:").
 								FontSize(13).LineHeight(1.45).TextColor(p.muted).FillWidth()
 							codeChip(c, p, "crabbro daemon stop && crabbro daemon start --mitm")
 							return
 						}
+						action := "Enable HTTPS interception"
+						if st.mitm.Enabled {
+							action = "Disable HTTPS interception"
+						}
+						a.ghostButton(c, "daemon-mitm-toggle", action, iconSwitch).
+							Disabled(a.busy != "").
+							Clicked(func() { a.actSetMITMEnabled(!st.mitm.Enabled) })
+						ui.Text(c, "Applies until the daemon restarts.").FontSize(12).TextColor(p.muted).FillWidth()
 						a.factYesNo(c, p, "Enabled", st.mitm.Enabled)
 						a.factYesNo(c, p, "CA installed", st.mitm.CertInstalled)
 						if st.mitm.EmptyAllowDenies && len(st.mitm.AllowPatterns) == 0 {

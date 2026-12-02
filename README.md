@@ -92,8 +92,9 @@ crabbro rules test ./mock-login.yaml --fixture login-ok
 
 ## HTTPS
 
-MITM is off until you enable it. An empty allowlist intercepts nothing; add a
-pattern (a bare `*` is explicit).
+MITM is off until you enable it. Use **Daemon → MITM → Enable HTTPS interception**
+in the desktop app or run `crabbro mitm enable`. An empty allowlist intercepts
+nothing; add a pattern with `crabbro mitm allow add <host>` (a bare `*` is explicit).
 
 For a policy that survives closing and reopening the desktop app, save
 `mitm.yaml` beside the daemon's control socket (normally `~/.crabbro/mitm.yaml`):
@@ -131,6 +132,15 @@ frame rules receive complete reassembled text or binary messages, so `ctx.frame.
 is always true even if the message arrived in fragments. Replace and drop actions
 apply to the whole message; ping, pong, and close bypass the rules. WebSocket over
 HTTP/2 (extended CONNECT) is not implemented.
+
+### Claude Code proxy setup
+
+With the local daemon running, select **Gateway → Offload → Configure Claude Code proxy**
+or run `crabbro mitm setup-claude`. This updates Claude Code user settings,
+preserves certificates from its existing `NODE_EXTRA_CA_CERTS` bundle, and enables
+MITM for `api.anthropic.com` now and on subsequent default daemon launches.
+Restart Claude Code to load the settings. An enabled offload rule and valid
+gateway credentials are required to route requests to a gateway model.
 
 ## LLM & Decision Gateway
 
@@ -248,7 +258,7 @@ reads the token file itself.
 | `decision status` | Whether an enabled `decision` route is configured |
 | `history status` | SQLite history path, count, retention |
 | `history prune` | Delete expired or overflow rows |
-| `mitm status\|enable\|disable\|cert\|install-ca\|uninstall-ca` | MITM and CA |
+| `mitm status\|enable\|disable\|cert\|install-ca\|uninstall-ca\|setup-claude` | MITM and CA |
 | `mitm allow\|deny list\|add\|remove` | Domain patterns |
 
 `requests list` filters: `--since` (request id, RFC3339, or a duration like `5m`),
