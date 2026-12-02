@@ -582,7 +582,10 @@ type RoutePolicy struct {
 	SemanticTiering SemanticTieringSpec `yaml:"semanticTiering,omitempty" json:"semanticTiering,omitempty"`
 }
 
-const AdvisorContextConversation = "conversation"
+const (
+	AdvisorContextConversation = "conversation"
+	AdvisorContextTranscript   = "transcript"
+)
 
 // AdvisorSpec authorizes the client model IDs and context used for local advice.
 type AdvisorSpec struct {

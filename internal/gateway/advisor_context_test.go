@@ -6,39 +6,19 @@ import (
 	"testing"
 )
 
-// conversationContext must stay inside the shared budget even when the
-// pre-consultation text and the history are both oversized.
-func TestConversationContextRespectsBudget(t *testing.T) {
+func TestConversationTextRespectsBudget(t *testing.T) {
+	const task = "please review the design"
+	const prefix = "user:\n" + task + "\n\nAssistant before consulting:\n"
 	turn := &advisorTurn{
-		messages: []advisorMessage{
-			{Role: "user", Content: json.RawMessage(`"please review the design"`)},
-			{Role: "assistant", Content: json.RawMessage(`"` + strings.Repeat("a", maxAdvisorContextBytes*2) + `"`)},
-		},
+		messages: []advisorMessage{{Role: "user", Content: json.RawMessage(`"` + task + `"`)}},
 	}
-	before := []map[string]any{{"type": "text", "text": strings.Repeat("b", maxAdvisorContextBytes*2)}}
-	ctx := turn.conversationContext(before, nil)
-	if len(ctx) > maxAdvisorContextBytes {
-		t.Fatalf("advisor context was %d bytes, budget is %d", len(ctx), maxAdvisorContextBytes)
+	visible := strings.Repeat("x", maxAdvisorConversationBytes-len(prefix))
+	before := []map[string]any{{"type": "text", "text": visible}}
+	if context, fits := turn.conversationText(before, nil); !fits || context != prefix+visible {
+		t.Fatal("advisor lost conversation text at the budget")
 	}
-	if !strings.Contains(ctx, "please review the design") {
-		t.Fatal("advisor context lost the current user request")
-	}
-}
-
-// The pre-consultation text must not starve the current user request.
-func TestConversationContextKeepsTaskWithinBudget(t *testing.T) {
-	turn := &advisorTurn{
-		messages: []advisorMessage{
-			{Role: "user", Content: json.RawMessage(`"current request"`)},
-			{Role: "assistant", Content: json.RawMessage(`"` + strings.Repeat("x", maxAdvisorContextBytes*3) + `"`)},
-		},
-	}
-	before := []map[string]any{{"type": "text", "text": strings.Repeat("y", maxAdvisorContextBytes*3)}}
-	ctx := turn.conversationContext(before, nil)
-	if len(ctx) > maxAdvisorContextBytes {
-		t.Fatalf("advisor context was %d bytes, budget is %d", len(ctx), maxAdvisorContextBytes)
-	}
-	if !strings.Contains(ctx, "current request") {
-		t.Fatal("advisor context lost the current user request")
+	before[0]["text"] = visible + "x"
+	if context, fits := turn.conversationText(before, nil); fits || context != "" {
+		t.Fatal("advisor accepted or returned a partial oversized conversation")
 	}
 }

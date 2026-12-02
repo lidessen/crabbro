@@ -298,7 +298,7 @@ func (t *advisorTurn) finishRound(round *advisorRound, output *advisorOutput, co
 			}
 		default:
 			advised = true
-			if t.conversation {
+			if advisorWithoutArguments(t.contextMode) {
 				full["input"] = map[string]any{}
 			}
 			result, err := t.runAdvisorTool(output, block, assistant[:len(assistant)-1], consult)
@@ -342,7 +342,7 @@ func (t *advisorTurn) runAdvisorTool(output *advisorOutput, block *advisorBlock,
 	if t.uses < t.maxUses {
 		t.uses++
 		var input json.RawMessage
-		if !t.conversation {
+		if !advisorWithoutArguments(t.contextMode) {
 			input = mustAdvisorJSON(block.data["input"])
 			if block.value.Len() > 0 {
 				input = json.RawMessage(block.value.String())

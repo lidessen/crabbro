@@ -41,7 +41,11 @@ type advisorTurn struct {
 	maxUses          int
 	maxTokens        int64
 	advisorMaxTokens int
-	conversation     bool
+	contextMode      string
+}
+
+func advisorWithoutArguments(mode string) bool {
+	return mode == config.AdvisorContextConversation || mode == config.AdvisorContextTranscript
 }
 
 func (g *Gateway) localAdvisorPolicy(snap *config.Snapshot, ingress codec.IngressInfo) *config.RoutePolicy {
@@ -74,7 +78,7 @@ func advisorTargetRoute(snap *config.Snapshot, policy *config.RoutePolicy, model
 	return ""
 }
 
-func parseAdvisorTurn(body []byte, enabled, conversation bool) (*advisorTurn, error) {
+func parseAdvisorTurn(body []byte, enabled bool, mode string) (*advisorTurn, error) {
 	var fields struct {
 		Tools []json.RawMessage `json:"tools"`
 	}
@@ -126,7 +130,7 @@ func parseAdvisorTurn(body []byte, enabled, conversation bool) (*advisorTurn, er
 	switch {
 	case !enabled:
 		fields.Tools = slices.Delete(fields.Tools, index, index+1)
-	case conversation:
+	case advisorWithoutArguments(mode):
 		fields.Tools[index] = json.RawMessage(`{
 			"name":"advisor",
 			"description":"Ask a reviewer for advice on the current task. The gateway supplies the conversation context. Call this tool with an empty object.",
@@ -142,7 +146,7 @@ func parseAdvisorTurn(body []byte, enabled, conversation bool) (*advisorTurn, er
 		},"required":["context_summary","question"],"additionalProperties":false}
 	}`)
 	}
-	turn := &advisorTurn{body: raw, tools: fields.Tools, model: model, maxUses: maxUses, advisorMaxTokens: advisorMaxTokens, conversation: conversation}
+	turn := &advisorTurn{body: raw, tools: fields.Tools, model: model, maxUses: maxUses, advisorMaxTokens: advisorMaxTokens, contextMode: mode}
 	if err := json.Unmarshal(raw["messages"], &turn.messages); err != nil {
 		return nil, err
 	}
@@ -281,22 +285,10 @@ func (g *Gateway) askAdvisor(ctx context.Context, snap *config.Snapshot, profile
 	if g.Executor.Secrets != nil {
 		secrets = append(secrets, g.Executor.Secrets.AllValues()...)
 	}
-	system := advisorSummarySystem
-	var content string
-	if turn.conversation {
-		system = advisorConversationSystem
-		content = turn.conversationContext(before, secrets)
-	} else {
-		content = advisorSummary(raw, secrets)
+	body, code := turn.advisorRequest(route, raw, before, secrets, g.maxBody)
+	if code != "" {
+		return advisorReply{code: code}
 	}
-	if content == "" {
-		return advisorReply{code: "unavailable"}
-	}
-	body := mustAdvisorJSON(map[string]any{
-		"model": route, "stream": true,
-		"system":   system,
-		"messages": []map[string]string{{"role": "user", "content": content}},
-	})
 	ctx, cancel := context.WithCancel(shared.WithOffloadFailureObserver(ctx, nil))
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://gateway.internal/v1/messages", nil)
@@ -353,8 +345,11 @@ func advisorHTTPError(ctx context.Context, status int) string {
 
 func (g *Gateway) serveWithAdvisor(w http.ResponseWriter, r *http.Request, snap *config.Snapshot, ingress codec.IngressInfo, raw []byte, policy *config.RoutePolicy) bool {
 	enabled := policy.Advisor == nil || policy.Advisor.Enabled
-	conversation := policy.Advisor != nil && policy.Advisor.ContextMode == config.AdvisorContextConversation
-	turn, err := parseAdvisorTurn(raw, enabled, conversation)
+	var mode string
+	if policy.Advisor != nil {
+		mode = policy.Advisor.ContextMode
+	}
+	turn, err := parseAdvisorTurn(raw, enabled, mode)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request_error", "invalid advisor request")
 		return true

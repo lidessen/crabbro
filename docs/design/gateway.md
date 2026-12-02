@@ -780,16 +780,18 @@ Enable the local Claude Code Advisor on a main Anthropic ingress route and map e
 policy:
   advisor:
     enabled: true
-    contextMode: conversation
+    contextMode: transcript
     models:
       claude-sonnet-5-5: claude-code-advisor
 ```
 
 Each entry names a separate enabled Anthropic ingress route with a generative target. The target route chooses the provider and model and must allow the main request's profile. If the client selects an unconfigured model, an Advisor call returns `model_not_found`. Set `enabled: false` to remove the server-tool declaration before the request reaches the primary model. An existing `policy.advisorRoute` remains usable for requests that name one of that route's target models.
 
-Set `contextMode: conversation` on a route when its advisor provider may receive conversation excerpts. The gateway offers a zero-argument `advisor` tool and builds a text excerpt of up to 32 KiB for each call. It reserves space for the latest user request and includes recent user and assistant text, textual tool results, and the assistant's visible text before the call. It scrubs configured credentials, omits the top-level system prompt, thinking, attachments, and tool call arguments, and presents the excerpt as quoted material to the advisor.
+Set `contextMode: transcript` when the advisor provider may receive the client-supplied `messages`, including attachments, tool arguments, and file contents returned by client tools. The zero-argument tool sends the messages in order, with the assistant's visible text before the call and the advisor's review prompt. The client controls which messages and compaction summaries it submits. Crabbro normalizes previous advisor results and strips private thinking for protocol compatibility. Gateway request size and provider limits apply to the transcript as a whole.
 
-`contextMode: summary` is the default, including for existing and legacy routes. The primary model supplies bounded `context_summary` and `question` arguments, which form the advisor's input. The advisor runs without tools in both modes, and Crabbro records the subcall's routing and usage as metadata. Claude Code receives `server_tool_use` and `advisor_tool_result` blocks in the same reply. Ordinary client tools continue through Claude Code. A request can execute up to three advisor calls, or fewer if the declaration specifies a lower `max_uses`.
+Existing `contextMode: conversation` routes use a zero-argument tool with text-only sharing. They send text and textual tool results in order up to the existing 32 KiB limit. An oversized context returns `prompt_too_long`. `contextMode: summary` is the default. The primary model supplies bounded `context_summary` and `question` arguments.
+
+Each mode scrubs resolved credentials and uses a separate reviewer system prompt. The advisor runs without tools, and Crabbro records the subcall's routing and usage as metadata. Claude Code receives `server_tool_use` and `advisor_tool_result` blocks in the same reply. Ordinary client tools continue through Claude Code. A request can execute up to three advisor calls, or fewer if the declaration specifies a lower `max_uses`.
 
 Set `maxOutputTokens` on the advisor model in its gateway plan to the limit supported by that endpoint. Each attempt uses the selected model's limit. An explicit `max_tokens` on the advisor tool declaration lowers that budget and can also supply it for a model without metadata. Anthropic targets require one of these values. Other endpoints can supply their own default if both are omitted. The main request's `max_tokens` applies to the main model. Crabbro streams the advisor subcall, uses the selected plan's idle timeout, and returns the advisor's actual `stop_reason` with its guidance.
 
