@@ -164,10 +164,17 @@ func mergeAdvisorTranscriptMessages(document map[string]any) error {
 		if !ok {
 			return errors.New("invalid advisor transcript message")
 		}
+		role, ok := message["role"].(string)
+		if role == "system" {
+			role = "user"
+			message["role"] = role
+		}
+		if !ok || (role != "user" && role != "assistant") {
+			return errors.New("invalid advisor transcript role")
+		}
 		if len(merged) > 0 {
 			previous := merged[len(merged)-1].(map[string]any)
-			role, ok := message["role"].(string)
-			if ok && role != "" && previous["role"] == role {
+			if previous["role"] == role {
 				first, okFirst := advisorContentBlocks(previous["content"])
 				second, okSecond := advisorContentBlocks(message["content"])
 				if !okFirst || !okSecond {

@@ -76,6 +76,14 @@ func TestTranscriptRequestMergesAdjacentRoles(t *testing.T) {
 			want:     []string{"original message", advisorConsultation},
 		},
 		{
+			name: "system turn normalized",
+			messages: []advisorMessage{
+				{Role: "user", Content: json.RawMessage(`"first"`)},
+				{Role: "system", Content: json.RawMessage(`"instructions"`)},
+			},
+			want: []string{"first", "instructions", advisorConsultation},
+		},
+		{
 			name: "thinking only turn removed",
 			messages: []advisorMessage{
 				{Role: "user", Content: json.RawMessage(`"first"`)},
