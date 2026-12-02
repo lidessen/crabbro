@@ -1,0 +1,313 @@
+package executor
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lidessen/crabbro/internal/gateway/codec"
+	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/ledger"
+	"github.com/lidessen/crabbro/internal/gateway/router"
+	"github.com/lidessen/crabbro/internal/secret"
+	"github.com/lidessen/crabbro/internal/shared"
+)
+
+func (e *Executor) health() *router.HealthStore {
+	if e == nil || e.Router == nil {
+		return nil
+	}
+	return e.Router.Health
+}
+
+func (e *Executor) applyFailure(cand router.Candidate, fc FailureClass, latencyMs int64, routeID, sessionKey string, status int, accountedAttempts *int) {
+	now := time.Now().UTC()
+	if e.health() != nil {
+		e.health().RecordOutcome(cand.Plan.ID, true, latencyMs)
+		switch fc.CooldownScope {
+		case "key":
+			e.health().EnterKeyCooldown(cand.Plan.ID, cand.CredentialRef, fc.CooldownDur, now)
+		case "plan":
+			e.health().EnterPlanCooldown(cand.Plan.ID, "plan", fc.Summary, fc.CooldownDur, now)
+		case "model":
+			e.health().EnterModelCooldown(cand.Plan.ID, cand.Target.Model, fc.Summary, fc.CooldownDur, now)
+		}
+	}
+	if e.AutoResetSignal != nil && (fc.Kind == ErrKindQuotaExhausted || fc.Kind == ErrKindRateLimit) {
+		e.AutoResetSignal(cand.Plan.ID)
+	}
+	if e.Ledger != nil {
+		if fc.Kind == ErrKindRateLimit && e.Ledger.Calibrator != nil {
+			e.Ledger.Calibrator.NoteRateLimit(cand.Plan.ID, now)
+		}
+		_ = e.Ledger.Record(ledger.UsageEntry{
+			Timestamp:  now,
+			PlanID:     cand.Plan.ID,
+			Model:      cand.Target.Model,
+			Protocol:   cand.EndpointProto,
+			RouteID:    routeID,
+			SessionKey: sessionKey,
+			Status:     status,
+			ErrorKind:  fc.Kind,
+			DurationMs: latencyMs,
+			IsRetry:    accountedAttempts != nil && *accountedAttempts > 0,
+		})
+	}
+	if accountedAttempts != nil {
+		*accountedAttempts++
+	}
+}
+
+func (e *Executor) recordSuccess(sel *router.Selection, cand router.Candidate, usage shared.TokenUsage, ttftMs, totalMs, genMs int64, accountedAttempts *int) {
+	now := time.Now().UTC()
+	if e.health() != nil {
+		e.health().RecordOutcome(cand.Plan.ID, false, totalMs)
+		e.health().ResetKeyBackoff(cand.Plan.ID, cand.CredentialRef)
+	}
+	if e.Ledger != nil {
+		if e.Ledger.Calibrator != nil {
+			e.Ledger.Calibrator.NoteSuccess(cand.Plan.ID)
+		}
+		_ = e.Ledger.Record(ledger.UsageEntry{
+			Timestamp:        now,
+			PlanID:           cand.Plan.ID,
+			Model:            cand.Target.Model,
+			Protocol:         cand.EndpointProto,
+			RouteID:          sel.Route.ID,
+			SessionKey:       sel.Signals.SessionKey,
+			Status:           200,
+			InputTokens:      usage.InputTokens,
+			OutputTokens:     usage.OutputTokens,
+			CacheReadTokens:  usage.CacheReadTokens,
+			CacheWriteTokens: usage.CacheWriteTokens,
+			ReasoningTokens:  usage.ReasoningTokens,
+			TotalTokens:      usage.Total(),
+			TTFTMs:           ttftMs,
+			DurationMs:       totalMs,
+			GenMs:            genMs,
+			IsRetry:          accountedAttempts != nil && *accountedAttempts > 0,
+		})
+	}
+	if cacheKey := sel.Signals.CacheSessionKey(); e.Router != nil && e.Router.Sessions != nil && cacheKey != "" && sel.Signals.Operation != "count_tokens" {
+		var warm int64
+		if cand.ModelSpec.AllowsPromptCache() {
+			warm = usage.CacheReadTokens + usage.CacheWriteTokens
+		}
+		e.Router.Sessions.Update(router.SessionCacheEntry{
+			SessionKey:        cacheKey,
+			LastPlan:          cand.Plan.ID,
+			LastModel:         cand.Target.Model,
+			LastProtocol:      cand.EndpointProto,
+			LastCredentialRef: cand.CredentialRef,
+			WarmPrefixTokens:  warm,
+			LastSuccessAt:     now,
+		})
+	}
+}
+
+func (e *Executor) startRecord(r *http.Request, snap *config.Snapshot, ingress codec.IngressInfo, sig router.Signals, rawBody []byte, started time.Time) *shared.Request {
+	if e.Sink == nil || e.CaptureMode == CaptureOff {
+		return nil
+	}
+	values := siwcValues(snap, e.Secrets)
+	scrubbedURL := secret.ScrubText(codec.ScrubbedDisplayURL(r), values...)
+	parsed, _ := url.Parse(scrubbedURL)
+	cleanHdrs := secret.ScrubHeaders(secret.StripAuthHeaders(r.Header), values)
+	hdrList, flatHdrs := flattenHeaders(cleanHdrs)
+
+	path := ingress.CleanPath
+	if parsed != nil && parsed.Path != "" {
+		path = parsed.Path
+	}
+	rec := &shared.Request{
+		StartedAt:         started,
+		Kind:              "gateway",
+		Method:            r.Method,
+		Scheme:            "http",
+		Host:              secret.ScrubText(r.Host, values...),
+		Path:              secret.ScrubText(path, values...),
+		Query:             secret.ScrubText(ingress.CleanQuery, values...),
+		URL:               scrubbedURL,
+		OriginalURL:       scrubbedURL,
+		EffectiveURL:      scrubbedURL,
+		ClientAddr:        r.RemoteAddr,
+		RequestHeaders:    flatHdrs,
+		RequestHeaderList: hdrList,
+		RequestBodyBytes:  int64(len(rawBody)),
+		Gateway: &shared.GatewayTrace{
+			Profile:         ingress.Profile,
+			Family:          ingress.Family,
+			IngressProtocol: ingress.Protocol,
+			RequestedModel:  secret.ScrubText(ingress.RequestedModel, values...),
+			TurnPhase:       sig.TurnPhase,
+			SessionKey:      secret.ScrubText(sig.SessionKey, values...),
+		},
+	}
+	rec = e.Sink.Start(rec)
+	if e.CaptureMode == CapturePreview && len(rawBody) > 0 {
+		var secretVals []string
+		if e.Secrets != nil {
+			secretVals = e.Secrets.AllValues()
+			secretVals = append(secretVals, values...)
+		}
+		scrubbedBody := []byte(secret.ScrubText(string(rawBody), secretVals...))
+		if len(scrubbedBody) > shared.MaxBodySize {
+			scrubbedBody = scrubbedBody[:shared.MaxBodySize]
+			rec.RequestBodyTruncated = true
+		}
+		rec.RequestBodyRef = e.Sink.StoreBody(scrubbedBody)
+	}
+	e.Sink.Emit(shared.EventRequestStarted, rec.ID, map[string]any{
+		"method": rec.Method, "url": rec.URL, "host": rec.Host, "kind": "gateway",
+	})
+	e.Sink.Emit(shared.EventRequestHeaders, rec.ID, nil)
+	return rec
+}
+
+func (e *Executor) finalizeRecord(
+	rec *shared.Request,
+	cand router.Candidate,
+	attempts []shared.GatewayAttempt,
+	usage shared.TokenUsage,
+	status int,
+	respHdr http.Header,
+	respBody []byte,
+	translated bool,
+	scrubVals []string,
+	started time.Time,
+	failureStage string,
+) {
+	if rec == nil || e.Sink == nil {
+		return
+	}
+	now := time.Now()
+	rec.Status = status
+	rec.CompletedAt = &now
+	rec.DurationMs = now.Sub(started).Milliseconds()
+	rec.FailureStage = failureStage
+
+	cleanRespHdr := secret.ScrubHeaders(respHdr, scrubVals)
+	rList, rFlat := flattenHeaders(cleanRespHdr)
+	rec.ResponseHeaderList = rList
+	rec.ResponseHeaders = rFlat
+
+	if rec.Gateway != nil {
+		if cand.Plan != nil {
+			rec.Gateway.ChosenPlan = cand.Plan.ID
+			rec.Gateway.ChosenModel = cand.Target.Model
+			rec.Gateway.UpstreamProtocol = cand.EndpointProto
+			rec.Gateway.Translated = translated
+			if cand.DecisionMode != "" {
+				rec.Gateway.DecisionMode = cand.DecisionMode
+				cal := cand.Calibrated
+				rec.Gateway.Calibrated = &cal
+			}
+		}
+		rec.Gateway.Attempts = attempts
+		if usage.Total() > 0 {
+			uCopy := usage
+			rec.Gateway.Usage = &uCopy
+		}
+	}
+
+	if e.CaptureMode == CapturePreview && len(respBody) > 0 {
+		scrubbed := []byte(secret.ScrubText(string(respBody), scrubVals...))
+		if len(scrubbed) > shared.MaxBodySize {
+			scrubbed = scrubbed[:shared.MaxBodySize]
+			rec.ResponseBodyTruncated = true
+		}
+		rec.ResponseBodyBytes = int64(len(respBody))
+		rec.ResponseBodyRef = e.Sink.StoreBody(scrubbed)
+		e.Sink.Emit(shared.EventResponseBodyAvailable, rec.ID, nil)
+	}
+
+	e.Sink.Emit(shared.EventResponseHeaders, rec.ID, nil)
+	if failureStage != "" {
+		e.Sink.Emit(shared.EventRequestFailed, rec.ID, map[string]any{"status": status, "stage": failureStage})
+	} else {
+		e.Sink.Emit(shared.EventResponseCompleted, rec.ID, map[string]any{"status": status})
+	}
+	e.Sink.Complete(rec)
+}
+
+func (e *Executor) writeFailure(w http.ResponseWriter, rec *shared.Request, proto string, status int, code, msg string, started time.Time) {
+	payload, _ := json.Marshal(map[string]any{
+		"error": map[string]any{
+			"type":    code,
+			"code":    code,
+			"message": msg,
+		},
+	})
+	if proto == config.ProtocolAnthropic {
+		payload, _ = json.Marshal(map[string]any{
+			"type":  "error",
+			"error": map[string]any{"type": code, "message": msg},
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(payload)
+	e.finalizeRecord(rec, router.Candidate{}, nil, shared.TokenUsage{}, status, w.Header(), payload, false, nil, started, "gateway")
+}
+
+func (e *Executor) finalizeCanceledRequest(rec *shared.Request, attempts []shared.GatewayAttempt, started time.Time) {
+	e.finalizeRecord(rec, router.Candidate{}, attempts, shared.TokenUsage{}, statusClientClosedRequest, nil, nil, false, nil, started, clientCanceled)
+}
+
+func (e *Executor) writeUpstreamError(w http.ResponseWriter, rec *shared.Request, attempts []shared.GatewayAttempt, status int, hdr http.Header, body []byte, started time.Time) {
+	copyResponseHeaders(w.Header(), hdr)
+	w.Header().Del("Content-Length")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+	e.finalizeRecord(rec, router.Candidate{}, attempts, shared.TokenUsage{}, status, hdr, body, false, nil, started, "upstream")
+}
+
+func setTraceHeaders(h http.Header, routeID string, cand router.Candidate, attemptCount int, translated bool) {
+	h.Set("X-Crabbro-Route", routeID)
+	if cand.Plan != nil {
+		h.Set("X-Crabbro-Plan", cand.Plan.ID)
+	}
+	h.Set("X-Crabbro-Model", cand.Target.Model)
+	h.Set("X-Crabbro-Attempt", strconv.Itoa(attemptCount))
+	if translated {
+		h.Set("X-Crabbro-Translated", "1")
+	}
+	if cand.DecisionMode != "" {
+		h.Set("X-Crabbro-Decision-Mode", cand.DecisionMode)
+	}
+}
+
+func stripProxyHopHeaders(h http.Header) {
+	for _, k := range []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade"} {
+		h.Del(k)
+	}
+}
+
+func copyResponseHeaders(dst, src http.Header) {
+	for k, vs := range src {
+		lk := strings.ToLower(k)
+		if lk == "x-crabbro-decision-images" || lk == "connection" || lk == "keep-alive" || lk == "transfer-encoding" || lk == "upgrade" {
+			continue
+		}
+		for _, v := range vs {
+			dst.Add(k, v)
+		}
+	}
+}
+
+func flattenHeaders(h http.Header) ([]shared.HeaderField, shared.Headers) {
+	flat := shared.Headers{}
+	list := make([]shared.HeaderField, 0, len(h))
+	for k, vs := range h {
+		cp := append([]string(nil), vs...)
+		list = append(list, shared.HeaderField{Name: k, Values: cp})
+		if len(cp) > 0 {
+			flat[k] = strings.Join(cp, ", ")
+		}
+	}
+	return list, flat
+}
