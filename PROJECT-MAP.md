@@ -75,3 +75,4 @@ internal/secret | ExchangeSink (ring/history.db) | usage.db | internal/decision 
 
 - Overview & CLI: [README.md](README.md)
 - Subsystems: [docs/design/gateway.md](docs/design/gateway.md), [docs/design/rules.md](docs/design/rules.md), [docs/design/plugins.md](docs/design/plugins.md), [docs/design/ui-api.md](docs/design/ui-api.md), [docs/design/inspect.md](docs/design/inspect.md)
+- Proposal: [Local endpoint discovery and Portless integration](docs/design/local-endpoints.md)
