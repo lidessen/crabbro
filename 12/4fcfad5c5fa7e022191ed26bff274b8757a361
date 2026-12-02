@@ -1,0 +1,19 @@
+internal/gateway/advisor_test.go
+  s_a3d5c1d98c81f4::t_0a394a7820aae1 30-31,42-44,84,102-105,142-145,174,176-177,196,198,214,229,232-237,320,333-343
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "124fcfad5c5fa7e022191ed26bff274b8757a361",
+  "prompts": {},
+  "sessions": {
+    "s_a3d5c1d98c81f4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c86733bb-125d-4692-ac29-53209d28c406",
+        "model": "claude-code-deepseek"
+      },
+      "human_author": "Lidessen <ztytotoro@outlook.com>"
+    }
+  }
+}
