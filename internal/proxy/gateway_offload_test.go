@@ -590,3 +590,36 @@ func TestGatewayOffloadRuleModelOptions(t *testing.T) {
 		})
 	}
 }
+
+type limitedOffloader struct {
+	limit int64
+	calls int
+}
+
+func (o *limitedOffloader) MaxRequestBody() int64 { return o.limit }
+func (o *limitedOffloader) Offload(r *http.Request) (*http.Response, error) {
+	o.calls++
+	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+}
+
+func TestGatewayOffloadCustomMaxRequestBody(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		limit     int64
+		wantCalls int
+	}{
+		{name: "exceeds limit", limit: 10},
+		{name: "within limit", limit: 1024, wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			offloader := &limitedOffloader{limit: tc.limit}
+			req := httptest.NewRequest(http.MethodPost, "http://example.test/v1/responses", strings.NewReader(`{"input":"hello"}`))
+			ex := &Exchange{ctx: req.Context(), outbound: req, sourceURL: req.URL, sourceHeader: req.Header.Clone(), record: &shared.Request{}}
+			p := &Proxy{GatewayOffloader: offloader}
+			resp, err := p.offload(ex, shared.RuleAction{Params: map[string]any{"protocol": "responses", "model": "test/model"}})
+			if (err == nil) != (tc.wantCalls == 1) || offloader.calls != tc.wantCalls {
+				t.Fatalf("response=%v error=%v calls=%d", resp, err, offloader.calls)
+			}
+		})
+	}
+}

@@ -35,7 +35,8 @@ func buildOffloadRequestWithOptions(src *http.Request, adapter, model string, ma
 	if err != nil {
 		return nil, err
 	}
-	return buildOffloadRequestFromJSON(src, adapter, model, maxBody, options, raw, source, rewrites...)
+	req, _, err := buildOffloadRequestFromJSON(src, adapter, model, maxBody, options, raw, source, rewrites...)
+	return req, err
 }
 
 func readOffloadRequestJSON(src *http.Request, maxBody int64) ([]byte, map[string]any, error) {
@@ -45,9 +46,9 @@ func readOffloadRequestJSON(src *http.Request, maxBody int64) ([]byte, map[strin
 	return readRequestJSON(src, maxBody)
 }
 
-func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBody int64, options offloadOptions, raw []byte, source map[string]any, rewrites ...transform.JSONRewrite) (*http.Request, error) {
+func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBody int64, options offloadOptions, raw []byte, source map[string]any, rewrites ...transform.JSONRewrite) (*http.Request, []byte, error) {
 	if strings.TrimSpace(model) == "" || strings.TrimSpace(model) != model {
-		return nil, errors.New("invalid offload model")
+		return nil, nil, errors.New("invalid offload model")
 	}
 	var path string
 	var allowed []string
@@ -62,13 +63,13 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 		path = "/v1/messages/count_tokens"
 		allowed = []string{"messages", "system", "tools", "tool_choice", "thinking"}
 	default:
-		return nil, errors.New("unsupported offload adapter")
+		return nil, nil, errors.New("unsupported offload adapter")
 	}
 	credentials := offloadCredentialsFromRequest(src)
 	if len(rewrites) > 0 {
 		credentials.collectBody(source, false)
 		if _, err := transform.ApplyJSONRewrites(source, rewrites, maxBody-int64(len(raw))); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	credentials.collectBody(source, true)
@@ -77,7 +78,7 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 	for _, name := range allowed {
 		if value, ok := source[name]; ok {
 			if err := redactOffloadContent(&value, redact, false); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			clean[name] = value
 		}
@@ -99,7 +100,7 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 			}
 			if longest < 0 && options.preserveClientModel {
 				if redact != nil && redact.Replace(clientModel) != clientModel {
-					return nil, errOffloadCredentialInStructuredField
+					return nil, nil, errOffloadCredentialInStructuredField
 				}
 				model = clientModel
 			}
@@ -108,17 +109,17 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 	clean["model"] = model
 	body, err := json.Marshal(clean)
 	if err != nil {
-		return nil, errors.New("invalid offload JSON fields")
+		return nil, nil, errors.New("invalid offload JSON fields")
 	}
 	if int64(len(body)) > maxBody {
-		return nil, errors.New("offload body exceeds limit")
+		return nil, nil, errors.New("offload body exceeds limit")
 	}
 	req, err := http.NewRequestWithContext(src.Context(), http.MethodPost, "http://gateway.internal"+path, bytes.NewReader(body))
 	if err != nil {
-		return nil, errors.New("failed creating offload request")
+		return nil, nil, errors.New("failed creating offload request")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	return req, nil
+	return req, body, nil
 }
 
 func matchesOffloadClientModel(body map[string]any, models []string) bool {

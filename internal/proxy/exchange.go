@@ -74,6 +74,19 @@ type GatewayOffloader interface {
 	Offload(*http.Request) (*http.Response, error)
 }
 
+type gatewayMaxBodyProvider interface {
+	MaxRequestBody() int64
+}
+
+func (p *Proxy) offloadMaxBody() int64 {
+	if provider, ok := p.GatewayOffloader.(gatewayMaxBodyProvider); ok {
+		if maxBody := provider.MaxRequestBody(); maxBody > 0 {
+			return maxBody
+		}
+	}
+	return shared.DefaultMaxGatewayRequestBody
+}
+
 func (p *Proxy) startCapture(ex *Exchange) {
 	if ex.captureStarted || ex.bypass {
 		return
@@ -675,7 +688,7 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 	if fallback && source.Body != nil {
 		source.Body = &replayBody{Reader: io.TeeReader(source.Body, &consumed), Closer: source.Body}
 	}
-	const maxBody = shared.DefaultMaxGatewayRequestBody
+	maxBody := p.offloadMaxBody()
 	raw, document, err := readOffloadRequestJSON(source, maxBody)
 	fallbackOn, _ := action.Params["fallbackToUpstreamOn"].([]shared.OffloadFailure)
 	fallbackModel, _ := action.Params["fallbackUpstreamModel"].(string)
@@ -685,12 +698,13 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 			return false, nil
 		}
 		*ex = saved
-		if err := ex.useOriginalAnthropic(source, raw, fallbackModel, "gateway-offload-fallback", "anthropic-offload-fallback"); err != nil {
+		if err := ex.useOriginalAnthropic(source, raw, maxBody, fallbackModel, "gateway-offload-fallback", "anthropic-offload-fallback"); err != nil {
 			return true, err
 		}
 		return true, errOffloadConfiguredFallback
 	}
 	var clean *http.Request
+	var body []byte
 	if err == nil {
 		mapping, _ := action.Params["modelOverrides"].(map[string]string)
 		models, _ := action.Params["clientModels"].([]string)
@@ -704,12 +718,12 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 		}
 		searchModel, _ := action.Params["webSearchUpstreamModel"].(string)
 		if protocol == "anthropic-messages" && searchModel != "" && originalAnthropic && hasNativeWebSearchTool(document) {
-			if err := ex.useOriginalAnthropic(source, raw, searchModel, "native-web-search", "anthropic-native-web-search"); err != nil {
+			if err := ex.useOriginalAnthropic(source, raw, maxBody, searchModel, "native-web-search", "anthropic-native-web-search"); err != nil {
 				return nil, err
 			}
 			return nil, errOffloadNativeWebSearch
 		}
-		clean, err = buildOffloadRequestFromJSON(source, protocol, model, maxBody, offloadOptionsFromParams(action.Params), raw, document, ex.jsonRewrites...)
+		clean, body, err = buildOffloadRequestFromJSON(source, protocol, model, maxBody, offloadOptionsFromParams(action.Params), raw, document, ex.jsonRewrites...)
 	}
 	if fallback && saved.outbound.Body != nil {
 		original := saved.outbound.Body
@@ -732,21 +746,10 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 		ex.record.Method, ex.record.Scheme, ex.record.Host, ex.record.Path = clean.Method, clean.URL.Scheme, clean.URL.Host, clean.URL.Path
 		ex.record.URL, ex.record.OriginalURL, ex.record.EffectiveURL = clean.URL.String(), clean.URL.String(), clean.URL.String()
 		ex.record.RequestHeaderList, ex.record.RequestHeaders = headerFields(clean.Header)
-		copyBody, copyErr := clean.GetBody()
-		if copyErr != nil {
-			err = copyErr
-		} else {
-			body, readErr := io.ReadAll(copyBody)
-			copyBody.Close()
-			if readErr != nil {
-				err = readErr
-			} else {
-				ex.preview = body
-				if len(ex.preview) > shared.MaxBodySize {
-					ex.preview = ex.preview[:shared.MaxBodySize]
-					ex.previewTruncated = true
-				}
-			}
+		ex.preview = body
+		if len(ex.preview) > shared.MaxBodySize {
+			ex.preview = ex.preview[:shared.MaxBodySize]
+			ex.previewTruncated = true
 		}
 	} else {
 		ex.outbound = nil
@@ -799,14 +802,14 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 	return resp, nil
 }
 
-func (ex *Exchange) useOriginalAnthropic(source *http.Request, raw []byte, model, decision, tag string) error {
+func (ex *Exchange) useOriginalAnthropic(source *http.Request, raw []byte, maxBody int64, model, decision, tag string) error {
 	var document map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &document); err != nil {
 		return &errReject{status: http.StatusBadRequest, body: "cannot prepare original Anthropic request"}
 	}
 	document["model"], _ = json.Marshal(model)
 	body, err := json.Marshal(document)
-	if err != nil || int64(len(body)) > shared.DefaultMaxGatewayRequestBody {
+	if err != nil || int64(len(body)) > maxBody {
 		return &errReject{status: http.StatusBadRequest, body: "cannot prepare original Anthropic request"}
 	}
 	stripHopByHop(source.Header)

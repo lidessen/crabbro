@@ -210,8 +210,13 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	if rec != nil {
 		rec.Gateway.Attempts = attempts
 	}
-	if len(attempts) > 0 && attempts[len(attempts)-1].ErrorKind == ErrKindUpstreamUnavailable {
-		shared.ReportOffloadFailure(r.Context(), shared.OffloadUpstreamUnavailable)
+	if len(attempts) == 0 {
+		shared.ReportOffloadFailure(r.Context(), shared.OffloadRoutingUnavailable)
+	} else {
+		lastKind := attempts[len(attempts)-1].ErrorKind
+		if lastKind == ErrKindUpstreamUnavailable || lastKind == ErrKindRateLimit || lastKind == ErrKindQuotaExhausted {
+			shared.ReportOffloadFailure(r.Context(), shared.OffloadUpstreamUnavailable)
+		}
 	}
 	if lastStatus > 0 && len(lastErrBody) > 0 {
 		e.writeUpstreamError(w, rec, attempts, lastStatus, lastHeaders, lastErrBody, started)
