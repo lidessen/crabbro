@@ -88,20 +88,10 @@ func allowsHost(patterns []string, host string) bool {
 
 // apply sets Claude Code's local proxy and extends its existing CA bundle.
 func apply(home, proxyAddr string) error {
-	host, port, err := net.SplitHostPort(proxyAddr)
+	proxyURL, err := loopbackProxyURL(proxyAddr)
 	if err != nil {
-		return fmt.Errorf("invalid Crabbro proxy address: %w", err)
+		return err
 	}
-	switch host {
-	case "", "0.0.0.0":
-		host = "127.0.0.1"
-	case "::":
-		host = "::1"
-	}
-	if ip := net.ParseIP(host); (ip == nil || !ip.IsLoopback()) && host != "localhost" {
-		return errors.New("Claude Code setup requires a loopback proxy")
-	}
-	proxyURL := "http://" + net.JoinHostPort(host, port)
 	configPath := filepath.Join(home, ".claude", "settings.json")
 	rootPath := filepath.Join(home, ".crabbro", "certs", "rootCA.pem")
 	bundlePath := filepath.Join(home, ".crabbro", "claude-offload-ca.pem")
@@ -184,6 +174,23 @@ func apply(home, proxyAddr string) error {
 		return err
 	}
 	return writeConfig(configPath, append(data, '\n'))
+}
+
+func loopbackProxyURL(proxyAddr string) (string, error) {
+	host, port, err := net.SplitHostPort(proxyAddr)
+	if err != nil {
+		return "", fmt.Errorf("invalid Crabbro proxy address: %w", err)
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	if ip := net.ParseIP(host); (ip == nil || !ip.IsLoopback()) && host != "localhost" {
+		return "", errors.New("Claude Code setup requires a loopback proxy")
+	}
+	return "http://" + net.JoinHostPort(host, port), nil
 }
 
 func writeConfig(path string, data []byte) error {
