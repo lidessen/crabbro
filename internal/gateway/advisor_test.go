@@ -16,6 +16,54 @@ import (
 	"github.com/lidessen/crabbro/internal/secret"
 )
 
+func TestTranscriptRequestFields(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		tools     string
+		choice    string
+		wantTools bool
+	}{
+		{"client tool retained", `[{"name":"advisor"},{"name":"client_tool","input_schema":{"type":"object"}}]`, `{"type":"auto"}`, true},
+		{"advisor only", `[{"name":"advisor"}]`, `{"type":"any"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := advisorTurn{
+				body: map[string]json.RawMessage{
+					"system": json.RawMessage(`"instructions"`), "temperature": json.RawMessage(`0.5`),
+					"tools": json.RawMessage(tc.tools), "tool_choice": json.RawMessage(tc.choice),
+					"thinking": json.RawMessage(`{"type":"enabled"}`), "output_config": json.RawMessage(`{}`),
+					"context_management": json.RawMessage(`{}`), "metadata": json.RawMessage(`{}`),
+				},
+				messages: []advisorMessage{{Role: "user", Content: json.RawMessage(`"original message"`)}},
+			}
+			body, failure := turn.transcriptRequest("reviewer", nil, nil)
+			if failure.code != "" {
+				t.Fatalf("transcript request failed: %+v", failure)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"thinking", "output_config", "context_management", "metadata"} {
+				if _, ok := fields[key]; ok {
+					t.Errorf("unexpected field %q", key)
+				}
+			}
+			if string(fields["system"]) != `"instructions"` || string(fields["temperature"]) != `0.5` || !strings.Contains(string(fields["messages"]), "original message") {
+				t.Errorf("transcript fields not preserved: %s", body)
+			}
+			_, hasTools := fields["tools"]
+			_, hasChoice := fields["tool_choice"]
+			if hasTools != tc.wantTools || hasChoice != tc.wantTools {
+				t.Errorf("tools present=%t, tool_choice present=%t; want %t", hasTools, hasChoice, tc.wantTools)
+			}
+			if tc.wantTools && (!strings.Contains(string(fields["tools"]), "client_tool") || strings.Contains(string(fields["tools"]), `"advisor"`)) {
+				t.Errorf("unexpected tools: %s", fields["tools"])
+			}
+		})
+	}
+}
+
 func TestLocalAdvisorRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

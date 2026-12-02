@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 	"strings"
 
@@ -63,7 +62,12 @@ func (t *advisorTurn) advisorRequest(route string, raw json.RawMessage, before [
 }
 
 func (t *advisorTurn) transcriptRequest(route string, before []map[string]any, secrets []string) ([]byte, advisorReply) {
-	fields := maps.Clone(t.body)
+	fields := make(map[string]json.RawMessage)
+	for _, key := range []string{"system", "temperature", "top_p", "top_k", "stop_sequences", "cache_control", "tools", "tool_choice"} {
+		if value, ok := t.body[key]; ok {
+			fields[key] = value
+		}
+	}
 	var tools []json.RawMessage
 	var choice struct{ Type, Name string }
 	if json.Unmarshal(fields["tools"], &tools) != nil {
@@ -74,9 +78,9 @@ func (t *advisorTurn) transcriptRequest(route string, before []map[string]any, s
 		return nil, advisorReply{code: "unavailable", detail: "The original tool_choice forces Advisor, which was already intercepted. It cannot be replayed on the advisor request."}
 	}
 	// Remote MCP configuration can carry credentials for the executor's account.
-	if mcp := strings.TrimSpace(string(fields["mcp_servers"])); mcp != "" && mcp != "null" {
+	if mcp := strings.TrimSpace(string(t.body["mcp_servers"])); mcp != "" && mcp != "null" {
 		var servers []json.RawMessage
-		if json.Unmarshal(fields["mcp_servers"], &servers) != nil || len(servers) != 0 {
+		if json.Unmarshal(t.body["mcp_servers"], &servers) != nil || len(servers) != 0 {
 			return nil, advisorReply{code: "unavailable", detail: "The advisor request cannot replay the executor's authenticated MCP servers."}
 		}
 	}
@@ -85,12 +89,11 @@ func (t *advisorTurn) transcriptRequest(route string, before []map[string]any, s
 		fields["tools"] = mustAdvisorJSON(tools)
 	} else {
 		delete(fields, "tools")
+		delete(fields, "tool_choice")
 	}
 	fields["model"] = mustAdvisorJSON(route)
 	fields["stream"] = json.RawMessage("true")
 	fields["messages"] = mustAdvisorJSON(t.transcriptMessages(before))
-	// The selected advisor route supplies its own output budget.
-	delete(fields, "max_tokens")
 	body, err := prepareAdvisorTranscript(mustAdvisorJSON(fields), secrets)
 	if err != nil {
 		return nil, advisorReply{code: "unavailable"}
