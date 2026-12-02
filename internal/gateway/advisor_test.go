@@ -82,7 +82,8 @@ func TestPrepareAdvisorTranscriptDropsEmptyText(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal([]byte(`{"messages":[
-		{"role":"user","content":[{"type":"text","text":"first"},{"type":"text","text":"second"}]},
+		{"role":"user","content":[{"type":"text","text":"first"}]},
+		{"role":"user","content":[{"type":"text","text":"second"}]},
 		{"role":"assistant","content":[{"type":"tool_use","id":"tool_1","name":"example","input":{}}]}
 	]}`), &expected); err != nil {
 		t.Fatal(err)
@@ -122,12 +123,12 @@ func TestTranscriptRequestMergesAdjacentRoles(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		messages []advisorMessage
-		want     []string
+		want     [][]string
 	}{
 		{
 			name:     "no visible assistant text",
 			messages: []advisorMessage{{Role: "user", Content: json.RawMessage(`"original message"`)}},
-			want:     []string{"original message", advisorConsultation},
+			want:     [][]string{{"original message", advisorConsultation}},
 		},
 		{
 			name: "system turn normalized",
@@ -135,7 +136,16 @@ func TestTranscriptRequestMergesAdjacentRoles(t *testing.T) {
 				{Role: "user", Content: json.RawMessage(`"first"`)},
 				{Role: "system", Content: json.RawMessage(`"instructions"`)},
 			},
-			want: []string{"first", "instructions", advisorConsultation},
+			want: [][]string{{"first", "instructions", advisorConsultation}},
+		},
+		{
+			name: "user follows converted system",
+			messages: []advisorMessage{
+				{Role: "system", Content: json.RawMessage(`"instructions"`)},
+				{Role: "user", Content: json.RawMessage(`"first"`)},
+				{Role: "user", Content: json.RawMessage(`"second"`)},
+			},
+			want: [][]string{{"instructions", "first"}, {"second", advisorConsultation}},
 		},
 		{
 			name: "thinking only turn removed",
@@ -144,7 +154,7 @@ func TestTranscriptRequestMergesAdjacentRoles(t *testing.T) {
 				{Role: "assistant", Content: json.RawMessage(`[{"type":"thinking","thinking":"private"}]`)},
 				{Role: "user", Content: json.RawMessage(`[{"type":"text","text":"second"}]`)},
 			},
-			want: []string{"first", "second", advisorConsultation},
+			want: [][]string{{"first"}, {"second", advisorConsultation}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,23 +165,31 @@ func TestTranscriptRequestMergesAdjacentRoles(t *testing.T) {
 			}
 			var request struct {
 				Messages []struct {
-					Role    string             `json:"role"`
-					Content []advisorTextBlock `json:"content"`
+					Role    string          `json:"role"`
+					Content json.RawMessage `json:"content"`
 				} `json:"messages"`
 			}
 			if err := json.Unmarshal(body, &request); err != nil {
 				t.Fatal(err)
 			}
-			if len(request.Messages) != 1 || request.Messages[0].Role != "user" {
+			if len(request.Messages) != len(tc.want) {
 				t.Fatalf("unexpected messages: %s", body)
 			}
-			blocks := request.Messages[0].Content
-			if len(blocks) != len(tc.want) {
-				t.Fatalf("unexpected content: %s", body)
-			}
-			for i, want := range tc.want {
-				if blocks[i].Type != "text" || blocks[i].Text != want {
-					t.Errorf("block %d = %+v, want text %q", i, blocks[i], want)
+			for i, wantBlocks := range tc.want {
+				message := request.Messages[i]
+				var raw any
+				if err := json.Unmarshal(message.Content, &raw); err != nil {
+					t.Fatal(err)
+				}
+				blocks, ok := advisorContentBlocks(raw)
+				if !ok || message.Role != "user" || len(blocks) != len(wantBlocks) {
+					t.Fatalf("unexpected message %d: %s", i, body)
+				}
+				for j, want := range wantBlocks {
+					block := blocks[j].(map[string]any)
+					if block["type"] != "text" || block["text"] != want {
+						t.Errorf("message %d block %d = %+v, want text %q", i, j, block, want)
+					}
 				}
 			}
 		})

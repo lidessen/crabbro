@@ -159,13 +159,15 @@ func mergeAdvisorTranscriptMessages(document map[string]any) error {
 		return errors.New("invalid advisor transcript messages")
 	}
 	merged := make([]any, 0, len(messages))
-	for _, item := range messages {
+	previousConverted := false
+	for i, item := range messages {
 		message, ok := item.(map[string]any)
 		if !ok {
 			return errors.New("invalid advisor transcript message")
 		}
 		role, ok := message["role"].(string)
-		if role == "system" {
+		converted := role == "system"
+		if converted {
 			role = "user"
 			message["role"] = role
 		}
@@ -184,16 +186,20 @@ func mergeAdvisorTranscriptMessages(document map[string]any) error {
 		}
 		if len(merged) > 0 {
 			previous := merged[len(merged)-1].(map[string]any)
-			if previous["role"] == role {
+			content, isString := message["content"].(string)
+			consultation := i == len(messages)-1 && role == "user" && isString && content == advisorConsultation
+			if role == "user" && previous["role"] == role && (converted || previousConverted || consultation) {
 				first, okFirst := advisorContentBlocks(previous["content"])
 				if !okFirst {
 					return errors.New("invalid advisor transcript content")
 				}
 				previous["content"] = append(first, second...)
+				previousConverted = converted
 				continue
 			}
 		}
 		merged = append(merged, message)
+		previousConverted = converted
 	}
 	document["messages"] = merged
 	return nil
