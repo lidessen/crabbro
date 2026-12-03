@@ -61,7 +61,13 @@ type Server struct {
 	// Secrets is the shared mode-0600 credential store.
 	Secrets *secret.Store
 	// Gateway is the multi-protocol LLM & Decision gateway. Nil disables it.
-	Gateway *gateway.Gateway
+	Gateway      *gateway.Gateway
+	gatewayMu    sync.RWMutex
+	StartGateway func(context.Context, string) (shared.GatewayStatusResponse, error)
+	StopGateway  func(context.Context) (shared.GatewayStatusResponse, error)
+	shutdownMu   sync.Mutex
+	shutdownCh   chan struct{}
+	shutdownOnce sync.Once
 	// Inspect attributes traffic and holds session scope plus durable lists.
 	Inspect *inspect.Runtime
 	// RulesDir is the on-disk rule directory. Nil disables draft/commit.
@@ -99,6 +105,7 @@ func New(uds string, tcpAddr string, rb *ring.RequestBuffer, bodyCache *capture.
 		Version:      "0.1.0",
 		MITMHandler:  mitmHandler,
 		mux:          http.NewServeMux(),
+		shutdownCh:   make(chan struct{}),
 	}
 	s.registerRoutes()
 	return s
@@ -135,6 +142,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/v1/plugins/", s.handlePluginByID)
 	s.mux.HandleFunc("/v1/secrets", s.handleSecrets)
 	s.mux.HandleFunc("/v1/secrets/", s.handleSecretByName)
+	s.mux.HandleFunc("/v1/gateway/start", s.handleGatewayStart)
+	s.mux.HandleFunc("/v1/gateway/stop", s.handleGatewayStop)
 	s.mux.HandleFunc("/v1/gateway/status", s.handleGatewayStatus)
 	s.mux.HandleFunc("/v1/gateway/plans", s.handleGatewayPlans)
 	s.mux.HandleFunc("/v1/gateway/quotas/refresh", s.handleGatewayQuotaRefresh)
@@ -251,11 +260,16 @@ func (s *Server) Start() error {
 }
 
 // Stop gracefully shuts down the API server.
-func (s *Server) Stop() error {
+func (s *Server) Stop(contexts ...context.Context) error {
+	s.shutdownOnce.Do(func() { close(s.shutdownChan()) })
 	if s.httpServer == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx := context.Background()
+	if len(contexts) > 0 && contexts[0] != nil {
+		ctx = contexts[0]
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return s.httpServer.Shutdown(ctx)
 }
@@ -301,4 +315,24 @@ func expandPath(path string) string {
 		}
 	}
 	return path
+}
+
+// SetGateway publishes the current gateway to API handlers.
+func (s *Server) SetGateway(gw *gateway.Gateway) {
+	s.gatewayMu.Lock()
+	defer s.gatewayMu.Unlock()
+	s.Gateway = gw
+}
+func (s *Server) currentGateway() *gateway.Gateway {
+	s.gatewayMu.RLock()
+	defer s.gatewayMu.RUnlock()
+	return s.Gateway
+}
+func (s *Server) shutdownChan() chan struct{} {
+	s.shutdownMu.Lock()
+	defer s.shutdownMu.Unlock()
+	if s.shutdownCh == nil {
+		s.shutdownCh = make(chan struct{})
+	}
+	return s.shutdownCh
 }

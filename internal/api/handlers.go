@@ -45,8 +45,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		resp.MITMEnabled = s.MITMHandler.Enabled()
 		resp.MITMCertInstalled = s.MITMHandler.CertInstalled()
 	}
-	if s.Gateway != nil {
-		st := s.Gateway.Status()
+	if gw := s.currentGateway(); gw != nil {
+		st := gw.Status()
 		resp.GatewayEnabled = st.Enabled
 		resp.GatewayAddr = st.ListenAddr
 	}
@@ -100,6 +100,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-s.shutdownChan():
 			return
 		case event, ok := <-sub:
 			if !ok {

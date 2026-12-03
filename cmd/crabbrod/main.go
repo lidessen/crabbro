@@ -4,13 +4,20 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	"crypto/rand"
 	"encoding/hex"
@@ -154,7 +161,7 @@ func run() error {
 
 	// Start control API.
 	apiSrv := api.New(*udsPath, *tcpAddr, rb, bodyCache, eventHub, fixtureStore, ruleStore, ruleEngine, *proxyAddr, mitmHandler)
-	apiSrv.Version = "0.1.0"
+	apiSrv.Version = version.String()
 	apiSrv.RequestCountFn = pxy.RequestCount
 	apiSrv.RuleCountFn = ruleCountFn
 	apiSrv.Sessions = sessions
@@ -191,44 +198,26 @@ func run() error {
 		log.Printf("control API token: %s", tokenPath)
 	}
 
-	var gw *gateway.Gateway
-	if gAddr := strings.TrimSpace(*gatewayAddr); gAddr != "" && !strings.EqualFold(gAddr, "off") && !strings.EqualFold(gAddr, "disabled") {
-		switch *gatewayCapture {
-		case "preview", "metadata-only", "off":
-		default:
-			pxy.Stop()
-			return fmt.Errorf("invalid --gateway-capture %q (expected preview|metadata-only|off)", *gatewayCapture)
-		}
-		var gErr error
-		gw, gErr = gateway.New(gateway.Options{
-			ListenAddr:     gAddr,
-			Token:          *gatewayToken,
-			CaptureMode:    *gatewayCapture,
-			MaxRequestBody: *gatewayMaxBody,
-			UsageRetention: *gatewayUsageRetention,
-			RootDir:        filepath.Join(homeDir, "gateway"),
-		}, secretStore, sink)
-		if gErr != nil {
-			pxy.Stop()
-			return fmt.Errorf("initializing gateway: %w", gErr)
-		}
-		if err := gw.Start(); err != nil {
-			_ = gw.Stop()
+	bridge := &offloadBridge{}
+	pxy.GatewayOffloader = bridge
+	gwCtrl := &gatewayController{addr: strings.TrimSpace(*gatewayAddr), bridge: bridge, api: apiSrv,
+		options: gateway.Options{Token: *gatewayToken, CaptureMode: *gatewayCapture, MaxRequestBody: *gatewayMaxBody, UsageRetention: *gatewayUsageRetention, RootDir: filepath.Join(homeDir, "gateway")},
+		secrets: secretStore, sink: sink,
+	}
+	apiSrv.StartGateway = gwCtrl.Start
+	apiSrv.StopGateway = gwCtrl.Stop
+	if gwCtrl.addr != "" && !strings.EqualFold(gwCtrl.addr, "off") && !strings.EqualFold(gwCtrl.addr, "disabled") {
+		if _, err := gwCtrl.Start(context.Background(), ""); err != nil {
 			pxy.Stop()
 			return fmt.Errorf("starting gateway: %w", err)
 		}
-		pxy.GatewayOffloader = gw
-		apiSrv.Gateway = gw
+		gw := bridge.ptr.Load()
 		decClient := decision.New(gw, "decision")
 		apiSrv.Decision = decClient
 		if pluginMgr != nil {
 			pluginMgr.Decision = decClient
 			st := decClient.Status()
-			sinkPath := filepath.Join(homeDir, "decision-sink.json")
-			if err := decision.WriteSink(sinkPath, decision.Sink{
-				Instance: "local", Principal: "crabbrod", Endpoint: "gateway://route/decision",
-				Model: st.Model, Provider: st.Provider,
-			}); err != nil {
+			if err := decision.WriteSink(filepath.Join(homeDir, "decision-sink.json"), decision.Sink{Instance: "local", Principal: "crabbrod", Endpoint: "gateway://route/decision", Model: st.Model, Provider: st.Provider}); err != nil {
 				log.Printf("decision sink: %v", err)
 			}
 		}
@@ -238,18 +227,14 @@ func run() error {
 	}
 
 	if err := pxy.Start(); err != nil {
-		if gw != nil {
-			_ = gw.Stop()
-		}
+		_, _ = gwCtrl.Stop(context.Background())
 		return fmt.Errorf("starting proxy: %w", err)
 	}
 	log.Printf("proxy listening on %s", pxy.Addr())
 	apiSrv.ProxyAddr = pxy.Addr()
 
 	if err := apiSrv.Start(); err != nil {
-		if gw != nil {
-			_ = gw.Stop()
-		}
+		_, _ = gwCtrl.Stop(context.Background())
 		pxy.Stop()
 		return fmt.Errorf("starting control API: %w", err)
 	}
@@ -262,18 +247,34 @@ func run() error {
 	sig := <-sigCh
 	log.Printf("received signal %v, shutting down", sig)
 
-	// Graceful shutdown.
-	if gw != nil {
-		if err := gw.Stop(); err != nil {
+	// Graceful shutdown runs independent services concurrently.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		if _, err := gwCtrl.Stop(ctx); err != nil {
 			log.Printf("gateway shutdown error: %v", err)
 		}
+	}()
+	go func() {
+		defer wg.Done()
+		if err := pxy.Stop(); err != nil {
+			log.Printf("proxy shutdown error: %v", err)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if err := apiSrv.Stop(ctx); err != nil {
+			log.Printf("API server shutdown error: %v", err)
+		}
+	}()
+	wg.Wait()
+	if *udsPath != "" {
+		_ = os.Remove(expandDaemonPath(*udsPath))
 	}
-	if err := pxy.Stop(); err != nil {
-		log.Printf("proxy shutdown error: %v", err)
-	}
-	if err := apiSrv.Stop(); err != nil {
-		log.Printf("API server shutdown error: %v", err)
-	}
+
 	log.Printf("crabbrod stopped")
 
 	return nil
@@ -339,4 +340,92 @@ func prepareMITM() (*mitm.MITMHandler, error) {
 	}
 	log.Printf("MITM: root CA generated and saved to %s", certDir)
 	return mitm.NewMITMHandler(ca, 1024), nil
+}
+
+// offloadBridge keeps the proxy's offload target safe across gateway restarts.
+type offloadBridge struct {
+	ptr atomic.Pointer[gateway.Gateway]
+}
+
+func (b *offloadBridge) Offload(req *http.Request) (*http.Response, error) {
+	gw := b.ptr.Load()
+	if gw == nil {
+		return nil, fmt.Errorf("gateway unavailable")
+	}
+	return gw.Offload(req)
+}
+func (b *offloadBridge) MaxRequestBody() int64 {
+	if gw := b.ptr.Load(); gw != nil {
+		return gw.MaxRequestBody()
+	}
+	return shared.DefaultMaxGatewayRequestBody
+}
+
+type gatewayController struct {
+	mu      sync.Mutex
+	addr    string
+	gw      *gateway.Gateway
+	bridge  *offloadBridge
+	api     *api.Server
+	options gateway.Options
+	secrets *secret.Store
+	sink    capture.ExchangeSink
+}
+
+func (c *gatewayController) Start(ctx context.Context, addr string) (shared.GatewayStatusResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return shared.GatewayStatusResponse{}, err
+	}
+	if c.gw != nil {
+		return shared.GatewayStatusResponse{}, api.ErrGatewayRunning
+	}
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		addr = c.addr
+	}
+	if addr == "" || strings.EqualFold(addr, "off") || strings.EqualFold(addr, "disabled") {
+		addr = shared.DefaultGatewayAddr
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return shared.GatewayStatusResponse{}, fmt.Errorf("%w: %v", api.ErrInvalidGatewayAddress, err)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 0 || n > 65535 {
+		return shared.GatewayStatusResponse{}, fmt.Errorf("%w: invalid port %q", api.ErrInvalidGatewayAddress, port)
+	}
+	switch c.options.CaptureMode {
+	case "preview", "metadata-only", "off":
+	default:
+		return shared.GatewayStatusResponse{}, fmt.Errorf("invalid gateway capture mode %q", c.options.CaptureMode)
+	}
+	opts := c.options
+	opts.ListenAddr = addr
+	gw, err := gateway.New(opts, c.secrets, c.sink)
+	if err != nil {
+		return shared.GatewayStatusResponse{}, err
+	}
+	if err := gw.Start(); err != nil {
+		_ = gw.Stop()
+		return shared.GatewayStatusResponse{}, err
+	}
+	c.gw = gw
+	c.addr = addr
+	c.bridge.ptr.Store(gw)
+	c.api.SetGateway(gw)
+	return gw.Status(), nil
+}
+func (c *gatewayController) Stop(ctx context.Context) (shared.GatewayStatusResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gw == nil {
+		return shared.GatewayStatusResponse{Enabled: false}, nil
+	}
+	gw := c.gw
+	c.gw = nil
+	c.bridge.ptr.Store(nil)
+	c.api.SetGateway(nil)
+	return shared.GatewayStatusResponse{Enabled: false}, gw.Stop()
 }

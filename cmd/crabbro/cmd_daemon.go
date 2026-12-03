@@ -83,15 +83,17 @@ func cmdDaemonStart(cfg *clientConfig, args []string) error {
 		logf.Close()
 		return err
 	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
 	defer logf.Close()
-	defer cmd.Process.Release()
+	pidPath := filepath.Join(filepath.Dir(cfg.UDS), "crabbrod.pid")
 	ready := false
 	defer func() {
 		if !ready {
 			_ = cmd.Process.Kill()
+			_ = os.Remove(pidPath)
 		}
 	}()
-	pidPath := filepath.Join(filepath.Dir(cfg.UDS), "crabbrod.pid")
 	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0600); err != nil {
 		_ = cmd.Process.Kill()
 		return err
@@ -99,6 +101,11 @@ func cmdDaemonStart(cfg *clientConfig, args []string) error {
 	deadline := time.Now().Add(5 * time.Second)
 	var last error
 	for time.Now().Before(deadline) {
+		select {
+		case err := <-waitCh:
+			return fmt.Errorf("daemon exited early (%v); see %s", err, logPath)
+		default:
+		}
 		resp, err := doRequest(cfg, http.MethodGet, "/v1/status", nil)
 		if err == nil {
 			var status shared.StatusResponse
@@ -119,7 +126,11 @@ func cmdDaemonStart(cfg *clientConfig, args []string) error {
 			}
 		}
 		last = err
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case err := <-waitCh:
+			return fmt.Errorf("daemon exited early (%v); see %s", err, logPath)
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	if last != nil {
 		return fmt.Errorf("daemon did not become ready: %w", last)

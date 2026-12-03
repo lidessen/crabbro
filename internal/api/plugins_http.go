@@ -82,11 +82,12 @@ func (s *Server) resolveConfigKind(w http.ResponseWriter, kind string) (string, 
 }
 
 func (s *Server) gatewayConfigStore(w http.ResponseWriter) *gwconfig.Store {
-	if s.Gateway == nil || s.Gateway.Config == nil {
+	gw := s.currentGateway()
+	if gw == nil || gw.Config == nil {
 		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "gateway is not configured")
 		return nil
 	}
-	return s.Gateway.Config
+	return gw.Config
 }
 
 func (s *Server) handleConfigStatus(w http.ResponseWriter, r *http.Request) {

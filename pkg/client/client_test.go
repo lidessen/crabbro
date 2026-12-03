@@ -3,12 +3,15 @@ package client
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -346,3 +349,76 @@ func (c *cutReader) Read(p []byte) (int, error) {
 func (c *cutReader) Close() error { return c.r.Close() }
 
 func ptrTo[T any](v T) *T { return &v }
+
+func TestGatewayLifecycleClient(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if errors.Is(err, syscall.EPERM) {
+		t.Skip("socket binding denied")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("method: %s", r.Method)
+		}
+		switch r.URL.Path {
+		case "/v1/gateway/start":
+			b, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(b), "127.0.0.1:1234") {
+				t.Errorf("body: %s", b)
+			}
+			_, _ = w.Write([]byte(`{"enabled":true,"listenAddr":"127.0.0.1:1234"}`))
+		case "/v1/gateway/stop":
+			_, _ = w.Write([]byte(`{"enabled":false}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	_ = ts.Listener.Close()
+	ts.Listener = ln
+	ts.Start()
+	defer ts.Close()
+	c := New(Options{BaseURL: ts.URL})
+	st, err := c.StartGateway(context.Background(), "127.0.0.1:1234")
+	if err != nil || !st.Enabled {
+		t.Fatalf("start: %+v %v", st, err)
+	}
+	st, err = c.StopGateway(context.Background())
+	if err != nil || st.Enabled {
+		t.Fatalf("stop: %+v %v", st, err)
+	}
+}
+
+func TestGatewayLifecycleClientInMemory(t *testing.T) {
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if r.Method != http.MethodPost {
+			t.Errorf("method: %s", r.Method)
+		}
+		switch r.URL.Path {
+		case "/v1/gateway/start":
+			b, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(b), "localhost:42") {
+				t.Errorf("body: %s", b)
+			}
+			_, _ = w.Write([]byte(`{"enabled":true}`))
+		case "/v1/gateway/stop":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"conflict","message":"busy"}}`))
+		default:
+			t.Errorf("path: %s", r.URL.Path)
+		}
+		return w.Result(), nil
+	})
+	c := New(Options{BaseURL: "http://example.test", Transport: rt})
+	st, err := c.StartGateway(context.Background(), "localhost:42")
+	if err != nil || !st.Enabled {
+		t.Fatalf("start: %+v %v", st, err)
+	}
+	_, err = c.StopGateway(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict || apiErr.Message != "busy" {
+		t.Fatalf("stop error: %v", err)
+	}
+}

@@ -38,7 +38,9 @@ func (c *Client) EnsureDaemon(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(uds), 0o700); err != nil {
 		return err
 	}
-	logf, err := os.OpenFile(filepath.Join(filepath.Dir(uds), "crabbrod.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	logPath := filepath.Join(filepath.Dir(uds), "crabbrod.log")
+	pidPath := filepath.Join(filepath.Dir(uds), "crabbrod.pid")
+	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
@@ -50,17 +52,19 @@ func (c *Client) EnsureDaemon(ctx context.Context) error {
 		logf.Close()
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(filepath.Dir(uds), "crabbrod.pid"), []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600); err != nil {
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600); err != nil {
 		_ = cmd.Process.Kill()
-		_ = cmd.Process.Release()
+		_ = os.Remove(pidPath)
 		logf.Close()
 		return err
 	}
-	defer cmd.Process.Release()
 	ready := false
 	defer func() {
 		if !ready {
 			_ = cmd.Process.Kill()
+			_ = os.Remove(pidPath)
 		}
 	}()
 	logf.Close()
@@ -71,6 +75,11 @@ func (c *Client) EnsureDaemon(ctx context.Context) error {
 	}
 	var last error
 	for time.Now().Before(deadline) {
+		select {
+		case err := <-waitCh:
+			return fmt.Errorf("daemon exited early (%v); see %s", err, logPath)
+		default:
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -85,6 +94,9 @@ func (c *Client) EnsureDaemon(ctx context.Context) error {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
+		case err := <-waitCh:
+			timer.Stop()
+			return fmt.Errorf("daemon exited early (%v); see %s", err, logPath)
 		case <-timer.C:
 		}
 	}

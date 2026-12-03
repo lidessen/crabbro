@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -452,5 +453,76 @@ func TestGatewayOccupiedPortFails(t *testing.T) {
 	defer g.Stop()
 	if err := g.Start(); err == nil {
 		t.Fatal("occupied port accepted")
+	}
+}
+
+func TestGatewayLifecycleHandlers(t *testing.T) {
+	s := testMITMServer(t)
+	start := func(body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/gateway/start", strings.NewReader(body)))
+		return w
+	}
+	if got := start("").Code; got != 501 {
+		t.Fatalf("unavailable: %d", got)
+	}
+	s.StartGateway = func(ctx context.Context, addr string) (shared.GatewayStatusResponse, error) {
+		if addr == "bad" {
+			return shared.GatewayStatusResponse{}, ErrInvalidGatewayAddress
+		}
+		if addr == "running" {
+			return shared.GatewayStatusResponse{}, ErrGatewayRunning
+		}
+		return shared.GatewayStatusResponse{Enabled: true, ListenAddr: addr}, nil
+	}
+	for _, tc := range []struct {
+		body string
+		code int
+	}{{"", 200}, {`{"listenAddr":"127.0.0.1:0"}`, 200}, {`{"listenAddr":"bad"}`, 400}, {`{"listenAddr":"running"}`, 409}, {"{", 400}} {
+		if got := start(tc.body).Code; got != tc.code {
+			t.Fatalf("%q: got %d want %d", tc.body, got, tc.code)
+		}
+	}
+	s.StopGateway = func(context.Context) (shared.GatewayStatusResponse, error) {
+		return shared.GatewayStatusResponse{}, nil
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/gateway/stop", nil))
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+}
+func TestConcurrentGatewayAccess(t *testing.T) {
+	s := testMITMServer(t)
+	gw := &gateway.Gateway{}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 1000; j++ {
+				s.SetGateway(gw)
+				_ = s.currentGateway()
+				s.SetGateway(nil)
+			}
+		}()
+	}
+	wg.Wait()
+}
+func TestEventsStopUnblocks(t *testing.T) {
+	s := testMITMServer(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/events", nil))
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if err := s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("events did not stop")
 	}
 }

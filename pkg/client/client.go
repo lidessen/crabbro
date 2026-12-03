@@ -652,3 +652,19 @@ func (c *Client) SetMITMEnabled(ctx context.Context, enabled bool) error {
 func (c *Client) AddMITMAllowedHost(ctx context.Context, pattern string) error {
 	return c.postJSON(ctx, "/v1/mitm/allow", api.MITMDomainRequest{Pattern: pattern}, nil)
 }
+
+// StartGateway starts the gateway at listenAddr, or its default when empty.
+func (c *Client) StartGateway(ctx context.Context, listenAddr string) (api.GatewayStatusResponse, error) {
+	var out api.GatewayStatusResponse
+	err := c.postJSON(ctx, "/v1/gateway/start", struct {
+		ListenAddr string `json:"listenAddr"`
+	}{listenAddr}, &out)
+	return out, err
+}
+
+// StopGateway stops the gateway.
+func (c *Client) StopGateway(ctx context.Context) (api.GatewayStatusResponse, error) {
+	var out api.GatewayStatusResponse
+	err := c.postJSON(ctx, "/v1/gateway/stop", nil, &out)
+	return out, err
+}
