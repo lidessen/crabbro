@@ -181,9 +181,7 @@ func apply(home, proxyAddr, advisor string) error {
 	}
 	env["CLAUDE_CODE_AUTO_MODE_SERVER"], _ = json.Marshal("0")
 	env["HTTPS_PROXY"], _ = json.Marshal(proxyURL)
-	if _, ok := env["https_proxy"]; ok {
-		env["https_proxy"] = env["HTTPS_PROXY"]
-	}
+	env["https_proxy"] = env["HTTPS_PROXY"]
 	env["NODE_EXTRA_CA_CERTS"], _ = json.Marshal(bundlePath)
 	settings["env"], _ = json.Marshal(env)
 	settings["model"], _ = json.Marshal(workerModel)

@@ -10,6 +10,39 @@ import (
 	"github.com/lidessen/crabbro/internal/mitm"
 )
 
+func TestApplySetsBothHTTPSProxyCases(t *testing.T) {
+	home := t.TempDir()
+	ca, err := mitm.GenerateCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(home, ".claude", "settings.json")
+	if err := writeConfig(configPath, []byte(`{"env":{}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConfig(filepath.Join(home, ".crabbro", "certs", "rootCA.pem"), ca.CertPEM()); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(home, "127.0.0.1:8080", ""); err != nil {
+		t.Fatal(err)
+	}
+	config, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Env map[string]string
+	}
+	if err := json.Unmarshal(config, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"HTTPS_PROXY", "https_proxy"} {
+		if got.Env[key] != "http://127.0.0.1:8080" {
+			t.Errorf("%s = %q, want http://127.0.0.1:8080", key, got.Env[key])
+		}
+	}
+}
+
 func TestApplyPreservesExistingSettingsAndCertificates(t *testing.T) {
 	home := t.TempDir()
 	crabbroCA, err := mitm.GenerateCA()
