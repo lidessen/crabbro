@@ -11,8 +11,10 @@ import (
 	"flag"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -67,6 +69,16 @@ func main() {
 		TCP:   *tcpAddr,
 		Token: *token,
 	}), ctx)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	go func() {
+		select {
+		case <-signals:
+			a.quitUIOnly()
+		case <-ctx.Done():
+		}
+	}()
 	go a.run(ctx)
 	// BISECT: no SetMenu
 

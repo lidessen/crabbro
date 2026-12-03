@@ -25,6 +25,10 @@ PREFIX=""
 LINK_CLI=1
 DRY_RUN=0
 UNINSTALL=0
+NO_RESTART=0
+WAS_UI_RUNNING=0
+WAS_DAEMON_RUNNING=0
+WAS_LAUNCHD_MANAGED=0
 OS="$(uname -s)"
 
 usage() {
@@ -38,6 +42,7 @@ Build this checkout and install it locally.
                     DIR/bin is used. On macOS, if --app-dir is omitted and DIR's
                     name is Applications, DIR is also where the .app is placed.
   --no-cli-link     Do not link crabbro onto PATH.
+  --no-restart      Do not restart components after installation.
   --dry-run         Print the actions and do not change disk or stop processes.
   --uninstall       Remove the app bundle and the CLI links this script installed.
   -h, --help        Show this help.
@@ -187,24 +192,78 @@ warn_path() {
 	log "  export PATH=\"${dir}:\$PATH\""
 }
 
+record_running() {
+	pgrep -x crabbro-ui >/dev/null 2>&1 && WAS_UI_RUNNING=1
+	pgrep -x crabbrod >/dev/null 2>&1 && WAS_DAEMON_RUNNING=1
+	if [[ "$OS" == "Darwin" ]] && { launchctl print "gui/$(id -u)/io.crabbro.daemon" >/dev/null 2>&1 || launchctl list io.crabbro.daemon >/dev/null 2>&1; }; then
+		WAS_LAUNCHD_MANAGED=1
+	fi
+	return 0
+}
+
+wait_for_exit() {
+	local name=$1 i
+	for ((i=0; i<25; i++)); do
+		pgrep -x "$name" >/dev/null 2>&1 || return 0
+		sleep 0.2
+	done
+	if pgrep -x "$name" >/dev/null 2>&1; then
+		log "forcing ${name} to stop"
+		pkill -KILL -x "$name" || true
+	fi
+}
+
 stop_running() {
 	if [[ "$DRY_RUN" -eq 1 ]]; then
-		log "dry-run: would stop a running daemon (crabbro daemon stop) and quit Crabbro.app"
+		log "dry-run: would quit a running crabbro-ui and stop an unmanaged crabbrod"
+		if [[ "$WAS_LAUNCHD_MANAGED" -eq 1 ]]; then
+			log "dry-run: LaunchAgent io.crabbro.daemon manages crabbrod"
+		fi
 		return 0
 	fi
-	if [[ "$OS" == "Darwin" ]]; then
-		osascript -e 'tell application "Crabbro" to quit' >/dev/null 2>&1 || true
+	if [[ "$OS" == "Darwin" && "$WAS_UI_RUNNING" -eq 1 ]]; then
+		osascript -e 'quit app "Crabbro"' >/dev/null 2>&1 || true
+		pkill -TERM -x crabbro-ui || true
+		wait_for_exit crabbro-ui
 	fi
-	local cli="${STOP_CLI:-}"
-	if [[ -n "$cli" ]]; then
-		:
-	elif [[ -n "${CLI_DIR:-}" && -x "${CLI_DIR}/crabbro" ]]; then
-		cli="${CLI_DIR}/crabbro"
-	elif command -v crabbro >/dev/null 2>&1; then
-		cli="$(command -v crabbro)"
+	if [[ "$OS" == "Darwin" && "$WAS_LAUNCHD_MANAGED" -eq 1 ]]; then
+		log "LaunchAgent io.crabbro.daemon manages crabbrod; it will be kickstarted after install unless restart is disabled"
+		return 0
 	fi
-	if [[ -n "$cli" ]]; then
-		"$cli" daemon stop || die "could not stop the running daemon"
+	if [[ "$WAS_DAEMON_RUNNING" -eq 1 ]]; then
+		local cli="${STOP_CLI:-}"
+		if [[ -z "$cli" && -x "${CLI_DIR}/crabbro" ]]; then
+			cli="${CLI_DIR}/crabbro"
+		elif [[ -z "$cli" ]] && command -v crabbro >/dev/null 2>&1; then
+			cli="$(command -v crabbro)"
+		fi
+		if [[ -z "$cli" ]] || ! "$cli" daemon stop; then
+			pkill -TERM -x crabbrod || true
+		fi
+		wait_for_exit crabbrod
+	fi
+}
+
+restart_running() {
+	if [[ "$NO_RESTART" -eq 1 ]]; then
+		log "skipping restart (--no-restart)"
+		return 0
+	fi
+	if [[ "$DRY_RUN" -eq 1 ]]; then
+		log "dry-run: would restart previously running components"
+		return 0
+	fi
+	if [[ "$OS" == "Darwin" && "$WAS_LAUNCHD_MANAGED" -eq 1 ]]; then
+		launchctl kickstart -k "gui/$(id -u)/io.crabbro.daemon" || true
+	elif [[ "$WAS_DAEMON_RUNNING" -eq 1 ]]; then
+		local cli="${CLI_DIR}/crabbro"
+		if [[ "$OS" == "Darwin" ]]; then
+			cli="${APP_DIR}/${APP_NAME}.app/Contents/MacOS/crabbro"
+		fi
+		"$cli" daemon start || true
+	fi
+	if [[ "$OS" == "Darwin" && "$WAS_UI_RUNNING" -eq 1 ]]; then
+		open "${APP_DIR}/${APP_NAME}.app" || true
 	fi
 }
 
@@ -471,6 +530,10 @@ while [[ $# -gt 0 ]]; do
 		LINK_CLI=0
 		shift
 		;;
+	--no-restart)
+		NO_RESTART=1
+		shift
+		;;
 	--dry-run)
 		DRY_RUN=1
 		shift
@@ -508,6 +571,8 @@ elif [[ -n "${CLI_DIR:-}" && -e "$CLI_DIR" && ! -w "$CLI_DIR" ]]; then
 	log "note: ${CLI_DIR} is not writable; install will use sudo for the copy only"
 fi
 
+record_running
+
 if [[ "$UNINSTALL" -eq 1 ]]; then
 	uninstall
 	exit 0
@@ -522,6 +587,8 @@ if [[ "$OS" == "Darwin" ]]; then
 else
 	install_cli_only
 fi
+
+restart_running
 
 if [[ "$DRY_RUN" -eq 0 ]]; then
 	next_steps

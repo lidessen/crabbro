@@ -36,6 +36,29 @@ func TestMainWindowAndAppQuitKeepTrayUntilExplicitTrayQuit(t *testing.T) {
 	}
 }
 
+func TestQuitUIOnlyLeavesDaemonRunning(t *testing.T) {
+	a := newApp(nil, context.Background())
+	a.tray = &mygo.Tray{}
+	previousPolicy := mygo.App.ActivationPolicy()
+	t.Cleanup(func() { mygo.App.SetActivationPolicy(previousPolicy) })
+
+	before := &mygo.QuitEvent{}
+	a.onBeforeQuit(before)
+	if !before.DefaultPrevented() {
+		t.Fatal("ordinary quit should be prevented")
+	}
+
+	a.quitUIOnly()
+	after := &mygo.QuitEvent{}
+	a.onBeforeQuit(after)
+	if after.DefaultPrevented() {
+		t.Fatal("UI-only quit should be allowed")
+	}
+	if a.daemonStopping {
+		t.Fatal("UI-only quit must not stop the daemon")
+	}
+}
+
 func TestTrayShowsStatusAndCopiesProxyAddress(t *testing.T) {
 	a := newApp(nil, context.Background())
 	a.st = store{

@@ -55,14 +55,14 @@ func (a *app) setupTray(uds string) {
 }
 
 func (a *app) onMainWindowClose(e *mygo.CloseEvent) {
-	if a.tray != nil && !a.trayQuitRequested {
+	if a.tray != nil && !a.quitRequested() {
 		e.PreventDefault()
 		a.hideMainWindow()
 	}
 }
 
 func (a *app) onBeforeQuit(e *mygo.QuitEvent) {
-	if a.tray != nil && !a.trayQuitRequested {
+	if a.tray != nil && !a.quitRequested() {
 		e.PreventDefault()
 		a.hideMainWindow()
 		mygo.App.Dock.Hide()
@@ -91,10 +91,28 @@ func (a *app) quitFromTray() {
 				a.note("Could not stop daemon: %v", err)
 				return
 			}
-			a.trayQuitRequested = true
+			a.allowQuit()
 			mygo.App.Quit()
 		})
 	}()
+}
+
+func (a *app) quitRequested() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.trayQuitRequested
+}
+
+func (a *app) allowQuit() {
+	a.mu.Lock()
+	a.trayQuitRequested = true
+	a.mu.Unlock()
+}
+
+// quitUIOnly leaves the detached daemon running. Quit posts to the UI thread.
+func (a *app) quitUIOnly() {
+	a.allowQuit()
+	mygo.App.Quit()
 }
 
 func (a *app) stopDetachedDaemon() error {
