@@ -59,7 +59,7 @@ type cancelingStreamWriter struct {
 
 func (w *cancelingStreamWriter) Write(p []byte) (int, error) {
 	n, err := w.ResponseRecorder.Write(p)
-	if strings.Contains(string(p), w.marker) {
+	if strings.Contains(w.Body.String(), w.marker) {
 		w.cancel()
 	}
 	return n, err
@@ -144,6 +144,61 @@ func TestChatStreamFailureOnlyCoolsPlanForUpstreamReadError(t *testing.T) {
 			gotError := strings.Contains(rec.Body.String(), "upstream_stream_error")
 			if rec.Code != http.StatusOK || cooling != tc.wantCool || gotError != tc.wantError {
 				t.Fatalf("status=%d, cooling=%v, body=%q", rec.Code, cooling, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestChatStreamIDWriter(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		writes []string
+		want   string
+	}{
+		{name: "mixed", writes: []string{"data: {\"id\":\"id-a\"}\n\ndata: {\"id\":\"id-b\"}\n\ndata: {\"id\":\"id-a\"}\n\ndata: [DONE]\n\n"}, want: "data: {\"id\":\"id-a\"}\n\ndata: {\"id\":\"id-a\"}\n\ndata: {\"id\":\"id-a\"}\n\ndata: [DONE]\n\n"},
+		{name: "consistent", writes: []string{"data: { \"id\": \"id-a\" }\r\n\ndata: {\"id\":\"id-a\"}\n"}, want: "data: { \"id\": \"id-a\" }\r\n\ndata: {\"id\":\"id-a\"}\n"},
+		{name: "split and partial", writes: []string{"data: {\"id\":\"id-", "a\"}\n: comment\nevent: x\ndata: {\"id\":\"id-", "b\"}"}, want: "data: {\"id\":\"id-a\"}\n: comment\nevent: x\ndata: {\"id\":\"id-a\"}"},
+		{name: "untouched", writes: []string{"data: [DONE]\ndata: bad\ndata: {}\ndata: {\"id\":\"\"}\ndata: {\"id\":42}\nretry: 1\n"}, want: "data: [DONE]\ndata: bad\ndata: {}\ndata: {\"id\":\"\"}\ndata: {\"id\":42}\nretry: 1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			w := &chatStreamIDWriter{w: &out}
+			for _, part := range tc.writes {
+				if n, err := w.Write([]byte(part)); err != nil || n != len(part) {
+					t.Fatalf("Write = %d, %v", n, err)
+				}
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != tc.want {
+				t.Fatalf("got %q, want %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestStreamIDNormalizationProtocol(t *testing.T) {
+	const input = "data: {\"id\":\"id-a\"}\n\ndata: {\"id\":\"id-b\"}\n\n"
+	for _, proto := range []string{config.ProtocolOpenAIChat, config.ProtocolAnthropic} {
+		t.Run(proto, func(t *testing.T) {
+			upstream := newTestUpstream(t, http.NotFound)
+			exec, snap := newExecutorFixture(t, upstream)
+			if proto == config.ProtocolOpenAIChat {
+				snap.Plans["plan-0"].Endpoints = map[string]*config.EndpointSpec{proto: {BaseURL: upstream.server.URL}}
+				snap.Routes[0].Match.Protocols = []string{proto}
+			}
+			exec.roundTrip = func(*http.Request) (*http.Response, error) { return chatStreamResponse(strings.NewReader(input)), nil }
+			rec := httptest.NewRecorder()
+			body := `{"model":"coding-main","messages":[{"role":"user","content":"hello"}],"stream":true}`
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+			exec.ServeHTTP(rec, req, snap, codec.IngressInfo{Protocol: proto, Family: config.FamilyGenerative, Action: "messages", RequestedModel: "coding-main", Stream: true}, []byte(body))
+			want := input
+			if proto == config.ProtocolOpenAIChat {
+				want = strings.Replace(input, "id-b", "id-a", 1)
+			}
+			if rec.Body.String() != want {
+				t.Fatalf("got %q, want %q", rec.Body.String(), want)
 			}
 		})
 	}

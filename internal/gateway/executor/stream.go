@@ -70,7 +70,15 @@ func (e *Executor) commitStream(
 		}
 		dst := &streamSinkWriter{w: timed, f: flusher, tap: tap, preview: &preview, sigTap: sigTap}
 		src := io.MultiReader(bytes.NewReader(peeked), sseRest)
-		_, streamErr = io.Copy(dst, src)
+		if ingress.Protocol == config.ProtocolOpenAIChat {
+			normalizer := &chatStreamIDWriter{w: dst}
+			_, streamErr = io.Copy(normalizer, src)
+			if err := normalizer.Close(); streamErr == nil {
+				streamErr = err
+			}
+		} else {
+			_, streamErr = io.Copy(dst, src)
+		}
 		if errors.Is(streamErr, errChatStreamDone) {
 			streamErr = nil
 		}
@@ -286,6 +294,68 @@ func (s *streamSinkWriter) Write(p []byte) (int, error) {
 		return n, errChatStreamDone
 	}
 	return n, err
+}
+
+// chatStreamIDWriter locks the first non-empty chunk ID while forwarding lines
+// as soon as they are complete. The buffer holds only the current partial line.
+type chatStreamIDWriter struct {
+	w       io.Writer
+	partial []byte
+	id      string
+}
+
+func (s *chatStreamIDWriter) Write(p []byte) (int, error) {
+	consumed := 0
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			s.partial = append(s.partial, p...)
+			return consumed + len(p), nil
+		}
+		s.partial = append(s.partial, p[:i+1]...)
+		consumed += i + 1
+		line := s.partial
+		s.partial = nil
+		if err := s.writeLine(line); err != nil {
+			return consumed, err
+		}
+		p = p[i+1:]
+	}
+	return consumed, nil
+}
+
+func (s *chatStreamIDWriter) Close() error {
+	if len(s.partial) == 0 {
+		return nil
+	}
+	line := s.partial
+	s.partial = nil
+	return s.writeLine(line)
+}
+
+func (s *chatStreamIDWriter) writeLine(line []byte) error {
+	if bytes.HasPrefix(line, []byte("data: ")) {
+		payload := bytes.TrimSuffix(bytes.TrimSuffix(line[6:], []byte("\n")), []byte("\r"))
+		var object map[string]json.RawMessage
+		if json.Unmarshal(payload, &object) == nil && object != nil {
+			var id string
+			if json.Unmarshal(object["id"], &id) == nil && id != "" {
+				if s.id == "" {
+					s.id = id
+				} else if id != s.id {
+					object["id"], _ = json.Marshal(s.id)
+					encoded, _ := json.Marshal(object)
+					ending := line[len(line)-(len(line[6:])-len(payload)):]
+					line = append(append([]byte("data: "), encoded...), ending...)
+				}
+			}
+		}
+	}
+	n, err := s.w.Write(line)
+	if err == nil && n != len(line) {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 type limitedPreviewWriter struct {
