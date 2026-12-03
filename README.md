@@ -144,6 +144,22 @@ Setup adds **Crabbro Worker** to Claude Code's `modelPicker.options` and sets
 load the settings. Routing requires an enabled offload rule that matches the
 selected model and valid gateway credentials.
 
+Setup sets `CLAUDE_CODE_AUTO_MODE_SERVER=0` in Claude Code user settings.
+On supported clients this selects separate classifier requests for Auto mode.
+Claude Code chooses the classifier model and enforces the verdict. Keep that
+model outside the Worker rule's model list so its requests use the original
+upstream. The setting applies across Claude Code sessions for this user.
+
+When the enabled Worker rule explicitly names one messages route with a single
+configured gateway Advisor model, setup adds that model to Claude Code and
+enables Advisor for the custom Worker ID. Existing Advisor settings take precedence.
+
+Local tools still execute in Claude Code. Native Advisor runs inside an
+Anthropic Messages request. To use native Advisor, select a native Claude
+model outside the offload rule. A Worker route with an explicit Advisor
+policy delegates consultations to the gateway's configured advisor route;
+see [gateway-managed Advisor](docs/design/gateway.md#local-anthropic-advisor).
+
 ## LLM & Decision Gateway
 
 `crabbrod` embeds an API-key LLM & Decision Gateway on `127.0.0.1:23881` (`--gateway-addr`, or `off` to disable) alongside the forward HTTP proxy. It exposes six wire protocols (with optional `/p/{profile}` path scoping):

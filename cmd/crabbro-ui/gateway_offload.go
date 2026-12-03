@@ -391,7 +391,7 @@ func (a *app) actSetupClaudeCode() {
 			if err != nil {
 				a.note("Claude Code setup: %v", err)
 			} else {
-				a.note("Claude Code proxy and CA configured. Restart Claude Code to apply.")
+				a.note("Claude Code proxy, Worker model, and separate Auto mode classifier requests configured. Restart Claude Code to apply.")
 			}
 			a.nudge("")
 		})

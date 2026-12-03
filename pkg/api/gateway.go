@@ -271,6 +271,7 @@ type GatewayRouteTargetStatus struct {
 
 // GatewayRouteStatus describes a configured route and its match/policy summary.
 type GatewayRouteStatus struct {
+	AdvisorModels []string                   `json:"advisorModels,omitempty"`
 	Operations    []string                   `json:"operations,omitempty"`
 	RequestedTier string                     `json:"requestedTier,omitempty"`
 	ID            string                     `json:"id"`

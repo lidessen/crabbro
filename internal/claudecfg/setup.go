@@ -60,7 +60,11 @@ func Setup(ctx context.Context, c *client.Client) error {
 	if err != nil {
 		return err
 	}
-	if err := apply(home, status.ProxyAddr); err != nil {
+	advisor, err := configuredAdvisor(ctx, c)
+	if err != nil {
+		return err
+	}
+	if err := apply(home, status.ProxyAddr, advisor); err != nil {
 		return err
 	}
 	if err := writeConfig(filepath.Join(stateDir, "mitm.yaml"), data); err != nil {
@@ -89,7 +93,7 @@ func allowsHost(patterns []string, host string) bool {
 }
 
 // apply sets Claude Code's local proxy and extends its existing CA bundle.
-func apply(home, proxyAddr string) error {
+func apply(home, proxyAddr, advisor string) error {
 	proxyURL, err := loopbackProxyURL(proxyAddr)
 	if err != nil {
 		return err
@@ -165,6 +169,17 @@ func apply(home, proxyAddr string) error {
 		bundle = append(bundle, pem.EncodeToMemory(rootBlock)...)
 	}
 
+	// The Worker endpoint serves inference. Claude Code requests permission
+	// verdicts separately using its configured classifier model.
+	if advisor != "" {
+		if _, exists := settings["advisorModel"]; !exists {
+			settings["advisorModel"], _ = json.Marshal(advisor)
+		}
+		if _, exists := env["CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL"]; !exists {
+			env["CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL"], _ = json.Marshal("1")
+		}
+	}
+	env["CLAUDE_CODE_AUTO_MODE_SERVER"], _ = json.Marshal("0")
 	env["HTTPS_PROXY"], _ = json.Marshal(proxyURL)
 	if _, ok := env["https_proxy"]; ok {
 		env["https_proxy"] = env["HTTPS_PROXY"]

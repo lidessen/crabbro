@@ -21,7 +21,7 @@ func TestInspect(t *testing.T) {
 	if err := writeConfig(rootPath, ca.CertPEM()); err != nil {
 		t.Fatal(err)
 	}
-	if err := apply(home, "127.0.0.1:23880"); err != nil {
+	if err := apply(home, "127.0.0.1:23880", ""); err != nil {
 		t.Fatal(err)
 	}
 	got := Inspect(home, "127.0.0.1:23880")

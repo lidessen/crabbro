@@ -29,9 +29,11 @@ func TestApplyPreservesExistingSettingsAndCertificates(t *testing.T) {
 			"options": []map[string]string{{"model": "custom", "label": "Custom"}},
 		},
 		"env": map[string]string{
-			"NODE_EXTRA_CA_CERTS": existingPath,
-			"https_proxy":         "http://old.example:3128",
-			"OTHER":               "keep",
+			"NODE_EXTRA_CA_CERTS":          existingPath,
+			"https_proxy":                  "http://old.example:3128",
+			"CLAUDE_CODE_AUTO_MODE_SERVER": "1",
+			"CLAUDE_CODE_AUTO_MODE_MODEL":  "claude-haiku-5-5",
+			"OTHER":                        "keep",
 		},
 	})
 	if err != nil {
@@ -47,7 +49,7 @@ func TestApplyPreservesExistingSettingsAndCertificates(t *testing.T) {
 		}
 	}
 	for range 2 {
-		if err := apply(home, "127.0.0.1:8080"); err != nil {
+		if err := apply(home, "127.0.0.1:8080", "test-advisor"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -56,15 +58,22 @@ func TestApplyPreservesExistingSettingsAndCertificates(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got struct {
-		Model       string
-		Env         map[string]string
-		ModelPicker struct {
+		AdvisorModel string
+		Model        string
+		Env          map[string]string
+		ModelPicker  struct {
 			Replace bool
 			Options []map[string]string
 		}
 	}
 	if err := json.Unmarshal(config, &got); err != nil {
 		t.Fatal(err)
+	}
+	if got.Env["CLAUDE_CODE_AUTO_MODE_SERVER"] != "0" || got.Env["CLAUDE_CODE_AUTO_MODE_MODEL"] != "claude-haiku-5-5" {
+		t.Fatal("setup must request separate classifier calls and preserve the classifier model")
+	}
+	if got.AdvisorModel != "test-advisor" || got.Env["CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL"] != "1" {
+		t.Fatal("missing gateway advisor")
 	}
 	if got.Model != "crabbro-worker" || got.Env["OTHER"] != "keep" ||
 		got.Env["HTTPS_PROXY"] != "http://127.0.0.1:8080" || got.Env["https_proxy"] != got.Env["HTTPS_PROXY"] {

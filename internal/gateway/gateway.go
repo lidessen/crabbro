@@ -620,7 +620,15 @@ func (g *Gateway) Routes() shared.GatewayRouteListResponse {
 				WhenTier:         t.WhenTier,
 			})
 		}
+		var advisorModels []string
+		if a := rt.Policy.Advisor; a != nil && a.Enabled {
+			for model := range a.Models {
+				advisorModels = append(advisorModels, model)
+			}
+			sort.Strings(advisorModels)
+		}
 		out = append(out, shared.GatewayRouteStatus{
+			AdvisorModels: advisorModels,
 			ID:            rt.ID,
 			Enabled:       rt.IsEnabled(),
 			Description:   rt.Description,

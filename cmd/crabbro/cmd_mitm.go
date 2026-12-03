@@ -34,7 +34,7 @@ func cmdMITM(cfg *clientConfig, args []string) error {
 		if err := claudecfg.Setup(context.Background(), cfg.apiClient()); err != nil {
 			return err
 		}
-		fmt.Println("Claude Code proxy and CA configured. Restart Claude Code to apply.")
+		fmt.Println("Claude Code proxy, Worker model, and separate Auto mode classifier requests configured. Restart Claude Code to apply.")
 		return nil
 	case "enable":
 		return cmdMITMEnable(cfg, subArgs)
