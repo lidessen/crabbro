@@ -125,6 +125,8 @@ Commands:
   plugin inspect <id>       Read tools and uses (starts the worker)
   plugin invoke <p> <i> <t> Call a tool
   secrets list|set|delete   Manage mode-0600 credentials under ~/.crabbro/secrets/
+  gateway start [--addr <host:port>] [--pretty]  Start the gateway
+  gateway stop [--pretty]   Stop the gateway
   gateway status|plans|routes    Inspect multi-protocol LLM & Decision gateway
   gateway auth <login|status|logout>  Manage gateway account authentication
   gateway usage|preview|reload  View quota usage, dry-run router, or reload config

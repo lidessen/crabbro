@@ -18,11 +18,11 @@ import (
 
 func cmdGateway(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro gateway <status|plans|auth|routes|quotas|usage|why|cooldown-clear|preview|reload|client-env|offload>")
+		return fmt.Errorf("usage: crabbro gateway <start|stop|status|plans|auth|routes|quotas|usage|why|cooldown-clear|preview|reload|client-env|offload>")
 	}
 	switch args[0] {
 	case "help", "--help", "-h":
-		fmt.Println("usage: crabbro gateway <status|plans|auth|routes|quotas|usage|why|cooldown-clear|preview|reload|client-env|offload>")
+		fmt.Println("usage: crabbro gateway <start|stop|status|plans|auth|routes|quotas|usage|why|cooldown-clear|preview|reload|client-env|offload>")
 		return nil
 	case "offload":
 		return gatewayOffload(cfg, args[1:])
@@ -30,19 +30,41 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		return gatewayClientEnv(cfg, args[1:])
 	case "auth":
 		return gatewayAuth(cfg, args[1:])
+	case "start", "stop":
+		fs := flag.NewFlagSet("gateway "+args[0], flag.ContinueOnError)
+		pretty := fs.Bool("pretty", false, "Human-readable output")
+		var addr *string
+		if args[0] == "start" {
+			addr = fs.String("addr", "", "Gateway listen address")
+		}
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+		}
+		var body io.Reader
+		if addr != nil {
+			encoded, err := json.Marshal(struct {
+				ListenAddr string `json:"listenAddr"`
+			}{ListenAddr: *addr})
+			if err != nil {
+				return err
+			}
+			body = bytes.NewReader(encoded)
+		}
+		path := "/v1/gateway/" + args[0]
+		if !*pretty {
+			return printAPI(cfg, http.MethodPost, path, body)
+		}
+		raw, err := gatewayFetch(cfg, http.MethodPost, path, body)
+		if err != nil {
+			return err
+		}
+		renderGatewayStatus(raw)
+		return nil
 	case "status":
-		return gatewayGetJSON(cfg, args[1:], "/v1/gateway/status", func(raw []byte) {
-			var st shared.GatewayStatusResponse
-			if json.Unmarshal(raw, &st) != nil {
-				fmt.Println(string(raw))
-				return
-			}
-			fmt.Printf("enabled=%t addr=%s generation=%d plans=%d routes=%d healthy=%d cooling=%d\n",
-				st.Enabled, st.ListenAddr, st.SnapshotGeneration, st.PlanCount, st.RouteCount, st.HealthyPlans, st.CoolingPlans)
-			for _, d := range st.Diagnostics {
-				fmt.Printf("  diag %s %s: %s\n", d.File, d.Path, d.Message)
-			}
-		})
+		return gatewayGetJSON(cfg, args[1:], "/v1/gateway/status", renderGatewayStatus)
 	case "plans":
 		return gatewayPlansJSON(cfg, args[1:], func(raw []byte) {
 			var out shared.GatewayPlanListResponse
@@ -608,6 +630,19 @@ func gatewayPlansJSON(cfg *clientConfig, args []string, render func([]byte)) err
 	}
 	render(raw)
 	return nil
+}
+
+func renderGatewayStatus(raw []byte) {
+	var st shared.GatewayStatusResponse
+	if json.Unmarshal(raw, &st) != nil {
+		fmt.Println(string(raw))
+		return
+	}
+	fmt.Printf("enabled=%t addr=%s generation=%d plans=%d routes=%d healthy=%d cooling=%d\n",
+		st.Enabled, st.ListenAddr, st.SnapshotGeneration, st.PlanCount, st.RouteCount, st.HealthyPlans, st.CoolingPlans)
+	for _, d := range st.Diagnostics {
+		fmt.Printf("  diag %s %s: %s\n", d.File, d.Path, d.Message)
+	}
 }
 
 func gatewayGetJSON(cfg *clientConfig, args []string, path string, render func([]byte)) error {
