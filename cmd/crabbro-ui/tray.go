@@ -22,6 +22,7 @@ const (
 )
 
 func (a *app) setupTray(uds string) {
+	a.trayDaemonSocket = uds
 	if runtime.GOOS != "darwin" {
 		return
 	}
@@ -33,14 +34,14 @@ func (a *app) setupTray(uds string) {
 		return
 	}
 	a.tray = tray
-	a.trayDaemonSocket = uds
 	tray.OnClick(a.toggleTrayPanel)
 	tray.OnRightClick(func() {
 		a.closeTrayPanel()
 		tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 			{Label: "Open Crabbro", Click: func(*mygo.MenuItem, *mygo.Window) { a.openFromTray("") }},
 			mygo.Separator(),
-			{Label: "Quit Crabbro", Click: func(*mygo.MenuItem, *mygo.Window) { a.quitFromTray() }},
+			{Label: "Quit & stop daemon", Click: func(*mygo.MenuItem, *mygo.Window) { a.quitFromTray() }},
+			{Label: "Quit UI (keep daemon)", Click: func(*mygo.MenuItem, *mygo.Window) { a.quitUIOnly() }},
 		}))
 		defer tray.SetMenu(nil)
 		tray.PopUpMenu()

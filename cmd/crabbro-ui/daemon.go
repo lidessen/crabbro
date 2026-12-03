@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lidessen/crabbro/internal/version"
 )
 
 // The daemon page: what the daemon is and holds — its status, the
@@ -40,6 +41,12 @@ func (a *app) daemonPage(c *ui.Context, p *palette) {
 				})
 			default:
 				a.daemonHero(c, p, st)
+				if st.status.Version != "" && st.status.Version != version.String() {
+					ui.Text(c, fmt.Sprintf("Version mismatch: UI %s, crabbrod %s. Restart the daemon to update it.", version.String(), st.status.Version)).
+						FontSize(13).TextColor(p.warning()).FillWidth()
+				}
+				a.quietButton(c, "daemon-restart", "Restart daemon", iconReplay).
+					Disabled(a.busy != "").Clicked(func() { a.actRestartDaemon() })
 				recording := st.session != nil && st.session.Recording && st.session.Name != "scope"
 				// The four things the daemon holds, two by two.
 				pair := func(build func()) {

@@ -95,10 +95,16 @@ func (a *app) gwStatusCard(c *ui.Context, p *palette, st store) {
 	// assert: the zero value must not read as off. Only an answer may say.
 	answered := st.gwStatusFetch != gwUnknown
 	a.gwCard(c, p, "status", "Configuration", iconServer, func() {
-		if answered && st.gwStatus.Enabled {
-			a.quietButton(c, "gw-reload", "Reload configuration", iconReplay).Clicked(func() { a.actReloadGateway() })
+		if st.conn != connDown && answered && st.gwStatus.Enabled {
+			a.quietButton(c, "gw-reload", "Reload configuration", iconReplay).Disabled(a.busy != "").Clicked(func() { a.actReloadGateway() })
+			a.quietButton(c, "gw-stop", "Stop gateway", iconStop).Disabled(a.busy != "").Clicked(func() { a.actStopGateway() })
 		}
 	}, func() {
+		if st.conn == connDown {
+			ui.Text(c, "crabbrod is disconnected.").FontSize(13).TextColor(p.muted).FillWidth()
+			a.fillButton(c, "gw-daemon-start", "Start crabbrod", iconPlay, a.busy != "").Clicked(func() { a.actStartDaemon() })
+			return
+		}
 		if !answered {
 			ui.Text(c, "Gateway state unknown: crabbrod has not answered the status request, so neither on nor off is asserted.").
 				FontSize(13).TextColor(p.muted).FillWidth()
@@ -108,8 +114,9 @@ func (a *app) gwStatusCard(c *ui.Context, p *palette, st store) {
 			gwStaleNote(c, p, "status")
 		}
 		if !st.gwStatus.Enabled {
-			ui.Text(c, "Start crabbrod without --gateway-addr=off to enable the multi-protocol gateway.").
+			ui.Text(c, "The multi-protocol gateway is currently off. You can start it now.").
 				FontSize(13).TextColor(p.muted).FillWidth()
+			a.quietButton(c, "gw-start", "Start gateway", iconPlay).Disabled(a.busy != "").Clicked(func() { a.actStartGateway() })
 			return
 		}
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Stretch).Children(func() {

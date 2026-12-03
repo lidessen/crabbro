@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/lidessen/crabbro/internal/claudecfg"
+	"github.com/lidessen/crabbro/internal/daemonctl"
 	"github.com/lidessen/crabbro/pkg/api"
 	"github.com/lidessen/crabbro/pkg/client"
 )
@@ -907,6 +908,82 @@ func (a *app) actStartDaemon() {
 			a.setBusy("")
 			if err != nil {
 				a.note("daemon: %v", err)
+			}
+			a.nudge("")
+		})
+	}()
+}
+
+func (a *app) actRestartDaemon() {
+	a.setBusy("restarting daemon")
+	go func() {
+		a.daemonMu.Lock()
+		var err error
+		if a.trayDaemonSocket == "" {
+			err = fmt.Errorf("daemon socket is unavailable")
+		} else if a.daemonStopping {
+			err = fmt.Errorf("daemon is stopping")
+		} else {
+			_, err = daemonctl.Stop(a.trayDaemonSocket, func() (int, error) {
+				ctx, cancel := context.WithTimeout(a.ctx, 500*time.Millisecond)
+				defer cancel()
+				status, err := a.c.Status(ctx)
+				return status.PID, err
+			})
+			if err == nil {
+				err = a.c.EnsureDaemon(a.ctx)
+			}
+		}
+		a.daemonMu.Unlock()
+		if err == nil {
+			a.refreshNow(a.ctx)
+		}
+		a.post(func() {
+			a.setBusy("")
+			if err != nil {
+				a.note("daemon restart: %v", err)
+			} else {
+				a.note("daemon restarted")
+			}
+			a.nudge("")
+		})
+	}()
+}
+
+func (a *app) actStartGateway() { a.actSetGateway(true) }
+
+func (a *app) actStopGateway() { a.actSetGateway(false) }
+
+func (a *app) actSetGateway(start bool) {
+	action := "stop"
+	if start {
+		action = "start"
+	}
+	a.setBusy(action + " gateway")
+	go func() {
+		var status api.GatewayStatusResponse
+		var err error
+		if start {
+			status, err = a.c.StartGateway(a.ctx, "")
+		} else {
+			status, err = a.c.StopGateway(a.ctx)
+		}
+		if err == nil {
+			a.mu.Lock()
+			a.st.gwStatus, a.st.gwStatusFetch = status, gwFresh
+			a.mu.Unlock()
+		}
+		a.refreshNow(a.ctx)
+		a.post(func() {
+			a.setBusy("")
+			if err != nil {
+				a.note("gateway %s: %v", action, err)
+			} else {
+				if start {
+					a.note("gateway started")
+				} else {
+					a.note("gateway stopped")
+				}
 			}
 			a.nudge("")
 		})

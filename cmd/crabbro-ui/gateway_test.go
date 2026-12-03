@@ -8,8 +8,45 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/lidessen/crabbro/internal/version"
 	"github.com/lidessen/crabbro/pkg/api"
 )
+
+func TestGatewayRuntimeActions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		st     store
+		labels []string
+	}{
+		{"offline", store{conn: connDown}, []string{"Start crabbrod"}},
+		{"off", store{conn: connConnected, gwStatusFetch: gwFresh}, []string{"Start gateway"}},
+		{"on", store{conn: connConnected, gwStatusFetch: gwFresh, gwStatus: api.GatewayStatusResponse{Enabled: true}}, []string{"Reload configuration", "Stop gateway"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := gwFrame(t, tc.st)
+			for _, label := range tc.labels {
+				if !view.HasText(label) {
+					t.Errorf("missing %q", label)
+				}
+			}
+		})
+	}
+}
+
+func TestDaemonRestartAndVersionMismatch(t *testing.T) {
+	a := newAppForTest(store{conn: connConnected, status: api.DaemonStatus{Version: "different-version"}}, 1)
+	view := ui.NewTester(func(c *ui.Context) {
+		p := applyPal(c)
+		a.pal = p
+		a.daemonPage(c, p)
+	}, 1280, 820)
+	view.Frame()
+	for _, label := range []string{"Restart daemon", fmt.Sprintf("Version mismatch: UI %s, crabbrod different-version. Restart the daemon to update it.", version.String())} {
+		if !view.HasText(label) {
+			t.Errorf("missing %q", label)
+		}
+	}
+}
 
 func TestGatewayUIViewsRenderLightAndDark(t *testing.T) {
 	a := newApp(nil, context.Background())
