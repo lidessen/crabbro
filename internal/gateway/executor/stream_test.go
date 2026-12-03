@@ -2,9 +2,11 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -53,13 +55,15 @@ func (f streamReaderFunc) Read(p []byte) (int, error) { return f(p) }
 
 type cancelingStreamWriter struct {
 	*httptest.ResponseRecorder
-	cancel context.CancelFunc
-	marker string
+	cancel    context.CancelFunc
+	marker    string
+	triggered bool
 }
 
 func (w *cancelingStreamWriter) Write(p []byte) (int, error) {
 	n, err := w.ResponseRecorder.Write(p)
-	if strings.Contains(w.Body.String(), w.marker) {
+	if !w.triggered && strings.Contains(w.Body.String(), w.marker) {
+		w.triggered = true
 		w.cancel()
 	}
 	return n, err
@@ -90,7 +94,7 @@ func TestChatStreamStopsAtDoneBeforeClientCancellation(t *testing.T) {
 			}),
 		)), nil
 	}
-	first := &cancelingStreamWriter{httptest.NewRecorder(), cancel, chatStreamDone}
+	first := &cancelingStreamWriter{ResponseRecorder: httptest.NewRecorder(), cancel: cancel, marker: chatStreamDone}
 	serveChatStream(exec, snap, ctx, first)
 	second := httptest.NewRecorder()
 	serveChatStream(exec, snap, t.Context(), second)
@@ -112,7 +116,7 @@ func TestChatStreamFailureOnlyCoolsPlanForUpstreamReadError(t *testing.T) {
 		wantError bool
 	}{
 		{name: "client canceled", writer: func(rec *httptest.ResponseRecorder, cancel context.CancelFunc) http.ResponseWriter {
-			return &cancelingStreamWriter{rec, cancel, chatStreamDelta}
+			return &cancelingStreamWriter{ResponseRecorder: rec, cancel: cancel, marker: chatStreamDelta}
 		}},
 		{name: "downstream write failed", writer: func(rec *httptest.ResponseRecorder, _ context.CancelFunc) http.ResponseWriter {
 			return &failingStreamWriter{rec}
@@ -175,6 +179,54 @@ func TestChatStreamIDWriter(t *testing.T) {
 				t.Fatalf("got %q, want %q", out.String(), tc.want)
 			}
 		})
+	}
+}
+
+func TestChatStreamIDWriterPreservesContent(t *testing.T) {
+	var out strings.Builder
+	w := &chatStreamIDWriter{w: &out}
+	input := "data: {\"id\":\"id-a\"}\n" + `data: {"id":"id-b","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"a < b && c > d"}}]}` + "\n"
+	if _, err := w.Write([]byte(input)); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(out.String(), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("missing rewritten line: %q", out.String())
+	}
+	var got, want any
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(lines[1], "data: ")), &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"id":"id-a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"a < b && c > d"}}]}`), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) || !strings.Contains(lines[1], "a < b && c > d") || strings.Contains(lines[1], `\u003c`) || strings.Contains(lines[1], `\u003e`) || strings.Contains(lines[1], `\u0026`) {
+		t.Fatalf("unexpected rewritten chunk: %s", lines[1])
+	}
+}
+
+func TestChatStreamIDWriterOverflowRecovery(t *testing.T) {
+	var out strings.Builder
+	w := &chatStreamIDWriter{w: &out, maxPartial: 64}
+	first := "data: {\"id\":\"id-a\"}\n"
+	oversized := strings.Repeat("x", 100)
+	for _, part := range []string{first, oversized[:40], oversized[40:], "more", "\ndata: {\"id\":\"id-b\"}\n"} {
+		if n, err := w.Write([]byte(part)); err != nil || n != len(part) {
+			t.Fatalf("Write = %d, %v", n, err)
+		}
+		if len(w.partial) > w.maxPartial {
+			t.Fatalf("partial buffer exceeds limit: %d", len(w.partial))
+		}
+		if part == oversized[40:] && (out.String() != first+oversized || !w.overflow) {
+			t.Fatalf("oversized line was not passed through: %q", out.String())
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want := first + oversized + "more\ndata: {\"id\":\"id-a\"}\n"
+	if out.String() != want {
+		t.Fatalf("got %q, want %q", out.String(), want)
 	}
 }
 

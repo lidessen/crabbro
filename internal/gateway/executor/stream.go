@@ -296,18 +296,59 @@ func (s *streamSinkWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+const maxChatStreamPartialLine = 1 << 20
+
+var (
+	sseDataPrefix = []byte("data: ")
+	sseIDNeedle   = []byte(`"id"`)
+	sseLF         = []byte("\n")
+	sseCR         = []byte("\r")
+)
+
 // chatStreamIDWriter locks the first non-empty chunk ID while forwarding lines
 // as soon as they are complete. The buffer holds only the current partial line.
 type chatStreamIDWriter struct {
-	w       io.Writer
-	partial []byte
-	id      string
+	w          io.Writer
+	partial    []byte
+	id         string
+	maxPartial int
+	overflow   bool
 }
 
 func (s *chatStreamIDWriter) Write(p []byte) (int, error) {
 	consumed := 0
+	maxPartial := s.maxPartial
+	if maxPartial <= 0 {
+		maxPartial = maxChatStreamPartialLine
+	}
 	for len(p) > 0 {
 		i := bytes.IndexByte(p, '\n')
+		end := len(p)
+		if i >= 0 {
+			end = i + 1
+		}
+		if s.overflow || len(s.partial)+end > maxPartial {
+			if len(s.partial) > 0 {
+				if err := s.forward(s.partial); err != nil {
+					return consumed, err
+				}
+				s.partial = nil
+			}
+			s.overflow = true
+			n, err := s.w.Write(p[:end])
+			consumed += n
+			if err == nil && n != end {
+				err = io.ErrShortWrite
+			}
+			if err != nil {
+				return consumed, err
+			}
+			if i >= 0 {
+				s.overflow = false
+			}
+			p = p[end:]
+			continue
+		}
 		if i < 0 {
 			s.partial = append(s.partial, p...)
 			return consumed + len(p), nil
@@ -333,24 +374,46 @@ func (s *chatStreamIDWriter) Close() error {
 	return s.writeLine(line)
 }
 
+// writeLine preserves JSON semantics without HTML escaping when rewriting an ID.
 func (s *chatStreamIDWriter) writeLine(line []byte) error {
-	if bytes.HasPrefix(line, []byte("data: ")) {
-		payload := bytes.TrimSuffix(bytes.TrimSuffix(line[6:], []byte("\n")), []byte("\r"))
-		var object map[string]json.RawMessage
-		if json.Unmarshal(payload, &object) == nil && object != nil {
-			var id string
-			if json.Unmarshal(object["id"], &id) == nil && id != "" {
-				if s.id == "" {
-					s.id = id
-				} else if id != s.id {
-					object["id"], _ = json.Marshal(s.id)
-					encoded, _ := json.Marshal(object)
-					ending := line[len(line)-(len(line[6:])-len(payload)):]
-					line = append(append([]byte("data: "), encoded...), ending...)
-				}
-			}
-		}
+	data, ok := bytes.CutPrefix(line, sseDataPrefix)
+	if !ok {
+		return s.forward(line)
 	}
+	payload := bytes.TrimSuffix(bytes.TrimSuffix(data, sseLF), sseCR)
+	if !bytes.Contains(payload, sseIDNeedle) {
+		return s.forward(line)
+	}
+	var hdr struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(payload, &hdr) != nil || hdr.ID == "" {
+		return s.forward(line)
+	}
+	if s.id == "" {
+		s.id = hdr.ID
+		return s.forward(line)
+	}
+	if hdr.ID == s.id {
+		return s.forward(line)
+	}
+	var object map[string]json.RawMessage
+	if json.Unmarshal(payload, &object) != nil || object == nil {
+		return s.forward(line)
+	}
+	object["id"], _ = json.Marshal(s.id)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(object); err != nil {
+		return err
+	}
+	ending := data[len(payload):]
+	line = append(append(append([]byte(nil), sseDataPrefix...), bytes.TrimSuffix(buf.Bytes(), sseLF)...), ending...)
+	return s.forward(line)
+}
+
+func (s *chatStreamIDWriter) forward(line []byte) error {
 	n, err := s.w.Write(line)
 	if err == nil && n != len(line) {
 		return io.ErrShortWrite
