@@ -1,10 +1,17 @@
 package proxy
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"fmt"
+
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/lidessen/crabbro/internal/gateway/codec"
+	"github.com/lidessen/crabbro/internal/shared"
 	"io"
 	"net/http"
 	"strings"
@@ -332,5 +339,75 @@ func TestOffloadPreservesAdvisorToolTypeWithSDKCounter(t *testing.T) {
 	if !strings.Contains(encoded, `"type":"advisor_20260301"`) || !strings.Contains(encoded, "10 [REDACTED]") ||
 		strings.Contains(encoded, "synthetic-auth") || req.Header.Get("X-Stainless-Retry-Count") != "" {
 		t.Fatal("advisor request was corrupted or private transport data was forwarded")
+	}
+}
+
+func TestOffloadFieldsAndSessionHint(t *testing.T) {
+	for _, tc := range []struct{ extra, hint string }{
+		{`"metadata":{"user_id":" private-user "},"prompt_cache_key":"other"`, "private-user"},
+		{`"metadata":{"user_id":" "},"prompt_cache_key":" cache "`, "cache"},
+		{`"previous_response_id":" previous "`, "previous"},
+	} {
+		body := `{"messages":[],"output_config":{"effort":"high","format":{"type":"json_schema"}},"context_management":{"edits":[]},` + tc.extra + `}`
+		src, _ := http.NewRequest(http.MethodPost, "https://example.test", strings.NewReader(body))
+		req, err := buildOffloadRequest(src, "anthropic-messages", "route", 4096)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := io.ReadAll(req.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(out, &obj); err != nil {
+			t.Fatal(err)
+		}
+		if string(obj["output_config"]) != `{"effort":"high","format":{"type":"json_schema"}}` || string(obj["context_management"]) != `{"edits":[]}` {
+			t.Fatalf("fields lost: %s", out)
+		}
+		sum := sha256.Sum256([]byte("offload-session\x00anthropic-messages\x00" + tc.hint))
+		want := fmt.Sprintf("off_%x", sum[:12])
+		if got := shared.OffloadSessionHint(req.Context()); got != want {
+			t.Fatalf("hint = %q, want %q", got, want)
+		}
+		if len(req.Header) != 1 || strings.Contains(req.URL.String()+fmt.Sprint(req.Header)+string(out), tc.hint) {
+			t.Fatal("session identifier leaked")
+		}
+		info, err := codec.ParseIngress(req, out)
+		if err != nil || info.SessionHint != want {
+			t.Fatalf("ingress = %+v, %v", info, err)
+		}
+	}
+}
+
+func TestNativeWebSearchHistory(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"messages":[{"content":[{"type":"server_tool_use","name":"web_search"}]}]}`, true},
+		{`{"messages":[{"content":[{"type":"web_search_tool_result"}]}]}`, true},
+		{`{"messages":[null, {"content":[null, {"type":[],"name":{}}, {"type":"server_tool_use","name":"other"}]}]}`, false},
+		{`{"messages":{},"tools":"bad"}`, false},
+	} {
+		var body map[string]any
+		if err := json.Unmarshal([]byte(tc.body), &body); err != nil {
+			t.Fatal(err)
+		}
+		if got := hasNativeWebSearchTool(body); got != tc.want {
+			t.Fatalf("%s: got %v", tc.body, got)
+		}
+	}
+}
+
+func TestReadRequestJSONGzipLimit(t *testing.T) {
+	var compressed bytes.Buffer
+	gz := gzip.NewWriter(&compressed)
+	_, _ = gz.Write([]byte(`{"input":"` + strings.Repeat("x", 1000) + `"}`))
+	_ = gz.Close()
+	req, _ := http.NewRequest(http.MethodPost, "http://example.test", &compressed)
+	req.Header.Set("Content-Encoding", "GZip")
+	if _, _, err := readRequestJSON(req, 100); err == nil {
+		t.Fatal("accepted oversized decompressed body")
 	}
 }

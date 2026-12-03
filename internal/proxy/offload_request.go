@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
+	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/transform"
 )
 
@@ -58,12 +61,28 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 		allowed = []string{"input", "instructions", "tools", "tool_choice", "parallel_tool_calls", "text", "reasoning", "max_output_tokens", "temperature", "top_p", "stream", "truncation"}
 	case "anthropic-messages":
 		path = "/v1/messages"
-		allowed = []string{"messages", "system", "max_tokens", "tools", "tool_choice", "temperature", "top_p", "top_k", "stop_sequences", "stream", "thinking", "cache_control"}
+		allowed = []string{"messages", "system", "max_tokens", "tools", "tool_choice", "temperature", "top_p", "top_k", "stop_sequences", "stream", "thinking", "cache_control", "output_config", "context_management"}
 	case "anthropic-count-tokens":
 		path = "/v1/messages/count_tokens"
 		allowed = []string{"messages", "system", "tools", "tool_choice", "thinking"}
 	default:
 		return nil, nil, errors.New("unsupported offload adapter")
+	}
+	var rawHint string
+	if metadata, ok := source["metadata"].(map[string]any); ok {
+		rawHint, _ = metadata["user_id"].(string)
+	}
+	rawHint = strings.TrimSpace(rawHint)
+	for _, key := range []string{"prompt_cache_key", "previous_response_id"} {
+		if rawHint == "" {
+			value, _ := source[key].(string)
+			rawHint = strings.TrimSpace(value)
+		}
+	}
+	ctx := src.Context()
+	if rawHint != "" {
+		sum := sha256.Sum256([]byte("offload-session\x00" + adapter + "\x00" + rawHint))
+		ctx = shared.WithOffloadSessionHint(ctx, "off_"+hex.EncodeToString(sum[:12]))
 	}
 	credentials := offloadCredentialsFromRequest(src)
 	if len(rewrites) > 0 {
@@ -114,7 +133,7 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 	if int64(len(body)) > maxBody {
 		return nil, nil, errors.New("offload body exceeds limit")
 	}
-	req, err := http.NewRequestWithContext(src.Context(), http.MethodPost, "http://gateway.internal"+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://gateway.internal"+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, errors.New("failed creating offload request")
 	}
@@ -149,6 +168,19 @@ func hasNativeWebSearchTool(body map[string]any) bool {
 		toolType, _ := tool["type"].(string)
 		if protocol.IsAnthropicWebSearchTool(toolType) {
 			return true
+		}
+	}
+	messages, _ := body["messages"].([]any)
+	for _, rawMessage := range messages {
+		message, _ := rawMessage.(map[string]any)
+		blocks, _ := message["content"].([]any)
+		for _, rawBlock := range blocks {
+			block, _ := rawBlock.(map[string]any)
+			blockType, _ := block["type"].(string)
+			name, _ := block["name"].(string)
+			if blockType == "web_search_tool_result" || (blockType == "server_tool_use" && name == "web_search") {
+				return true
+			}
 		}
 	}
 	return false

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,13 +14,22 @@ import (
 )
 
 func readRequestJSON(req *http.Request, limit int64) ([]byte, map[string]any, error) {
-	if enc := strings.TrimSpace(req.Header.Get("Content-Encoding")); enc != "" && !strings.EqualFold(enc, "identity") {
-		return nil, nil, errors.New("unsupported request content encoding")
-	}
 	if req.Body == nil {
 		return nil, nil, errors.New("missing request body")
 	}
-	raw, err := io.ReadAll(io.LimitReader(req.Body, limit+1))
+	var reader io.Reader = req.Body
+	enc := strings.TrimSpace(req.Header.Get("Content-Encoding"))
+	if strings.EqualFold(enc, "gzip") {
+		gz, err := gzip.NewReader(req.Body)
+		if err != nil {
+			return nil, nil, errors.New("invalid gzip request body")
+		}
+		defer gz.Close()
+		reader = gz
+	} else if enc != "" && !strings.EqualFold(enc, "identity") {
+		return nil, nil, errors.New("unsupported request content encoding")
+	}
+	raw, err := io.ReadAll(io.LimitReader(reader, limit+1))
 	if err != nil {
 		return nil, nil, errors.New("failed reading JSON request body")
 	}
@@ -58,6 +68,10 @@ func rewriteRequestJSON(ex *Exchange) error {
 
 func (ex *Exchange) replaceRequestJSONBody(raw []byte, changed bool) {
 	req := ex.outbound
+	if enc := strings.TrimSpace(req.Header.Get("Content-Encoding")); enc != "" && !strings.EqualFold(enc, "identity") {
+		req.Header.Del("Content-Encoding")
+		changed = true
+	}
 	if changed {
 		req.Header.Del("Content-Length")
 		req.TransferEncoding = nil

@@ -13,6 +13,7 @@ import (
 
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/scrub"
+	"github.com/lidessen/crabbro/internal/shared"
 )
 
 var profilePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -153,6 +154,9 @@ func ParseIngress(r *http.Request, body []byte) (IngressInfo, error) {
 				info.SessionHint = strings.TrimSpace(meta.PreviousResponseID)
 			}
 		}
+	}
+	if info.SessionHint == "" {
+		info.SessionHint = shared.OffloadSessionHint(r.Context())
 	}
 	return info, nil
 }

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -452,7 +453,18 @@ request:
 					t.Fatalf("expected %q, got HTTP %d %s", tc.response, w.Code, w.Body)
 				}
 			}
-			if nativeCalls.Load() != 3 || gatewayCalls.Load() != 6 {
+			for _, block := range []string{`{"type":"server_tool_use","name":"web_search"}`, `{"type":"web_search_tool_result"}`} {
+				body := fmt.Sprintf(`{"model":"alias","max_tokens":48,"cache_control":{"ttl":"1h"},"tools":[{"name":"ordinary"}],"messages":[{"content":[%s]}]}`, block)
+				req := httptest.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer fixture-auth")
+				req.Header.Set("Anthropic-Beta", "fixture-beta")
+				w := httptest.NewRecorder()
+				p.handleProxy(w, req)
+				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "native-search") {
+					t.Fatalf("history block %s: %d %s", block, w.Code, w.Body)
+				}
+			}
+			if nativeCalls.Load() != 5 || gatewayCalls.Load() != 6 {
 				t.Fatalf("native calls=%d, gateway calls=%d", nativeCalls.Load(), gatewayCalls.Load())
 			}
 		})
@@ -621,5 +633,54 @@ func TestGatewayOffloadCustomMaxRequestBody(t *testing.T) {
 				t.Fatalf("response=%v error=%v calls=%d", resp, err, offloader.calls)
 			}
 		})
+	}
+}
+
+func TestGatewayOffloadGzipAndUnmatchedPassthrough(t *testing.T) {
+	const script = `version: 1
+id: offload
+on:
+  request:
+    method: POST
+    path: /v1/messages
+request:
+  pipeline:
+    - uses: crabbro.gateway-offload
+      with:
+        protocol: anthropic-messages
+        model: route
+        clientModels: [matched]
+`
+	check := func(r *http.Request, want string) {
+		t.Helper()
+		if r.Header.Get("Content-Encoding") != "" {
+			t.Error("stale content encoding")
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["model"] != want {
+			t.Errorf("body = %v, error = %v", body, err)
+		}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		check(r, "unmatched")
+		_, _ = io.WriteString(w, "upstream")
+	}))
+	defer upstream.Close()
+	p := offloadProxyWithRule(t, offloadFunc(func(r *http.Request) (*http.Response, error) {
+		check(r, "route")
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("gateway"))}, nil
+	}), script)
+	for _, tc := range []struct{ model, want string }{{"matched", "gateway"}, {"unmatched", "upstream"}} {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		_, _ = fmt.Fprintf(gz, `{"model":%q,"messages":[]}`, tc.model)
+		_ = gz.Close()
+		req := httptest.NewRequest(http.MethodPost, upstream.URL+"/v1/messages", &buf)
+		req.Header.Set("Content-Encoding", "gzip")
+		w := httptest.NewRecorder()
+		p.handleProxy(w, req)
+		if w.Code != 200 || w.Body.String() != tc.want {
+			t.Fatalf("%s: %d %s", tc.model, w.Code, w.Body)
+		}
 	}
 }

@@ -59,7 +59,8 @@ counts may differ between models.
 
 For `anthropic-messages`, offload retains only these top-level fields:
 `messages`, `system`, `max_tokens`, `tools`, `tool_choice`, `temperature`,
-`top_p`, `top_k`, `stop_sequences`, `stream`, `thinking`, and `cache_control`.
+`top_p`, `top_k`, `stop_sequences`, `stream`, `thinking`, `cache_control`,
+`output_config`, and `context_management`.
 It sets `model` to the selected gateway target and drops all other top-level
 fields, including `metadata`.
 It creates a new gateway request rather than forwarding the subscription URL,
@@ -99,7 +100,8 @@ To send that search through the original Claude subscription, set
 
 Choose a model available on your subscription, such as `claude-sonnet-5-5`.
 Crabbro checks the original HTTPS Messages destination and reads the full JSON
-body. For a native search declaration it changes the model and forwards the
+body. Native search detection inspects both `tools` declarations and `messages`
+history. For a native search declaration or history it changes the model and forwards the
 request using the original Anthropic headers and cache settings. Other requests
 continue to the configured gateway model. Omitting `webSearchUpstreamModel`
 leaves native searches on the gateway route.
