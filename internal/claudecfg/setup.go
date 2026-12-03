@@ -19,6 +19,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const workerModel = "crabbro-worker"
+
 // Setup applies Claude Code settings and enables interception for Anthropic.
 func Setup(ctx context.Context, c *client.Client) error {
 	const host = "api.anthropic.com"
@@ -110,6 +112,9 @@ func apply(home, proxyAddr string) error {
 			return errors.New("Claude Code settings env must be a JSON object")
 		}
 	}
+	if err := addModelPickerOption(settings); err != nil {
+		return err
+	}
 	var existingPath string
 	if raw, ok := env["NODE_EXTRA_CA_CERTS"]; ok {
 		if err := json.Unmarshal(raw, &existingPath); err != nil {
@@ -166,6 +171,7 @@ func apply(home, proxyAddr string) error {
 	}
 	env["NODE_EXTRA_CA_CERTS"], _ = json.Marshal(bundlePath)
 	settings["env"], _ = json.Marshal(env)
+	settings["model"], _ = json.Marshal(workerModel)
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err
@@ -174,6 +180,39 @@ func apply(home, proxyAddr string) error {
 		return err
 	}
 	return writeConfig(configPath, append(data, '\n'))
+}
+
+func addModelPickerOption(settings map[string]json.RawMessage) error {
+	picker := make(map[string]json.RawMessage)
+	if raw, ok := settings["modelPicker"]; ok {
+		if err := json.Unmarshal(raw, &picker); err != nil || picker == nil {
+			return errors.New("Claude Code modelPicker must be a JSON object")
+		}
+	}
+	var options []map[string]json.RawMessage
+	if raw, ok := picker["options"]; ok {
+		if err := json.Unmarshal(raw, &options); err != nil {
+			return fmt.Errorf("read Claude Code modelPicker options: %w", err)
+		}
+	}
+	for _, option := range options {
+		var id string
+		if json.Unmarshal(option["model"], &id) == nil && id == workerModel {
+			return nil
+		}
+	}
+	option := make(map[string]json.RawMessage)
+	for key, value := range map[string]string{
+		"model":       workerModel,
+		"label":       "Crabbro Worker",
+		"description": "Offloaded through the local Crabbro gateway",
+		"behavesAs":   "sonnet",
+	} {
+		option[key], _ = json.Marshal(value)
+	}
+	picker["options"], _ = json.Marshal(append(options, option))
+	settings["modelPicker"], _ = json.Marshal(picker)
+	return nil
 }
 
 func loopbackProxyURL(proxyAddr string) (string, error) {

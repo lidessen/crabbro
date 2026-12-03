@@ -139,8 +139,10 @@ With the local daemon running, select **Gateway → Offload → Configure Claude
 or run `crabbro mitm setup-claude`. This updates Claude Code user settings,
 preserves certificates from its existing `NODE_EXTRA_CA_CERTS` bundle, and enables
 MITM for `api.anthropic.com` now and on subsequent default daemon launches.
-Restart Claude Code to load the settings. An enabled offload rule and valid
-gateway credentials are required to route requests to a gateway model.
+Setup adds **Crabbro Worker** to Claude Code's `modelPicker.options` and sets
+`crabbro-worker` as the default model in user settings. Restart Claude Code to
+load the settings. Routing requires an enabled offload rule that matches the
+selected model and valid gateway credentials.
 
 ## LLM & Decision Gateway
 

@@ -13,7 +13,7 @@ request:
       with:
         protocol: anthropic-messages
         modelOverrides:
-          - models: [crabbro-deepseek]
+          - models: [crabbro-worker]
             target: coding-main
         # Optional. Use a model available on the original Claude subscription.
         # webSearchUpstreamModel: claude-haiku-5-5

@@ -24,6 +24,10 @@ func TestApplyPreservesExistingSettingsAndCertificates(t *testing.T) {
 	configPath := filepath.Join(home, ".claude", "settings.json")
 	settings, err := json.Marshal(map[string]any{
 		"model": "sonnet",
+		"modelPicker": map[string]any{
+			"replace": true,
+			"options": []map[string]string{{"model": "custom", "label": "Custom"}},
+		},
 		"env": map[string]string{
 			"NODE_EXTRA_CA_CERTS": existingPath,
 			"https_proxy":         "http://old.example:3128",
@@ -52,15 +56,26 @@ func TestApplyPreservesExistingSettingsAndCertificates(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got struct {
-		Model string
-		Env   map[string]string
+		Model       string
+		Env         map[string]string
+		ModelPicker struct {
+			Replace bool
+			Options []map[string]string
+		}
 	}
 	if err := json.Unmarshal(config, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Model != "sonnet" || got.Env["OTHER"] != "keep" ||
+	if got.Model != "crabbro-worker" || got.Env["OTHER"] != "keep" ||
 		got.Env["HTTPS_PROXY"] != "http://127.0.0.1:8080" || got.Env["https_proxy"] != got.Env["HTTPS_PROXY"] {
 		t.Fatalf("unexpected settings: %s", config)
+	}
+	options := got.ModelPicker.Options
+	if !got.ModelPicker.Replace || len(options) != 2 ||
+		options[0]["model"] != "custom" || options[0]["label"] != "Custom" ||
+		options[1]["model"] != "crabbro-worker" || options[1]["label"] != "Crabbro Worker" ||
+		options[1]["behavesAs"] != "sonnet" {
+		t.Fatalf("unexpected model picker: %#v", got.ModelPicker)
 	}
 	bundle, err := os.ReadFile(got.Env["NODE_EXTRA_CA_CERTS"])
 	if err != nil {

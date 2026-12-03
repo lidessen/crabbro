@@ -29,7 +29,7 @@ gateway routes. Each group has a `models` list and one `target`.
 
 ```yaml
 modelOverrides:
-  - models: [coding-fast, crabbro-deepseek]
+  - models: [coding-fast, crabbro-worker]
     target: coding-fast-route
   - models: [coding-strong, crabbro-sonnet]
     target: coding-strong-route
@@ -92,7 +92,7 @@ To send that search through the original Claude subscription, set
   with:
     protocol: anthropic-messages
     modelOverrides:
-      - models: [crabbro-deepseek, llm-gateway/deepseek-v4.1-flash]
+      - models: [crabbro-worker, llm-gateway/deepseek-v4.1-flash]
         target: coding-main
     webSearchUpstreamModel: claude-haiku-5-5
 ```
