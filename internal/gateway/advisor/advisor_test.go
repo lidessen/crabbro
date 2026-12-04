@@ -39,7 +39,8 @@ func TestTranscriptRequestFields(t *testing.T) {
 					"system": json.RawMessage(`"instructions"`), "temperature": json.RawMessage(`0.5`),
 					"tools": json.RawMessage(tc.tools), "tool_choice": json.RawMessage(tc.choice),
 					"thinking": json.RawMessage(`{"type":"enabled"}`), "output_config": json.RawMessage(`{}`),
-					"context_management": json.RawMessage(`{}`), "metadata": json.RawMessage(`{}`),
+					"context_management": json.RawMessage(`{}`), "metadata": json.RawMessage(`{"user_id":"user-123"}`),
+					"custom": json.RawMessage(`{"setting":true}`), "mcp_servers": json.RawMessage(`[]`),
 				},
 				messages: []advisorMessage{{Role: "user", Content: json.RawMessage(`"original message"`)}},
 			}
@@ -51,10 +52,13 @@ func TestTranscriptRequestFields(t *testing.T) {
 			if err := json.Unmarshal(body, &fields); err != nil {
 				t.Fatal(err)
 			}
-			for _, key := range []string{"thinking", "output_config", "context_management", "metadata"} {
+			for _, key := range []string{"thinking", "output_config", "context_management", "mcp_servers"} {
 				if _, ok := fields[key]; ok {
 					t.Errorf("unexpected field %q", key)
 				}
+			}
+			if string(fields["metadata"]) != `{"user_id":"user-123"}` || string(fields["custom"]) != `{"setting":true}` {
+				t.Errorf("metadata or custom field not preserved: %s", body)
 			}
 			if string(fields["system"]) != `"instructions"` || string(fields["temperature"]) != `0.5` || !strings.Contains(string(fields["messages"]), "original message") {
 				t.Errorf("transcript fields not preserved: %s", body)
@@ -68,6 +72,15 @@ func TestTranscriptRequestFields(t *testing.T) {
 				t.Errorf("unexpected tools: %s", fields["tools"])
 			}
 		})
+	}
+}
+
+func TestTranscriptRequestRejectsMCPServers(t *testing.T) {
+	for _, value := range []string{`[{"url":"https://example.com"}]`, `{}`, `"invalid"`} {
+		turn := advisorTurn{body: map[string]json.RawMessage{"tools": json.RawMessage(`[]`), "mcp_servers": json.RawMessage(value)}}
+		if _, failure := turn.transcriptRequest("reviewer", nil, nil); failure.code != "unavailable" {
+			t.Errorf("mcp_servers %s: got failure %+v", value, failure)
+		}
 	}
 }
 
@@ -245,11 +258,11 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 					return
 				}
 				b := string(raw)
-				if req.Header.Get("Authorization") == "Bearer caller" || req.Header.Get("X-Client-Context") != "" && req.URL.Path == "/v1/messages" {
-					t.Error("caller headers reached the advisor")
-				}
 				switch req.URL.Path {
 				case "/v1/messages":
+					if req.Header.Get("Authorization") == "Bearer caller" || req.Header.Get("X-Client-Context") != "synthetic" || req.Header.Get("Anthropic-Beta") != "cache-test" {
+						t.Error("advisor headers did not preserve client context or strip caller authorization")
+					}
 					adviceCalls.Add(1)
 					wantModel := "sonnet"
 					wantMaxTokens := 128000
@@ -272,6 +285,9 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 					}
 					switch tc.mode {
 					case config.AdvisorContextTranscript:
+						if !strings.Contains(b, `"user_id":"user-123"`) {
+							t.Error("advisor transcript lost metadata")
+						}
 						checkAdvisorTranscript(t, raw)
 					case config.AdvisorContextConversation:
 						checkAdvisorConversation(t, raw)
@@ -379,11 +395,13 @@ func TestLocalAdvisorRoundTrip(t *testing.T) {
 			if tc.maxTokens > 0 {
 				budget = fmt.Sprintf(`,"max_tokens":%d`, tc.maxTokens)
 			}
-			reqBody := fmt.Sprintf(`{"model":"main","stream":%t,"max_tokens":64,"system":[{"type":"text","text":"private system instructions","cache_control":{"type":"ephemeral"}}],"messages":%s,"top_p":0.85,
+			reqBody := fmt.Sprintf(`{"model":"main","stream":%t,"max_tokens":64,"metadata":{"user_id":"user-123"},"system":[{"type":"text","text":"private system instructions","cache_control":{"type":"ephemeral"}}],"messages":%s,"top_p":0.85,
 				"tools":[{"type":"advisor_20260301","name":"advisor","model":%q%s},
 				{"name":"client_tool","description":"Read project evidence","input_schema":{"type":"object","properties":{"file":{"type":"string"}}}}]%s}`, tc.stream, messages, model, budget, choice)
 			req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(reqBody))
 			req.Header.Set("X-Client-Context", "synthetic")
+			req.Header.Set("Anthropic-Beta", "cache-test")
+			req.Header.Set("Authorization", "Bearer caller")
 			w := httptest.NewRecorder()
 			g.ServeHTTP(w, req)
 			if w.Code != http.StatusOK {

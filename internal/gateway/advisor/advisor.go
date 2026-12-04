@@ -16,6 +16,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/executor"
 	"github.com/lidessen/crabbro/internal/gateway/router"
+	"github.com/lidessen/crabbro/internal/scrub"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
 )
@@ -284,7 +285,7 @@ func advisorSummary(raw json.RawMessage, secrets []string) string {
 	return "Context summary:\n" + secret.ScrubText(args.Summary, secrets...) + "\n\nQuestion:\n" + secret.ScrubText(args.Question, secrets...)
 }
 
-func (g *Handler) askAdvisor(ctx context.Context, snap *config.Snapshot, profile, route string, turn *advisorTurn, raw json.RawMessage, before []map[string]any) advisorReply {
+func (g *Handler) askAdvisor(ctx context.Context, snap *config.Snapshot, profile, route string, turn *advisorTurn, raw json.RawMessage, before []map[string]any, origHeader http.Header) advisorReply {
 	routeConfig := snap.AllRoutes
 	var selected *config.Route
 	for _, candidate := range routeConfig {
@@ -310,6 +311,20 @@ func (g *Handler) askAdvisor(ctx context.Context, snap *config.Snapshot, profile
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://gateway.internal/v1/messages", nil)
 	if err != nil {
 		return advisorReply{code: "unavailable"}
+	}
+	strip := []string{"Cookie", "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade", "Accept-Encoding", "Content-Length", "Host"}
+	for key, values := range origHeader {
+		if strings.EqualFold(key, "Connection") {
+			for _, value := range values {
+				for _, name := range strings.Split(value, ",") {
+					strip = append(strip, strings.TrimSpace(name))
+				}
+			}
+		}
+	}
+	req.Header = scrub.StripAuthHeaders(origHeader, strip...)
+	if req.Header == nil {
+		req.Header = make(http.Header)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
@@ -409,7 +424,7 @@ func (g *Handler) Serve(w http.ResponseWriter, r *http.Request, snap *config.Sna
 			if route == "" {
 				return advisorReply{code: "model_not_found"}
 			}
-			return g.askAdvisor(r.Context(), snap, ingress.Profile, route, turn, input, before)
+			return g.askAdvisor(r.Context(), snap, ingress.Profile, route, turn, input, before, r.Header)
 		})
 		if err != nil || r.Context().Err() != nil {
 			return true

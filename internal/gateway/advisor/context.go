@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -62,12 +63,7 @@ func (t *advisorTurn) advisorRequest(route string, raw json.RawMessage, before [
 }
 
 func (t *advisorTurn) transcriptRequest(route string, before []map[string]any, secrets []string) ([]byte, advisorReply) {
-	fields := make(map[string]json.RawMessage)
-	for _, key := range []string{"system", "temperature", "top_p", "top_k", "stop_sequences", "cache_control", "tools", "tool_choice"} {
-		if value, ok := t.body[key]; ok {
-			fields[key] = value
-		}
-	}
+	fields := maps.Clone(t.body)
 	var tools []json.RawMessage
 	var choice struct{ Type, Name string }
 	if json.Unmarshal(fields["tools"], &tools) != nil {
@@ -84,6 +80,10 @@ func (t *advisorTurn) transcriptRequest(route string, before []map[string]any, s
 			return nil, advisorReply{code: "unavailable", detail: "The advisor request cannot replay the executor's authenticated MCP servers."}
 		}
 	}
+	delete(fields, "mcp_servers")
+	delete(fields, "thinking")
+	delete(fields, "output_config")
+	delete(fields, "context_management")
 	tools = slicesWithoutAdvisor(tools)
 	if len(tools) > 0 {
 		fields["tools"] = mustAdvisorJSON(tools)
