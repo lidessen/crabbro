@@ -2,9 +2,11 @@ package claudecfg
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/lidessen/crabbro/internal/mitm"
@@ -125,5 +127,109 @@ func TestApplyPreservesExistingSettingsAndCertificates(t *testing.T) {
 	}
 	if bytes.Count(bundle, crabbroCA.CertPEM()) != 1 || bytes.Count(bundle, existingCA.CertPEM()) != 1 {
 		t.Fatal("bundle must contain both CA certificates exactly once")
+	}
+}
+
+func TestInstallUpdateUninstall(t *testing.T) {
+	home := t.TempDir()
+	ca, err := mitm.GenerateCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".claude", "settings.json")
+	if err := writeConfig(path, []byte(`{"env":{"OTHER":"keep"},"modelPicker":{"replace":true,"options":[{"model":"custom"}]},"other":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConfig(filepath.Join(home, ".crabbro", "certs", "rootCA.pem"), ca.CertPEM()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := apply(home, "127.0.0.1:8080", ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := Inspect(home, "127.0.0.1:8080"); !got.Configured || !got.Installed {
+			t.Fatalf("status: %+v", got)
+		}
+	}
+	for range 2 {
+		if err := uninstall(home, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := Inspect(home, "127.0.0.1:8080"); got.Installed || got.Configured {
+		t.Fatalf("status after uninstall: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".crabbro", "claude-offload-ca.pem")); !os.IsNotExist(err) {
+		t.Fatalf("bundle still exists: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	env := got["env"].(map[string]any)
+	picker := got["modelPicker"].(map[string]any)
+	options := picker["options"].([]any)
+	if len(env) != 1 || env["OTHER"] != "keep" || got["model"] != nil || got["other"] != true || picker["replace"] != true || len(options) != 1 || options[0].(map[string]any)["model"] != "custom" {
+		t.Fatalf("unexpected settings: %s", data)
+	}
+}
+
+func TestUninstallPreservesUnrelatedProxy(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".claude", "settings.json")
+	input := `{"env":{"HTTPS_PROXY":"http://company.example:3128","NODE_EXTRA_CA_CERTS":"/company.pem","CLAUDE_CODE_AUTO_MODE_SERVER":"0"}}`
+	if err := writeConfig(path, []byte(input)); err != nil {
+		t.Fatal(err)
+	}
+	if err := uninstall(home, "127.0.0.1:8080"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(input), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("settings changed: %s", data)
+	}
+}
+
+func TestUninstallKnownProxyAndEmptyObjects(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".claude", "settings.json")
+	input := `{"env":{"HTTPS_PROXY":"http://127.0.0.1:8080","https_proxy":"http://127.0.0.1:8080","CLAUDE_CODE_AUTO_MODE_SERVER":"0"},"model":"crabbro-worker","modelPicker":{"options":[{"model":"crabbro-worker"}]}}`
+	if err := writeConfig(path, []byte(input)); err != nil {
+		t.Fatal(err)
+	}
+	if err := uninstall(home, "127.0.0.1:8080"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("managed settings remain: %s", data)
+	}
+}
+
+func TestUninstallWithoutDaemonOrSettings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := Uninstall(context.Background(), nil); err != nil {
+		t.Fatal(err)
 	}
 }

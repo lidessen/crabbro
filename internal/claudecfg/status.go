@@ -12,6 +12,7 @@ import (
 
 // Status describes whether Claude Code's local proxy and CA settings match Crabbro.
 type Status struct {
+	Installed        bool   `json:"installed"`
 	Configured       bool   `json:"configured"`
 	ProxyURL         string `json:"proxyURL,omitempty"`
 	ExpectedProxyURL string `json:"expectedProxyURL,omitempty"`
@@ -36,6 +37,22 @@ func Inspect(home, proxyAddr string) Status {
 		}
 		return status
 	}
+	var model string
+	_ = json.Unmarshal(settings["model"], &model)
+	status.Installed = model == workerModel
+	var picker struct {
+		Options []json.RawMessage `json:"options"`
+	}
+	if json.Unmarshal(settings["modelPicker"], &picker) == nil {
+		for _, raw := range picker.Options {
+			var option struct {
+				Model string `json:"model"`
+			}
+			if json.Unmarshal(raw, &option) == nil && option.Model == workerModel {
+				status.Installed = true
+			}
+		}
+	}
 	var env map[string]json.RawMessage
 	if json.Unmarshal(settings["env"], &env) != nil || env == nil {
 		if status.Detail == "" {
@@ -55,6 +72,18 @@ func Inspect(home, proxyAddr string) Status {
 		s, ok := value.(string)
 		return s, ok
 	}
+	// Detect each managed artifact independently, even if another env value is malformed.
+	managedBundle, _ := readString("NODE_EXTRA_CA_CERTS")
+	if strings.HasPrefix(managedBundle, "~/") {
+		managedBundle = filepath.Join(home, managedBundle[2:])
+	}
+	if filepath.Clean(managedBundle) == filepath.Join(home, ".crabbro", "claude-offload-ca.pem") {
+		status.Installed = true
+	}
+	upperValue, _ := readString("HTTPS_PROXY")
+	lowerValue, _ := readString("https_proxy")
+	status.ProxyMatches = status.ExpectedProxyURL != "" && upperValue == status.ExpectedProxyURL && (lowerValue == "" || lowerValue == status.ExpectedProxyURL)
+	status.Installed = status.Installed || status.ProxyMatches
 	upper, okUpper := readString("HTTPS_PROXY")
 	lower, okLower := readString("https_proxy")
 	bundle, okBundle := readString("NODE_EXTRA_CA_CERTS")
@@ -126,6 +155,7 @@ func Inspect(home, proxyAddr string) Status {
 	}
 	status.CATrusted = valid && matched
 	status.Configured = status.ProxyMatches && status.CATrusted
+	status.Installed = status.Installed || status.Configured
 	if !status.CATrusted && status.Detail == "" {
 		status.Detail = "Claude Code CA bundle does not contain the Crabbro root CA"
 	}

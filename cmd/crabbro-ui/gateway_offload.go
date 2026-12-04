@@ -146,8 +146,7 @@ func (a *app) gwOffloads(c *ui.Context, p *palette, st store) {
 			ui.Text(c, "1. Create the example rule.  2. Review it in Rules.  3. Configure Claude Code.").FontSize(12).TextColor(p.muted).FillWidth()
 			ui.Text(c, "crabbro rules create examples/rules/claude-code-offload.yaml --name claude-code-offload --priority 100").FontSize(12).Font(mono()).TextColor(p.text).Selectable().FillWidth()
 			a.ghostButton(c, "offload-open-rules", "Open Rules", nil).Clicked(func() { a.setPage(pageRules) })
-			a.ghostButton(c, "offload-setup-claude", "Configure Claude Code proxy", iconSwitch).
-				Disabled(a.busy != "" || st.conn != connConnected).Clicked(a.actSetupClaudeCode)
+			a.gwClaudeProxyActions(c, p, st)
 			return
 		}
 		switch {
@@ -181,21 +180,29 @@ func (a *app) gwOffloads(c *ui.Context, p *palette, st store) {
 			FontSize(11.5).TextColor(p.faint).FillWidth()
 		if slices.ContainsFunc(st.offloadRules, func(r gatewayOffloadRule) bool { return r.usesClaude }) {
 			hairline(c, p)
-			label := "Configure Claude Code proxy"
-			if st.claudeCfgKnown {
-				if st.claudeCfg.Configured {
-					ui.Text(c, "Claude Code proxy configured ("+st.claudeCfg.ProxyURL+")").FontSize(12).TextColor(p.added).FillWidth()
-					label = "Reconfigure Claude Code proxy"
-				} else if st.claudeCfg.Detail != "" {
-					ui.Text(c, st.claudeCfg.Detail).FontSize(12).TextColor(p.warning()).FillWidth()
-				}
-			}
-			a.ghostButton(c, "setup-claude-code", label, iconSwitch).
-				Disabled(a.busy != "" || st.conn != connConnected).
-				Clicked(a.actSetupClaudeCode)
+			a.gwClaudeProxyActions(c, p, st)
 			ui.Text(c, "Updates Claude Code user settings and enables HTTPS interception for api.anthropic.com.").FontSize(12).TextColor(p.muted).FillWidth()
 			a.gwClaudeSubscription(c, p)
 		}
+	})
+}
+
+func (a *app) gwClaudeProxyActions(c *ui.Context, p *palette, st store) {
+	if !st.claudeCfg.Configured && !st.claudeCfg.Installed {
+		a.ghostButton(c, "setup-claude-code", "Install Claude Code proxy", iconSwitch).
+			Disabled(a.busy != "" || st.conn != connConnected).Clicked(func() { a.actSetupClaudeCode(false) })
+		return
+	}
+	if st.claudeCfgKnown && st.claudeCfg.Configured {
+		ui.Text(c, "Claude Code proxy configured ("+st.claudeCfg.ProxyURL+")").FontSize(12).TextColor(p.added).FillWidth()
+	} else if st.claudeCfgKnown && st.claudeCfg.Detail != "" {
+		ui.Text(c, st.claudeCfg.Detail).FontSize(12).TextColor(p.warning()).FillWidth()
+	}
+	ui.Row(c).Gap(8).Wrap().Children(func() {
+		a.ghostButton(c, "setup-claude-code", "Update Claude Code proxy", iconSwitch).
+			Disabled(a.busy != "" || st.conn != connConnected).Clicked(func() { a.actSetupClaudeCode(true) })
+		a.ghostButton(c, "uninstall-claude-code", "Uninstall", nil).
+			Disabled(a.busy != "").Clicked(a.actUninstallClaudeCode)
 	})
 }
 
@@ -382,8 +389,12 @@ func offloadQuotaLabel(target gatewayOffloadPlan, stale bool) string {
 	return plan.ID + " · " + summary
 }
 
-func (a *app) actSetupClaudeCode() {
-	a.setBusy("configuring Claude Code")
+func (a *app) actSetupClaudeCode(update bool) {
+	verb, done := "installing", "installed"
+	if update {
+		verb, done = "updating", "updated"
+	}
+	a.setBusy(verb + " Claude Code")
 	go func() {
 		err := claudecfg.Setup(a.ctx, a.c)
 		a.post(func() {
@@ -391,7 +402,23 @@ func (a *app) actSetupClaudeCode() {
 			if err != nil {
 				a.note("Claude Code setup: %v", err)
 			} else {
-				a.note("Claude Code proxy, Worker model, and separate Auto mode classifier requests configured. Restart Claude Code to apply.")
+				a.note("Claude Code proxy %s. Restart Claude Code to apply.", done)
+			}
+			a.nudge("")
+		})
+	}()
+}
+
+func (a *app) actUninstallClaudeCode() {
+	a.setBusy("uninstalling Claude Code")
+	go func() {
+		err := claudecfg.Uninstall(a.ctx, a.c)
+		a.post(func() {
+			a.setBusy("")
+			if err != nil {
+				a.note("Claude Code uninstall: %v", err)
+			} else {
+				a.note("Claude Code proxy uninstalled. Restart Claude Code to apply.")
 			}
 			a.nudge("")
 		})

@@ -202,10 +202,13 @@ func TestGatewayOffloadEmptySetup(t *testing.T) {
 	a.gwSection = gwOverview
 	tt := ui.NewTester(a.view, 900, 740)
 	tt.Frame()
-	for _, label := range []string{"No gateway offload rules reported", "Open Rules", "crabbro rules create examples/rules/claude-code-offload.yaml --name claude-code-offload --priority 100", "Configure Claude Code proxy"} {
+	for _, label := range []string{"No gateway offload rules reported", "Open Rules", "crabbro rules create examples/rules/claude-code-offload.yaml --name claude-code-offload --priority 100", "Install Claude Code proxy"} {
 		if !tt.HasText(label) {
 			t.Errorf("missing %q", label)
 		}
+	}
+	if tt.HasText("Update Claude Code proxy") || tt.HasText("Uninstall") {
+		t.Error("fresh state showed installed actions")
 	}
 	if err := tt.Click("Open Rules"); err != nil {
 		t.Fatal(err)
@@ -219,20 +222,24 @@ func TestGatewayOffloadReadinessAndClaudeStatus(t *testing.T) {
 	rules := []api.Rule{{ID: "offload", Enabled: true, Script: offloadOverviewRule}}
 	st := store{conn: connConnected, rulesFetch: gwFresh, rules: rules, offloadRules: describeGatewayOffloads(rules), gwStatusFetch: gwFresh, gwStatus: api.GatewayStatusResponse{Enabled: true}, mitmKnown: true, claudeCfgKnown: true}
 	st.claudeCfg.Detail = "Claude Code CA bundle is missing"
+	st.claudeCfg.Installed = true
 	a := newAppForTest(st, 1)
 	a.gwSection = gwOverview
 	tt := ui.NewTester(a.view, 900, 740)
 	tt.Frame()
-	for _, label := range []string{"HTTPS interception is off", "Enable HTTPS interception", "Claude Code CA bundle is missing", "Configure Claude Code proxy"} {
+	for _, label := range []string{"HTTPS interception is off", "Enable HTTPS interception", "Claude Code CA bundle is missing", "Update Claude Code proxy", "Uninstall"} {
 		if !tt.HasText(label) {
 			t.Errorf("missing %q", label)
 		}
+	}
+	if tt.HasText("Install Claude Code proxy") {
+		t.Error("installed state showed install")
 	}
 	a.st.status.MITMEnabled = true
 	a.st.claudeCfg.Configured = true
 	a.st.claudeCfg.ProxyURL = "http://127.0.0.1:23880"
 	tt.Frame()
-	for _, label := range []string{"HTTPS interception does not allow api.anthropic.com", "Claude Code proxy configured (http://127.0.0.1:23880)", "Reconfigure Claude Code proxy"} {
+	for _, label := range []string{"HTTPS interception does not allow api.anthropic.com", "Claude Code proxy configured (http://127.0.0.1:23880)", "Update Claude Code proxy", "Uninstall"} {
 		if !tt.HasText(label) {
 			t.Errorf("missing %q", label)
 		}

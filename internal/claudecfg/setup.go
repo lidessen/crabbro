@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,6 +82,123 @@ func Setup(ctx context.Context, c *client.Client) error {
 		}
 	}
 	return nil
+}
+
+// Uninstall removes Claude Code integration without changing daemon MITM settings.
+func Uninstall(ctx context.Context, c *client.Client) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	var proxyAddr string
+	if c != nil {
+		if status, err := c.Status(ctx); err == nil {
+			proxyAddr = status.ProxyAddr
+		}
+	}
+	return uninstall(home, proxyAddr)
+}
+
+func uninstall(home, proxyAddr string) error {
+	bundlePath := filepath.Join(home, ".crabbro", "claude-offload-ca.pem")
+	if err := os.Remove(bundlePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	configPath := filepath.Join(home, ".claude", "settings.json")
+	data, err := os.ReadFile(configPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var settings map[string]json.RawMessage
+	if json.Unmarshal(data, &settings) != nil || settings == nil {
+		return errors.New("Claude Code settings must be a JSON object")
+	}
+	if raw, ok := settings["env"]; ok {
+		var env map[string]json.RawMessage
+		if json.Unmarshal(raw, &env) != nil || env == nil {
+			return errors.New("Claude Code settings env must be a JSON object")
+		}
+		var bundle string
+		_ = json.Unmarshal(env["NODE_EXTRA_CA_CERTS"], &bundle)
+		if strings.HasPrefix(bundle, "~/") {
+			bundle = filepath.Join(home, bundle[2:])
+		}
+		bundleMatches := bundle == bundlePath
+		if bundleMatches {
+			delete(env, "NODE_EXTRA_CA_CERTS")
+		}
+		expected, _ := loopbackProxyURL(proxyAddr)
+		removedProxy := false
+		for _, key := range []string{"HTTPS_PROXY", "https_proxy"} {
+			var value string
+			if json.Unmarshal(env[key], &value) != nil {
+				continue
+			}
+			parsed, err := url.Parse(value)
+			loopback := false
+			if err == nil && parsed.Scheme == "http" && parsed.User == nil && parsed.Path == "" && parsed.RawQuery == "" && parsed.Fragment == "" {
+				_, err = loopbackProxyURL(parsed.Host)
+				loopback = err == nil
+			}
+			if (expected != "" && value == expected) || (bundleMatches && loopback) {
+				delete(env, key)
+				removedProxy = true
+			}
+		}
+		var auto string
+		if json.Unmarshal(env["CLAUDE_CODE_AUTO_MODE_SERVER"], &auto) == nil && auto == "0" && (bundleMatches || removedProxy) {
+			delete(env, "CLAUDE_CODE_AUTO_MODE_SERVER")
+		}
+		if len(env) == 0 {
+			delete(settings, "env")
+		} else {
+			settings["env"], _ = json.Marshal(env)
+		}
+	}
+	var model string
+	if json.Unmarshal(settings["model"], &model) == nil && model == workerModel {
+		delete(settings, "model")
+	}
+	if raw, ok := settings["modelPicker"]; ok {
+		var picker map[string]json.RawMessage
+		if json.Unmarshal(raw, &picker) != nil || picker == nil {
+			return errors.New("Claude Code modelPicker must be a JSON object")
+		}
+		if raw, ok := picker["options"]; ok {
+			var options []json.RawMessage
+			if err := json.Unmarshal(raw, &options); err != nil {
+				return fmt.Errorf("read Claude Code modelPicker options: %w", err)
+			}
+			filtered := make([]json.RawMessage, 0, len(options))
+			for _, option := range options {
+				var entry struct {
+					Model string `json:"model"`
+				}
+				if json.Unmarshal(option, &entry) == nil && entry.Model == workerModel {
+					continue
+				}
+				filtered = append(filtered, option)
+			}
+			if len(filtered) == 0 {
+				delete(picker, "options")
+			} else {
+				picker["options"], _ = json.Marshal(filtered)
+			}
+		}
+		if len(picker) == 0 {
+			delete(settings, "modelPicker")
+		} else {
+			settings["modelPicker"], _ = json.Marshal(picker)
+		}
+	}
+	data, err = json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeConfig(configPath, append(data, '\n'))
 }
 
 func allowsHost(patterns []string, host string) bool {
