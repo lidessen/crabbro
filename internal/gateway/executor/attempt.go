@@ -11,6 +11,7 @@ import (
 
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/scrub"
 	"github.com/lidessen/crabbro/internal/secret"
@@ -95,6 +96,9 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 		}
 	} else {
 		upBody, bridgeState, err = e.Bridge.BuildUpstreamBody(cand, ingress, rawBody)
+	}
+	if err == nil && e.Compat != nil {
+		upBody, err = e.Compat.AdaptRequest(provider.CompatContext{ProviderID: cand.Plan.Provider, PlanID: cand.Plan.ID, Protocol: cand.EndpointProto, BaseURL: cand.Endpoint.BaseURL, Model: cand.Target.Model}, upBody)
 	}
 	if err != nil {
 		*attempts = append(*attempts, shared.GatewayAttempt{
