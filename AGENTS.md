@@ -6,7 +6,7 @@ Start with [README.md](README.md) for CLI/gateway usage and [PROJECT-MAP.md](PRO
 
 - **Two peer data planes**: `internal/proxy` (`:23880`, forward HTTP/MITM/WS + YAML rule pipelines) and `internal/gateway` (`:23881`, 6 wire codecs + Fast/IR paths + `Quality x Cache x Quota` router) share core components (`internal/secret`, `ExchangeSink`, `usage.db`, `internal/decision`, atomic config lifecycle) without mixing proxy response rewrites into gateway SSE streams.
 - **Zero-leak secrets**: Secrets live mode `0600` in `~/.crabbro/secrets/` (`internal/secret`) and are scrubbed from headers, bodies, SSE events, history, and query parameters. Never write plaintext credentials into YAML files, logs, tests, or Workcells records.
-- **Never mutate external agent configs**: `crabbrod` never edits `~/.claude/settings.json`, `~/.codex/config.toml`, or other third-party CLI configuration files.
+- **External agent config boundary**: `crabbrod` never silently or automatically mutates external agent config files such as `~/.claude/settings.json` or `~/.codex/config.toml`. Explicit user-invoked integration setup via `crabbro gateway offload setup-claude` or the desktop UI may make idempotent updates to `~/.claude/settings.json` through `internal/claudecfg`.
 - **Client packages stay UI-free**: `pkg/api` and `pkg/client` hold `/v1` wire types and control-socket transport only; neither may import a UI toolkit.
 - **Per-file config isolation**: Rules, scope lists, `--gateway-plan`, and `--gateway-route` use `draft`/`validate`/`commit`/`discard` atomic swaps with Draft 2020-12 JSON schemas in `schemas/`.
 

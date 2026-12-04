@@ -10,9 +10,9 @@
 
 ## 1. Strategic Goals
 
-- Problem: Agents and developers need an inspectable, programmable local HTTP proxy and unified multi-provider LLM/Decision gateway without mutating third-party CLI configurations.
+- Problem: Agents and developers need an inspectable, programmable local HTTP proxy and unified multi-provider LLM/Decision gateway without silent or automatic mutation of third-party CLI configurations.
 - Target state: One cohesive local daemon (`crabbrod`) serving a CLI (`crabbro`) and native desktop UI (`crabbro-ui`), cleanly separating forward proxy capture/rules (`:23880`) from the LLM & Decision gateway (`:23881`) over shared core infrastructure.
-- Non-goals: OAuth/cookie scraping for consumer web subscriptions, auto-editing external configs (`~/.claude/settings.json`), non-text media modalities, or running forward-proxy rewrite rules over gateway SSE streams.
+- Non-goals: OAuth/cookie scraping for consumer web subscriptions, silent or automatic external config edits, non-text media modalities, or running forward-proxy rewrite rules over gateway SSE streams. Explicit user-invoked setup via `crabbro gateway offload setup-claude` or the desktop UI may idempotently update `~/.claude/settings.json` through `internal/claudecfg`.
 - Success criteria: Captured flows and gateway attempts are deterministically inspectable, replayable, secret-scrubbed, and explainable (`crabbro gateway preview`, `verify replay`).
 
 ## 2. Architecture
@@ -32,7 +32,7 @@ internal/secret | ExchangeSink (ring/history.db) | usage.db | internal/decision 
 
 | Part | Responsibility | Boundary / Non-responsibility | Key Entry | Status |
 | --- | --- | --- | --- | --- |
-| Daemon & Control API | Host proxy, gateway, sessions, MITM, `/v1` API & SSE events | Does not edit client CLI config files | `cmd/crabbrod`, `internal/api` | Available |
+| Daemon & Control API | Host proxy, gateway, sessions, MITM, `/v1` API & SSE events | `crabbrod` never silently or automatically mutates external agent configs; explicit client setup may update Claude Code settings | `cmd/crabbrod`, `internal/api` | Available |
 | Forward Proxy & Rules | HTTP/HTTPS MITM, WebSocket frames, YAML `uses` pipelines + Goja fallback | Bodies >256 KiB forwarded unchanged; no WS over HTTP/2 | `internal/proxy`, `internal/rule` | Available |
 | LLM & Decision Gateway | `openai-chat`, `openai-responses`, `anthropic`, `gemini`, `typesafe-jev`, `openai-decisions`; `Quality x Cache x Quota` routing; `usage.db` | No audio/image/embedding modalities; no USD billing claims | `internal/gateway`, `docs/design/gateway.md` | Available |
 | Node Plugin Host | Lazy Node host with per-plugin `worker_threads` for npm rule plugins | Not an OS sandbox; `crabbro.*` builtins reserved | `internal/plugin`, `cmd/crabbro-plugin-host`, `sdk/plugin` | Available |
