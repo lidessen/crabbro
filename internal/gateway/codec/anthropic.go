@@ -154,10 +154,7 @@ func decodeAnthContent(raw json.RawMessage) []ir.ContentPart {
 				})
 			}
 		case "tool_use":
-			in := json.RawMessage(strings.TrimSpace(string(b.Input)))
-			if len(in) == 0 {
-				in = json.RawMessage("{}")
-			}
+			in := normalizeToolArgsPreservingNull(string(b.Input))
 			parts = append(parts, ir.ContentPart{
 				Kind:      ir.PartToolUse,
 				ToolID:    b.ID,
@@ -389,10 +386,7 @@ func (anthropicCodec) DecodeResponse(body []byte) (*ir.GenResponse, error) {
 		case "text":
 			out.Content = append(out.Content, ir.ContentPart{Kind: ir.PartText, Text: b.Text})
 		case "tool_use":
-			in := json.RawMessage(strings.TrimSpace(string(b.Input)))
-			if len(in) == 0 {
-				in = json.RawMessage("{}")
-			}
+			in := normalizeToolArgsPreservingNull(string(b.Input))
 			out.Content = append(out.Content, ir.ContentPart{
 				Kind:      ir.PartToolUse,
 				ToolID:    b.ID,

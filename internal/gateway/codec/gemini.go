@@ -132,9 +132,7 @@ func (geminiCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenReque
 				id := firstNonEmpty(p.FunctionCall.ID, fmt.Sprintf("call_gem_%d_%d", mi, pi))
 				nameToID[p.FunctionCall.Name] = id
 				args, _ := json.Marshal(p.FunctionCall.Args)
-				if len(args) == 0 || string(args) == "null" {
-					args = json.RawMessage("{}")
-				}
+				args = normalizeToolArgsJSON(string(args))
 				parts = append(parts, ir.ContentPart{
 					Kind:      ir.PartToolUse,
 					ToolID:    id,
@@ -361,9 +359,7 @@ func (geminiCodec) DecodeResponse(body []byte) (*ir.GenResponse, error) {
 					}
 					hasTools = true
 					args, _ := json.Marshal(p.FunctionCall.Args)
-					if len(args) == 0 || string(args) == "null" {
-						args = json.RawMessage("{}")
-					}
+					args = normalizeToolArgsJSON(string(args))
 					out.Content = append(out.Content, ir.ContentPart{
 						Kind:      ir.PartToolUse,
 						ToolID:    firstNonEmpty(p.FunctionCall.ID, fmt.Sprintf("call_gem_%d", i)),
@@ -464,9 +460,7 @@ func (d *gemStreamDec) Feed(_, data string) ([]ir.StreamEvent, bool, error) {
 					d.nextToolIdx++
 					id := firstNonEmpty(p.FunctionCall.ID, fmt.Sprintf("call_gem_%d", idx))
 					args, _ := json.Marshal(p.FunctionCall.Args)
-					if len(args) == 0 || string(args) == "null" {
-						args = []byte("{}")
-					}
+					args = normalizeToolArgsJSON(string(args))
 					evs = append(evs,
 						ir.StreamEvent{Kind: ir.EventToolCallStart, Index: idx, ToolID: id, ToolName: p.FunctionCall.Name},
 						ir.StreamEvent{Kind: ir.EventToolCallDelta, Index: idx, Text: string(args)},

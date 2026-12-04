@@ -146,10 +146,7 @@ func (oaChatCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenReque
 			}
 			parts = append(parts, decodeOAChatContent(m.Content)...)
 			for _, tc := range m.ToolCalls {
-				args := json.RawMessage(strings.TrimSpace(tc.Function.Arguments))
-				if len(args) == 0 {
-					args = json.RawMessage("{}")
-				}
+				args := normalizeToolArgsPreservingNull(tc.Function.Arguments)
 				parts = append(parts, ir.ContentPart{
 					Kind:      ir.PartToolUse,
 					ToolID:    tc.ID,
@@ -402,10 +399,7 @@ func (oaChatCodec) DecodeResponse(body []byte) (*ir.GenResponse, error) {
 		}
 		out.Content = append(out.Content, decodeOAChatContent(ch.Message.Content)...)
 		for _, tc := range ch.Message.ToolCalls {
-			args := json.RawMessage(strings.TrimSpace(tc.Function.Arguments))
-			if len(args) == 0 {
-				args = json.RawMessage("{}")
-			}
+			args := normalizeToolArgsPreservingNull(tc.Function.Arguments)
 			out.Content = append(out.Content, ir.ContentPart{
 				Kind:      ir.PartToolUse,
 				ToolID:    tc.ID,

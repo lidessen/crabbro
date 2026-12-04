@@ -1,7 +1,6 @@
 package codec
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -340,65 +339,6 @@ func (b *Bridge) DecodeDecisionResponse(cand Target, state any, body []byte) (*i
 	return dresp, nil
 }
 
-func readSSEEvents(r io.Reader, fn func(event, data string) (done bool, err error)) error {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-
-	var event string
-	var dataLines []string
-	dispatch := func() (bool, error) {
-		if len(dataLines) == 0 {
-			event = ""
-			return false, nil
-		}
-		ev := event
-		data := strings.Join(dataLines, "\n")
-		event = ""
-		dataLines = nil
-		return fn(ev, data)
-	}
-
-	for sc.Scan() {
-		line := strings.TrimRight(sc.Text(), "\r")
-		switch {
-		case line == "":
-			done, err := dispatch()
-			if err != nil || done {
-				return err
-			}
-		case strings.HasPrefix(line, ":"):
-			continue
-		case strings.HasPrefix(line, "event:"):
-			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-		case strings.HasPrefix(line, "data:"):
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return err
-	}
-	_, err := dispatch()
-	return err
-}
-
-func writeSSE(w io.Writer, event string, payload any) error {
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	var buf bytes.Buffer
-	if event != "" {
-		buf.WriteString("event: ")
-		buf.WriteString(event)
-		buf.WriteByte('\n')
-	}
-	buf.WriteString("data: ")
-	buf.Write(b)
-	buf.WriteString("\n\n")
-	_, err = w.Write(buf.Bytes())
-	return err
-}
-
 func stripForeignThinkingSignatures(req *ir.GenRequest) {
 	if req == nil {
 		return
@@ -467,17 +407,6 @@ func imagePartToDataURL(p ir.ContentPart) string {
 		return p.URL
 	}
 	return "data:" + firstNonEmpty(p.MediaType, "image/png") + ";base64," + p.Data
-}
-
-func normalizeJSONObject(raw json.RawMessage) map[string]any {
-	if len(raw) == 0 {
-		return map[string]any{}
-	}
-	var m map[string]any
-	if json.Unmarshal(raw, &m) == nil && m != nil {
-		return m
-	}
-	return map[string]any{}
 }
 
 func parseStringOrSlice(v any) []string {

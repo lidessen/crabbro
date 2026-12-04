@@ -363,10 +363,7 @@ func (oaResponsesCodec) DecodeResponse(body []byte) (*ir.GenResponse, error) {
 			}
 		case "function_call":
 			hasTools = true
-			args := json.RawMessage(strings.TrimSpace(item.Arguments))
-			if len(args) == 0 {
-				args = json.RawMessage("{}")
-			}
+			args := normalizeToolArgsPreservingNull(item.Arguments)
 			out.Content = append(out.Content, ir.ContentPart{
 				Kind:      ir.PartToolUse,
 				ToolID:    item.CallID,

@@ -73,16 +73,15 @@ func ExtractUsageJSON(proto string, body []byte) shared.TokenUsage {
 // UsageTap is a non-blocking, passive line scanner that inspects streaming SSE
 // bytes for token usage without buffering or delaying downstream writes.
 type UsageTap struct {
-	proto string
-	buf   []byte
-	event string
-	data  []byte
-	usage shared.TokenUsage
+	proto  string
+	buf    []byte
+	framer sseFramer
+	usage  shared.TokenUsage
 }
 
 // NewUsageTap returns a UsageTap configured for the given upstream wire protocol.
 func NewUsageTap(proto string) *UsageTap {
-	return &UsageTap{proto: proto}
+	return &UsageTap{proto: proto, framer: sseFramer{tapMode: true}}
 }
 
 // Write feeds raw SSE bytes into the tap. It always returns len(p), nil.
@@ -109,9 +108,10 @@ func (t *UsageTap) feed(p []byte, stopAtDone bool) (int, bool) {
 		if idx < 0 {
 			break
 		}
-		line := string(bytes.TrimRight(t.buf[:idx], "\r"))
+		line := string(t.buf[:idx])
 		t.buf = t.buf[idx+1:]
-		if t.processLine(line) && stopAtDone {
+		done, _ := t.framer.line(line, t.processEvent)
+		if done && stopAtDone {
 			// Total bytes consumed from the carried-over buffer plus p.
 			consumed := prevLen + len(p) - len(t.buf)
 			// Bytes of this chunk that belong to the prefix ending at [DONE].
@@ -131,44 +131,16 @@ func (t *UsageTap) feed(p []byte, stopAtDone bool) (int, bool) {
 
 // Usage returns the accumulated token counters tapped so far.
 func (t *UsageTap) Usage() shared.TokenUsage {
-	if len(t.data) > 0 {
-		t.flushEvent()
+	if len(t.framer.data) > 0 {
+		_, _ = t.framer.flush(t.processEvent)
 	}
 	return t.usage
 }
 
-func (t *UsageTap) processLine(line string) bool {
-	if line == "" {
-		return t.flushEvent()
-	}
-	if strings.HasPrefix(line, ":") {
-		return false
-	}
-	if strings.HasPrefix(line, "event:") {
-		t.event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-		return false
-	}
-	if strings.HasPrefix(line, "data:") {
-		d := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if len(t.data) > 0 {
-			t.data = append(t.data, '\n')
-		}
-		t.data = append(t.data, d...)
-	}
-	return false
-}
-
-func (t *UsageTap) flushEvent() bool {
-	if len(t.data) == 0 {
-		t.event = ""
-		return false
-	}
-	payload := t.data
-	ev := t.event
-	t.data = nil
-	t.event = ""
+func (t *UsageTap) processEvent(ev, data string) (bool, error) {
+	payload := []byte(data)
 	if bytes.Equal(bytes.TrimSpace(payload), []byte("[DONE]")) {
-		return t.proto == protocol.ProtocolOpenAIChat
+		return t.proto == protocol.ProtocolOpenAIChat, nil
 	}
 
 	switch t.proto {
@@ -224,7 +196,7 @@ func (t *UsageTap) flushEvent() bool {
 			mergeMaxUsage(&t.usage, doc.UsageMetadata.toTokenUsage())
 		}
 	}
-	return false
+	return false, nil
 }
 
 // DetectSSEError inspects the first substantive SSE frame for fake-200 upstream
