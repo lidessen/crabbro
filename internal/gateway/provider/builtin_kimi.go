@@ -1,0 +1,44 @@
+package provider
+
+import (
+	"context"
+	"github.com/lidessen/crabbro/pkg/api"
+	"net/http"
+)
+
+type kimiModule struct{}
+
+func (kimiModule) Spec() ProviderSpec {
+	return ProviderSpec{ID: "kimi-code-cn", DisplayName: "Kimi Code China"}
+}
+func (kimiModule) Match(t TargetContext) bool { return matchName(t, "kimi-code-cn") }
+func (kimiModule) ProbeQuota(c context.Context, h *http.Client, t TargetContext, k string) (api.RemoteQuotaJSON, error) {
+	return probeEndpoint(c, h, t, k, "https://api.kimi.com/coding/v1/usages", true, true, parseKimiCodeCnQuota)
+}
+
+func parseKimiCodeCnQuota(ctx context.Context, c *http.Client, endpoint, key string, m map[string]any) (RemoteQuota, error) {
+	var q RemoteQuota
+	if x := object(m["usage"]); x != nil {
+		q.Windows = append(q.Windows, QuotaWindow{Name: "Weekly", UsagePct: percent(x["used"], x["limit"]), ResetAt: timestamp(x["resetTime"])})
+	}
+	list, _ := m["limits"].([]any)
+	for _, item := range list {
+		x := object(item)
+		window := object(x["window"])
+		duration, _ := number(window["duration"])
+		if duration == 300 && window["timeUnit"] == "TIME_UNIT_MINUTE" {
+			d := object(x["detail"])
+			used := d["used"]
+			if used == nil {
+				used = float64(0)
+				if limit, ok := number(d["limit"]); ok {
+					if remaining, ok := number(d["remaining"]); ok && remaining >= 0 && remaining <= limit {
+						used = limit - remaining
+					}
+				}
+			}
+			q.Windows = append([]QuotaWindow{{Name: "5 hours", UsagePct: percent(used, d["limit"]), ResetAt: timestamp(d["resetTime"])}}, q.Windows...)
+		}
+	}
+	return q, nil
+}

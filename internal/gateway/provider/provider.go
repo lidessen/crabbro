@@ -2,7 +2,11 @@
 package provider
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"github.com/lidessen/crabbro/pkg/api"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
@@ -29,22 +33,6 @@ type ProviderSpec struct {
 	DefaultEndpoints []string         `json:"defaultEndpoints,omitempty"`
 	DefaultModels    []string         `json:"defaultModels,omitempty"`
 	SupportedAuth    []AuthMethodSpec `json:"authMethods"`
-}
-
-var catalog = []ProviderSpec{
-	{ID: "openai", DisplayName: "OpenAI", DefaultBaseURL: "https://api.openai.com/v1", DefaultEndpoints: []string{"openai-chat", "openai-responses"}, SupportedAuth: []AuthMethodSpec{{APIKey}, {KeyPool}, {OAuthSIWC}}},
-	{ID: "anthropic", DisplayName: "Anthropic", DefaultBaseURL: "https://api.anthropic.com", DefaultEndpoints: []string{"anthropic"}},
-	{ID: "google", DisplayName: "Google", DefaultBaseURL: "https://generativelanguage.googleapis.com", DefaultEndpoints: []string{"gemini"}},
-	{ID: "deepseek", DisplayName: "DeepSeek", DefaultBaseURL: "https://api.deepseek.com", DefaultEndpoints: []string{"openai-chat"}},
-	{ID: "vercel", DisplayName: "Vercel"},
-	{ID: "zcode", DisplayName: "Zcode"},
-	{ID: "minimax-cn", DisplayName: "MiniMax China"},
-	{ID: "kimi-code-cn", DisplayName: "Kimi Code China"},
-	{ID: "xiaomi", DisplayName: "Xiaomi"},
-	{ID: "opencode-go", DisplayName: "OpenCode Go"},
-	{ID: "zenmux", DisplayName: "ZenMux"},
-	{ID: "commandcode", DisplayName: "CommandCode"},
-	{ID: "typesafe", DisplayName: "TypeSafe", DefaultBaseURL: "https://api.typesafe.ai", DefaultEndpoints: []string{"typesafe-jev"}},
 }
 
 var identifierPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -97,11 +85,121 @@ type registeredProvider struct {
 
 // Registry holds built-ins and independently owned plugin providers.
 type Registry struct {
-	mu      sync.RWMutex
-	plugins map[string]registeredProvider
+	mu          sync.RWMutex
+	plugins     map[string]registeredProvider
+	modules     []Module
+	moduleIndex map[string]int
 }
 
-func NewRegistry() *Registry { return &Registry{plugins: make(map[string]registeredProvider)} }
+func NewEmptyRegistry() *Registry {
+	return &Registry{plugins: make(map[string]registeredProvider), moduleIndex: make(map[string]int)}
+}
+func NewRegistry() *Registry { r := NewEmptyRegistry(); RegisterBuiltins(r); return r }
+func normalizedSpec(m Module) ProviderSpec {
+	p := m.Spec()
+	if len(p.SupportedAuth) == 0 {
+		p.SupportedAuth = []AuthMethodSpec{{APIKey}, {KeyPool}}
+	}
+	return p
+}
+func (r *Registry) RegisterModule(m Module) error {
+	if m == nil {
+		return errors.New("nil module")
+	}
+	p := m.Spec()
+	if !identifierPattern.MatchString(p.ID) {
+		return fmt.Errorf("invalid provider id %q", p.ID)
+	}
+	if strings.TrimSpace(p.DisplayName) == "" {
+		return fmt.Errorf("provider %q requires displayName", p.ID)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.moduleIndex == nil {
+		r.moduleIndex = make(map[string]int)
+	}
+	if _, ok := r.plugins[p.ID]; ok {
+		return fmt.Errorf("provider id %q already registered by plugin", p.ID)
+	}
+	if i, ok := r.moduleIndex[p.ID]; ok {
+		r.modules[i] = m
+	} else {
+		r.moduleIndex[p.ID] = len(r.modules)
+		r.modules = append(r.modules, m)
+	}
+	return nil
+}
+func (r *Registry) UnregisterModule(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i, ok := r.moduleIndex[id]
+	if !ok {
+		return false
+	}
+	r.modules = append(r.modules[:i], r.modules[i+1:]...)
+	delete(r.moduleIndex, id)
+	for j := i; j < len(r.modules); j++ {
+		r.moduleIndex[r.modules[j].Spec().ID] = j
+	}
+	return true
+}
+func (r *Registry) LookupModule(id string) (Module, bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	i, ok := r.moduleIndex[id]
+	if !ok {
+		return nil, false
+	}
+	return r.modules[i], true
+}
+func (r *Registry) Resolve(ctx TargetContext) (Module, bool) {
+	if r == nil {
+		return nil, false
+	}
+	if p := strings.TrimSpace(ctx.ProviderID); p != "" {
+		if m, ok := r.LookupModule(strings.ToLower(p)); ok {
+			return m, true
+		}
+	}
+	r.mu.RLock()
+	mods := append([]Module(nil), r.modules...)
+	r.mu.RUnlock()
+	for _, m := range mods {
+		if x, ok := m.(Matcher); ok && x.Match(ctx) {
+			return m, true
+		}
+	}
+	return r.LookupModule(strings.ToLower(strings.TrimSpace(ctx.PlanID)))
+}
+func (r *Registry) AdaptRequest(ctx TargetContext, body []byte) ([]byte, error) {
+	if r == nil || len(body) == 0 {
+		return body, nil
+	}
+	if m, ok := r.Resolve(ctx); ok {
+		if a, ok := m.(RequestAdapter); ok {
+			return a.AdaptRequest(ctx, body)
+		}
+	}
+	return body, nil
+}
+func (r *Registry) ProbeQuota(ctx context.Context, c *http.Client, t TargetContext, key string) (api.RemoteQuotaJSON, error) {
+	if m, ok := r.Resolve(t); ok {
+		if q, ok := m.(QuotaProber); ok {
+			return q.ProbeQuota(ctx, c, t, key)
+		}
+	}
+	return api.RemoteQuotaJSON{}, errors.New("unsupported provider")
+}
+func Resolve(ctx TargetContext) (Module, bool) { return DefaultRegistry.Resolve(ctx) }
+func AdaptRequest(ctx TargetContext, b []byte) ([]byte, error) {
+	return DefaultRegistry.AdaptRequest(ctx, b)
+}
+func ProbeQuota(ctx context.Context, c *http.Client, t TargetContext, key string) (api.RemoteQuotaJSON, error) {
+	return DefaultRegistry.ProbeQuota(ctx, c, t, key)
+}
 
 // RegisterPluginProvider rejects all collisions, including with built-ins.
 func (r *Registry) RegisterPluginProvider(pluginID string, p ProviderSpec) error {
@@ -126,10 +224,8 @@ func (r *Registry) RegisterPluginProviders(pluginID string, specs []ProviderSpec
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, p := range specs {
-		for _, b := range catalog {
-			if b.ID == p.ID {
-				return fmt.Errorf("provider id %q collides with built-in provider", p.ID)
-			}
+		if _, ok := r.moduleIndex[p.ID]; ok {
+			return fmt.Errorf("provider id %q collides with built-in provider", p.ID)
 		}
 		if existing, ok := r.plugins[p.ID]; ok {
 			return fmt.Errorf("provider id %q already registered by plugin %q", p.ID, existing.owner)
@@ -158,12 +254,9 @@ func (r *Registry) UnregisterPlugin(pluginID string) {
 func (r *Registry) List() []ProviderSpec {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]ProviderSpec, 0, len(catalog)+len(r.plugins))
-	for _, p := range catalog {
-		if len(p.SupportedAuth) == 0 {
-			p.SupportedAuth = []AuthMethodSpec{{APIKey}, {KeyPool}}
-		}
-		out = append(out, clone(p))
+	out := make([]ProviderSpec, 0, len(r.modules)+len(r.plugins))
+	for _, m := range r.modules {
+		out = append(out, clone(normalizedSpec(m)))
 	}
 	ids := make([]string, 0, len(r.plugins))
 	for id := range r.plugins {
@@ -179,13 +272,8 @@ func (r *Registry) List() []ProviderSpec {
 func (r *Registry) Lookup(id string) (ProviderSpec, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	for _, p := range catalog {
-		if p.ID == id {
-			if len(p.SupportedAuth) == 0 {
-				p.SupportedAuth = []AuthMethodSpec{{APIKey}, {KeyPool}}
-			}
-			return clone(p), true
-		}
+	if i, ok := r.moduleIndex[id]; ok {
+		return clone(normalizedSpec(r.modules[i])), true
 	}
 	p, ok := r.plugins[id]
 	if !ok {

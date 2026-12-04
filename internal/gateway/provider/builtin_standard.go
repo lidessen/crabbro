@@ -1,0 +1,91 @@
+package provider
+
+import (
+	"fmt"
+	"regexp"
+
+	"context"
+	"github.com/lidessen/crabbro/pkg/api"
+	"net/http"
+	"strings"
+)
+
+var openaiModule = SpecModule{ProviderSpec{ID: "openai", DisplayName: "OpenAI", DefaultBaseURL: "https://api.openai.com/v1", DefaultEndpoints: []string{"openai-chat", "openai-responses"}, SupportedAuth: []AuthMethodSpec{{APIKey}, {KeyPool}, {OAuthSIWC}}}}
+var anthropicModule = SpecModule{ProviderSpec{ID: "anthropic", DisplayName: "Anthropic", DefaultBaseURL: "https://api.anthropic.com", DefaultEndpoints: []string{"anthropic"}}}
+var googleModule = SpecModule{ProviderSpec{ID: "google", DisplayName: "Google", DefaultBaseURL: "https://generativelanguage.googleapis.com", DefaultEndpoints: []string{"gemini"}}}
+var typesafeModule = SpecModule{ProviderSpec{ID: "typesafe", DisplayName: "TypeSafe", DefaultBaseURL: "https://api.typesafe.ai", DefaultEndpoints: []string{"typesafe-jev"}}}
+
+func matchName(t TargetContext, name string) bool {
+	return strings.Contains(strings.ToLower(t.PlanID+" "+t.CredentialRef), name)
+}
+
+type deepseekModule struct{}
+
+func (deepseekModule) Spec() ProviderSpec {
+	return ProviderSpec{ID: "deepseek", DisplayName: "DeepSeek", DefaultBaseURL: "https://api.deepseek.com", DefaultEndpoints: []string{"openai-chat"}}
+}
+func (deepseekModule) Match(t TargetContext) bool { return matchName(t, "deepseek") }
+func (deepseekModule) ProbeQuota(c context.Context, h *http.Client, t TargetContext, k string) (api.RemoteQuotaJSON, error) {
+	return probeEndpoint(c, h, t, k, "https://api.deepseek.com/user/balance", true, false, parseDeepseekQuota)
+}
+
+type vercelModule struct{}
+
+func (vercelModule) Spec() ProviderSpec         { return ProviderSpec{ID: "vercel", DisplayName: "Vercel"} }
+func (vercelModule) Match(t TargetContext) bool { return matchName(t, "vercel") }
+func (vercelModule) ProbeQuota(c context.Context, h *http.Client, t TargetContext, k string) (api.RemoteQuotaJSON, error) {
+	return probeEndpoint(c, h, t, k, "https://ai-gateway.vercel.sh/v1/credits", true, false, parseVercelQuota)
+}
+
+func parseVercelQuota(ctx context.Context, c *http.Client, endpoint, key string, m map[string]any) (RemoteQuota, error) {
+	var q RemoteQuota
+	// m["balance"] is the cash balance; the token pass is a separate
+	// prepaid allowance. Both can coexist, and the token pass must not
+	// be dropped just because a balance exists.
+	if v, ok := number(m["balance"]); ok && v >= 0 && v < 1e12 {
+		q.Balance = safe(fmt.Sprintf("$%.2f", v))
+	}
+	if tp := object(m["token_pass"]); tp != nil {
+		w := QuotaWindow{Name: "Token Pass", ResetAt: timestamp(tp["resets_at"])}
+		// Usage percentage, most exact first: explicit used/limit,
+		// then limit-remaining, and when the payload reports only the
+		// remaining credit, surface it as a sanitized note instead of
+		// guessing a percentage or overwriting the cash Balance.
+		if used, ok := number(tp["used"]); ok {
+			w.UsagePct = percent(used, tp["limit"])
+		}
+		if w.UsagePct == nil {
+			if limit, ok := number(tp["limit"]); ok && limit > 0 {
+				if rem, ok2 := number(tp["remaining"]); ok2 && rem >= 0 && rem <= limit {
+					w.UsagePct = percent(limit-rem, limit)
+				}
+			}
+		}
+		if w.UsagePct == nil {
+			if rem, ok := number(tp["remaining"]); ok && rem >= 0 && rem < 1e12 {
+				w.Note = safe(fmt.Sprintf("$%.2f remaining", rem))
+			}
+		}
+		q.Windows = append(q.Windows, w)
+		if q.ResetAt == nil {
+			q.ResetAt = w.ResetAt
+		}
+	}
+	return q, nil
+}
+
+func parseDeepseekQuota(ctx context.Context, c *http.Client, endpoint, key string, m map[string]any) (RemoteQuota, error) {
+	var q RemoteQuota
+	items, _ := m["balance_infos"].([]any)
+	if len(items) > 0 {
+		x := object(items[0])
+		currency, _ := x["currency"].(string)
+		if !regexp.MustCompile(`^[A-Z]{3}$`).MatchString(currency) {
+			currency = ""
+		}
+		if n, ok := number(x["total_balance"]); ok && currency != "" && n >= 0 && n < 1e12 {
+			q.Balance = safe(fmt.Sprintf("%s %.2f", currency, n))
+		}
+	}
+	return q, nil
+}

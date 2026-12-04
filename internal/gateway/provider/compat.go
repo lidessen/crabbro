@@ -14,8 +14,8 @@ type CompatContext struct {
 	Model      string
 }
 
-// RequestAdapter adapts an outgoing upstream request body for a specific upstream compatibility quirk.
-type RequestAdapter interface {
+// LegacyRequestAdapter adapts an outgoing upstream request body for a specific upstream compatibility quirk.
+type LegacyRequestAdapter interface {
 	Name() string
 	Match(ctx CompatContext) bool
 	AdaptRequest(ctx CompatContext, body []byte) ([]byte, error)
@@ -24,14 +24,14 @@ type RequestAdapter interface {
 // CompatRegistry stores request adapters in registration order.
 type CompatRegistry struct {
 	mu       sync.RWMutex
-	adapters []RequestAdapter
+	adapters []LegacyRequestAdapter
 }
 
 // NewCompatRegistry creates an empty registry.
 func NewCompatRegistry() *CompatRegistry { return &CompatRegistry{} }
 
 // Register adds an adapter or replaces an existing adapter of the same name.
-func (r *CompatRegistry) Register(a RequestAdapter) {
+func (r *CompatRegistry) Register(a LegacyRequestAdapter) {
 	if a == nil || strings.TrimSpace(a.Name()) == "" {
 		return
 	}
@@ -76,7 +76,7 @@ func (r *CompatRegistry) AdaptRequest(ctx CompatContext, body []byte) ([]byte, e
 		return body, nil
 	}
 	r.mu.RLock()
-	adapters := append([]RequestAdapter(nil), r.adapters...)
+	adapters := append([]LegacyRequestAdapter(nil), r.adapters...)
 	r.mu.RUnlock()
 	current := body
 	for _, a := range adapters {
@@ -97,4 +97,4 @@ var defaultCompatRegistry = NewCompatRegistry()
 func DefaultCompatRegistry() *CompatRegistry { return defaultCompatRegistry }
 
 // RegisterCompat registers an adapter in the default registry.
-func RegisterCompat(a RequestAdapter) { defaultCompatRegistry.Register(a) }
+func RegisterCompat(a LegacyRequestAdapter) { defaultCompatRegistry.Register(a) }
