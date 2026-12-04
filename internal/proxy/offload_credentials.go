@@ -24,7 +24,13 @@ func (c offloadCredentials) add(value string) {
 func offloadCredentialsFromRequest(src *http.Request) offloadCredentials {
 	credentials := make(offloadCredentials)
 	for name, values := range src.Header {
-		switch strings.ToLower(name) {
+		lowerName := strings.ToLower(name)
+		if strings.HasPrefix(lowerName, "oauth-") || strings.HasPrefix(lowerName, "x-oauth-") {
+			for _, value := range values {
+				credentials.add(value)
+			}
+		}
+		switch lowerName {
 		case "authorization", "proxy-authorization":
 			for _, value := range values {
 				value = strings.TrimSpace(value)

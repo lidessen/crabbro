@@ -203,8 +203,30 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 	}
 	stripHopByHop(cleanHeaders)
 	for name, values := range cleanHeaders {
-		if strings.HasPrefix(strings.ToLower(name), "x-crabbro-") || offloadCredentialField(name) || strings.EqualFold(name, "Accept-Encoding") || strings.EqualFold(name, "Content-Encoding") || strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Host") {
+		lowerName := strings.ToLower(name)
+		if strings.HasPrefix(lowerName, "x-crabbro-") || strings.HasPrefix(lowerName, "oauth-") || strings.HasPrefix(lowerName, "x-oauth-") || offloadCredentialField(name) || strings.EqualFold(name, "Accept-Encoding") || strings.EqualFold(name, "Content-Encoding") || strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Host") {
 			delete(cleanHeaders, name)
+			continue
+		}
+		if strings.EqualFold(name, "Anthropic-Beta") {
+			var kept []string
+			for _, value := range values {
+				for _, token := range strings.Split(value, ",") {
+					token = strings.TrimSpace(token)
+					if token == "" || strings.HasPrefix(strings.ToLower(token), "oauth-") {
+						continue
+					}
+					if redact != nil {
+						token = redact.Replace(token)
+					}
+					kept = append(kept, token)
+				}
+			}
+			if len(kept) == 0 {
+				delete(cleanHeaders, name)
+			} else {
+				cleanHeaders[name] = []string{strings.Join(kept, ", ")}
+			}
 			continue
 		}
 		if redact != nil {

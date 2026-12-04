@@ -18,6 +18,51 @@ import (
 	"testing"
 )
 
+func TestOffloadStripsOAuthHeadersAndBetaTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		beta []string
+		want string
+	}{
+		{"mixed", []string{"oauth-2025-04-20, interleaved-thinking-2025-05-14, prompt-caching-2024-07-31"}, "interleaved-thinking-2025-05-14, prompt-caching-2024-07-31"},
+		{"only oauth across lines", []string{"OAuth-2025-04-20", " , oauth-other, "}, ""},
+		{"multiple lines and redaction", []string{"oauth-2025-04-20, feature-synthetic-token", " another-feature, ,"}, "feature-[REDACTED], another-feature"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, err := http.NewRequest(http.MethodPost, "https://subscription.example/?echo=synthetic-session", strings.NewReader(`{"messages":[{"role":"user","content":"synthetic-token synthetic-session"}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			src.Header.Set("OAuth-Token", "synthetic-token")
+			src.Header.Set("X-OAuth-Session", "synthetic-session")
+			src.Header.Set("X-Echo", "synthetic-token")
+			for _, value := range tc.beta {
+				src.Header.Add("Anthropic-Beta", value)
+			}
+			clean, err := buildOffloadRequest(src, "anthropic-messages", "route/model", 4096)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer clean.Body.Close()
+			body, err := io.ReadAll(clean.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if clean.Header.Get("OAuth-Token") != "" || clean.Header.Get("X-OAuth-Session") != "" || clean.Header.Get("X-Echo") != "[REDACTED]" || clean.URL.Query().Get("echo") != "[REDACTED]" || !strings.Contains(string(body), `"content":"[REDACTED] [REDACTED]"`) {
+				t.Fatalf("OAuth credentials not stripped or redacted: %v %s %s", clean.Header, clean.URL, body)
+			}
+			values := clean.Header.Values("Anthropic-Beta")
+			if tc.want == "" {
+				if _, ok := clean.Header[http.CanonicalHeaderKey("Anthropic-Beta")]; ok {
+					t.Fatalf("empty Anthropic-Beta retained: %v", values)
+				}
+			} else if len(values) != 1 || values[0] != tc.want {
+				t.Fatalf("Anthropic-Beta = %q, want %q", values, tc.want)
+			}
+		})
+	}
+}
+
 func TestOffloadPreservesImageAndTextWithPublicMetadata(t *testing.T) {
 	const image = "aajsnodeaclimaintruecustomModeZZ"
 	if _, err := base64.StdEncoding.DecodeString(image); err != nil {
