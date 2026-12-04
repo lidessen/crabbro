@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	gatewayprovider "github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/pkg/api"
 	publicquota "github.com/lidessen/crabbro/pkg/quota"
@@ -20,12 +21,13 @@ import (
 
 // Syncer owns in-memory provider snapshots.
 type Syncer struct {
-	secrets *secret.Store
-	client  *http.Client
-	mu      sync.RWMutex
-	values  map[string]RemoteQuota
-	refresh sync.Mutex
-	resets  *resetGate
+	providers *gatewayprovider.Registry
+	secrets   *secret.Store
+	client    *http.Client
+	mu        sync.RWMutex
+	values    map[string]RemoteQuota
+	refresh   sync.Mutex
+	resets    *resetGate
 
 	// OnAutoReset is invoked after every verified automatic redemption. The
 	// gateway uses it to clear plan cooling and emit a sanitized event.
@@ -47,7 +49,8 @@ func New(secrets *secret.Store, rootDir string) *Syncer {
 	gate := newResetGate()
 	gate.stateDir = filepath.Join(rootDir, "reset-guards")
 	return &Syncer{
-		secrets: secrets,
+		secrets:   secrets,
+		providers: gatewayprovider.DefaultRegistry,
 		client: &http.Client{
 			Timeout: 8 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -61,6 +64,10 @@ func New(secrets *secret.Store, rootDir string) *Syncer {
 		clock:    time.Now,
 	}
 }
+
+// SetProviders selects the registry used for quota and reset operations.
+// Configure it before starting concurrent operations.
+func (s *Syncer) SetProviders(r *gatewayprovider.Registry) { s.providers = r }
 
 // now returns the syncer clock.
 func (s *Syncer) now() time.Time {
@@ -230,7 +237,10 @@ func (s *Syncer) Refresh(ctx context.Context, plans map[string]*config.Plan) {
 	defer s.refresh.Unlock()
 	var wg sync.WaitGroup
 	for _, p := range plans {
-		if p == nil || !p.IsEnabled() || provider(p) == "" {
+		if p == nil || !p.IsEnabled() {
+			continue
+		}
+		if _, _, ok := s.resolveQuotaProber(p); !ok {
 			continue
 		}
 		wg.Add(1)
@@ -264,7 +274,7 @@ func sanitizedSyncError(err error) (string, bool) {
 	}
 	// fetch() emits only stage/kind/HTTP-status diagnostics. Pass those
 	// through verbatim: they contain no URL, header, credential, or body
-	// text, and they are what makes a stale minimax-cn snapshot actionable.
+	// text, and they are what makes a stale quota snapshot actionable.
 	var syncErr *publicquota.SyncFetchError
 	if errors.As(err, &syncErr) {
 		return syncErr.Error(), true
@@ -273,13 +283,9 @@ func sanitizedSyncError(err error) (string, bool) {
 	if errors.As(err, &fetchErr) {
 		return fetchErr.Error(), true
 	}
-	for _, prefix := range []string{
-		"endpoint requires session auth or rejected credentials (HTTP ",
-		"zenmux key lacks management scope (HTTP ",
-	} {
-		if strings.HasPrefix(err.Error(), prefix) {
-			return err.Error(), true
-		}
+	var sqe gatewayprovider.SanitizedQuotaError
+	if errors.As(err, &sqe) {
+		return sqe.SanitizedQuotaError(), true
 	}
 	return "provider sync failed", true
 }
@@ -287,7 +293,10 @@ func sanitizedSyncError(err error) (string, bool) {
 // syncPlan fetches and stores one plan snapshot; hook controls whether the
 // opt-in auto-reset evaluation is raised afterwards.
 func (s *Syncer) syncPlan(ctx context.Context, p *config.Plan, hook bool) {
-	if s == nil || p == nil || !p.IsEnabled() || provider(p) == "" {
+	if s == nil || p == nil || !p.IsEnabled() {
+		return
+	}
+	if _, _, ok := s.resolveQuotaProber(p); !ok {
 		return
 	}
 
@@ -303,7 +312,7 @@ func (s *Syncer) syncPlan(ctx context.Context, p *config.Plan, hook bool) {
 		key, err := s.secrets.Get(ref)
 		var q RemoteQuota
 		if err == nil && key != "" {
-			q, err = fetch(ctx, s.client, p, key)
+			q, err = s.fetchQuota(ctx, p, key)
 		} else {
 			err = http.ErrNoCookie
 		}

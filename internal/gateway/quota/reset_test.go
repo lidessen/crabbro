@@ -14,8 +14,11 @@ import (
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	gatewayprovider "github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/secret"
 )
+
+var shanghaiZone = time.FixedZone("Asia/Shanghai", 8*60*60)
 
 // bigModelMock serves the three BigModel endpoints used by the quota syncer.
 type bigModelMock struct {
@@ -208,10 +211,10 @@ func TestZcodeExpiryParsedFromShanghaiWallClock(t *testing.T) {
 		t.Fatalf("soonestResetExpiry = %v, want %v", q.SoonestResetExpiry, want)
 	}
 	// The wall-clock string "2026-11-22 21:40:36" must map to 13:40:36 UTC.
-	if fix := shanghaiStamp("2026-11-22 21:40:36"); fix == nil || !fix.Equal(time.Date(2026, 11, 22, 13, 40, 36, 0, time.UTC)) {
-		t.Fatalf("shanghaiStamp(2026-11-22 21:40:36) = %v", fix)
+	if fix := gatewayprovider.ParseShanghaiStamp("2026-11-22 21:40:36"); fix == nil || !fix.Equal(time.Date(2026, 11, 22, 13, 40, 36, 0, time.UTC)) {
+		t.Fatalf("gatewayprovider.ParseShanghaiStamp(2026-11-22 21:40:36) = %v", fix)
 	}
-	if shanghaiStamp("") != nil || shanghaiStamp("not-a-time") != nil || shanghaiStamp("2026-11-22T21:40:36Z") != nil {
+	if gatewayprovider.ParseShanghaiStamp("") != nil || gatewayprovider.ParseShanghaiStamp("not-a-time") != nil || gatewayprovider.ParseShanghaiStamp("2026-11-22T21:40:36Z") != nil {
 		t.Fatal("shanghaiStamp accepted an unsupported value")
 	}
 }
@@ -532,5 +535,19 @@ func TestAutoResetDoesNotRetryUnverifiedUse(t *testing.T) {
 	s.AutoReset(context.Background(), plans, "zcode", true)
 	if _, calls := mock.stats(); calls != 1 {
 		t.Fatalf("unverified redemption was retried: %d calls", calls)
+	}
+}
+
+func TestEmptyRegistrySkipsQuotaAndReset(t *testing.T) {
+	s := New(nil, t.TempDir())
+	s.SetProviders(gatewayprovider.NewEmptyRegistry())
+	p := zcodePlan("https://example.com", config.AutoResetSpec{})
+	plans := map[string]*config.Plan{p.ID: p}
+	s.Refresh(context.Background(), plans)
+	if _, ok := s.Get(p.ID); ok {
+		t.Fatal("unexpected quota snapshot")
+	}
+	if _, err := s.Reset(context.Background(), plans, p.ID, ScopeFiveHour, true); !errors.Is(err, ErrResetUnsupported) {
+		t.Fatalf("Reset error = %v, want ErrResetUnsupported", err)
 	}
 }

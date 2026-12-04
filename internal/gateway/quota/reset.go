@@ -120,6 +120,22 @@ func NormalizeResetScope(scope string) error {
 	return fmt.Errorf("invalid scope %q (want fiveHour or weekly)", scope)
 }
 
+func (s *Syncer) resolveRedeemer(p *config.Plan) (gatewayprovider.ResetRedeemer, gatewayprovider.TargetContext, bool) {
+	if p == nil {
+		return nil, gatewayprovider.TargetContext{}, false
+	}
+	if auth := p.EffectiveAuth(); auth != nil && auth.Kind == gatewayprovider.OAuthSIWC {
+		return nil, gatewayprovider.TargetContext{}, false
+	}
+	target := targetForPlan(p)
+	mod, ok := s.registry().Resolve(target)
+	if !ok {
+		return nil, target, false
+	}
+	redeemer, ok := mod.(gatewayprovider.ResetRedeemer)
+	return redeemer, target, ok
+}
+
 // Reset explicitly redeems at most one available reset coupon for planID.
 // It always re-reads the provider /list endpoint, picks the soonest-expiring
 // coupon matching scope, redeems it once with a fresh request id, and then
@@ -139,7 +155,7 @@ func (s *Syncer) Reset(ctx context.Context, plans map[string]*config.Plan, planI
 	if !p.IsEnabled() {
 		return out, fmt.Errorf("plan %q is disabled", planID)
 	}
-	if provider(p) != "zcode" {
+	if _, _, ok := s.resolveRedeemer(p); !ok {
 		return out, ErrResetUnsupported
 	}
 	got, err := s.redeem(ctx, p, scope, dryRun, nil)
@@ -162,7 +178,10 @@ func (s *Syncer) AutoReset(ctx context.Context, plans map[string]*config.Plan, p
 		return
 	}
 	p := plans[planID]
-	if p == nil || !p.IsEnabled() || !p.AutoReset.Enabled || provider(p) != "zcode" {
+	if p == nil || !p.IsEnabled() || !p.AutoReset.Enabled {
+		return
+	}
+	if _, _, ok := s.resolveRedeemer(p); !ok {
 		return
 	}
 	policy := p.AutoReset
@@ -349,7 +368,10 @@ func (s *Syncer) preExpirySafeguardEligible(planID, scope string, spec config.Sa
 // snapshot shows an exhausted configured window or an expiring coupon that
 // crosses the pre-expiry safeguard threshold.
 func (s *Syncer) maybeAutoReset(p *config.Plan, q RemoteQuota) {
-	if !p.AutoReset.Enabled || provider(p) != "zcode" || q.Stale {
+	if p == nil || !p.AutoReset.Enabled || q.Stale {
+		return
+	}
+	if _, _, ok := s.resolveRedeemer(p); !ok {
 		return
 	}
 	now := s.now()
@@ -367,8 +389,9 @@ func (s *Syncer) maybeAutoReset(p *config.Plan, q RemoteQuota) {
 // redeem performs one guarded redemption cycle for plan p.
 func (s *Syncer) redeem(ctx context.Context, p *config.Plan, scope string, dryRun bool, policy *config.AutoResetSpec) (ResetOutcome, error) {
 	out := ResetOutcome{Plan: p.ID, Scope: scope, DryRun: dryRun}
-	if auth := p.EffectiveAuth(); auth != nil && auth.Kind == gatewayprovider.OAuthSIWC {
-		return out, errors.New("quota reset is unavailable for SIWC sessions")
+	redeemer, target, ok := s.resolveRedeemer(p)
+	if !ok {
+		return out, ErrResetUnsupported
 	}
 	minInterval := time.Duration(0)
 	if policy != nil {
@@ -397,7 +420,7 @@ func (s *Syncer) redeem(ctx context.Context, p *config.Plan, scope string, dryRu
 		return out, errors.New("plan credential is not set")
 	}
 	// Always re-read the coupon list: never redeem from cached state.
-	coupons, err := listResetCoupons(ctx, s.client, zcodeBase(p), key)
+	coupons, err := redeemer.ListResetCoupons(ctx, s.client, target, key)
 	if err != nil {
 		return out, err
 	}
@@ -405,15 +428,15 @@ func (s *Syncer) redeem(ctx context.Context, p *config.Plan, scope string, dryRu
 	if policy != nil {
 		horizon = policy.ExpiringWithinDuration()
 	}
-	var matching []resetCoupon
+	var matching []gatewayprovider.ResetCoupon
 	for _, cp := range coupons {
-		if scope != "" && cp.scope != scope {
+		if scope != "" && cp.Scope != scope {
 			continue
 		}
-		if cp.expiresAt != nil && !cp.expiresAt.After(now) {
+		if cp.ExpiresAt != nil && !cp.ExpiresAt.After(now) {
 			continue
 		}
-		if horizon > 0 && (cp.expiresAt == nil || cp.expiresAt.After(now.Add(horizon))) {
+		if horizon > 0 && (cp.ExpiresAt == nil || cp.ExpiresAt.After(now.Add(horizon))) {
 			continue
 		}
 		matching = append(matching, cp)
@@ -425,18 +448,18 @@ func (s *Syncer) redeem(ctx context.Context, p *config.Plan, scope string, dryRu
 	}
 	pick := matching[0]
 	for _, cp := range matching[1:] {
-		if cp.expiresAt != nil && (pick.expiresAt == nil || cp.expiresAt.Before(*pick.expiresAt)) {
+		if cp.ExpiresAt != nil && (pick.ExpiresAt == nil || cp.ExpiresAt.Before(*pick.ExpiresAt)) {
 			pick = cp
 		}
 	}
-	if policy != nil && pick.scope == ScopeWeekly && !s.scopeExhausted(p.ID, ScopeWeekly) {
+	if policy != nil && pick.Scope == ScopeWeekly && !s.scopeExhausted(p.ID, ScopeWeekly) {
 		// Recovering a different window with a weekly coupon is only safe
 		// when the weekly window is genuinely consumed. The safeguard may
 		// lower that bar for a coupon that is about to expire, but never
 		// below its configured usage threshold.
 		minUsed := weeklyRecoveryMinPct
 		guard := policy.Safeguard
-		if guard.Enabled && pick.expiresAt != nil && pick.expiresAt.After(now) && pick.expiresAt.Sub(now) <= guard.LeadTimeDuration() {
+		if guard.Enabled && pick.ExpiresAt != nil && pick.ExpiresAt.After(now) && pick.ExpiresAt.Sub(now) <= guard.LeadTimeDuration() {
 			minUsed = guard.EffectiveMinUsedPercent()
 		}
 		q, ok := s.Get(p.ID)
@@ -455,25 +478,25 @@ func (s *Syncer) redeem(ctx context.Context, p *config.Plan, scope string, dryRu
 			return out, fmt.Errorf("%w: %.1f%% used, requires at least %.1f%%", ErrResetWeeklyUsageLow, used, minUsed)
 		}
 	}
-	out.Scope = pick.scope
-	out.CouponExpiresAt = pick.expiresAt
+	out.Scope = pick.Scope
+	out.CouponExpiresAt = pick.ExpiresAt
 	if dryRun {
 		return out, nil
 	}
 	// Record the pending attempt before sending /use, so a restart cannot
 	// turn an unknown outcome into a blind automatic retry.
-	if err := s.resets.persistUncertain(p.ID, pick.scope); err != nil {
+	if err := s.resets.persistUncertain(p.ID, pick.Scope); err != nil {
 		return out, err
 	}
-	if err := useResetCoupon(ctx, s.client, zcodeBase(p), key, pick); err != nil {
-		s.resets.noteAttempt(p.ID, pick.scope, s.now())
-		s.resets.noteUncertain(p.ID, pick.scope)
+	if err := redeemer.UseResetCoupon(ctx, s.client, target, key, pick); err != nil {
+		s.resets.noteAttempt(p.ID, pick.Scope, s.now())
+		s.resets.noteUncertain(p.ID, pick.Scope)
 		return out, err
 	}
 	out.Redeemed = true
 	// Failure to remove the guard is safe: subsequent automatic attempts stop.
-	_ = os.Remove(s.resets.guardPath(p.ID, pick.scope))
-	s.resets.noteRedeem(p.ID, pick.scope, s.now())
+	_ = os.Remove(s.resets.guardPath(p.ID, pick.Scope))
+	s.resets.noteRedeem(p.ID, pick.Scope, s.now())
 	// Immediately refresh remote quota so the plan reflects the reset window.
 	s.syncOne(ctx, p)
 	return out, nil

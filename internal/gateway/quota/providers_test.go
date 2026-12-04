@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	gatewayprovider "github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/secret"
 )
 
@@ -480,17 +481,12 @@ func TestXiaomiTokenPlanRejectsInvalidCredits(t *testing.T) {
 // A plan pinned to another token-plan-*.xiaomimimo.com host derives the quota
 // endpoint from that scheme and host; anything else keeps the CN default.
 func TestXiaomiQuotaURL(t *testing.T) {
-	derived := &config.Plan{Endpoints: map[string]*config.EndpointSpec{
-		config.ProtocolOpenAIChat: {BaseURL: "https://token-plan-sg.xiaomimimo.com/v1"},
-	}}
-	if got := xiaomiQuotaURL(derived); got != "https://token-plan-sg.xiaomimimo.com/v1/platform/token_plan" {
-		t.Fatalf("derived endpoint = %q", got)
-	}
-	responses := &config.Plan{Endpoints: map[string]*config.EndpointSpec{
-		config.ProtocolOpenAIResponses: {BaseURL: "https://token-plan-private.xiaomimimo.com/v1"},
-	}}
-	if got := xiaomiQuotaURL(responses); got != "https://token-plan-private.xiaomimimo.com/v1/platform/token_plan" {
-		t.Fatalf("responses endpoint = %q", got)
+	cases := []struct {
+		p    *config.Plan
+		want string
+	}{
+		{&config.Plan{Endpoints: map[string]*config.EndpointSpec{config.ProtocolOpenAIChat: {BaseURL: "https://token-plan-sg.xiaomimimo.com/v1"}}}, "https://token-plan-sg.xiaomimimo.com/v1/platform/token_plan"},
+		{&config.Plan{Endpoints: map[string]*config.EndpointSpec{config.ProtocolOpenAIResponses: {BaseURL: "https://token-plan-private.xiaomimimo.com/v1"}}}, "https://token-plan-private.xiaomimimo.com/v1/platform/token_plan"},
 	}
 	for _, p := range []*config.Plan{
 		{},
@@ -498,10 +494,24 @@ func TestXiaomiQuotaURL(t *testing.T) {
 		{Endpoints: map[string]*config.EndpointSpec{config.ProtocolOpenAIChat: {BaseURL: "https://api.xiaomimimo.com/v1"}}},
 		{Endpoints: map[string]*config.EndpointSpec{config.ProtocolOpenAIChat: {BaseURL: "https://token-plan-evil.example.com/v1"}}},
 	} {
-		if got := xiaomiQuotaURL(p); got != "https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan" {
-			t.Fatalf("endpoint = %q, want the CN default", got)
+		cases = append(cases, struct {
+			p    *config.Plan
+			want string
+		}{p, "https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan"})
+	}
+	for _, tc := range cases {
+		var got string
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			got = r.URL.String()
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+		})}
+		tc.p.ID = "xiaomi"
+		_, _ = gatewayprovider.DefaultRegistry.ProbeQuota(context.Background(), client, targetForPlan(tc.p), "test-key")
+		if got != tc.want {
+			t.Errorf("endpoint = %q, want %q", got, tc.want)
 		}
 	}
+
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
