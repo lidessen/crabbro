@@ -47,6 +47,7 @@ type GenRequest struct {
 	StopSequences  []string
 	Stream         bool
 	SessionHint    string
+	PromptCacheKey string
 	ExtraBody      map[string]any
 }
 

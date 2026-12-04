@@ -420,3 +420,67 @@ func TestBridgeTypeSafeJevEmulationAcrossOpenAIGeminiAnthropicAndCountTokensGuar
 		t.Fatal("expected count_tokens cross-protocol bridge to return error")
 	}
 }
+
+func TestBridgePromptCacheKeyRoundTrip(t *testing.T) {
+	anthropic := `{"model":"m","max_tokens":20,"metadata":{"user_id":"cache-123"},"messages":[{"role":"user","content":"hello"}]}`
+	for _, proto := range []string{config.ProtocolOpenAIResponses, config.ProtocolOpenAIChat} {
+		t.Run(proto, func(t *testing.T) {
+			bridge := NewBridge()
+			convert := func(source, target string, body []byte) []byte {
+				t.Helper()
+				out, _, err := bridge.BuildUpstreamBody(testCand(target, "model"), IngressInfo{Protocol: source, Family: config.FamilyGenerative}, body)
+				if err != nil {
+					t.Fatalf("bridge %s to %s: %v", source, target, err)
+				}
+				return out
+			}
+			openai := convert(config.ProtocolAnthropic, proto, []byte(anthropic))
+			var openaiPayload struct {
+				PromptCacheKey string `json:"prompt_cache_key"`
+			}
+			if err := json.Unmarshal(openai, &openaiPayload); err != nil || openaiPayload.PromptCacheKey != "cache-123" {
+				t.Fatalf("OpenAI cache key: %s, err: %v", openai, err)
+			}
+			back := convert(proto, config.ProtocolAnthropic, openai)
+			var anthropicPayload struct {
+				Metadata struct {
+					UserID string `json:"user_id"`
+				} `json:"metadata"`
+			}
+			if err := json.Unmarshal(back, &anthropicPayload); err != nil || anthropicPayload.Metadata.UserID != "cache-123" {
+				t.Fatalf("Anthropic cache key: %s, err: %v", back, err)
+			}
+		})
+	}
+}
+
+func TestPromptCacheKeyPreservesExtraFields(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		encode func(*ir.GenRequest) ([]byte, error)
+		extra  map[string]any
+		check  func(map[string]any) bool
+	}{
+		{"anthropic existing", (anthropicCodec{}).EncodeRequest, map[string]any{"metadata": map[string]any{"user_id": "existing", "other": "value"}}, func(p map[string]any) bool {
+			m, ok := p["metadata"].(map[string]any)
+			return ok && m["user_id"] == "existing" && m["other"] == "value"
+		}},
+		{"anthropic adds", (anthropicCodec{}).EncodeRequest, map[string]any{"metadata": map[string]any{"other": "value"}}, func(p map[string]any) bool {
+			m, ok := p["metadata"].(map[string]any)
+			return ok && m["user_id"] == "cache-123" && m["other"] == "value"
+		}},
+		{"responses", (oaResponsesCodec{}).EncodeRequest, map[string]any{"prompt_cache_key": "existing"}, func(p map[string]any) bool { return p["prompt_cache_key"] == "existing" }},
+		{"chat", (oaChatCodec{}).EncodeRequest, map[string]any{"prompt_cache_key": "existing"}, func(p map[string]any) bool { return p["prompt_cache_key"] == "existing" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := tc.encode(&ir.GenRequest{PromptCacheKey: "cache-123", ExtraBody: tc.extra})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(body, &payload); err != nil || !tc.check(payload) {
+				t.Fatalf("unexpected payload: %s, err: %v", body, err)
+			}
+		})
+	}
+}

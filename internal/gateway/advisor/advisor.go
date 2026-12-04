@@ -285,7 +285,7 @@ func advisorSummary(raw json.RawMessage, secrets []string) string {
 	return "Context summary:\n" + secret.ScrubText(args.Summary, secrets...) + "\n\nQuestion:\n" + secret.ScrubText(args.Question, secrets...)
 }
 
-func (g *Handler) askAdvisor(ctx context.Context, snap *config.Snapshot, profile, route string, turn *advisorTurn, raw json.RawMessage, before []map[string]any, origHeader http.Header) advisorReply {
+func (g *Handler) askAdvisor(ctx context.Context, snap *config.Snapshot, profile, route string, turn *advisorTurn, raw json.RawMessage, before []map[string]any, origHeader http.Header, sessionHint string) advisorReply {
 	routeConfig := snap.AllRoutes
 	var selected *config.Route
 	for _, candidate := range routeConfig {
@@ -328,8 +328,16 @@ func (g *Handler) askAdvisor(ctx context.Context, snap *config.Snapshot, profile
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
+	if sessionHint == "" {
+		var metadata struct {
+			UserID string `json:"user_id"`
+		}
+		if json.Unmarshal(turn.body["metadata"], &metadata) == nil {
+			sessionHint = strings.TrimSpace(metadata.UserID)
+		}
+	}
 	ingress := codec.IngressInfo{
-		Profile: profile, Protocol: config.ProtocolAnthropic, Family: config.FamilyGenerative,
+		SessionHint: sessionHint, Profile: profile, Protocol: config.ProtocolAnthropic, Family: config.FamilyGenerative,
 		Action: "messages", CleanPath: "/v1/messages", RequestedModel: route, RouteOverride: route,
 		Stream: true, AdvisorMaxTokens: &turn.advisorMaxTokens,
 	}
@@ -424,7 +432,7 @@ func (g *Handler) Serve(w http.ResponseWriter, r *http.Request, snap *config.Sna
 			if route == "" {
 				return advisorReply{code: "model_not_found"}
 			}
-			return g.askAdvisor(r.Context(), snap, ingress.Profile, route, turn, input, before, r.Header)
+			return g.askAdvisor(r.Context(), snap, ingress.Profile, route, turn, input, before, r.Header, ingress.SessionHint)
 		})
 		if err != nil || r.Context().Err() != nil {
 			return true

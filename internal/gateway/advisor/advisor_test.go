@@ -1,6 +1,7 @@
 package advisor
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -681,4 +682,29 @@ targets:
 		}
 	}
 	return g
+}
+
+func TestAdvisorSessionHintRouting(t *testing.T) {
+	for _, tc := range []struct{ name, hint, metadata, want string }{
+		{"ingress hint", "header-session", `{"user_id":"body-session"}`, "header-session"},
+		{"metadata fallback", "", `{"user_id":" body-session "}`, "body-session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"id":"adv","type":"message","role":"assistant","content":[{"type":"text","text":"advice"}],"model":"sonnet","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}`)
+			}))
+			defer up.Close()
+			g := setupAdvisorGateway(t, up.URL, false, "")
+			turn := &advisorTurn{body: map[string]json.RawMessage{"metadata": json.RawMessage(tc.metadata)}, advisorMaxTokens: 100}
+			reply := g.handler.askAdvisor(context.Background(), g.Config.Snapshot(), "", "review", turn, json.RawMessage(`{"context_summary":"summary","question":"question"}`), nil, nil, tc.hint)
+			if reply.code != "" {
+				t.Fatalf("advisor reply: %+v", reply)
+			}
+			entry, ok := g.handler.Executor.Router.Sessions.Get(tc.want)
+			if !ok || entry.LastPlan != "review-plan" {
+				t.Fatalf("session %q not routed to advisor: %+v, present=%t", tc.want, entry, ok)
+			}
+		})
+	}
 }

@@ -14,10 +14,11 @@ type oaResponsesCodec struct{}
 
 func (oaResponsesCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRequest, error) {
 	var raw struct {
-		Model        string          `json:"model"`
-		Instructions string          `json:"instructions"`
-		Input        json.RawMessage `json:"input"`
-		Tools        []struct {
+		PromptCacheKey string          `json:"prompt_cache_key"`
+		Model          string          `json:"model"`
+		Instructions   string          `json:"instructions"`
+		Input          json.RawMessage `json:"input"`
+		Tools          []struct {
 			Type        string         `json:"type"`
 			Name        string         `json:"name"`
 			Description string         `json:"description"`
@@ -42,11 +43,12 @@ func (oaResponsesCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.Gen
 		return nil, fmt.Errorf("decode openai-responses request: %w", err)
 	}
 	out := &ir.GenRequest{
-		Model:       firstNonEmpty(raw.Model, ingress.RequestedModel),
-		MaxTokens:   raw.MaxOutputTokens,
-		Temperature: raw.Temperature,
-		Stream:      raw.Stream || ingress.Stream,
-		SessionHint: ingress.SessionHint,
+		Model:          firstNonEmpty(raw.Model, ingress.RequestedModel),
+		MaxTokens:      raw.MaxOutputTokens,
+		Temperature:    raw.Temperature,
+		Stream:         raw.Stream || ingress.Stream,
+		SessionHint:    ingress.SessionHint,
+		PromptCacheKey: raw.PromptCacheKey,
 	}
 	if raw.Instructions != "" {
 		out.System = append(out.System, ir.ContentPart{Kind: ir.PartText, Text: raw.Instructions})
@@ -309,6 +311,11 @@ func (oaResponsesCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 		payload["stream"] = true
 	}
 	mergeExtraFields(payload, req.ExtraBody)
+	if req.PromptCacheKey != "" {
+		if _, exists := payload["prompt_cache_key"]; !exists {
+			payload["prompt_cache_key"] = req.PromptCacheKey
+		}
+	}
 	return json.Marshal(payload)
 }
 

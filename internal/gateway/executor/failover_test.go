@@ -18,6 +18,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/ledger"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/secret"
+	"github.com/lidessen/crabbro/internal/shared"
 )
 
 type testUpstream struct {
@@ -622,5 +623,86 @@ func TestNonStreamingHasNoGenerationSpeed(t *testing.T) {
 	got, err := st.Aggregate("test", start, time.Now().Add(time.Second), "")
 	if err != nil || got.Totals.OutputTokens != 1 || got.Totals.AvgTokensPerSec != 0 {
 		t.Fatalf("totals = %+v, err = %v", got.Totals, err)
+	}
+}
+
+func TestProtocolHeadersOnUpstreamRequest(t *testing.T) {
+	for _, tc := range []struct {
+		source, target string
+		stripped       bool
+	}{
+		{config.ProtocolAnthropic, config.ProtocolOpenAIChat, true},
+		{config.ProtocolAnthropic, config.ProtocolGemini, true},
+		{config.ProtocolAnthropic, config.ProtocolAnthropic, false},
+		{config.ProtocolGemini, config.ProtocolOpenAIChat, true},
+		{config.ProtocolOpenAIChat, config.ProtocolAnthropic, true},
+		{config.ProtocolOpenAIChat, config.ProtocolOpenAIResponses, false},
+	} {
+		t.Run(tc.source+"/"+tc.target, func(t *testing.T) {
+			up := &testUpstream{server: &httptest.Server{URL: "http://example.test"}}
+			exec, snap := newExecutorFixture(t, up)
+			plan := snap.Plans["plan-0"]
+			ep := plan.Endpoints[config.ProtocolAnthropic]
+			ep.Headers = map[string]string{"X-Target-Header": "endpoint"}
+			ep.RequestTransform.SetHeaders = map[string]string{"X-Target-Transform": "transform"}
+			body := `{"model":"m","messages":[{"role":"user","content":"hello"}]}`
+			if tc.source == config.ProtocolGemini {
+				body = `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`
+			}
+			req := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
+			for _, h := range []string{"Anthropic-Beta", "Anthropic-Version", "X-Claude-1P-Request-Class", "X-Goog-Test", "OpenAI-Test"} {
+				req.Header.Set(h, "client")
+			}
+			attempts := []shared.GatewayAttempt{}
+			cand := router.Candidate{Plan: plan, Endpoint: ep, EndpointProto: tc.target, Target: config.Target{Model: "claude-0"}, ModelSpec: plan.Models["claude-0"], CredentialRef: plan.Credential}
+			a := &candidateAttempt{r: req, cand: cand, ingress: codec.IngressInfo{Protocol: tc.source, Family: config.FamilyGenerative, Action: "messages"}, rawBody: []byte(body), attempts: &attempts}
+			if failure := exec.prepareUpstreamRequest(a); failure != nil {
+				t.Fatalf("prepare: %+v", failure)
+			}
+			defer a.cancelReq()
+			defer a.ttftTimer.Stop()
+			headers := []string{"Anthropic-Beta", "Anthropic-Version", "X-Claude-1P-Request-Class"}
+			if tc.source == config.ProtocolGemini {
+				headers = []string{"X-Goog-Test"}
+			}
+			if tc.source == config.ProtocolOpenAIChat {
+				headers = []string{"OpenAI-Test"}
+			}
+			for _, h := range headers {
+				if got := a.upReq.Header.Get(h); (got == "") != tc.stripped {
+					t.Errorf("%s = %q, stripped=%t", h, got, tc.stripped)
+				}
+			}
+			if a.upReq.Header.Get("X-Target-Header") != "endpoint" || a.upReq.Header.Get("X-Target-Transform") != "transform" {
+				t.Errorf("target headers missing: %v", a.upReq.Header)
+			}
+		})
+	}
+}
+
+func TestStripSourceProtocolHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		source, target, header string
+		want                   string
+	}{
+		{config.ProtocolAnthropic, config.ProtocolOpenAIChat, "Anthropic-Beta", ""},
+		{config.ProtocolAnthropic, config.ProtocolGemini, "X-Claude-1P-Request-Class", ""},
+		{config.ProtocolGeminiDecisions, config.ProtocolOpenAIChat, "X-Goog-Test", ""},
+		{config.ProtocolOpenAIDecisions, config.ProtocolAnthropic, "OpenAI-Test", ""},
+		{config.ProtocolOpenAIChat, config.ProtocolOpenAIResponses, "OpenAI-Test", "value"},
+		{config.ProtocolGemini, config.ProtocolGeminiDecisions, "X-Goog-Test", "value"},
+	} {
+		t.Run(tc.source+"/"+tc.target+"/"+tc.header, func(t *testing.T) {
+			h := http.Header{}
+			h.Set(tc.header, "value")
+			h.Set("X-Other", "value")
+			stripSourceProtocolHeaders(h, tc.source, tc.target)
+			if got := h.Get(tc.header); got != tc.want {
+				t.Errorf("header = %q, want %q", got, tc.want)
+			}
+			if h.Get("X-Other") != "value" {
+				t.Error("unrelated header removed")
+			}
+		})
 	}
 }

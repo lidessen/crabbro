@@ -36,6 +36,9 @@ func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRe
 			Type         string `json:"type"`
 			BudgetTokens int    `json:"budget_tokens"`
 		} `json:"thinking"`
+		Metadata struct {
+			UserID string `json:"user_id"`
+		} `json:"metadata"`
 		MaxTokens     int      `json:"max_tokens"`
 		Temperature   *float64 `json:"temperature"`
 		StopSequences []string `json:"stop_sequences"`
@@ -45,12 +48,13 @@ func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRe
 		return nil, fmt.Errorf("decode anthropic request: %w", err)
 	}
 	out := &ir.GenRequest{
-		Model:         firstNonEmpty(raw.Model, ingress.RequestedModel),
-		MaxTokens:     raw.MaxTokens,
-		Temperature:   raw.Temperature,
-		StopSequences: raw.StopSequences,
-		Stream:        raw.Stream || ingress.Stream,
-		SessionHint:   ingress.SessionHint,
+		Model:          firstNonEmpty(raw.Model, ingress.RequestedModel),
+		MaxTokens:      raw.MaxTokens,
+		Temperature:    raw.Temperature,
+		StopSequences:  raw.StopSequences,
+		Stream:         raw.Stream || ingress.Stream,
+		SessionHint:    ingress.SessionHint,
+		PromptCacheKey: raw.Metadata.UserID,
 	}
 	if len(raw.System) > 0 {
 		out.System = decodeAnthContent(raw.System)
@@ -344,6 +348,22 @@ func (anthropicCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 		payload["stream"] = true
 	}
 	mergeExtraFields(payload, req.ExtraBody)
+	if req.PromptCacheKey != "" {
+		metadata, ok := payload["metadata"].(map[string]any)
+		if !ok && payload["metadata"] == nil {
+			metadata = map[string]any{}
+		}
+		if metadata != nil {
+			if _, exists := metadata["user_id"]; !exists {
+				copy := make(map[string]any, len(metadata)+1)
+				for k, v := range metadata {
+					copy[k] = v
+				}
+				copy["user_id"] = req.PromptCacheKey
+				payload["metadata"] = copy
+			}
+		}
+	}
 	return json.Marshal(payload)
 }
 

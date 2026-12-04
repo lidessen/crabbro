@@ -154,6 +154,9 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	}
 	upReq.Header = r.Header.Clone()
 	stripProxyHopHeaders(upReq.Header)
+	if needBridge {
+		stripSourceProtocolHeaders(upReq.Header, ingress.Protocol, cand.EndpointProto)
+	}
 	upReq.Header.Del("Accept-Encoding")
 	upReq.Header.Set("Content-Type", "application/json")
 	codec.InjectUpstreamAuth(upReq.Header, cand.Endpoint, cand.EndpointProto, "")
@@ -443,4 +446,30 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 	e.recordSuccess(sel, cand, usage, ttftMs, time.Since(exStarted).Milliseconds(), 0, accountedAttempts)
 	e.finalizeRecord(rec, cand, *attempts, usage, outStatus, outHdr, outBody, needBridge, scrubVals, exStarted, "")
 	return attemptOutcome{committed: true}
+}
+
+func stripSourceProtocolHeaders(headers http.Header, source, target string) {
+	var prefixes []string
+	switch source {
+	case config.ProtocolAnthropic:
+		if target != config.ProtocolAnthropic {
+			prefixes = []string{"anthropic-", "x-claude-"}
+		}
+	case config.ProtocolGemini, config.ProtocolGeminiDecisions:
+		if target != config.ProtocolGemini && target != config.ProtocolGeminiDecisions {
+			prefixes = []string{"x-goog-"}
+		}
+	case config.ProtocolOpenAIChat, config.ProtocolOpenAIResponses, config.ProtocolOpenAIDecisions:
+		if target != config.ProtocolOpenAIChat && target != config.ProtocolOpenAIResponses && target != config.ProtocolOpenAIDecisions {
+			prefixes = []string{"openai-"}
+		}
+	}
+	for key := range headers {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(strings.ToLower(key), prefix) {
+				delete(headers, key)
+				break
+			}
+		}
+	}
 }

@@ -13,6 +13,7 @@ import (
 type oaChatCodec struct{}
 
 type oaChatReqWire struct {
+	PromptCacheKey      string          `json:"prompt_cache_key,omitempty"`
 	Model               string          `json:"model"`
 	Messages            []oaChatMessage `json:"messages"`
 	Tools               []oaChatTool    `json:"tools,omitempty"`
@@ -70,10 +71,11 @@ func (oaChatCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenReque
 		return nil, fmt.Errorf("decode openai-chat request: %w", err)
 	}
 	out := &ir.GenRequest{
-		Model:       raw.Model,
-		Temperature: raw.Temperature,
-		Stream:      raw.Stream || ingress.Stream,
-		SessionHint: ingress.SessionHint,
+		Model:          raw.Model,
+		Temperature:    raw.Temperature,
+		Stream:         raw.Stream || ingress.Stream,
+		SessionHint:    ingress.SessionHint,
+		PromptCacheKey: raw.PromptCacheKey,
 	}
 	if raw.MaxTokens > 0 {
 		out.MaxTokens = raw.MaxTokens
@@ -348,6 +350,11 @@ func (oaChatCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 		payload["stream_options"] = map[string]any{"include_usage": true}
 	}
 	mergeExtraFields(payload, req.ExtraBody)
+	if req.PromptCacheKey != "" {
+		if _, exists := payload["prompt_cache_key"]; !exists {
+			payload["prompt_cache_key"] = req.PromptCacheKey
+		}
+	}
 	return json.Marshal(payload)
 }
 
