@@ -46,8 +46,8 @@ type BridgeHandler interface {
 
 // Executor executes routed HTTP and internal Decision calls.
 type Executor struct {
-	// Compat applies upstream request compatibility adapters.
-	Compat         *provider.CompatRegistry
+	// Providers resolves built-in and plugin provider modules and optional capabilities.
+	Providers      *provider.Registry
 	Router         *router.Router
 	Secrets        *secret.Store
 	Ledger         *ledger.Store
@@ -75,7 +75,7 @@ type Executor struct {
 func New(rtr *router.Router, secrets *secret.Store, ldg *ledger.Store, sink capture.ExchangeSink) *Executor {
 	return &Executor{
 		Router:         rtr,
-		Compat:         provider.DefaultCompatRegistry(),
+		Providers:      provider.DefaultRegistry,
 		Secrets:        secrets,
 		Ledger:         ldg,
 		Sink:           sink,

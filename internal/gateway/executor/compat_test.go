@@ -2,9 +2,11 @@ package executor
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -37,12 +39,83 @@ func TestProviderCompatIntegration(t *testing.T) {
 			t.Fatalf("missing %s: %s", want, upstream)
 		}
 	}
-	exec.Compat = provider.NewCompatRegistry()
-	rec = serveAnthropic(t, exec, snap, body)
-	if rec.Code != 200 {
-		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	reg := provider.NewRegistry()
+	modules := reg.List()
+	if !reg.UnregisterModule("minimax-cn") {
+		t.Fatal("MiniMax module not registered")
 	}
-	if string(upstream) != body {
-		t.Fatalf("expected unchanged body; got %s", upstream)
+	if len(reg.List()) != len(modules)-1 {
+		t.Fatal("unexpected module count after unregister")
+	}
+	for _, module := range modules {
+		if module.ID != "minimax-cn" {
+			if _, ok := reg.LookupModule(module.ID); !ok {
+				t.Fatalf("module %s was removed", module.ID)
+			}
+		}
+	}
+	for name, registry := range map[string]*provider.Registry{"empty": provider.NewEmptyRegistry(), "unplugged": reg} {
+		t.Run(name, func(t *testing.T) {
+			exec.Providers = registry
+			rec = serveAnthropic(t, exec, snap, body)
+			if rec.Code != 200 {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+			}
+			if string(upstream) != body {
+				t.Fatalf("expected unchanged body; got %s", upstream)
+			}
+		})
+	}
+}
+
+func TestMiniMaxTools(t *testing.T) {
+	a := provider.NewRegistry()
+	ctx := provider.TargetContext{ProviderID: "minimax-cn", Protocol: "anthropic"}
+	input := `{"tools":[{"type":"advisor_20260301","name":"advisor"},{"type":"tool_search_tool_bm25_20251119","name":"search"},{"name":"one"},{"type":"custom","name":"two","input_schema":null},{"name":"three","input_schema":{}},{"name":"valid","input_schema":{"type":"object"}},{"type":"server","name":"schema","input_schema":{"type":"object"}}],"tool_choice":{"type":"tool","name":"advisor"},"thinking":{"type":"adaptive"},"output_config":{"effort":"high"},"context_management":{"edits":[]}}`
+	out, err := a.AdaptRequest(ctx, []byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(out, &top); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := top["tool_choice"]; ok {
+		t.Fatal("removed tool choice retained")
+	}
+	for _, key := range []string{"thinking", "output_config", "context_management"} {
+		if top[key] == nil {
+			t.Fatalf("missing %s", key)
+		}
+	}
+	var tools []map[string]json.RawMessage
+	if err := json.Unmarshal(top["tools"], &tools); err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 5 {
+		t.Fatalf("tools: %s", top["tools"])
+	}
+	for _, tool := range tools[:3] {
+		var schema map[string]any
+		if err := json.Unmarshal(tool["input_schema"], &schema); err != nil || schema["type"] != "object" || !reflect.DeepEqual(schema["properties"], map[string]any{}) {
+			t.Fatalf("schema: %s", tool["input_schema"])
+		}
+	}
+	all := []byte(`{"tools":[{"type":"advisor_20260301","name":"advisor"}],"tool_choice":{"type":"auto"}}`)
+	out, err = a.AdaptRequest(ctx, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(out, &top); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(out, []byte(`"tools"`)) || bytes.Contains(out, []byte(`"tool_choice"`)) {
+		t.Fatalf("fields retained: %s", out)
+	}
+	for _, body := range []string{`{"model":"x"}`, `{"tools":null}`, `{"tools":[]}`, `{ "tools": [{"name":"a","input_schema":{"type":"object"}}] }`} {
+		got, err := a.AdaptRequest(ctx, []byte(body))
+		if err != nil || string(got) != body {
+			t.Fatalf("passthrough %s: %s %v", body, got, err)
+		}
 	}
 }

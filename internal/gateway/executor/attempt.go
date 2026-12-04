@@ -97,8 +97,15 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	} else {
 		upBody, bridgeState, err = e.Bridge.BuildUpstreamBody(cand, ingress, rawBody)
 	}
-	if err == nil && e.Compat != nil {
-		upBody, err = e.Compat.AdaptRequest(provider.CompatContext{ProviderID: cand.Plan.Provider, PlanID: cand.Plan.ID, Protocol: cand.EndpointProto, BaseURL: cand.Endpoint.BaseURL, Model: cand.Target.Model}, upBody)
+	if err == nil && e.Providers != nil {
+		upBody, err = e.Providers.AdaptRequest(provider.TargetContext{
+			ProviderID:    cand.Plan.Provider,
+			PlanID:        cand.Plan.ID,
+			CredentialRef: cand.CredentialRef,
+			Protocol:      cand.EndpointProto,
+			BaseURL:       cand.Endpoint.BaseURL,
+			Model:         cand.Target.Model,
+		}, upBody)
 	}
 	if err != nil {
 		*attempts = append(*attempts, shared.GatewayAttempt{
