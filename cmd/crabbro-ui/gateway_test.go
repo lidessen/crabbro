@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/lidessen/crabbro/internal/gateway"
+	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/version"
 	"github.com/lidessen/crabbro/pkg/api"
 )
@@ -362,5 +365,65 @@ func TestGatewayPlanColumnsKeepNaturalHeightsAndScroll(t *testing.T) {
 	second, secondOK := tt.Find("codex-sub")
 	if !firstOK || !secondOK || first.X != second.X || first.Y >= second.Y {
 		t.Fatalf("narrow plans should keep a single column in data order, got %+v and %+v", first, second)
+	}
+}
+
+func TestPlanTransformMetadata(t *testing.T) {
+	gw, err := gateway.New(gateway.Options{RootDir: t.TempDir()}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Stop()
+	plan := `version: 1
+id: custom
+credential: ref
+requestTransform:
+  bodyRewrites:
+    - select: $.private[*]
+      set: {secret_field: secret_value}
+  stripHeaders: [X-Private]
+responseTransform:
+  setHeaders: {X-Response: secret_value}
+endpoints:
+  anthropic:
+    baseUrl: https://example.com
+    requestTransform:
+      setBodyFields: {private_field: secret_value}
+models:
+  example:
+    endpoints: [anthropic]
+    requestTransform:
+      bodyRewrites:
+        - select: $.private[*]
+          remove: [private_field]
+offload:
+  - protocol: anthropic-messages
+    model: example
+`
+	if err := gw.Config.Draft(config.KindPlan, "custom", []byte(plan)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Config.Commit(config.KindPlan, "custom"); err != nil {
+		t.Fatal(err)
+	}
+	plans := gw.Plans().Plans
+	if len(plans) != 1 {
+		t.Fatalf("plans: %+v", plans)
+	}
+	pl := plans[0]
+	want := "2 body rewrites · 1 response set header · 1 set body field · 1 strip header"
+	if pl.TransformSummary != want || pl.OffloadCount != 1 {
+		t.Fatalf("summary=%q offloads=%d", pl.TransformSummary, pl.OffloadCount)
+	}
+	for _, secret := range []string{"private", "secret", "example.com", "X-"} {
+		if strings.Contains(pl.TransformSummary, secret) {
+			t.Fatalf("summary leaked %q", secret)
+		}
+	}
+	view := gwFrame(t, store{conn: connConnected, gwPlansFetch: gwFresh, gwPlans: plans})
+	for _, label := range []string{"Transforms", want, "Offloads", "1 inline"} {
+		if !view.HasText(label) {
+			t.Errorf("missing %q", label)
+		}
 	}
 }

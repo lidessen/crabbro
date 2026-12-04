@@ -209,9 +209,20 @@ model. Crabbro requires both that flag and the Anthropic endpoint for requests
 with a native web search declaration or search history.
 See [the Claude Code offload recipe](docs/recipes/claude-code-offload.md#web-search).
 
-Endpoint and model specs can normalize requests for custom gateways. For example:
+Plan, endpoint, and model specs can normalize requests and responses for custom gateways. For example:
 
 ```yaml
+requestTransform:
+  bodyRewrites:
+    - select: '$.messages[*]'
+      where: {role: system}
+      set: {role: user}
+      remove: [cache_control]
+responseTransform:
+  stripHeaders: [x-internal]
+offload:
+  - protocol: anthropic-messages
+    model: example-model
 endpoints:
   anthropic:
     baseUrl: https://gateway.example.com
@@ -227,8 +238,12 @@ models:
       setBodyFields: {vendor.mode: compatible}
 ```
 
-Transforms run after protocol encoding, endpoint first and model second, before
-credential injection. `setHeaders` overrides ordinary headers; authentication
+Request transforms run after protocol encoding in Plan → Endpoint → Model order,
+before credential injection. Response transforms run in the same Plan → Endpoint
+→ Model order on buffered responses. `bodyRewrites` selects JSON objects with a
+JSONPath subset; optional `where` matches fields, `set` replaces or adds fields,
+and `remove` deletes fields. The inline `offload:` list declares proxy offloads
+in the same Plan file; see the [recipe](docs/recipes/claude-code-offload.md#single-file-custom-gateway-plan). `setHeaders` overrides ordinary headers; authentication
 and HTTP framing headers are protected. `path` replaces the decoded path and
 `pathPrefix` prepends to it; query values replace individual keys and `null`
 removes a key. Body field paths address JSON objects using dots; drops precede

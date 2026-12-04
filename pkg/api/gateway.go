@@ -248,6 +248,8 @@ type GatewayPlanStatus struct {
 	ID                  string               `json:"id"`
 	Enabled             bool                 `json:"enabled"`
 	Description         string               `json:"description,omitempty"`
+	TransformSummary    string               `json:"transformSummary,omitempty"`
+	OffloadCount        int                  `json:"offloadCount,omitempty"`
 	Credential          string               `json:"credential"`
 	CredentialPool      *GatewayKeyPool      `json:"credentialPool,omitempty"`
 	KeyStates           []GatewayKeyHealth   `json:"keyStates,omitempty"`

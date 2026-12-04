@@ -17,6 +17,7 @@ import (
 type gatewayOffloadRule struct {
 	id         api.RuleID
 	name       string
+	source     string
 	match      string
 	host       string
 	targets    []string
@@ -35,7 +36,7 @@ func describeGatewayOffloads(rules []api.Rule) []gatewayOffloadRule {
 		if err != nil || doc.Request == nil || doc.On.Request == nil {
 			continue
 		}
-		offload := gatewayOffloadRule{id: r.ID, enabled: r.Enabled}
+		offload := gatewayOffloadRule{id: r.ID, enabled: r.Enabled, source: r.Source}
 		offload.addStages(doc.Request.Pipeline)
 		if len(offload.targets) == 0 {
 			continue
@@ -223,18 +224,22 @@ func (a *app) gwOffloadRow(c *ui.Context, p *palette, st store, r gatewayOffload
 				state = "Last seen " + strings.ToLower(state)
 			}
 			ui.Text(c, state).FontSize(11.5).FontWeight(500).TextColor(tone).SingleLine().Shrink(0)
-			a.quietButton(c, "offload-edit", "Edit rule", nil).Clicked(func() {
-				for i, rule := range st.rules {
-					if rule.ID == r.id {
-						a.ruleSel = i
-						break
+			if r.source == "gateway-plan" {
+				wordTag(c, p, "Managed by plan")
+			} else {
+				a.quietButton(c, "offload-edit", "Edit rule", nil).Clicked(func() {
+					for i, rule := range st.rules {
+						if rule.ID == r.id {
+							a.ruleSel = i
+							break
+						}
 					}
-				}
-				a.setPage(pageRules)
-			})
-			a.ghostButton(c, "offload-toggle", action, iconSwitch).
-				Disabled(a.busy != "" || st.rulesFetch != gwFresh || st.conn != connConnected).
-				Clicked(func() { a.actToggleRule(string(r.id), !r.enabled) })
+					a.setPage(pageRules)
+				})
+				a.ghostButton(c, "offload-toggle", action, iconSwitch).
+					Disabled(a.busy != "" || st.rulesFetch != gwFresh || st.conn != connConnected).
+					Clicked(func() { a.actToggleRule(string(r.id), !r.enabled) })
+			}
 		})
 		targets := slices.Clone(r.targets)
 		for i, target := range targets {

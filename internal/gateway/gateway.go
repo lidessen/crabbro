@@ -28,6 +28,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
+	"github.com/lidessen/crabbro/internal/transform"
 	wire "github.com/lidessen/crabbro/pkg/api"
 )
 
@@ -559,16 +560,18 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 				}
 				return p.Direct.Profiles
 			}(),
-			Description:    p.Description,
-			Credential:     p.Credential,
-			CredentialPool: credentialPool,
-			HasSecret:      hasSec,
-			KeyStates:      keyStates,
-			Endpoints:      eps,
-			Models:         mods,
-			Healthy:        hs.Healthy,
-			CooldownUntil:  hs.CooldownUntil,
-			CooldownScope:  hs.CooldownScope,
+			Description:      p.Description,
+			TransformSummary: planTransformSummary(p),
+			OffloadCount:     len(p.Offload),
+			Credential:       p.Credential,
+			CredentialPool:   credentialPool,
+			HasSecret:        hasSec,
+			KeyStates:        keyStates,
+			Endpoints:        eps,
+			Models:           mods,
+			Healthy:          hs.Healthy,
+			CooldownUntil:    hs.CooldownUntil,
+			CooldownScope:    hs.CooldownScope,
 			LastError: func() string {
 				if !hs.Healthy {
 					return hs.LastError
@@ -589,6 +592,70 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 		})
 	}
 	return shared.GatewayPlanListResponse{Plans: out}
+}
+
+// planTransformSummary exposes operation counts only, never configuration values.
+func planTransformSummary(p *config.Plan) string {
+	counts := make(map[string]int)
+	request := func(s transform.Spec) {
+		counts["body rewrite"] += len(s.BodyRewrites)
+		counts["drop body field"] += len(s.DropBodyFields)
+		counts["rename body field"] += len(s.RenameBodyFields)
+		counts["set body field"] += len(s.SetBodyFields)
+		counts["strip header"] += len(s.StripHeaders)
+		counts["set header"] += len(s.SetHeaders)
+		counts["query edit"] += len(s.Query)
+		if s.Path != nil {
+			counts["path edit"]++
+		}
+		if s.PathPrefix != nil {
+			counts["path edit"]++
+		}
+	}
+	response := func(s transform.ResponseSpec) {
+		counts["response strip header"] += len(s.StripHeaders)
+		counts["response set header"] += len(s.SetHeaders)
+		counts["response drop body field"] += len(s.DropBodyFields)
+		counts["response rename body field"] += len(s.RenameBodyFields)
+		counts["response set body field"] += len(s.SetBodyFields)
+		if s.UnwrapPath != "" {
+			counts["response unwrap"]++
+		}
+		if s.ExtractField != "" {
+			counts["response extract"]++
+		}
+	}
+	request(p.RequestTransform)
+	response(p.ResponseTransform)
+	for _, ep := range p.Endpoints {
+		if ep != nil {
+			request(ep.RequestTransform)
+			response(ep.ResponseTransform)
+		}
+	}
+	for _, ms := range p.Models {
+		if ms != nil {
+			request(ms.RequestTransform)
+			response(ms.ResponseTransform)
+		}
+	}
+	var keys []string
+	for key, n := range counts {
+		if n > 0 {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	var parts []string
+	for _, key := range keys {
+		n := counts[key]
+		suffix := ""
+		if n != 1 {
+			suffix = "s"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s%s", n, key, suffix))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // ResetCooldown clears active cooldown state for planID.

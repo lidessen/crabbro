@@ -57,23 +57,55 @@ counts may differ between models.
 
 ## Request isolation and compatibility
 
-For `anthropic-messages`, offload retains only these top-level fields:
-`messages`, `system`, `max_tokens`, `tools`, `tool_choice`, `temperature`,
-`top_p`, `top_k`, `stop_sequences`, `stream`, `thinking`, `cache_control`,
-`output_config`, and `context_management`.
-It sets `model` to the selected gateway target and drops all other top-level
-fields, including `metadata`.
-It creates a new gateway request rather than forwarding the subscription URL,
-query, headers, or transport metadata. Nested sensitive keys and copies of
-identified secrets are also removed or redacted. This whitelist limits
-subscription and credential leakage; it can also remove fields a client or
-provider needs. Retention at this boundary does not guarantee that a bridged
-target supports every field.
+Offload creates a new gateway request. It preserves compatible request fields,
+including `metadata`, along with non-authentication headers and sanitized query
+parameters. The selected gateway target replaces `model`; the original upstream
+URL and transport are not forwarded. Authentication, account and hop-by-hop
+headers are removed. Nested sensitive keys are removed and identified secret
+copies are redacted from the retained data. Preservation does not guarantee
+that a bridged target supports every field.
+
 
 The Anthropic bridge recognizes `thinking` with `type: enabled` and
 `budget_tokens`; other shapes, such as adaptive thinking, are not equivalent
 when converted to another protocol. Signed or redacted thinking history is
 provider-specific and may be stripped when changing upstreams.
+
+## Single-file custom gateway plan
+
+A third-party gateway can keep its transforms and inline offload in one Plan
+file, for example `plans/custom.yaml`. Store the credential separately under
+`custom-key` in the secret store. Configure the endpoint and model to match the
+provider before enabling the plan.
+
+```yaml
+version: 1
+id: custom
+credential: custom-key
+requestTransform:
+  bodyRewrites:
+    - select: '$.messages[*]'
+      where: {role: system}
+      set: {role: user}
+      remove: [cache_control]
+endpoints:
+  anthropic:
+    baseUrl: https://gateway.example.com
+models:
+  custom-model:
+    endpoints: [anthropic]
+offload:
+  - id: claude-code
+    protocol: anthropic-messages
+    model: custom-model
+```
+
+Each `bodyRewrites` entry selects objects using a JSONPath subset. `where`
+optionally matches direct fields, `set` adds or replaces direct fields, and
+`remove` deletes direct fields. Plan, Endpoint, then Model transforms run in
+that order. Inline offloads are managed through the Plan YAML and appear
+read-only in the UI. Enable MITM and trust the local CA as described above.
+
 
 ## Web Search
 

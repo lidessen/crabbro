@@ -325,6 +325,12 @@ func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 		a.gwPlanCredentials(c, p, pl)
 		gwMetadata(c, p, "Endpoints", pl.Endpoints)
 		gwMetadata(c, p, "Models", pl.Models)
+		if pl.TransformSummary != "" {
+			gwMetadata(c, p, "Transforms", []string{pl.TransformSummary})
+		}
+		if pl.OffloadCount > 0 {
+			gwMetadata(c, p, "Offloads", []string{fmt.Sprintf("%d inline", pl.OffloadCount)})
+		}
 		if !pl.Healthy {
 			a.ghostButton(c, "gw-reset:"+pl.ID, "Reset cooldown", iconUndo).Clicked(func() {
 				a.actResetCooldown(pl.ID)

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -262,5 +263,48 @@ func TestGatewayOffloadEditRuleSelectsRule(t *testing.T) {
 	}
 	if a.page != pageRules || a.ruleSel != 1 {
 		t.Fatalf("page = %q, selected = %d", a.page, a.ruleSel)
+	}
+}
+
+func TestPlanManagedOffloadActions(t *testing.T) {
+	for _, tc := range []struct {
+		source      string
+		enabled     bool
+		tag, action string
+	}{
+		{"gateway-plan", true, "Managed by plan", ""},
+		{"gateway-plan", false, "Managed by plan", ""},
+		{"file", true, "", "Disable rule"},
+		{"file", false, "", "Enable rule"},
+		{"", true, "", "Disable rule"},
+	} {
+		t.Run(tc.source+fmt.Sprint(tc.enabled), func(t *testing.T) {
+			rules := []api.Rule{{ID: "test", Source: tc.source, Enabled: tc.enabled, Script: offloadOverviewRule}}
+			described := describeGatewayOffloads(rules)
+			if len(described) != 1 || described[0].source != tc.source {
+				t.Fatalf("source: %+v", described)
+			}
+			st := store{conn: connConnected, rulesFetch: gwFresh, rules: rules}
+			a := newAppForTest(st, 1)
+			view := ui.NewTester(func(c *ui.Context) {
+				p := applyPal(c)
+				a.pal = p
+				a.gwOffloadRow(c, p, st, described[0], gatewayOffloadHit{})
+			}, 1000, 400)
+			view.Frame()
+			if tc.tag != "" && !view.HasText(tc.tag) {
+				t.Errorf("missing %q", tc.tag)
+			}
+			if tc.action != "" && (!view.HasText(tc.action) || !view.HasText("Edit rule")) {
+				t.Error("missing actions")
+			}
+			if tc.source == "gateway-plan" {
+				for _, label := range []string{"Edit rule", "Enable rule", "Disable rule"} {
+					if view.HasText(label) {
+						t.Errorf("unexpected %q", label)
+					}
+				}
+			}
+		})
 	}
 }
