@@ -11,13 +11,15 @@ import (
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
+	"github.com/lidessen/crabbro/internal/inspect"
+	"github.com/lidessen/crabbro/internal/scrub"
 	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/transform"
 )
 
 // buildOffloadRequest constructs a gateway ingress request without inheriting
-// the subscription request's URL, headers, host, or transport metadata.
-// Only protocol fields explicitly listed below are retained.
+// the subscription request's URL, credentials, or transport metadata.
+// Non-credential request fields and client headers are retained.
 func buildOffloadRequest(src *http.Request, adapter, model string, maxBody int64, rewrites ...transform.JSONRewrite) (*http.Request, error) {
 	return buildOffloadRequestWithOptions(src, adapter, model, maxBody, offloadOptions{}, rewrites...)
 }
@@ -54,17 +56,13 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 		return nil, nil, errors.New("invalid offload model")
 	}
 	var path string
-	var allowed []string
 	switch adapter {
 	case "responses":
 		path = "/v1/responses"
-		allowed = []string{"input", "instructions", "tools", "tool_choice", "parallel_tool_calls", "text", "reasoning", "max_output_tokens", "temperature", "top_p", "stream", "truncation"}
 	case "anthropic-messages":
 		path = "/v1/messages"
-		allowed = []string{"messages", "system", "max_tokens", "tools", "tool_choice", "temperature", "top_p", "top_k", "stop_sequences", "stream", "thinking", "cache_control", "output_config", "context_management"}
 	case "anthropic-count-tokens":
 		path = "/v1/messages/count_tokens"
-		allowed = []string{"messages", "system", "tools", "tool_choice", "thinking"}
 	default:
 		return nil, nil, errors.New("unsupported offload adapter")
 	}
@@ -93,14 +91,15 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 	}
 	credentials.collectBody(source, true)
 	redact := credentials.replacer()
-	clean := make(map[string]any, len(allowed)+1)
-	for _, name := range allowed {
-		if value, ok := source[name]; ok {
-			if err := redactOffloadContent(&value, redact, false); err != nil {
-				return nil, nil, err
-			}
-			clean[name] = value
+	clean := make(map[string]any, len(source)+1)
+	for name, value := range source {
+		if redact != nil && redact.Replace(name) != name {
+			return nil, nil, errOffloadCredentialInStructuredField
 		}
+		if err := redactOffloadContent(&value, redact, false); err != nil {
+			return nil, nil, err
+		}
+		clean[name] = value
 	}
 	clientModel, _ := source["model"].(string)
 	clientModel = strings.TrimSpace(clientModel)
@@ -137,7 +136,25 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 	if err != nil {
 		return nil, nil, errors.New("failed creating offload request")
 	}
-	req.Header.Set("Content-Type", "application/json")
+	cleanHeaders := scrub.StripAuthHeaders(src.Header, "Cookie", "X-Account-ID", "X-Auth-Token", "X-Subscription", "Api-Key")
+	if cleanHeaders == nil {
+		cleanHeaders = make(http.Header)
+	}
+	stripHopByHop(cleanHeaders)
+	inspect.StripStamps(cleanHeaders)
+	for name, values := range cleanHeaders {
+		if offloadCredentialField(name) || strings.EqualFold(name, "Accept-Encoding") || strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Host") {
+			delete(cleanHeaders, name)
+			continue
+		}
+		if redact != nil {
+			for i, value := range values {
+				values[i] = redact.Replace(value)
+			}
+		}
+	}
+	cleanHeaders.Set("Content-Type", "application/json")
+	req.Header = cleanHeaders
 	return req, body, nil
 }
 

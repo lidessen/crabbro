@@ -507,7 +507,7 @@ func TestGatewayOffloadStreamingFlushAndCancel(t *testing.T) {
 	stopped := make(chan struct{})
 	p := offloadProxy(t, offloadFunc(func(r *http.Request) (*http.Response, error) {
 		body, _ := io.ReadAll(r.Body)
-		if r.URL.RawQuery != "" || len(r.Header) != 1 || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || strings.Contains(string(body), "synthetic-private") {
+		if r.URL.RawQuery != "" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Anthropic-Beta") != "prompt-caching" || r.Header.Get("X-Client-Info") != "client" || strings.Contains(string(body), "synthetic-private") {
 			t.Error("unclean offload ingress")
 		}
 		reader, writer := io.Pipe()
@@ -525,6 +525,9 @@ func TestGatewayOffloadStreamingFlushAndCancel(t *testing.T) {
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://subscription.example/v1/responses?token=synthetic-private", strings.NewReader(`{"input":"hello"}`))
 	req.Header.Set("Authorization", "synthetic-private")
+	req.Header.Set("Cookie", "session=synthetic-private")
+	req.Header.Set("Anthropic-Beta", "prompt-caching")
+	req.Header.Set("X-Client-Info", "client")
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)

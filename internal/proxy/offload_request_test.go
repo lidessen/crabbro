@@ -58,7 +58,7 @@ func TestOffloadPreservesImageAndTextWithPublicMetadata(t *testing.T) {
 	if parts[1].Text != "js node cli main true click check-text custom-model scroll [REDACTED] [REDACTED]" {
 		t.Fatal("public metadata or credential copies were handled incorrectly")
 	}
-	if req.URL.RawQuery != "" || len(req.Header) != 1 {
+	if req.URL.RawQuery != "" || req.Header.Get("Authorization") != "" || req.Header.Get("X-Stainless-Lang") != "js" || req.Header.Get("X-Client-Mode") != "customModeZZ" {
 		t.Fatal("discarded transport metadata leaked into the outbound request")
 	}
 }
@@ -89,8 +89,8 @@ func TestOffloadRejectsConfirmedCredentialInStructuredField(t *testing.T) {
 
 func TestBuildOffloadRequestIsolation(t *testing.T) {
 	for _, tc := range []struct{ adapter, path, body, field string }{
-		{"responses", "/v1/responses", `{"model":"subscription-model","input":"hello","stream":true,"user":"private-account","metadata":{"cookie":"private-cookie"}}`, "input"},
-		{"anthropic-messages", "/v1/messages", `{"model":"subscription-model","messages":[],"max_tokens":10,"metadata":{"user_id":"private-account"}}`, "messages"},
+		{"responses", "/v1/responses", `{"model":"subscription-model","input":"hello","stream":true,"account_id":"private-account","metadata":{"user_id":"public-user","cookie":"private-cookie"},"prompt_cache_key":"cache-key"}`, "input"},
+		{"anthropic-messages", "/v1/messages", `{"model":"subscription-model","messages":[],"max_tokens":10,"account_id":"private-account","metadata":{"user_id":"public-user","cookie":"private-cookie"},"prompt_cache_key":"cache-key"}`, "messages"},
 	} {
 		t.Run(tc.adapter, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -99,6 +99,11 @@ func TestBuildOffloadRequestIsolation(t *testing.T) {
 			src.Header.Set("Authorization", "private-auth")
 			src.Header.Set("Cookie", "private-cookie")
 			src.Header.Set("X-Account-ID", "private-account")
+			src.Header.Set("Anthropic-Beta", "prompt-caching")
+			src.Header.Set("X-Api-Key", "private-api-key")
+			src.Header.Set("X-Client-Info", "account private-account")
+			src.Header.Set("Connection", "X-Hop")
+			src.Header.Set("X-Hop", "discard")
 			req, err := buildOffloadRequest(src, tc.adapter, "plan/model", 4096)
 			if err != nil {
 				t.Fatal(err)
@@ -108,10 +113,14 @@ func TestBuildOffloadRequestIsolation(t *testing.T) {
 			if err := json.Unmarshal(body, &obj); err != nil {
 				t.Fatal(err)
 			}
-			if req.URL.Path != tc.path || req.URL.RawQuery != "" || req.Header.Get("Content-Type") != "application/json" || len(req.Header) != 1 || string(obj["model"]) != `"plan/model"` || obj[tc.field] == nil {
+			if req.URL.Path != tc.path || req.URL.RawQuery != "" || req.Header.Get("Content-Type") != "application/json" || req.Header.Get("Anthropic-Beta") != "prompt-caching" || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" || req.Header.Get("X-Account-ID") != "" || req.Header.Get("X-Api-Key") != "" || req.Header.Get("X-Hop") != "" || req.Header.Get("X-Client-Info") != "account [REDACTED]" || string(obj["model"]) != `"plan/model"` || obj[tc.field] == nil {
 				t.Fatalf("unexpected clean request: %s %v %s", req.URL, req.Header, body)
 			}
-			for _, secret := range []string{"private-auth", "private-cookie", "private-account", "private-query", "subscription-model"} {
+			var metadata map[string]any
+			if err := json.Unmarshal(obj["metadata"], &metadata); err != nil || metadata["user_id"] != "public-user" || metadata["cookie"] != nil || obj["account_id"] != nil || string(obj["prompt_cache_key"]) != `"cache-key"` {
+				t.Fatalf("unexpected preserved fields: %s", body)
+			}
+			for _, secret := range []string{"private-auth", "private-cookie", "private-account", "private-query", "private-api-key", "subscription-model"} {
 				if strings.Contains(req.URL.String()+string(body), secret) {
 					t.Fatal("subscription value leaked")
 				}
@@ -285,8 +294,8 @@ func TestOffloadModelOptions(t *testing.T) {
 				}
 			}
 			for _, key := range []string{"max_tokens", "stream"} {
-				if _, ok := got[key]; ok {
-					t.Errorf("unexpected %s", key)
+				if _, ok := got[key]; !ok {
+					t.Errorf("missing %s", key)
 				}
 			}
 		})
@@ -337,7 +346,7 @@ func TestOffloadPreservesAdvisorToolTypeWithSDKCounter(t *testing.T) {
 	}
 	encoded := string(body)
 	if !strings.Contains(encoded, `"type":"advisor_20260301"`) || !strings.Contains(encoded, "10 [REDACTED]") ||
-		strings.Contains(encoded, "synthetic-auth") || req.Header.Get("X-Stainless-Retry-Count") != "" {
+		strings.Contains(encoded, "synthetic-auth") || req.Header.Get("X-Stainless-Retry-Count") != "0" {
 		t.Fatal("advisor request was corrupted or private transport data was forwarded")
 	}
 }
@@ -370,11 +379,11 @@ func TestOffloadFieldsAndSessionHint(t *testing.T) {
 		if got := shared.OffloadSessionHint(req.Context()); got != want {
 			t.Fatalf("hint = %q, want %q", got, want)
 		}
-		if len(req.Header) != 1 || strings.Contains(req.URL.String()+fmt.Sprint(req.Header)+string(out), tc.hint) {
-			t.Fatal("session identifier leaked")
+		if !strings.Contains(string(out), tc.hint) || strings.Contains(req.URL.String(), tc.hint) {
+			t.Fatal("session source field was not preserved in the body")
 		}
 		info, err := codec.ParseIngress(req, out)
-		if err != nil || info.SessionHint != want {
+		if err != nil || info.SessionHint != tc.hint {
 			t.Fatalf("ingress = %+v, %v", info, err)
 		}
 	}

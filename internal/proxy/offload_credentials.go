@@ -33,7 +33,7 @@ func offloadCredentialsFromRequest(src *http.Request) offloadCredentials {
 					credentials.add(value[i+1:])
 				}
 			}
-		case "x-api-key", "x-goog-api-key", "api-key", "x-auth-token", "x-subscription":
+		case "x-api-key", "x-goog-api-key", "api-key", "x-auth-token", "x-subscription", "x-account-id":
 			for _, value := range values {
 				credentials.add(value)
 			}
@@ -62,7 +62,7 @@ func offloadCredentialField(name string) bool {
 	switch strings.ToLower(name) {
 	case "authorization", "api_key", "api-key", "apikey",
 		"access_token", "accesstoken", "refresh_token", "refreshtoken", "auth_token", "token",
-		"session", "session_id", "sessionid", "session_token", "password":
+		"session", "session_id", "sessionid", "session_token", "password", "cookie":
 		return true
 	default:
 		return false
@@ -96,8 +96,15 @@ func (c offloadCredentials) collectEnvelope(envelope map[string]any, strip bool)
 					if text, ok := value.(string); ok && offloadCredentialField(name) {
 						c.add(text)
 					}
+					if strip && (offloadCredentialField(name) || strings.EqualFold(name, "account_id")) {
+						delete(metadata, name)
+					}
+				}
+				if strip && len(metadata) == 0 {
+					delete(envelope, key)
 				}
 			}
+			continue
 		case key == "account_id":
 			// Strip the subscription account identifier from the envelope.
 		default:
