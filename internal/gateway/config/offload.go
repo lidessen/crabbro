@@ -17,6 +17,7 @@ type PlanOffloadSpec struct {
 	Enabled                *bool                      `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Name                   string                     `yaml:"name,omitempty" json:"name,omitempty"`
 	Priority               int                        `yaml:"priority,omitempty" json:"priority,omitempty"`
+	FailureMode            string                     `yaml:"failureMode,omitempty" json:"failureMode,omitempty"`
 	Protocol               string                     `yaml:"protocol" json:"protocol"`
 	Match                  *PlanOffloadMatch          `yaml:"match,omitempty" json:"match,omitempty"`
 	Model                  string                     `yaml:"model,omitempty" json:"model,omitempty"`
@@ -61,6 +62,13 @@ func BuildOffloadRules(plan *Plan) ([]*shared.Rule, error) {
 		return s
 	}
 	for i, spec := range plan.Offload {
+		failureMode := spec.FailureMode
+		if failureMode == "" {
+			failureMode = "fail-closed"
+		}
+		if failureMode != "fail-open" && failureMode != "fail-closed" {
+			return nil, fmt.Errorf("offload[%d]: invalid failureMode %q", i, failureMode)
+		}
 		id := spec.ID
 		if id == "" {
 			id = fmt.Sprint(i)
@@ -139,7 +147,7 @@ func BuildOffloadRules(plan *Plan) ([]*shared.Rule, error) {
 		if spec.FallbackUpstreamModel != "" {
 			with["fallbackUpstreamModel"] = spec.FallbackUpstreamModel
 		}
-		doc := rule.Document{Version: 1, ID: rid, Description: name, Priority: priority, Enabled: &enabled, On: rule.On{Request: &rule.RequestMatch{Method: match.Method, Host: match.Host, Path: match.Path, PathPrefix: match.PathPrefix}}, Request: &rule.PhaseDoc{Pipeline: []rule.Stage{{Uses: "crabbro.gateway-offload", With: with}}}}
+		doc := rule.Document{Version: 1, FailureMode: failureMode, ID: rid, Description: name, Priority: priority, Enabled: &enabled, On: rule.On{Request: &rule.RequestMatch{Method: match.Method, Host: match.Host, Path: match.Path, PathPrefix: match.PathPrefix}}, Request: &rule.PhaseDoc{Pipeline: []rule.Stage{{Uses: "crabbro.gateway-offload", With: with}}}}
 		b, err := yaml.Marshal(doc)
 		if err != nil {
 			return nil, fmt.Errorf("offload[%d]: %w", i, err)
@@ -151,7 +159,7 @@ func BuildOffloadRules(plan *Plan) ([]*shared.Rule, error) {
 		if diags := rule.Validate(script, true, nil); len(diags) > 0 {
 			return nil, fmt.Errorf("offload[%d]: %s", i, diags[0].Message)
 		}
-		out = append(out, &shared.Rule{Source: "gateway-plan", ID: shared.RuleID(rid), Name: name, Priority: priority, Enabled: enabled, Script: script, FailureMode: "fail-open"})
+		out = append(out, &shared.Rule{Source: "gateway-plan", ID: shared.RuleID(rid), Name: name, Priority: priority, Enabled: enabled, Script: script, FailureMode: failureMode})
 	}
 	return out, nil
 }

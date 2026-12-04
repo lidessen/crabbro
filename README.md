@@ -243,7 +243,8 @@ before credential injection. Response transforms run in the same Plan → Endpoi
 → Model order on buffered responses. `bodyRewrites` selects JSON objects with a
 JSONPath subset; optional `where` matches fields, `set` replaces or adds fields,
 and `remove` deletes fields. The inline `offload:` list declares proxy offloads
-in the same Plan file; see the [recipe](docs/recipes/claude-code-offload.md#single-file-custom-gateway-plan). `setHeaders` overrides ordinary headers; authentication
+in the same Plan file. Inline offloads default to `failureMode: fail-closed`;
+set `failureMode: fail-open` to override it. See the [recipe](docs/recipes/claude-code-offload.md#single-file-custom-gateway-plan). `setHeaders` overrides ordinary headers; authentication
 and HTTP framing headers are protected. `path` replaces the decoded path and
 `pathPrefix` prepends to it; query values replace individual keys and `null`
 removes a key. Body field paths address JSON objects using dots; drops precede

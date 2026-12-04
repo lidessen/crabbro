@@ -1,9 +1,10 @@
 package config
 
 import (
-	"github.com/lidessen/crabbro/internal/rule"
 	"strings"
 	"testing"
+
+	"github.com/lidessen/crabbro/internal/rule"
 )
 
 func TestBuildOffloadRules(t *testing.T) {
@@ -20,10 +21,26 @@ func TestBuildOffloadRules(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
+		if rs[i].FailureMode != "fail-closed" || d.FailureMode != "fail-closed" || !strings.Contains(rs[i].Script, "failureMode: fail-closed") {
+			t.Fatalf("entry %d: failure mode = %q, script = %s", i, rs[i].FailureMode, rs[i].Script)
+		}
 		m := d.On.Request
 		if m.Method != "POST" || m.Host != want.host || m.Path != want.path || m.PathPrefix != want.prefix || d.Request.Pipeline[0].With["model"] != want.model {
 			t.Fatalf("entry %d: %+v", i, d)
 		}
+	}
+	p.Offload = []PlanOffloadSpec{{Protocol: "responses", Model: "my-model", FailureMode: "fail-open"}}
+	rs, err = BuildOffloadRules(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := rule.ParseYAML(rs[0].Script)
+	if err != nil || rs[0].FailureMode != "fail-open" || doc.FailureMode != "fail-open" || !strings.Contains(rs[0].Script, "failureMode: fail-open") {
+		t.Fatalf("explicit failure mode: rule = %+v, error = %v", rs[0], err)
+	}
+	p.Offload[0].FailureMode = "invalid"
+	if _, err = BuildOffloadRules(p); err == nil || !strings.Contains(err.Error(), "invalid failureMode") {
+		t.Fatalf("invalid failure mode: %v", err)
 	}
 	p.Offload = []PlanOffloadSpec{{Protocol: "responses", ModelOverrides: []PlanOffloadModelOverride{{Models: []string{"x"}, Target: "my-model"}}}}
 	rs, err = BuildOffloadRules(p)
@@ -62,7 +79,10 @@ offload:
 	if _, d := ValidatePlanBytes("test.yaml", "test", []byte(base)); len(d) > 0 {
 		t.Fatalf("valid plan: %+v", d)
 	}
-	for _, change := range []string{strings.Replace(base, "protocol: responses", "protocol: invalid", 1), base + "    unexpected: true\n", strings.Replace(base, "model: model", "model: ''", 1), base + "  - id: '0'\n    protocol: responses\n    model: model\n"} {
+	if _, d := ValidatePlanBytes("test.yaml", "test", []byte(base+"    failureMode: fail-open\n")); len(d) > 0 {
+		t.Fatalf("valid failure mode: %+v", d)
+	}
+	for _, change := range []string{base + "    failureMode: invalid\n", strings.Replace(base, "protocol: responses", "protocol: invalid", 1), base + "    unexpected: true\n", strings.Replace(base, "model: model", "model: ''", 1), base + "  - id: '0'\n    protocol: responses\n    model: model\n"} {
 		if _, d := ValidatePlanBytes("test.yaml", "test", []byte(change)); len(d) == 0 {
 			t.Fatalf("invalid plan accepted: %s", change)
 		}

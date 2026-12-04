@@ -104,7 +104,8 @@ Each `bodyRewrites` entry selects objects using a JSONPath subset. `where`
 optionally matches direct fields, `set` adds or replaces direct fields, and
 `remove` deletes direct fields. Plan, Endpoint, then Model transforms run in
 that order. Inline offloads are managed through the Plan YAML and appear
-read-only in the UI. Enable MITM and trust the local CA as described above.
+read-only in the UI. They default to `failureMode: fail-closed`; set
+`failureMode: fail-open` to override it. Enable MITM and trust the local CA as described above.
 
 
 ## Web Search
