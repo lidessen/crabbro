@@ -2,18 +2,15 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"sync"
-	"time"
-
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-
 	"github.com/lidessen/crabbro/internal/claudecfg"
 	"github.com/lidessen/crabbro/internal/daemonctl"
 	"github.com/lidessen/crabbro/pkg/api"
 	"github.com/lidessen/crabbro/pkg/client"
+	"sync"
+	"time"
 )
 
 // connState is how the app last saw the daemon.
@@ -36,90 +33,6 @@ const listRefreshDebounce = 150 * time.Millisecond
 
 // trajKeep is how many trajectory steps the feed keeps in memory.
 const trajKeep = 400
-
-// gwFetch says how fresh one gateway card's data is. The sync goroutine
-// refetches the five gateway endpoints together, but each answers on its
-// own, so a card whose fetch failed keeps its last-good data as stale
-// beside a card whose fetch answered.
-type gwFetch int
-
-const (
-	// gwUnknown: no successful answer yet. Nothing may be asserted — not
-	// even that the gateway is off, which a zero value would read as.
-	gwUnknown gwFetch = iota
-	// gwFresh: the latest fetch answered.
-	gwFresh
-	// gwStale: the latest fetch failed; the last-good answer is kept and
-	// shown as stale, never as current.
-	gwStale
-)
-
-// gwAnswers is one round of the five gateway endpoint answers, each
-// paired with whether that endpoint answered at all. usageRequest ties
-// the usage response to the exact selection the round fetched.
-type gwAnswers struct {
-	status       api.GatewayStatusResponse
-	statusOK     bool
-	plans        []api.GatewayPlanStatus
-	plansOK      bool
-	routes       []api.GatewayRouteStatus
-	routesOK     bool
-	usage        api.GatewayUsageResponse
-	usageOK      bool
-	usageRequest gwUsageRequest
-	secrets      []api.SecretSummary
-	secretsOK    bool
-}
-
-type gwUsageRequest struct {
-	window   string
-	revision uint64
-}
-
-// gwNext moves one card's fetch state across a round: an answer is fresh,
-// a failed round keeps the last-good answer as stale, and only a card that
-// has never answered stays unknown.
-func gwNext(prev gwFetch, ok bool) gwFetch {
-	if ok {
-		return gwFresh
-	}
-	if prev == gwUnknown {
-		return gwUnknown
-	}
-	return gwStale
-}
-
-// applyGateway writes one round of gateway answers into the store. A
-// failed endpoint keeps its last-good data, marked stale, so a kept answer
-// never passes for a current one, and an endpoint that has never answered
-// leaves nothing to assert.
-func (st *store) applyGateway(ans gwAnswers) {
-	st.gwStatusFetch = gwNext(st.gwStatusFetch, ans.statusOK)
-	if ans.statusOK {
-		st.gwStatus = ans.status
-	}
-	st.gwPlansFetch = gwNext(st.gwPlansFetch, ans.plansOK)
-	if ans.plansOK {
-		st.gwPlans = ans.plans
-	}
-	st.gwRoutesFetch = gwNext(st.gwRoutesFetch, ans.routesOK)
-	if ans.routesOK {
-		st.gwRoutes = ans.routes
-	}
-	st.gwUsageCompleted = ans.usageRequest.revision
-	st.gwUsageFetch = gwNext(st.gwUsageFetch, ans.usageOK)
-	if ans.usageOK {
-		st.gwUsage = ans.usage
-		// Keep the range that was asked for beside the answer: the selected
-		// range may move on before this answer, and a stale answer keeps the
-		// range it was fetched for, not the range asked for now.
-		st.gwUsageAsked = ans.usageRequest.window
-	}
-	st.gwSecretsFetch = gwNext(st.gwSecretsFetch, ans.secretsOK)
-	if ans.secretsOK {
-		st.gwSecrets = ans.secrets
-	}
-}
 
 // store is the state the view reads. The sync goroutine writes it under mu;
 // the frame function reads it under mu. Neither holds it across a network
@@ -298,40 +211,6 @@ func (a *app) mirrorView() {
 	a.mu.Unlock()
 }
 
-func kindForIndex(idx int) string {
-	switch idx {
-	case 1:
-		return "proxy"
-	case 2:
-		return "gateway"
-	default:
-		return ""
-	}
-}
-
-func windowForIndex(idx int) string {
-	switch idx {
-	case 0:
-		return "1h"
-	case 2:
-		return "7d"
-	default:
-		return "24h"
-	}
-}
-
-func (a *app) currentKind() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.mirrorKind
-}
-
-func (a *app) currentUsageRequest() gwUsageRequest {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.mirrorUsage
-}
-
 func (a *app) setServices(sv ui.Services) {
 	a.mu.Lock()
 	a.sv, a.hasSV = sv, true
@@ -354,40 +233,6 @@ func (a *app) note(format string, args ...any) {
 		a.notes = append(a.notes, msg)
 		a.invalidate()
 	})
-}
-
-// nudge asks the sync goroutine for a new snapshot, folding repeats.
-func (a *app) nudge(query string) {
-	select {
-	case a.refresh <- refreshMsg{query: query}:
-	default:
-	}
-}
-
-// nudgeLater asks for a snapshot after a short debounce, so a burst of
-// events costs one refetch.
-func (a *app) nudgeLater() {
-	a.mu.Lock()
-	if a.refreshPending {
-		a.mu.Unlock()
-		return
-	}
-	a.refreshPending = true
-	a.mu.Unlock()
-	time.AfterFunc(listRefreshDebounce, func() {
-		a.mu.Lock()
-		a.refreshPending = false
-		a.mu.Unlock()
-		a.nudge(currentQuery(a))
-	})
-}
-
-// currentQuery reads the search box's text for a debounced refetch. The
-// view thread owns the field; this runs on a timer, so it takes the lock.
-func currentQuery(a *app) string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.mirrorSearch
 }
 
 // run keeps the store fresh until the process ends: ensure the daemon,
@@ -448,13 +293,6 @@ func (a *app) setConn(state connState, errStr string) {
 	a.st.connErr = errStr
 	a.mu.Unlock()
 	a.invalidate()
-}
-
-// showHiddenNow is the hidden-rows switch of the requests toolbar.
-func (a *app) showHiddenNow() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.mirrorHidden
 }
 
 // snapshot fills the store from the list endpoints. It is the pattern the
@@ -521,36 +359,6 @@ func (a *app) snapshot(ctx context.Context, query string) error {
 	a.mu.Unlock()
 	a.invalidate()
 	return nil
-}
-
-// traceRequests is the exchanges the trace joins its capture steps to. It
-// is the unfiltered list: the table's search and its hidden switch narrow
-// what the table shows, not what the trace can describe. When the table's
-// own fetch already is that list, it is reused.
-func (a *app) traceRequests(ctx context.Context, query string, table api.ListRequestsResponse, tableErr error) ([]api.RequestSummary, error) {
-	if tableErr == nil && query == "" && a.showHiddenNow() && a.currentKind() == "" {
-		return table.Requests, nil
-	}
-	all, err := a.c.ListRequests(ctx, client.RequestQuery{Limit: requestListLimit, All: true})
-	return all.Requests, err
-}
-
-// scopeIfNeeded fetches the scope when something can show it: the daemon
-// page, or a session to classify. GET /v1/scope starts an implicit session
-// when none is recording, so a passive window does not ask for it.
-func (a *app) scopeIfNeeded(ctx context.Context, sess *api.Session) (api.ScopeState, bool) {
-	if a.currentPage() == pageDaemon || sess != nil {
-		sc, err := a.c.Scope(ctx)
-		return sc, err == nil
-	}
-	return api.ScopeState{}, false
-}
-
-// currentPage is the page the sidebar shows.
-func (a *app) currentPage() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.mirrorPage
 }
 
 // follow applies events as they come, refetching on request changes, and
@@ -651,27 +459,6 @@ func (a *app) refreshNow(ctx context.Context) {
 	a.invalidate()
 }
 
-// refreshDetail fetches the selected request's detail when it is stale.
-func (a *app) refreshDetail(ctx context.Context) {
-	a.mu.Lock()
-	id := a.st.detailID
-	a.mu.Unlock()
-	if id == "" {
-		return
-	}
-	d, err := a.c.GetRequest(ctx, id, client.Include{Headers: true, Body: true, RuleTrace: true})
-	a.mu.Lock()
-	if id == a.st.detailID {
-		if err != nil {
-			a.st.detail, a.st.detailErr = nil, err.Error()
-		} else {
-			a.st.detail, a.st.detailErr = &d, ""
-		}
-	}
-	a.mu.Unlock()
-	a.invalidate()
-}
-
 // applyEvent applies one event to the store, per the UI API doc: request
 // events refetch their row, scope events replace the scope snapshot, and
 // activity events append to the timeline.
@@ -716,188 +503,6 @@ func (a *app) applyEvent(ev api.Event) {
 		}
 		a.nudgeLater()
 	}
-}
-
-// currentDetailID is the request the detail pane shows, "" for none.
-func (a *app) currentDetailID() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.st.detailID
-}
-
-// recordingNow says an explicit recording session is open. The daemon names
-// the implicit session a scope command started "scope", which is how it
-// keeps that apart from a recording window.
-func (a *app) recordingNow() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	s := a.st.session
-	return s != nil && s.Recording && s.Name != "scope"
-}
-
-// selectRequest makes id the detail's request, fetching what it shows.
-func (a *app) selectRequest(id string) {
-	a.mu.Lock()
-	a.st.detailID = id
-	a.st.detail = nil
-	a.st.detailErr = ""
-	a.mu.Unlock()
-	if id == "" {
-		a.invalidate()
-		return
-	}
-	go func() {
-		d, err := a.c.GetRequest(a.ctx, id, client.Include{Headers: true, Body: true, RuleTrace: true})
-		a.mu.Lock()
-		if string(a.st.detailID) == id {
-			if err != nil {
-				a.st.detail, a.st.detailErr = nil, err.Error()
-			} else {
-				a.st.detail, a.st.detailErr = &d, ""
-			}
-		}
-		a.mu.Unlock()
-		a.invalidate()
-	}()
-}
-
-// The actions below run their client call on a goroutine and report back
-// through the queue, so a slow daemon never blocks a frame.
-
-func (a *app) actStartRecording() {
-	a.setBusy("starting recording")
-	go func() {
-		name := a.sessionNameLocked()
-		if name == "" {
-			// An unnamed session would head the trace as just "Trace".
-			name = "Recording " + time.Now().Format("15:04")
-		}
-		_, err := a.c.StartRecording(a.ctx, name)
-		a.post(func() {
-			a.setBusy("")
-			if err != nil {
-				a.note("record start: %v", err)
-			}
-			a.nudge("")
-		})
-	}()
-}
-
-func (a *app) actStopRecording() {
-	a.setBusy("stopping recording")
-	go func() {
-		_, err := a.c.StopRecording(a.ctx, "")
-		a.post(func() {
-			a.setBusy("")
-			if err != nil {
-				a.note("record stop: %v", err)
-			}
-			a.nudge("")
-		})
-	}()
-}
-
-func (a *app) actSetMITMEnabled(enabled bool) {
-	a.setBusy("changing HTTPS interception")
-	go func() {
-		err := a.c.SetMITMEnabled(a.ctx, enabled)
-		a.post(func() {
-			a.setBusy("")
-			if err != nil {
-				a.note("HTTPS interception: %v", err)
-			}
-			a.nudge("")
-		})
-	}()
-}
-
-func (a *app) actToggleRule(id string, enable bool) {
-	a.setBusy(map[bool]string{true: "enabling", false: "disabling"}[enable] + " " + id)
-	go func() {
-		var err error
-		if enable {
-			_, err = a.c.EnableRule(a.ctx, id)
-		} else {
-			_, err = a.c.DisableRule(a.ctx, id)
-		}
-		a.post(func() {
-			a.setBusy("")
-			if err != nil {
-				a.note("rule toggle: %v", err)
-			}
-			a.nudge("")
-		})
-	}()
-}
-
-func (a *app) actDeleteRule(id string) {
-	a.setBusy("deleting " + id)
-	go func() {
-		err := a.c.DeleteRule(a.ctx, id)
-		a.post(func() {
-			a.setBusy("")
-			if err != nil {
-				a.note("rule delete: %v", err)
-			}
-			a.nudge("")
-		})
-	}()
-}
-
-// actSaveRule writes the script draft back to the rule. Only the script is
-// sent: the priority and everything else stay as the daemon has them.
-func (a *app) actSaveRule(id, script string) {
-	a.setBusy("saving " + id)
-	go func() {
-		_, err := a.c.UpdateRule(a.ctx, id, api.UpdateRuleRequest{Script: &script})
-		a.post(func() {
-			a.setBusy("")
-			if err != nil {
-				a.note("rule save: %v", err)
-			}
-			a.nudge("")
-		})
-	}()
-}
-
-func (a *app) actReplay(id string) {
-	a.setBusy("replaying " + id)
-	go func() {
-		res, err := a.c.Replay(a.ctx, api.VerifyRequest{RequestID: id})
-		a.post(func() {
-			a.setBusy("")
-			if replayingID == id {
-				replayingID = ""
-			}
-			switch {
-			case err != nil:
-				a.note("replay: %v", err)
-			case res.OK:
-				a.note("replay %s: ok (status %d)", id, res.Status)
-			default:
-				msg := "replay failed"
-				if len(res.Errors) > 0 {
-					msg = res.Errors[0]
-				}
-				a.note("replay %s: %s", id, msg)
-			}
-			a.nudge("")
-		})
-	}()
-}
-
-func (a *app) actScopeReset() {
-	a.setBusy("resetting scope")
-	go func() {
-		_, err := a.c.ScopeReset(a.ctx)
-		a.post(func() {
-			a.setBusy("")
-			if err != nil {
-				a.note("scope reset: %v", err)
-			}
-			a.nudge("")
-		})
-	}()
 }
 
 func (a *app) actStartDaemon() {
@@ -950,188 +555,11 @@ func (a *app) actRestartDaemon() {
 	}()
 }
 
-func (a *app) actStartGateway() { a.actSetGateway(true) }
-
-func (a *app) actStopGateway() { a.actSetGateway(false) }
-
-func (a *app) actSetGateway(start bool) {
-	action := "stop"
-	if start {
-		action = "start"
-	}
-	a.setBusy(action + " gateway")
-	go func() {
-		var status api.GatewayStatusResponse
-		var err error
-		if start {
-			status, err = a.c.StartGateway(a.ctx, "")
-		} else {
-			status, err = a.c.StopGateway(a.ctx)
-		}
-		if err == nil {
-			a.mu.Lock()
-			a.st.gwStatus, a.st.gwStatusFetch = status, gwFresh
-			a.mu.Unlock()
-		}
-		a.refreshNow(a.ctx)
-		a.post(func() {
-			a.setBusy("")
-			if err != nil {
-				a.note("gateway %s: %v", action, err)
-			} else {
-				if start {
-					a.note("gateway started")
-				} else {
-					a.note("gateway stopped")
-				}
-			}
-			a.nudge("")
-		})
-	}()
-}
-
-func (a *app) actResetCooldown(planID string) {
-	a.setBusy("clearing cooldown")
-	go func() {
-		err := a.c.ResetGatewayPlanCooldown(a.ctx, planID)
-		a.post(func() {
-			a.setBusy("")
-			if err != nil {
-				a.note("reset cooldown: %v", err)
-			} else {
-				a.note("cleared cooldown for %s", planID)
-			}
-			a.nudge("")
-		})
-	}()
-}
-
-func (a *app) actReloadGateway() {
-	a.setBusy("reloading gateway")
-	go func() {
-		complete, diags, err := a.c.ReloadGateway(a.ctx)
-		a.post(func() {
-			a.setBusy("")
-			switch {
-			case err != nil:
-				a.note("gateway reload: %v", err)
-			case !complete && len(diags) > 0:
-				a.note("gateway reloaded with %d diagnostic(s)", len(diags))
-			default:
-				a.note("gateway config reloaded")
-			}
-			a.nudge("")
-		})
-	}()
-}
-
-func (a *app) actSaveSecret(name, val string) {
-	if name == "" || val == "" {
-		a.note("secret name and value are required")
-		return
-	}
-	a.setBusy("saving secret")
-	go func() {
-		err := a.c.SetSecret(a.ctx, name, val)
-		a.post(func() {
-			a.setBusy("")
-			a.gwSecretVal = ""
-			if err != nil {
-				a.note("save secret: %v", err)
-			} else {
-				a.gwSecretName = ""
-				a.note("saved secret %s", name)
-			}
-			a.nudge("")
-		})
-	}()
-}
-
-func (a *app) actDeleteSecret(name string) {
-	a.setBusy("deleting secret")
-	go func() {
-		err := a.c.DeleteSecret(a.ctx, name)
-		a.post(func() {
-			a.setBusy("")
-			if err != nil {
-				a.note("delete secret: %v", err)
-			} else {
-				a.note("deleted secret %s", name)
-			}
-			a.nudge("")
-		})
-	}()
-}
-
-func (a *app) sessionNameLocked() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.sessionName
-}
-
 func (a *app) setBusy(what string) {
 	a.mu.Lock()
 	a.busy = what
 	a.mu.Unlock()
 	a.invalidate()
-}
-
-// ---------------------------------------------------------------------------
-// helpers
-
-func payloadJSON(payload any, out any) bool {
-	if payload == nil {
-		return false
-	}
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return false
-	}
-	return json.Unmarshal(b, out) == nil
-}
-
-func hasActivity(items []api.Activity, id string) bool {
-	for _, it := range items {
-		if it.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
-// reverseRequests returns the list newest first.
-func reverseRequests(in []api.RequestSummary) []api.RequestSummary {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]api.RequestSummary, len(in))
-	for i, r := range in {
-		out[len(in)-1-i] = r
-	}
-	return out
-}
-
-// reverseActivity returns the trajectory newest first.
-func reverseActivity(in []api.Activity) []api.Activity {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]api.Activity, len(in))
-	for i, r := range in {
-		out[len(in)-1-i] = r
-	}
-	return out
-}
-
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
 }
 
 // askQuestion shows the native dialog with OK first, Cancel second.
@@ -1144,18 +572,4 @@ func (a *app) askQuestion(message, detail string) (bool, error) {
 		Buttons: []string{"Delete", "Cancel"},
 	})
 	return err == nil && res.Button == 0, err
-}
-
-func (a *app) actRefreshGatewayQuotas() {
-	a.setBusy("refreshing quotas")
-	go func() {
-		_, err := a.c.RefreshGatewayQuotas(a.ctx)
-		a.post(func() {
-			a.setBusy("")
-			if err != nil {
-				a.note("refresh quotas: %v", err)
-			}
-			a.nudge("")
-		})
-	}()
 }

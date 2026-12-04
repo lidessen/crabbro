@@ -1,0 +1,250 @@
+package main
+
+import (
+	"github.com/lidessen/crabbro/pkg/api"
+)
+
+// gwFetch says how fresh one gateway card's data is. The sync goroutine
+// refetches the five gateway endpoints together, but each answers on its
+// own, so a card whose fetch failed keeps its last-good data as stale
+// beside a card whose fetch answered.
+type gwFetch int
+
+const (
+	// gwUnknown: no successful answer yet. Nothing may be asserted — not
+	// even that the gateway is off, which a zero value would read as.
+	gwUnknown gwFetch = iota
+	// gwFresh: the latest fetch answered.
+	gwFresh
+	// gwStale: the latest fetch failed; the last-good answer is kept and
+	// shown as stale, never as current.
+	gwStale
+)
+
+// gwAnswers is one round of the five gateway endpoint answers, each
+// paired with whether that endpoint answered at all. usageRequest ties
+// the usage response to the exact selection the round fetched.
+type gwAnswers struct {
+	status       api.GatewayStatusResponse
+	statusOK     bool
+	plans        []api.GatewayPlanStatus
+	plansOK      bool
+	routes       []api.GatewayRouteStatus
+	routesOK     bool
+	usage        api.GatewayUsageResponse
+	usageOK      bool
+	usageRequest gwUsageRequest
+	secrets      []api.SecretSummary
+	secretsOK    bool
+}
+
+type gwUsageRequest struct {
+	window   string
+	revision uint64
+}
+
+// gwNext moves one card's fetch state across a round: an answer is fresh,
+// a failed round keeps the last-good answer as stale, and only a card that
+// has never answered stays unknown.
+func gwNext(prev gwFetch, ok bool) gwFetch {
+	if ok {
+		return gwFresh
+	}
+	if prev == gwUnknown {
+		return gwUnknown
+	}
+	return gwStale
+}
+
+// applyGateway writes one round of gateway answers into the store. A
+// failed endpoint keeps its last-good data, marked stale, so a kept answer
+// never passes for a current one, and an endpoint that has never answered
+// leaves nothing to assert.
+func (st *store) applyGateway(ans gwAnswers) {
+	st.gwStatusFetch = gwNext(st.gwStatusFetch, ans.statusOK)
+	if ans.statusOK {
+		st.gwStatus = ans.status
+	}
+	st.gwPlansFetch = gwNext(st.gwPlansFetch, ans.plansOK)
+	if ans.plansOK {
+		st.gwPlans = ans.plans
+	}
+	st.gwRoutesFetch = gwNext(st.gwRoutesFetch, ans.routesOK)
+	if ans.routesOK {
+		st.gwRoutes = ans.routes
+	}
+	st.gwUsageCompleted = ans.usageRequest.revision
+	st.gwUsageFetch = gwNext(st.gwUsageFetch, ans.usageOK)
+	if ans.usageOK {
+		st.gwUsage = ans.usage
+		// Keep the range that was asked for beside the answer: the selected
+		// range may move on before this answer, and a stale answer keeps the
+		// range it was fetched for, not the range asked for now.
+		st.gwUsageAsked = ans.usageRequest.window
+	}
+	st.gwSecretsFetch = gwNext(st.gwSecretsFetch, ans.secretsOK)
+	if ans.secretsOK {
+		st.gwSecrets = ans.secrets
+	}
+}
+
+func kindForIndex(idx int) string {
+	switch idx {
+	case 1:
+		return "proxy"
+	case 2:
+		return "gateway"
+	default:
+		return ""
+	}
+}
+
+func windowForIndex(idx int) string {
+	switch idx {
+	case 0:
+		return "1h"
+	case 2:
+		return "7d"
+	default:
+		return "24h"
+	}
+}
+
+func (a *app) currentKind() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.mirrorKind
+}
+
+func (a *app) currentUsageRequest() gwUsageRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.mirrorUsage
+}
+
+func (a *app) actStartGateway() { a.actSetGateway(true) }
+
+func (a *app) actStopGateway() { a.actSetGateway(false) }
+
+func (a *app) actSetGateway(start bool) {
+	action := "stop"
+	if start {
+		action = "start"
+	}
+	a.setBusy(action + " gateway")
+	go func() {
+		var status api.GatewayStatusResponse
+		var err error
+		if start {
+			status, err = a.c.StartGateway(a.ctx, "")
+		} else {
+			status, err = a.c.StopGateway(a.ctx)
+		}
+		if err == nil {
+			a.mu.Lock()
+			a.st.gwStatus, a.st.gwStatusFetch = status, gwFresh
+			a.mu.Unlock()
+		}
+		a.refreshNow(a.ctx)
+		a.post(func() {
+			a.setBusy("")
+			if err != nil {
+				a.note("gateway %s: %v", action, err)
+			} else {
+				if start {
+					a.note("gateway started")
+				} else {
+					a.note("gateway stopped")
+				}
+			}
+			a.nudge("")
+		})
+	}()
+}
+
+func (a *app) actResetCooldown(planID string) {
+	a.setBusy("clearing cooldown")
+	go func() {
+		err := a.c.ResetGatewayPlanCooldown(a.ctx, planID)
+		a.post(func() {
+			a.setBusy("")
+			if err != nil {
+				a.note("reset cooldown: %v", err)
+			} else {
+				a.note("cleared cooldown for %s", planID)
+			}
+			a.nudge("")
+		})
+	}()
+}
+
+func (a *app) actReloadGateway() {
+	a.setBusy("reloading gateway")
+	go func() {
+		complete, diags, err := a.c.ReloadGateway(a.ctx)
+		a.post(func() {
+			a.setBusy("")
+			switch {
+			case err != nil:
+				a.note("gateway reload: %v", err)
+			case !complete && len(diags) > 0:
+				a.note("gateway reloaded with %d diagnostic(s)", len(diags))
+			default:
+				a.note("gateway config reloaded")
+			}
+			a.nudge("")
+		})
+	}()
+}
+
+func (a *app) actSaveSecret(name, val string) {
+	if name == "" || val == "" {
+		a.note("secret name and value are required")
+		return
+	}
+	a.setBusy("saving secret")
+	go func() {
+		err := a.c.SetSecret(a.ctx, name, val)
+		a.post(func() {
+			a.setBusy("")
+			a.gwSecretVal = ""
+			if err != nil {
+				a.note("save secret: %v", err)
+			} else {
+				a.gwSecretName = ""
+				a.note("saved secret %s", name)
+			}
+			a.nudge("")
+		})
+	}()
+}
+
+func (a *app) actDeleteSecret(name string) {
+	a.setBusy("deleting secret")
+	go func() {
+		err := a.c.DeleteSecret(a.ctx, name)
+		a.post(func() {
+			a.setBusy("")
+			if err != nil {
+				a.note("delete secret: %v", err)
+			} else {
+				a.note("deleted secret %s", name)
+			}
+			a.nudge("")
+		})
+	}()
+}
+
+func (a *app) actRefreshGatewayQuotas() {
+	a.setBusy("refreshing quotas")
+	go func() {
+		_, err := a.c.RefreshGatewayQuotas(a.ctx)
+		a.post(func() {
+			a.setBusy("")
+			if err != nil {
+				a.note("refresh quotas: %v", err)
+			}
+			a.nudge("")
+		})
+	}()
+}
