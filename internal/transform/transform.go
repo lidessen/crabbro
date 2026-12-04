@@ -22,6 +22,7 @@ type Spec struct {
 	Query            map[string]*string `yaml:"query,omitempty" json:"query,omitempty"`
 	DropBodyFields   []string           `yaml:"dropBodyFields,omitempty" json:"dropBodyFields,omitempty"`
 	RenameBodyFields map[string]string  `yaml:"renameBodyFields,omitempty" json:"renameBodyFields,omitempty"`
+	BodyRewrites     []JSONRewriteSpec  `yaml:"bodyRewrites,omitempty" json:"bodyRewrites,omitempty"`
 	SetBodyFields    map[string]any     `yaml:"setBodyFields,omitempty" json:"setBodyFields,omitempty"`
 }
 
@@ -67,6 +68,9 @@ func (s Spec) Validate(protected ...string) error {
 		if !validPath(p) {
 			return fmt.Errorf("invalid body field path")
 		}
+	}
+	if _, err := CompileJSONRewrites(s.BodyRewrites); err != nil {
+		return err
 	}
 	return nil
 }
@@ -143,7 +147,7 @@ func apply(u *url.URL, h http.Header, body []byte, s Spec, request bool, protect
 		}
 		out.RawQuery = q.Encode()
 	}
-	if len(s.DropBodyFields)+len(s.RenameBodyFields)+len(s.SetBodyFields) > 0 {
+	if len(s.DropBodyFields)+len(s.RenameBodyFields)+len(s.SetBodyFields)+len(s.BodyRewrites) > 0 {
 		var obj map[string]any
 		dec := json.NewDecoder(bytes.NewReader(b))
 		dec.UseNumber()
@@ -167,6 +171,15 @@ func apply(u *url.URL, h http.Header, body []byte, s Spec, request bool, protect
 		}
 		for _, p := range sorted(s.SetBodyFields) {
 			if err := put(obj, p, cloneBodyValue(s.SetBodyFields[p])); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+		if len(s.BodyRewrites) > 0 {
+			compiled, err := CompileJSONRewrites(s.BodyRewrites)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if _, err = ApplyJSONRewrites(obj, compiled, maxJSONRewriteBytes); err != nil {
 				return nil, nil, nil, err
 			}
 		}

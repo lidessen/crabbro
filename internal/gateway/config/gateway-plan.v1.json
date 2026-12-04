@@ -120,6 +120,8 @@
         "leadTime": { "$ref": "#/$defs/duration" }
       }
     },
+    "requestTransform": { "$ref": "#/$defs/requestTransform" },
+    "responseTransform": { "$ref": "#/$defs/responseTransform" },
     "endpoints": {
       "type": "object",
       "minProperties": 1,
@@ -155,7 +157,8 @@
         "query": { "type": "object", "additionalProperties": { "type": ["string", "null"] } },
         "dropBodyFields": { "type": "array", "items": { "$ref": "#/$defs/bodyPath" } },
         "renameBodyFields": { "type": "object", "propertyNames": { "$ref": "#/$defs/bodyPath" }, "additionalProperties": { "$ref": "#/$defs/bodyPath" } },
-        "setBodyFields": { "type": "object", "propertyNames": { "$ref": "#/$defs/bodyPath" } }
+        "setBodyFields": { "type": "object", "propertyNames": { "$ref": "#/$defs/bodyPath" } },
+        "bodyRewrites": { "type": "array", "maxItems": 32, "items": { "type": "object", "additionalProperties": false, "required": ["select"], "properties": { "select": { "type": "string", "minLength": 1 }, "where": { "type": "object" }, "set": { "type": "object" }, "remove": { "type": "array", "items": { "type": "string" } } } } }
       }
     },
     "responseTransform": {

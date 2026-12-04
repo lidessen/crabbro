@@ -105,24 +105,26 @@ func ParseDuration(raw string) (time.Duration, error) {
 
 // Plan configures one coding plan or decision backend.
 type Plan struct {
-	Version       int                      `yaml:"version" json:"version"`
-	ID            string                   `yaml:"id" json:"id"`
-	Enabled       *bool                    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	Direct        *DirectSpec              `yaml:"direct,omitempty" json:"direct,omitempty"`
-	Description   string                   `yaml:"description,omitempty" json:"description,omitempty"`
-	Provider      string                   `yaml:"provider,omitempty" json:"provider,omitempty"`
-	Auth          *AuthSpec                `yaml:"auth,omitempty" json:"auth,omitempty"`
-	Credential    string                   `yaml:"credential,omitempty" json:"credential,omitempty"`
-	Credentials   *CredentialPool          `yaml:"credentials,omitempty" json:"credentials,omitempty"`
-	SIWC          *SIWCSpec                `yaml:"siwc,omitempty" json:"siwc,omitempty"`
-	ProxyURL      string                   `yaml:"proxyUrl,omitempty" json:"proxyUrl,omitempty"`
-	Timeout       TimeoutSpec              `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	Cache         CacheSpec                `yaml:"cache,omitempty" json:"cache,omitempty"`
-	Limits        LimitsSpec               `yaml:"limits,omitempty" json:"limits,omitempty"`
-	AutoReset     AutoResetSpec            `yaml:"autoReset,omitempty" json:"autoReset,omitempty"`
-	QuotaReminder QuotaReminderSpec        `yaml:"quotaReminder,omitempty" json:"quotaReminder,omitempty"`
-	Endpoints     map[string]*EndpointSpec `yaml:"endpoints" json:"endpoints"`
-	Models        map[string]*ModelSpec    `yaml:"models" json:"models"`
+	Version           int                      `yaml:"version" json:"version"`
+	ID                string                   `yaml:"id" json:"id"`
+	Enabled           *bool                    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Direct            *DirectSpec              `yaml:"direct,omitempty" json:"direct,omitempty"`
+	Description       string                   `yaml:"description,omitempty" json:"description,omitempty"`
+	Provider          string                   `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Auth              *AuthSpec                `yaml:"auth,omitempty" json:"auth,omitempty"`
+	Credential        string                   `yaml:"credential,omitempty" json:"credential,omitempty"`
+	Credentials       *CredentialPool          `yaml:"credentials,omitempty" json:"credentials,omitempty"`
+	SIWC              *SIWCSpec                `yaml:"siwc,omitempty" json:"siwc,omitempty"`
+	ProxyURL          string                   `yaml:"proxyUrl,omitempty" json:"proxyUrl,omitempty"`
+	Timeout           TimeoutSpec              `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	Cache             CacheSpec                `yaml:"cache,omitempty" json:"cache,omitempty"`
+	Limits            LimitsSpec               `yaml:"limits,omitempty" json:"limits,omitempty"`
+	AutoReset         AutoResetSpec            `yaml:"autoReset,omitempty" json:"autoReset,omitempty"`
+	QuotaReminder     QuotaReminderSpec        `yaml:"quotaReminder,omitempty" json:"quotaReminder,omitempty"`
+	RequestTransform  transform.Spec           `yaml:"requestTransform,omitempty" json:"requestTransform,omitempty"`
+	ResponseTransform transform.ResponseSpec   `yaml:"responseTransform,omitempty" json:"responseTransform,omitempty"`
+	Endpoints         map[string]*EndpointSpec `yaml:"endpoints" json:"endpoints"`
+	Models            map[string]*ModelSpec    `yaml:"models" json:"models"`
 }
 
 // AuthSpec configures one authentication method. Secret values remain in the secret store.

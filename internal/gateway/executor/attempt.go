@@ -163,7 +163,7 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	if upReq.Header.Get("User-Agent") == "" {
 		upReq.Header.Set("User-Agent", "crabbro-gateway/1.0")
 	}
-	upBody, err = transform.Request(upReq, upBody, cand.Endpoint.AuthHeader, cand.Endpoint.RequestTransform, cand.ModelSpec.RequestTransform)
+	upBody, err = transform.Request(upReq, upBody, cand.Endpoint.AuthHeader, planRequestTransform(cand.Plan), cand.Endpoint.RequestTransform, cand.ModelSpec.RequestTransform)
 	if err != nil {
 		ttftTimer.Stop()
 		*attempts = append(*attempts, shared.GatewayAttempt{Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Model: cand.Target.Model, Protocol: cand.EndpointProto, Status: http.StatusBadRequest, ErrorKind: ErrKindClientBadRequest, ErrorMessage: secret.ScrubText(err.Error(), scrubVals...)})
@@ -247,7 +247,7 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 			return &attemptOutcome{}
 		}
 		if readErr == nil && !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
-			resp.Header, errBody, readErr = transform.Response(resp.Header, errBody, cand.Endpoint.AuthHeader, cand.Endpoint.ResponseTransform, cand.ModelSpec.ResponseTransform)
+			resp.Header, errBody, readErr = transform.Response(resp.Header, errBody, cand.Endpoint.AuthHeader, planResponseTransform(cand.Plan), cand.Endpoint.ResponseTransform, cand.ModelSpec.ResponseTransform)
 			resp.Header = scrub.ScrubHeaders(resp.Header, scrubVals, cand.Endpoint.AuthHeader)
 			errBody = []byte(scrub.ScrubText(string(errBody), scrubVals...))
 		}
@@ -360,7 +360,7 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 	defer resp.Body.Close()
 	respBytes, readErr := transform.ReadResponse(resp.Body)
 	if readErr == nil {
-		resp.Header, respBytes, readErr = transform.Response(resp.Header, respBytes, cand.Endpoint.AuthHeader, cand.Endpoint.ResponseTransform, cand.ModelSpec.ResponseTransform)
+		resp.Header, respBytes, readErr = transform.Response(resp.Header, respBytes, cand.Endpoint.AuthHeader, planResponseTransform(cand.Plan), cand.Endpoint.ResponseTransform, cand.ModelSpec.ResponseTransform)
 		resp.Header = scrub.ScrubHeaders(resp.Header, scrubVals, cand.Endpoint.AuthHeader)
 		respBytes = []byte(scrub.ScrubText(string(respBytes), scrubVals...))
 	}
@@ -472,4 +472,18 @@ func stripSourceProtocolHeaders(headers http.Header, source, target string) {
 			}
 		}
 	}
+}
+
+func planRequestTransform(plan *config.Plan) transform.Spec {
+	if plan == nil {
+		return transform.Spec{}
+	}
+	return plan.RequestTransform
+}
+
+func planResponseTransform(plan *config.Plan) transform.ResponseSpec {
+	if plan == nil {
+		return transform.ResponseSpec{}
+	}
+	return plan.ResponseTransform
 }

@@ -149,7 +149,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 		if upReq.Header.Get("User-Agent") == "" {
 			upReq.Header.Set("User-Agent", "crabbro-gateway/1.0")
 		}
-		upBody, err = transform.Request(upReq, upBody, cand.Endpoint.AuthHeader, cand.Endpoint.RequestTransform, cand.ModelSpec.RequestTransform)
+		upBody, err = transform.Request(upReq, upBody, cand.Endpoint.AuthHeader, planRequestTransform(cand.Plan), cand.Endpoint.RequestTransform, cand.ModelSpec.RequestTransform)
 		if err != nil {
 			timer.Stop()
 			cancelReq()
@@ -189,7 +189,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 
 		respBytes, readErr := transform.ReadResponse(resp.Body)
 		if readErr == nil && !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
-			resp.Header, respBytes, readErr = transform.Response(resp.Header, respBytes, cand.Endpoint.AuthHeader, cand.Endpoint.ResponseTransform, cand.ModelSpec.ResponseTransform)
+			resp.Header, respBytes, readErr = transform.Response(resp.Header, respBytes, cand.Endpoint.AuthHeader, planResponseTransform(cand.Plan), cand.Endpoint.ResponseTransform, cand.ModelSpec.ResponseTransform)
 			resp.Header = scrub.ScrubHeaders(resp.Header, scrubVals, cand.Endpoint.AuthHeader)
 			respBytes = []byte(scrub.ScrubText(string(respBytes), scrubVals...))
 		}

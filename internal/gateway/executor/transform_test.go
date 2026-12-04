@@ -45,8 +45,9 @@ func TestRequestTransformsGenerationAndDecision(t *testing.T) {
 			ep := p.Endpoints[config.ProtocolAnthropic]
 			model := p.Models["claude-0"]
 			path, mode := "/custom", "model"
+			p.RequestTransform = transform.Spec{SetBodyFields: map[string]any{"planValue": "plan"}, SetHeaders: map[string]string{"X-Order": "plan"}}
 			ep.Headers = map[string]string{"anthropic-beta": "beta", "x-stainless-lang": "go"}
-			ep.RequestTransform = transform.Spec{StripHeaders: []string{"anthropic-beta", "x-stainless-*", "user-agent"}, Path: &path, Query: map[string]*string{"mode": &mode, "remove": nil}, DropBodyFields: []string{"drop"}, RenameBodyFields: map[string]string{"old": "new"}, SetHeaders: map[string]string{"X-Order": "endpoint"}}
+			ep.RequestTransform = transform.Spec{StripHeaders: []string{"anthropic-beta", "x-stainless-*", "user-agent"}, Path: &path, Query: map[string]*string{"mode": &mode, "remove": nil}, DropBodyFields: []string{"drop"}, RenameBodyFields: map[string]string{"old": "new", "planValue": "fromPlan"}, SetHeaders: map[string]string{"X-Order": "endpoint"}}
 			model.RequestTransform = transform.Spec{SetHeaders: map[string]string{"X-Order": "model"}, SetBodyFields: map[string]any{"new": "model"}}
 			if decision {
 				p.Endpoints = map[string]*config.EndpointSpec{config.ProtocolTypeSafeJev: ep}
@@ -72,7 +73,7 @@ func TestRequestTransformsGenerationAndDecision(t *testing.T) {
 				}
 			}
 			b := up.body.Load().(string)
-			if !strings.Contains(b, `"new":"model"`) || strings.Contains(b, `"drop"`) || strings.Contains(b, `"old"`) {
+			if !strings.Contains(b, `"new":"model"`) || !strings.Contains(b, `"fromPlan":"plan"`) || strings.Contains(b, `"drop"`) || strings.Contains(b, `"old"`) {
 				t.Errorf("body %s", b)
 			}
 		})
@@ -130,8 +131,9 @@ func TestResponseTransformsGenerationAndDecision(t *testing.T) {
 			p := snap.Plans["plan-0"]
 			ep := p.Endpoints[config.ProtocolAnthropic]
 			model := p.Models["claude-0"]
-			ep.ResponseTransform = transform.ResponseSpec{UnwrapPath: "data", StripHeaders: []string{"x-remove"}}
-			model.ResponseTransform = transform.ResponseSpec{RenameBodyFields: map[string]string{"usage.in": "usage.input_tokens", "usage.out": "usage.output_tokens"}, SetHeaders: map[string]string{"X-Order": "model"}}
+			p.ResponseTransform = transform.ResponseSpec{UnwrapPath: "data", SetHeaders: map[string]string{"X-Order": "plan"}}
+			ep.ResponseTransform = transform.ResponseSpec{RenameBodyFields: map[string]string{"model": "planModel"}, StripHeaders: []string{"x-remove"}}
+			model.ResponseTransform = transform.ResponseSpec{RenameBodyFields: map[string]string{"planModel": "model", "usage.in": "usage.input_tokens", "usage.out": "usage.output_tokens"}, SetHeaders: map[string]string{"X-Order": "model"}}
 			if decision {
 				p.Endpoints = map[string]*config.EndpointSpec{config.ProtocolTypeSafeJev: ep}
 				model.Capabilities.StructuredOutput = true
@@ -185,4 +187,21 @@ func TestResponseTransformErrorAndSSE(t *testing.T) {
 			t.Fatalf("status=%d headers=%v body=%s", rec.Code, rec.Header(), rec.Body)
 		}
 	})
+}
+
+func TestPlanBodyRewriteIsIsolatedOnFailover(t *testing.T) {
+	first := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	second := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, anthropicOK) })
+	exec, snap := newExecutorFixture(t, first, second)
+	snap.Plans["plan-0"].RequestTransform.BodyRewrites = []transform.JSONRewriteSpec{{Select: "$.messages[*]", Where: map[string]any{"role": "user"}, Set: map[string]any{"marker": "first"}}}
+	rec := serveAnthropic(t, exec, snap, `{"model":"coding-main","messages":[{"role":"user","content":"hello"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(first.body.Load().(string), `"marker":"first"`) {
+		t.Errorf("first body: %s", first.body.Load())
+	}
+	if strings.Contains(second.body.Load().(string), `"marker"`) {
+		t.Errorf("second body: %s", second.body.Load())
+	}
 }

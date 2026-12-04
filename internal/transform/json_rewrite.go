@@ -41,17 +41,17 @@ type jsonRewriteValue struct {
 	size  int64
 }
 
-type jsonRewriteSpec struct {
-	Select string         `json:"select"`
-	Where  map[string]any `json:"where"`
-	Set    map[string]any `json:"set"`
-	Remove []string       `json:"remove"`
+type JSONRewriteSpec struct {
+	Select string         `yaml:"select" json:"select"`
+	Where  map[string]any `yaml:"where,omitempty" json:"where,omitempty"`
+	Set    map[string]any `yaml:"set,omitempty" json:"set,omitempty"`
+	Remove []string       `yaml:"remove,omitempty" json:"remove,omitempty"`
 }
 
 // ParseJSONRewrites validates and compiles the edits in one pipeline action.
 func ParseJSONRewrites(params map[string]any) ([]JSONRewrite, error) {
 	var spec struct {
-		Edits []jsonRewriteSpec `json:"edits"`
+		Edits []JSONRewriteSpec `json:"edits"`
 	}
 	encoded, err := json.Marshal(params)
 	if err != nil || len(encoded) > maxJSONRewriteBytes {
@@ -64,8 +64,29 @@ func ParseJSONRewrites(params map[string]any) ([]JSONRewrite, error) {
 		return nil, errors.New("JSON rewrite requires an edits list of 1 to 32 entries")
 	}
 
-	edits := make([]JSONRewrite, 0, len(spec.Edits))
-	for i, edit := range spec.Edits {
+	return CompileJSONRewrites(spec.Edits)
+}
+
+// CompileJSONRewrites validates and compiles declarative rewrite specs.
+func CompileJSONRewrites(specs []JSONRewriteSpec) ([]JSONRewrite, error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	if len(specs) > maxJSONRewriteEdits {
+		return nil, errors.New("JSON rewrite requires an edits list of 1 to 32 entries")
+	}
+	encoded, err := json.Marshal(specs)
+	if err != nil || len(encoded) > maxJSONRewriteBytes {
+		return nil, errors.New("invalid JSON rewrite parameters")
+	}
+	var normalized []JSONRewriteSpec
+	dec := json.NewDecoder(bytes.NewReader(encoded))
+	dec.UseNumber()
+	if err := dec.Decode(&normalized); err != nil {
+		return nil, errors.New("invalid JSON rewrite parameters")
+	}
+	edits := make([]JSONRewrite, 0, len(normalized))
+	for i, edit := range normalized {
 		compiled, err := compileJSONRewrite(edit)
 		if err != nil {
 			return nil, fmt.Errorf("JSON rewrite edit %d: %w", i+1, err)
@@ -75,7 +96,7 @@ func ParseJSONRewrites(params map[string]any) ([]JSONRewrite, error) {
 	return edits, nil
 }
 
-func compileJSONRewrite(spec jsonRewriteSpec) (JSONRewrite, error) {
+func compileJSONRewrite(spec JSONRewriteSpec) (JSONRewrite, error) {
 	path, err := parseJSONRewriteSelector(spec.Select)
 	if err != nil {
 		return JSONRewrite{}, err

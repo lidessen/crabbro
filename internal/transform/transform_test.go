@@ -109,3 +109,21 @@ func TestErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestBodyRewrites(t *testing.T) {
+	u, _ := url.Parse("https://example.com")
+	s := Spec{DropBodyFields: []string{"discard"}, RenameBodyFields: map[string]string{"old": "items"}, SetBodyFields: map[string]any{"added": true}}
+	s.BodyRewrites = []JSONRewriteSpec{{Select: "$.items[*]", Where: map[string]any{"count": 2, "ratio": 1.5}, Set: map[string]any{"result": 3}, Remove: []string{"remove"}}}
+	_, _, body, err := Apply(u, nil, []byte(`{"discard":true,"old":[{"count":2,"ratio":1.5,"remove":true},{"count":3,"ratio":1.5,"remove":true}]}`), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != `{"added":true,"items":[{"count":2,"ratio":1.5,"result":3},{"count":3,"ratio":1.5,"remove":true}]}` {
+		t.Fatal(string(body))
+	}
+	for _, bad := range [][]JSONRewriteSpec{{{Select: "bad", Set: map[string]any{"x": 1}}}, {{Select: "$"}}, {{Select: "$", Where: map[string]any{"x": []any{1}}, Remove: []string{"x"}}}, make([]JSONRewriteSpec, 33)} {
+		if err := (Spec{BodyRewrites: bad}).Validate(); err == nil {
+			t.Errorf("accepted invalid rewrites: %v", bad)
+		}
+	}
+}

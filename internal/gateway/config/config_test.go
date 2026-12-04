@@ -279,3 +279,48 @@ models:
 		}
 	}
 }
+
+func TestPlanTransformsValidation(t *testing.T) {
+	base := `version: 1
+id: test
+credential: ref
+requestTransform:
+  bodyRewrites:
+    - select: $.items[*]
+      where: {count: 2}
+      set: {value: 3}
+      remove: [old]
+responseTransform:
+  setHeaders: {X-Result: ok}
+endpoints:
+  anthropic:
+    baseUrl: https://example.com
+    authHeader: X-Private
+models:
+  target: {}
+`
+	if _, diags := ValidatePlanBytes("test.yaml", "test", []byte(base)); len(diags) != 0 {
+		t.Fatalf("valid plan: %+v", diags)
+	}
+	for _, tc := range []struct{ old, replacement, path string }{
+		{"select: $.items[*]", "select: invalid", "$.requestTransform"},
+		{"select: $.items[*]", "unknown: true", "requestTransform"},
+		{"bodyRewrites:", "setHeaders: {X-Private: bad}\n  bodyRewrites:", "$.requestTransform"},
+		{"setHeaders: {X-Result: ok}", "setHeaders: {X-Private: bad}", "$.responseTransform"},
+	} {
+		_, diags := ValidatePlanBytes("test.yaml", "test", []byte(strings.Replace(base, tc.old, tc.replacement, 1)))
+		if len(diags) == 0 {
+			t.Errorf("accepted %q", tc.replacement)
+			continue
+		}
+		found := false
+		for _, d := range diags {
+			if strings.Contains(d.Path, tc.path) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing path %s: %+v", tc.path, diags)
+		}
+	}
+}

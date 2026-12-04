@@ -106,6 +106,21 @@ func ValidatePlanBytes(filename, expectedID string, data []byte) (*Plan, []share
 			diags = append(diags, shared.Diagnostic{File: filename, Path: "$.proxyUrl", Message: "invalid proxy URL"})
 		}
 	}
+	protectedHeaders := []string{}
+	for _, ep := range plan.Endpoints {
+		if ep != nil {
+			protectedHeaders = append(protectedHeaders, ep.AuthHeader)
+		}
+	}
+	if len(protectedHeaders) == 0 {
+		protectedHeaders = append(protectedHeaders, "")
+	}
+	if err := plan.RequestTransform.Validate(protectedHeaders...); err != nil {
+		diags = append(diags, shared.Diagnostic{File: filename, Path: "$.requestTransform", Message: err.Error()})
+	}
+	if err := plan.ResponseTransform.Validate(protectedHeaders...); err != nil {
+		diags = append(diags, shared.Diagnostic{File: filename, Path: "$.responseTransform", Message: err.Error()})
+	}
 	for proto, ep := range plan.Endpoints {
 		if ep == nil {
 			diags = append(diags, shared.Diagnostic{File: filename, Path: "$.endpoints." + proto, Message: "endpoint is empty"})
