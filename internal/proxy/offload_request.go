@@ -143,7 +143,7 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 	stripHopByHop(cleanHeaders)
 	inspect.StripStamps(cleanHeaders)
 	for name, values := range cleanHeaders {
-		if offloadCredentialField(name) || strings.EqualFold(name, "Accept-Encoding") || strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Host") {
+		if offloadCredentialField(name) || strings.EqualFold(name, "Accept-Encoding") || strings.EqualFold(name, "Content-Encoding") || strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Host") {
 			delete(cleanHeaders, name)
 			continue
 		}

@@ -96,7 +96,7 @@ func (c offloadCredentials) collectEnvelope(envelope map[string]any, strip bool)
 					if text, ok := value.(string); ok && offloadCredentialField(name) {
 						c.add(text)
 					}
-					if strip && (offloadCredentialField(name) || strings.EqualFold(name, "account_id")) {
+					if strip && (offloadCredentialField(name) || strings.EqualFold(name, "account") || strings.EqualFold(name, "account_id")) {
 						delete(metadata, name)
 					}
 				}
@@ -105,7 +105,7 @@ func (c offloadCredentials) collectEnvelope(envelope map[string]any, strip bool)
 				}
 			}
 			continue
-		case key == "account_id":
+		case key == "account" || key == "account_id":
 			// Strip the subscription account identifier from the envelope.
 		default:
 			continue
