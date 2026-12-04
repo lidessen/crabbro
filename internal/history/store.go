@@ -41,6 +41,10 @@ func Open(path string, retention time.Duration, maxRows int) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	s := &Store{db: db, Path: path, Retention: retention, MaxRows: maxRows}
 	if err := s.migrate(); err != nil {
 		db.Close()

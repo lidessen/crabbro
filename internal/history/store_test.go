@@ -8,6 +8,29 @@ import (
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
+func TestOpenSQLitePragmas(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "history.db"), time.Hour, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var journalMode string
+	if err := s.db.QueryRow(`PRAGMA journal_mode`).Scan(&journalMode); err != nil {
+		t.Fatal(err)
+	}
+	if journalMode != "wal" {
+		t.Errorf("journal_mode = %q, want wal", journalMode)
+	}
+	var busyTimeout int
+	if err := s.db.QueryRow(`PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if busyTimeout < 5000 {
+		t.Errorf("busy_timeout = %d, want at least 5000", busyTimeout)
+	}
+}
+
 func TestSaveReopenAndPrune(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "history.db")
