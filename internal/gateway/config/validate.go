@@ -192,6 +192,12 @@ func ValidatePlanBytes(filename, expectedID string, data []byte) (*Plan, []share
 			diags = append(diags, shared.Diagnostic{File: filename, Path: "$.quotaReminder.leadTime", Message: "invalid quota reminder lead time"})
 		}
 	}
+	validationPlan := plan
+	validationEnabled := true
+	validationPlan.Enabled = &validationEnabled
+	if _, err := BuildOffloadRules(&validationPlan); err != nil {
+		diags = append(diags, shared.Diagnostic{File: filename, Path: "$.offload", Message: err.Error()})
+	}
 	if len(diags) > 0 {
 		return nil, diags
 	}

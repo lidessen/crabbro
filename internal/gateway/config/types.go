@@ -123,6 +123,7 @@ type Plan struct {
 	QuotaReminder     QuotaReminderSpec        `yaml:"quotaReminder,omitempty" json:"quotaReminder,omitempty"`
 	RequestTransform  transform.Spec           `yaml:"requestTransform,omitempty" json:"requestTransform,omitempty"`
 	ResponseTransform transform.ResponseSpec   `yaml:"responseTransform,omitempty" json:"responseTransform,omitempty"`
+	Offload           []PlanOffloadSpec        `yaml:"offload,omitempty" json:"offload,omitempty"`
 	Endpoints         map[string]*EndpointSpec `yaml:"endpoints" json:"endpoints"`
 	Models            map[string]*ModelSpec    `yaml:"models" json:"models"`
 }

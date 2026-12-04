@@ -281,3 +281,60 @@ func (s *RuleStore) EnabledRules() []*shared.Rule {
 	})
 	return result
 }
+
+// SyncManagedRules atomically replaces rules owned by source.
+func (s *RuleStore) SyncManagedRules(source string, rules []*shared.Rule) error {
+	if source == "" || source == "file" {
+		return fmt.Errorf("invalid managed rule source %q", source)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make(map[shared.RuleID]struct{}, len(rules))
+	for _, r := range rules {
+		if r == nil || r.ID == "" {
+			return fmt.Errorf("rule id is required")
+		}
+		if _, ok := ids[r.ID]; ok {
+			return fmt.Errorf("duplicate rule id %q", r.ID)
+		}
+		ids[r.ID] = struct{}{}
+		if prev, ok := s.rules[r.ID]; ok && prev.Source != source {
+			return fmt.Errorf("rule %q belongs to another source", r.ID)
+		}
+	}
+	now := time.Now().UTC()
+	changed := false
+	for _, r := range rules {
+		cp := *r
+		cp.Source = source
+		if prev, ok := s.rules[r.ID]; ok {
+			cp.CreatedAt = prev.CreatedAt
+			if prev.Script == cp.Script && prev.Name == cp.Name && prev.Priority == cp.Priority && prev.Enabled == cp.Enabled && prev.FailureMode == cp.FailureMode && prev.Source == cp.Source {
+				continue
+			}
+			cp.Version = prev.Version + 1
+		} else {
+			if cp.Version == 0 {
+				cp.Version = 1
+			}
+			if cp.CreatedAt.IsZero() {
+				cp.CreatedAt = now
+			}
+		}
+		cp.UpdatedAt = now
+		s.rules[cp.ID] = &cp
+		changed = true
+	}
+	for id, r := range s.rules {
+		if r.Source == source {
+			if _, ok := ids[id]; !ok {
+				delete(s.rules, id)
+				changed = true
+			}
+		}
+	}
+	if changed {
+		s.generation.Add(1)
+	}
+	return nil
+}

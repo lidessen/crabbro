@@ -28,6 +28,7 @@ import (
 	"github.com/lidessen/crabbro/internal/decision"
 	"github.com/lidessen/crabbro/internal/fixture"
 	"github.com/lidessen/crabbro/internal/gateway"
+	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/history"
 	"github.com/lidessen/crabbro/internal/inspect"
 	"github.com/lidessen/crabbro/internal/mitm"
@@ -202,7 +203,7 @@ func run() error {
 	pxy.GatewayOffloader = bridge
 	gwCtrl := &gatewayController{addr: strings.TrimSpace(*gatewayAddr), bridge: bridge, api: apiSrv,
 		options: gateway.Options{Token: *gatewayToken, CaptureMode: *gatewayCapture, MaxRequestBody: *gatewayMaxBody, UsageRetention: *gatewayUsageRetention, RootDir: filepath.Join(homeDir, "gateway")},
-		secrets: secretStore, sink: sink,
+		secrets: secretStore, sink: sink, rules: ruleStore,
 	}
 	apiSrv.StartGateway = gwCtrl.Start
 	apiSrv.StopGateway = gwCtrl.Stop
@@ -362,6 +363,7 @@ func (b *offloadBridge) MaxRequestBody() int64 {
 }
 
 type gatewayController struct {
+	rules   *rule.RuleStore
 	mu      sync.Mutex
 	addr    string
 	gw      *gateway.Gateway
@@ -403,12 +405,16 @@ func (c *gatewayController) Start(ctx context.Context, addr string) (shared.Gate
 	}
 	opts := c.options
 	opts.ListenAddr = addr
+	opts.OnConfigChange = c.syncOffloadRules
 	gw, err := gateway.New(opts, c.secrets, c.sink)
 	if err != nil {
 		return shared.GatewayStatusResponse{}, err
 	}
 	if err := gw.Start(); err != nil {
 		_ = gw.Stop()
+		if c.rules != nil {
+			_ = c.rules.SyncManagedRules("gateway-plan", nil)
+		}
 		return shared.GatewayStatusResponse{}, err
 	}
 	c.gw = gw
@@ -427,5 +433,24 @@ func (c *gatewayController) Stop(ctx context.Context) (shared.GatewayStatusRespo
 	c.gw = nil
 	c.bridge.ptr.Store(nil)
 	c.api.SetGateway(nil)
-	return shared.GatewayStatusResponse{Enabled: false}, gw.Stop()
+	err := gw.Stop()
+	if c.rules != nil {
+		if syncErr := c.rules.SyncManagedRules("gateway-plan", nil); syncErr != nil {
+			return shared.GatewayStatusResponse{Enabled: false}, syncErr
+		}
+	}
+	return shared.GatewayStatusResponse{Enabled: false}, err
+}
+
+func (c *gatewayController) syncOffloadRules(snap *config.Snapshot) {
+	if c.rules == nil {
+		return
+	}
+	rules, err := config.BuildManagedOffloadRules(snap)
+	if err == nil {
+		err = c.rules.SyncManagedRules("gateway-plan", rules)
+	}
+	if err != nil {
+		log.Printf("sync gateway plan offload rules: %v", err)
+	}
 }

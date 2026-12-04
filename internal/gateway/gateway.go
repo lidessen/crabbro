@@ -33,6 +33,7 @@ import (
 
 // Options configures the LLM & Decision Gateway daemon subsystem.
 type Options struct {
+	OnConfigChange func(*config.Snapshot)
 	ListenAddr     string
 	Token          string
 	CaptureMode    string // preview | metadata-only | off
@@ -147,6 +148,9 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 		gw.Quotas.AutoResetAsync(func() map[string]*config.Plan { return gw.Config.Snapshot().AllPlans }, planID, true)
 	}
 	cfg.OnChange = func(snap *config.Snapshot) {
+		if opt.OnConfigChange != nil {
+			opt.OnConfigChange(snap)
+		}
 		if sink != nil {
 			sink.Emit(shared.EventGatewayConfigChanged, "", map[string]any{
 				"generation": snap.Generation,
@@ -154,6 +158,9 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 				"routes":     len(snap.Routes),
 			})
 		}
+	}
+	if opt.OnConfigChange != nil {
+		opt.OnConfigChange(cfg.Snapshot())
 	}
 	health.OnChange = func(planID, state, reason string) {
 		if sink != nil {
