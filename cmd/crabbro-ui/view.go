@@ -259,6 +259,44 @@ func (a *app) plainButton(c *ui.Context, key, label string, icon *ui.SVG, faced 
 	return button(b)
 }
 
+// compactButton keeps in-card actions aligned with dense status rows.
+func (a *app) compactButton(c *ui.Context, key, label string, icon *ui.SVG, faced bool) button {
+	p := a.pal
+	b := ui.ButtonBase(c.Key(key)).Height(24).Padding(0, 8).Gap(5).Radius(7).
+		AlignItems(ui.Center).Label(label)
+	if label != "" {
+		b.Tooltip(label)
+	}
+	col := p.muted
+	if faced {
+		b.Background(p.surface).Border(1, p.border)
+		p.lift(ui.Element(b))
+		col = p.text
+	}
+	switch {
+	case b.Pressed():
+		b.Background(p.surfacePressed)
+		col = p.text
+	case b.Hovered():
+		if faced {
+			b.Background(p.surfaceHover)
+		} else {
+			b.Background(p.text.Alpha(0.07))
+		}
+		col = p.text
+	}
+	b.Transition(hoverFade)
+	b.Children(func() {
+		if icon != nil {
+			ui.Icon(c, icon).FontSize(12).TextColor(col.Alpha(0.8))
+		}
+		if label != "" {
+			ui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(col).SingleLine()
+		}
+	})
+	return button(b)
+}
+
 // pageBody is the page the sidebar chose.
 func (a *app) pageBody(c *ui.Context, p *palette) {
 	// Without a daemon there is nothing to show but how to get one: every

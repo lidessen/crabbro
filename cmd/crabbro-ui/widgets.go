@@ -86,6 +86,12 @@ func tag(c *ui.Context, p *palette, label string) ui.Element {
 		Padding(2, 7).Radius(6).Background(p.text.Alpha(0.055)).SingleLine().Shrink(0)
 }
 
+// wordTag displays a short phrase in the neutral tag style.
+func wordTag(c *ui.Context, p *palette, label string) ui.Element {
+	return ui.Text(c, label).FontSize(11).FontWeight(500).TextColor(p.muted).
+		Padding(2, 7).Radius(6).Background(p.text.Alpha(0.055)).SingleLine().Shrink(0)
+}
+
 // stateDot is a state said plainly: a small dot in its color, and the word
 // beside it in the text's own. Color marks the state; it does not fill it.
 func stateDot(c *ui.Context, p *palette, col ui.Color, label string) {

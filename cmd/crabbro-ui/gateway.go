@@ -77,7 +77,7 @@ func gwSafeReason(reason string) string {
 
 func (a *app) gwCard(c *ui.Context, p *palette, key, title string, icon *ui.SVG, right func(), body func()) {
 	panel(c.Key("gw:"+key), p).FillWidth().Children(func() {
-		ui.Row(c).FillWidth().Height(48).Padding(0, 16, 0, 18).Gap(9).AlignItems(ui.Center).
+		ui.Row(c).FillWidth().Height(48).Padding(0, 16).Gap(9).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(p.border).Children(func() {
 			ui.Icon(c, icon).FontSize(14).TextColor(p.faint)
 			ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.text).SingleLine()
@@ -86,7 +86,7 @@ func (a *app) gwCard(c *ui.Context, p *palette, key, title string, icon *ui.SVG,
 				right()
 			}
 		})
-		ui.Column(c).FillWidth().Padding(16, 18, 18).Gap(12).Children(body)
+		ui.Column(c).FillWidth().Padding(16).Gap(12).Children(body)
 	})
 }
 
@@ -272,7 +272,7 @@ func (a *app) gwPlansCard(c *ui.Context, p *palette, st store) {
 			a.gwPlanTile(c, p, plans[i])
 		})
 		ui.Text(c, "Plan health reflects configured credentials and active cooldowns; model-level rate limits only cool the affected key and model.").
-			FontSize(11.5).TextColor(p.faint).FillWidth()
+			FontSize(11.5).TextColor(p.muted).FillWidth()
 	})
 }
 
@@ -300,7 +300,7 @@ func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 			}
 			ui.Text(c.Key("gw-plan-err:"+pl.ID),
 				fmt.Sprintf("%s: %s", label, reason)).
-				FontSize(11.5).Font(mono()).TextColor(p.removed).FillWidth()
+				FontSize(11.5).TextColor(p.removed).FillWidth()
 		}
 		if reason := gwSafeReason(pl.HistoricalLastError); reason != "" {
 			// HistoricalLastError survives its cooldown and carries
@@ -308,7 +308,7 @@ func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 			// is, never as a live failure of a plan shown as fine.
 			ui.Text(c.Key("gw-plan-hist-err:"+pl.ID),
 				fmt.Sprintf("Last cooldown reason (historical, time & model not reported): %s", reason)).
-				FontSize(11.5).Font(mono()).TextColor(p.muted).FillWidth()
+				FontSize(11.5).TextColor(p.muted).FillWidth()
 		}
 		if pl.RemoteQuota != nil {
 			gwRemoteQuota(c, p, pl.RemoteQuota)
@@ -319,7 +319,9 @@ func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 		for wi, w := range pl.Windows {
 			a.gwWindowBar(c, p, fmt.Sprintf("%s:%d", pl.ID, wi), w)
 		}
-		hairline(c, p)
+		if len(pl.KeyStates) > 0 || (pl.CredentialPool != nil && len(pl.CredentialPool.Refs) > 0) || pl.Credential != "" {
+			hairline(c, p)
+		}
 		a.gwPlanCredentials(c, p, pl)
 		gwMetadata(c, p, "Endpoints", pl.Endpoints)
 		gwMetadata(c, p, "Models", pl.Models)
@@ -346,60 +348,61 @@ func (a *app) gwPlanCredentials(c *ui.Context, p *palette, pl api.GatewayPlanSta
 					strategy = "Quota weighted"
 				}
 				if strategy != "" {
-					tag(c, p, strategy)
+					wordTag(c, p, strategy)
 				}
 			}
 		})
 		for _, kh := range pl.KeyStates {
 			label, tone := gwKeyState(p, kh)
-			borderTone := p.text.Alpha(0.08)
-			if kh.Disabled || !kh.Present || len(kh.CoolingModels) > 0 {
-				borderTone = p.warning().Alpha(0.25)
-			}
-			if !kh.Disabled && !kh.Healthy && kh.Present {
-				borderTone = p.removed.Alpha(0.25)
+			borderTone := tone.Alpha(0.25)
+			if kh.Disabled || (kh.Healthy && kh.Present && len(kh.CoolingModels) == 0) {
+				borderTone = p.text.Alpha(0.08)
 			}
 			ui.Column(c.Key("gw-key:"+pl.ID+":"+kh.Ref)).FillWidth().MinWidth(0).
-				Padding(8, 10).Gap(6).Radius(8).Background(p.text.Alpha(0.032)).Border(1, borderTone).Children(func() {
+				Padding(10).Gap(6).Radius(8).Background(p.text.Alpha(0.04)).Border(1, borderTone).Children(func() {
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(tone)
-					ui.Text(c, kh.Ref).MinWidth(0).Font(mono()).FontSize(12).FontWeight(600).TextColor(p.text)
-					ui.Text(c, label).Grow(1).MinWidth(0).FontSize(11).TextColor(tone)
-					if !kh.Healthy || (kh.CooldownUntil != nil && !kh.CooldownUntil.IsZero()) {
-						a.ghostButton(c, "gw-key-reset:"+pl.ID+":"+kh.Ref, "Reset", iconUndo).Clicked(func() {
-							a.actResetKeyCooldown(pl.ID, kh.Ref, "")
-						})
-					}
-					toggle := "Disable"
+					ui.Text(c, kh.Ref).Grow(1).MinWidth(0).Font(mono()).FontSize(12).FontWeight(600).TextColor(p.text).SingleLine().Tooltip(kh.Ref)
+					toggle, faced := "Disable", false
 					if kh.Disabled {
-						toggle = "Enable"
+						toggle, faced = "Enable", true
 					}
-					a.ghostButton(c, "gw-key-toggle:"+pl.ID+":"+kh.Ref, toggle, nil).Clicked(func() {
-						a.actSetKeyDisabled(pl.ID, kh.Ref, !kh.Disabled)
-					})
+					btn := a.compactButton(c, "gw-key-toggle:"+pl.ID+":"+kh.Ref, toggle, nil, faced)
+					ui.Element(btn).Label(toggle + " key " + kh.Ref)
+					btn.Clicked(func() { a.actSetKeyDisabled(pl.ID, kh.Ref, !kh.Disabled) })
+				})
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, label).Grow(1).MinWidth(0).FontSize(11).TextColor(tone).SingleLine()
+					if !kh.Disabled && (!kh.Healthy || (kh.CooldownUntil != nil && !kh.CooldownUntil.IsZero())) {
+						btn := a.compactButton(c, "gw-key-reset:"+pl.ID+":"+kh.Ref, "", iconUndo, false)
+						ui.Element(btn).Label("Reset cooldown for " + kh.Ref).Tooltip("Reset cooldown")
+						btn.Clicked(func() { a.actResetKeyCooldown(pl.ID, kh.Ref, "") })
+					}
 				})
 				if reason := gwSafeReason(kh.LastError); reason != "" {
-					ui.Text(c, "Reason: "+reason).FillWidth().Font(mono()).FontSize(11).TextColor(p.muted)
+					ui.Text(c, "Reason: "+reason).FillWidth().FontSize(11).TextColor(p.muted)
 				}
 				if len(kh.CoolingModels) > 0 {
 					ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
 						for _, mc := range kh.CoolingModels {
-							ui.Row(c.Key("gw-key-model:"+pl.ID+":"+kh.Ref+":"+mc.Model)).Gap(6).AlignItems(ui.Center).
-								Padding(3, 8).Radius(6).Background(p.warning().Alpha(p.wash())).Children(func() {
-								label := mc.Model
+							ui.Row(c.Key("gw-key-model:"+pl.ID+":"+kh.Ref+":"+mc.Model)).Padding(2, 8).Gap(5).Radius(10).
+								AlignItems(ui.Center).Background(p.warning().Alpha(p.wash())).Children(func() {
+								modelLabel := mc.Model
 								if remaining := time.Until(mc.Until); !mc.Until.IsZero() && remaining > 0 {
-									label = fmt.Sprintf("%s (%s left)", mc.Model, remaining.Round(time.Second))
+									modelLabel = fmt.Sprintf("%s (%s left)", mc.Model, gwFormatCooldownRemaining(remaining))
 								}
-								ui.Text(c, label).FontSize(11).TextColor(p.text)
-								if reason := gwSafeReason(mc.Reason); reason != "" {
-									ui.Text(c, reason).FontSize(11).TextColor(p.muted)
-								}
-								a.ghostButton(c, "gw-key-model-reset:"+pl.ID+":"+kh.Ref+":"+mc.Model, "Reset", iconUndo).Clicked(func() {
-									a.actResetKeyCooldown(pl.ID, kh.Ref, mc.Model)
-								})
+								ui.Text(c, modelLabel).FontSize(11).TextColor(p.text).SingleLine()
+								btn := a.compactButton(c, "gw-key-model-reset:"+pl.ID+":"+kh.Ref+":"+mc.Model, "", iconUndo, false)
+								ui.Element(btn).Label("Reset cooldown for " + mc.Model + " on " + kh.Ref).Tooltip("Reset cooldown")
+								btn.Clicked(func() { a.actResetKeyCooldown(pl.ID, kh.Ref, mc.Model) })
 							})
 						}
 					})
+					for _, mc := range kh.CoolingModels {
+						if reason := gwSafeReason(mc.Reason); reason != "" {
+							ui.Text(c, fmt.Sprintf("%s: %s", mc.Model, reason)).FillWidth().FontSize(11).TextColor(p.muted)
+						}
+					}
 				}
 			})
 		}
@@ -422,15 +425,29 @@ func (a *app) gwPlanCredentials(c *ui.Context, p *palette, pl api.GatewayPlanSta
 	gwMetadata(c, p, "Keys", pool.Refs)
 }
 
+func gwFormatCooldownRemaining(d time.Duration) string {
+	if d < time.Minute {
+		return "<1m"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(math.Ceil(d.Minutes())))
+	}
+	hours, mins := int(d/time.Hour), int((d%time.Hour)/time.Minute)
+	if mins == 0 {
+		return fmt.Sprintf("%dh", hours)
+	}
+	return fmt.Sprintf("%dh%dm", hours, mins)
+}
+
 func gwKeyState(p *palette, kh api.GatewayKeyHealth) (string, ui.Color) {
 	switch {
 	case kh.Disabled:
-		return "Disabled", p.faint
+		return "Disabled", p.muted
 	case !kh.Present:
-		return "Missing", p.warning()
+		return "Missing", p.removed
 	case !kh.Healthy:
 		if kh.CooldownUntil != nil && kh.CooldownUntil.After(time.Now()) {
-			return fmt.Sprintf("Cooling (%s left)", time.Until(*kh.CooldownUntil).Round(time.Second)), p.removed
+			return fmt.Sprintf("Cooling (%s left)", gwFormatCooldownRemaining(time.Until(*kh.CooldownUntil))), p.removed
 		}
 		if kh.CooldownUntil != nil && !kh.CooldownUntil.IsZero() {
 			return "Cooldown ended", p.warning()
@@ -474,7 +491,7 @@ func gwPlanState(p *palette, plan api.GatewayPlanStatus) (string, ui.Color) {
 	}
 	remaining := time.Until(*plan.CooldownUntil)
 	if remaining > 0 {
-		return fmt.Sprintf("Cooling (%s left)", remaining.Round(time.Second)), p.removed
+		return fmt.Sprintf("Cooling (%s left)", gwFormatCooldownRemaining(remaining)), p.removed
 	}
 	return fmt.Sprintf("Cooldown ended %s ago (as last reported); plan state not refreshed",
 		(-remaining).Truncate(time.Second)), p.warning()
@@ -618,7 +635,7 @@ func (a *app) gwRouteDetails(c *ui.Context, p *palette, route api.GatewayRouteSt
 				ui.Text(c, fmt.Sprint(i+1)).Width(24).FontSize(11).Font(mono()).TextColor(p.faint)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 					ui.Text(c, target.Model).FontSize(12.5).FontWeight(500).Font(mono()).TextColor(p.text).FillWidth()
-					ui.Text(c, target.Plan).FontSize(11.5).Font(mono()).TextColor(p.muted).FillWidth()
+					ui.Text(c, target.Plan).FontSize(11.5).TextColor(p.muted).FillWidth()
 					gwMetadata(c, p, "Tiers", target.WhenTier)
 				})
 				ui.Column(c).Width(132).Gap(4).AlignItems(ui.End).Children(func() {

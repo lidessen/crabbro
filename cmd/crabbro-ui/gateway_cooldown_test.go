@@ -199,6 +199,20 @@ func TestGatewayPlansCardNotesModelCooldowns(t *testing.T) {
 	}
 }
 
+func TestGatewayFormatCooldownRemaining(t *testing.T) {
+	for _, tc := range []struct {
+		d    time.Duration
+		want string
+	}{
+		{45 * time.Second, "<1m"}, {time.Minute, "1m"}, {90 * time.Second, "2m"},
+		{time.Hour, "1h"}, {time.Hour + 30*time.Minute, "1h30m"},
+	} {
+		if got := gwFormatCooldownRemaining(tc.d); got != tc.want {
+			t.Errorf("gwFormatCooldownRemaining(%v) = %q, want %q", tc.d, got, tc.want)
+		}
+	}
+}
+
 func TestGatewayKeyCooldowns(t *testing.T) {
 	until := time.Now().Add(90 * time.Second)
 	st := gwPlanStore(until)
@@ -210,7 +224,7 @@ func TestGatewayKeyCooldowns(t *testing.T) {
 		}},
 	}
 	tt := gwFrame(t, st)
-	for _, want := range []string{"Ready", "first-key", "Cooling (", "quota exhausted", "second-key", "1 model cooling", "glm-5 (", "Reset", "Disable"} {
+	for _, want := range []string{"Ready", "first-key", "Cooling (2m left)", "quota exhausted", "second-key", "1 model cooling", "glm-5 (2m left)", "glm-5: rate limited (429)", "Disable"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q", want)
 		}
@@ -219,12 +233,16 @@ func TestGatewayKeyCooldowns(t *testing.T) {
 
 func TestGatewayDisabledKey(t *testing.T) {
 	st := gwPlanStore(time.Now().Add(time.Minute))
-	st.gwPlans[0].KeyStates = []api.GatewayKeyHealth{{Ref: "disabled-key", Present: true, Disabled: true}}
+	until := time.Now().Add(time.Minute)
+	st.gwPlans[0].KeyStates = []api.GatewayKeyHealth{{Ref: "disabled-key", Present: true, Disabled: true, CooldownUntil: &until}}
 	tt := gwFrame(t, st)
 	for _, want := range []string{"disabled-key", "Disabled", "Enable"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	if _, found := tt.Find("Reset cooldown for disabled-key"); found {
+		t.Error("disabled key must not offer a cooldown reset")
 	}
 }
 
