@@ -28,6 +28,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
+	wire "github.com/lidessen/crabbro/pkg/api"
 )
 
 // Options configures the LLM & Decision Gateway daemon subsystem.
@@ -505,6 +506,16 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 			}
 		}
 		hs := g.Health.SnapshotWithCredentials(id, usableRefs, now)
+		keySnapshot := g.Health.SnapshotWithCredentials(id, p.CredentialRefs(), now)
+		var keyStates []wire.GatewayKeyHealth
+		for _, key := range keySnapshot.KeyStates {
+			present := g.Secrets != nil && g.Secrets.Has(key.Ref)
+			state := wire.GatewayKeyHealth{Ref: key.Ref, Present: present, Disabled: key.Disabled, Healthy: present && key.Healthy, CooldownUntil: key.CooldownUntil, LastError: key.LastError}
+			for _, model := range key.CoolingModels {
+				state.CoolingModels = append(state.CoolingModels, wire.GatewayModelCooldown{Model: model.Model, Until: model.Until, Reason: model.Reason})
+			}
+			keyStates = append(keyStates, state)
+		}
 		hasSec := g.Secrets != nil && planHasAnySecret(p, g.Secrets)
 		auth := p.EffectiveAuth()
 		var credentialPool *shared.GatewayKeyPool
@@ -545,6 +556,7 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 			Credential:     p.Credential,
 			CredentialPool: credentialPool,
 			HasSecret:      hasSec,
+			KeyStates:      keyStates,
 			Endpoints:      eps,
 			Models:         mods,
 			Healthy:        hs.Healthy,
@@ -579,6 +591,26 @@ func (g *Gateway) ResetCooldown(planID string) error {
 		return fmt.Errorf("plan %q not found", planID)
 	}
 	g.Health.ResetCooldown(planID)
+	return nil
+}
+
+// ResetKeyCooldown clears cooldown state for a configured credential and optional model.
+func (g *Gateway) ResetKeyCooldown(planID, ref, model string) error {
+	p := g.Config.Snapshot().AllPlans[planID]
+	if p == nil || !slices.Contains(p.CredentialRefs(), ref) {
+		return fmt.Errorf("plan %q or credential %q not found", planID, ref)
+	}
+	g.Health.ResetKeyCooldown(planID, ref, model)
+	return nil
+}
+
+// SetKeyDisabled changes the availability of a configured credential.
+func (g *Gateway) SetKeyDisabled(planID, ref string, disabled bool) error {
+	p := g.Config.Snapshot().AllPlans[planID]
+	if p == nil || !slices.Contains(p.CredentialRefs(), ref) {
+		return fmt.Errorf("plan %q or credential %q not found", planID, ref)
+	}
+	g.Health.SetKeyDisabled(planID, ref, disabled)
 	return nil
 }
 

@@ -38,9 +38,10 @@ func (s *Server) handleGatewayPlans(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGatewayPlanAction(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/v1/gateway/plans/")
-	parts := strings.Split(rest, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] != "reset-cooldown" {
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/gateway/plans/"), "/")
+	reset := len(parts) == 2 && parts[1] == "reset-cooldown"
+	keyAction := len(parts) == 3 && parts[1] == "keys" && (parts[2] == "disable" || parts[2] == "enable")
+	if len(parts) == 0 || parts[0] == "" || (!reset && !keyAction) {
 		writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, "unknown gateway plan action")
 		return
 	}
@@ -51,6 +52,41 @@ func (s *Server) handleGatewayPlanAction(w http.ResponseWriter, r *http.Request)
 	gw := s.currentGateway()
 	if gw == nil {
 		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "gateway is not enabled")
+		return
+	}
+	var body struct {
+		CredentialRef string `json:"credentialRef"`
+		Model         string `json:"model"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	err := decoder.Decode(&body)
+	if err == nil {
+		var extra any
+		if decoder.Decode(&extra) != io.EOF {
+			err = errors.New("trailing JSON")
+		}
+	} else if err == io.EOF && reset {
+		err = nil
+	}
+	if err != nil || (keyAction && strings.TrimSpace(body.CredentialRef) == "") {
+		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "invalid JSON body or credentialRef")
+		return
+	}
+	if keyAction {
+		disabled := parts[2] == "disable"
+		if err := gw.SetKeyDisabled(parts[0], body.CredentialRef, disabled); err != nil {
+			writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"plan": parts[0], "credentialRef": body.CredentialRef, "disabled": disabled})
+		return
+	}
+	if strings.TrimSpace(body.CredentialRef) != "" {
+		if err := gw.ResetKeyCooldown(parts[0], body.CredentialRef, body.Model); err != nil {
+			writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"plan": parts[0], "credentialRef": body.CredentialRef, "model": body.Model, "reset": true})
 		return
 	}
 	if err := gw.ResetCooldown(parts[0]); err != nil {

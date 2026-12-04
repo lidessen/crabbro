@@ -60,6 +60,20 @@ func (c *Client) ResetGatewayPlanCooldown(ctx context.Context, planID string) er
 	return c.postJSON(ctx, "/v1/gateway/plans/"+url.PathEscape(planID)+"/reset-cooldown", nil, nil)
 }
 
+// ResetGatewayKeyCooldown clears a credential's cooldown, optionally for one model.
+func (c *Client) ResetGatewayKeyCooldown(ctx context.Context, planID, ref, model string) error {
+	return c.postJSON(ctx, "/v1/gateway/plans/"+url.PathEscape(planID)+"/reset-cooldown", map[string]string{"credentialRef": ref, "model": model}, nil)
+}
+
+// SetGatewayKeyDisabled enables or disables a configured credential.
+func (c *Client) SetGatewayKeyDisabled(ctx context.Context, planID, ref string, disabled bool) error {
+	action := "enable"
+	if disabled {
+		action = "disable"
+	}
+	return c.postJSON(ctx, "/v1/gateway/plans/"+url.PathEscape(planID)+"/keys/"+action, map[string]string{"credentialRef": ref}, nil)
+}
+
 // ListGatewayRoutes is GET /v1/gateway/routes.
 func (c *Client) ListGatewayRoutes(ctx context.Context) ([]api.GatewayRouteStatus, error) {
 	var out api.GatewayRouteListResponse

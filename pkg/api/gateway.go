@@ -220,6 +220,24 @@ type GatewayKeyPool struct {
 	Refs     []string `json:"refs"`
 }
 
+// GatewayModelCooldown describes an active model-level rate-limit cooldown on one key.
+type GatewayModelCooldown struct {
+	Model  string    `json:"model"`
+	Until  time.Time `json:"until"`
+	Reason string    `json:"reason,omitempty"`
+}
+
+// GatewayKeyHealth describes live availability and cooldowns for one credential in a plan.
+type GatewayKeyHealth struct {
+	Ref           string                 `json:"ref"`
+	Present       bool                   `json:"present"`
+	Disabled      bool                   `json:"disabled,omitempty"`
+	Healthy       bool                   `json:"healthy"`
+	CooldownUntil *time.Time             `json:"cooldownUntil,omitempty"`
+	LastError     string                 `json:"lastError,omitempty"`
+	CoolingModels []GatewayModelCooldown `json:"coolingModels,omitempty"`
+}
+
 // GatewayPlanStatus is a redacted view of one configured plan and its live state.
 type GatewayPlanStatus struct {
 	SIWC                *GatewaySIWCRefs     `json:"siwc"`
@@ -232,6 +250,7 @@ type GatewayPlanStatus struct {
 	Description         string               `json:"description,omitempty"`
 	Credential          string               `json:"credential"`
 	CredentialPool      *GatewayKeyPool      `json:"credentialPool,omitempty"`
+	KeyStates           []GatewayKeyHealth   `json:"keyStates,omitempty"`
 	HasSecret           bool                 `json:"hasSecret"`
 	Endpoints           []string             `json:"endpoints"`
 	Models              []string             `json:"models"`

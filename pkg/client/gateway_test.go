@@ -119,6 +119,29 @@ targets:
 		t.Fatalf("CommitConfig route: %v", err)
 	}
 
+	gw.Health.EnterKeyModelCooldown("glm-coding", "glm_key", "model", "limited", time.Hour, time.Now())
+	if err := c.ResetGatewayKeyCooldown(ctx, "glm-coding", "glm_key", "model"); err != nil {
+		t.Fatal(err)
+	}
+	if gw.Health.IsKeyModelCooling("glm-coding", "glm_key", "model", time.Now()) {
+		t.Fatal("model cooldown not reset")
+	}
+	if err := c.SetGatewayKeyDisabled(ctx, "glm-coding", "glm_key", true); err != nil {
+		t.Fatal(err)
+	}
+	if !gw.Health.IsKeyDisabled("glm-coding", "glm_key") {
+		t.Fatal("key not disabled")
+	}
+	if err := c.SetGatewayKeyDisabled(ctx, "glm-coding", "glm_key", false); err != nil {
+		t.Fatal(err)
+	}
+	if gw.Health.IsKeyDisabled("glm-coding", "glm_key") {
+		t.Fatal("key not enabled")
+	}
+	if err := c.ResetGatewayKeyCooldown(ctx, "glm-coding", "unknown", ""); err == nil {
+		t.Fatal("missing key accepted")
+	}
+
 	// Gateway runtime endpoints.
 	st, err := c.GatewayStatus(ctx)
 	if err != nil || !st.Enabled || st.PlanCount != 1 || st.RouteCount != 1 {

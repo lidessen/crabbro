@@ -526,3 +526,75 @@ func TestEventsStopUnblocks(t *testing.T) {
 		t.Fatal("events did not stop")
 	}
 }
+
+func TestGatewayKeyHealthAndActions(t *testing.T) {
+	s := testMITMServer(t)
+	sec := secret.New(t.TempDir())
+	if err := sec.Set("first", "test-value"); err != nil {
+		t.Fatal(err)
+	}
+	gw, err := gateway.New(gateway.Options{RootDir: t.TempDir(), ListenAddr: "127.0.0.1:0"}, sec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Stop()
+	gw.Config.SetSnapshot(&config.Snapshot{AllPlans: map[string]*config.Plan{
+		"pool": {ID: "pool", Auth: &config.AuthSpec{Kind: provider.KeyPool, Refs: []string{"first", "missing"}}},
+	}})
+	s.Gateway = gw
+	now := time.Now().UTC()
+	gw.Health.EnterKeyCooldownWithReason("pool", "first", "limited", time.Hour, now)
+	gw.Health.EnterKeyModelCooldown("pool", "first", "m1", "model limit", time.Hour, now)
+	gw.Health.EnterKeyModelCooldown("pool", "first", "m2", "model limit", time.Hour, now)
+	gw.Health.EnterKeyCooldown("pool", "missing", time.Hour, now)
+	post := func(path, body string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/gateway/plans/"+path, strings.NewReader(body)))
+		if w.Code != want {
+			t.Fatalf("%s: got %d, want %d: %s", path, w.Code, want, w.Body.String())
+		}
+	}
+	get := func() shared.GatewayPlanStatus {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/gateway/plans", nil))
+		var result shared.GatewayPlanListResponse
+		if w.Code != http.StatusOK {
+			t.Fatal(w.Code)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Plans[0]
+	}
+	state := get()
+	if len(state.KeyStates) != 2 || !state.KeyStates[0].Present || state.KeyStates[0].Healthy || state.KeyStates[1].Present || state.KeyStates[1].Healthy || len(state.KeyStates[0].CoolingModels) != 2 || state.CooldownUntil == nil {
+		t.Fatalf("health = %+v", state)
+	}
+	post("pool/reset-cooldown", `{"credentialRef":"first","model":"m1"}`, http.StatusOK)
+	state = get()
+	if len(state.KeyStates[0].CoolingModels) != 1 || state.KeyStates[0].CoolingModels[0].Model != "m2" || state.KeyStates[0].CooldownUntil == nil || state.KeyStates[1].CooldownUntil == nil {
+		t.Fatalf("model reset = %+v", state.KeyStates)
+	}
+	post("pool/keys/disable", `{"credentialRef":"first"}`, http.StatusOK)
+	post("pool/reset-cooldown", `{"credentialRef":"first"}`, http.StatusOK)
+	state = get()
+	if !state.KeyStates[0].Disabled || state.KeyStates[0].CooldownUntil != nil || len(state.KeyStates[0].CoolingModels) != 0 || state.KeyStates[1].CooldownUntil == nil {
+		t.Fatalf("key reset = %+v", state.KeyStates)
+	}
+	post("pool/reset-cooldown", "", http.StatusOK)
+	state = get()
+	if !state.KeyStates[0].Disabled || state.KeyStates[1].CooldownUntil != nil {
+		t.Fatalf("plan reset = %+v", state.KeyStates)
+	}
+	post("pool/keys/enable", `{"credentialRef":"first"}`, http.StatusOK)
+	if state = get(); !state.KeyStates[0].Healthy {
+		t.Fatalf("enable = %+v", state.KeyStates)
+	}
+	post("pool/reset-cooldown", `{`, http.StatusBadRequest)
+	post("pool/reset-cooldown", `{} {}`, http.StatusBadRequest)
+	post("pool/keys/disable", `{}`, http.StatusBadRequest)
+	post("pool/keys/disable", `{"credentialRef":"unknown"}`, http.StatusNotFound)
+	post("unknown/reset-cooldown", `{"credentialRef":"first"}`, http.StatusNotFound)
+}
