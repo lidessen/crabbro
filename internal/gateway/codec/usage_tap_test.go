@@ -6,6 +6,40 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/config"
 )
 
+func TestOpenAIChatCachedTokenFormats(t *testing.T) {
+	tests := []struct {
+		name   string
+		fields string
+		want   int64
+	}{
+		{"details", `"prompt_tokens_details":{"cached_tokens":11}`, 11},
+		{"cache hit", `"prompt_cache_hit_tokens":22`, 22},
+		{"top level", `"cached_tokens":33`, 33},
+		{"details take precedence", `"prompt_tokens_details":{"cached_tokens":11},"prompt_cache_hit_tokens":22,"cached_tokens":33`, 11},
+		{"cache hit takes precedence", `"prompt_cache_hit_tokens":22,"cached_tokens":33`, 22},
+		{"zero details fall back", `"prompt_tokens_details":{"cached_tokens":0},"prompt_cache_hit_tokens":22,"cached_tokens":33`, 22},
+		{"nonpositive fields fall back", `"prompt_tokens_details":{"cached_tokens":-1},"prompt_cache_hit_tokens":-2,"cached_tokens":33`, 33},
+		{"nonpositive values ignored", `"prompt_tokens_details":{"cached_tokens":0},"prompt_cache_hit_tokens":0,"cached_tokens":-1`, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"usage":{"prompt_tokens":50,"completion_tokens":7,` + tt.fields + `}}`
+			tap := NewUsageTap(config.ProtocolOpenAIChat)
+			if _, err := tap.Write([]byte("data: " + body + "\n\n")); err != nil {
+				t.Fatal(err)
+			}
+			for mode, usage := range map[string]int64{
+				"streaming":     tap.Usage().CacheReadTokens,
+				"non-streaming": ExtractUsageJSON(config.ProtocolOpenAIChat, []byte(body)).CacheReadTokens,
+			} {
+				if usage != tt.want {
+					t.Errorf("%s cache read tokens = %d, want %d", mode, usage, tt.want)
+				}
+			}
+		})
+	}
+}
+
 // FeedThroughChatDone must report the number of bytes of the current chunk
 // that belong to the prefix ending at the terminal [DONE] event, even when
 // the event is split across chunks or followed by trailing bytes.

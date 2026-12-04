@@ -320,9 +320,11 @@ func toString(v any) string {
 }
 
 type oaChatUsage struct {
-	PromptTokens        int64 `json:"prompt_tokens"`
-	CompletionTokens    int64 `json:"completion_tokens"`
-	PromptTokensDetails *struct {
+	PromptTokens         int64 `json:"prompt_tokens"`
+	CompletionTokens     int64 `json:"completion_tokens"`
+	PromptCacheHitTokens int64 `json:"prompt_cache_hit_tokens"`
+	CachedTokens         int64 `json:"cached_tokens"`
+	PromptTokensDetails  *struct {
 		CachedTokens int64 `json:"cached_tokens"`
 	} `json:"prompt_tokens_details"`
 	CompletionTokensDetails *struct {
@@ -335,8 +337,12 @@ func (u oaChatUsage) toTokenUsage() shared.TokenUsage {
 		InputTokens:  u.PromptTokens,
 		OutputTokens: u.CompletionTokens,
 	}
-	if u.PromptTokensDetails != nil {
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens > 0 {
 		out.CacheReadTokens = u.PromptTokensDetails.CachedTokens
+	} else if u.PromptCacheHitTokens > 0 {
+		out.CacheReadTokens = u.PromptCacheHitTokens
+	} else if u.CachedTokens > 0 {
+		out.CacheReadTokens = u.CachedTokens
 	}
 	if u.CompletionTokensDetails != nil {
 		out.ReasoningTokens = u.CompletionTokensDetails.ReasoningTokens
