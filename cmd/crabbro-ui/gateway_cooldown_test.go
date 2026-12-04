@@ -192,12 +192,61 @@ func TestGatewayCoolingPlanLabelsCurrentCooldownReason(t *testing.T) {
 	}
 }
 
-// The card must say model-level cooldowns are not reported, rather than
-// let a plan-level not cooling imply every model is available.
-func TestGatewayPlansCardNotesUnreportedModelCooldowns(t *testing.T) {
+func TestGatewayPlansCardNotesModelCooldowns(t *testing.T) {
 	tt := gwFrame(t, gwPlanStore(time.Now().Add(90*time.Second)))
-	if !tt.HasText("model-level cooldowns are not reported") {
-		t.Error("the plans card should say model-level cooldowns are not reported")
+	if !tt.HasText("model-level rate limits only cool the affected key and model") {
+		t.Error("the plans card should explain the scope of model cooldowns")
+	}
+}
+
+func TestGatewayKeyCooldowns(t *testing.T) {
+	until := time.Now().Add(90 * time.Second)
+	st := gwPlanStore(until)
+	st.gwPlans = st.gwPlans[:1]
+	st.gwPlans[0].KeyStates = []api.GatewayKeyHealth{
+		{Ref: "first-key", Present: true, CooldownUntil: &until, LastError: "quota exhausted"},
+		{Ref: "second-key", Present: true, Healthy: true, CoolingModels: []api.GatewayModelCooldown{
+			{Model: "glm-5", Until: until, Reason: "rate limited (429)"},
+		}},
+	}
+	tt := gwFrame(t, st)
+	for _, want := range []string{"Ready", "first-key", "Cooling (", "quota exhausted", "second-key", "1 model cooling", "glm-5 (", "Reset", "Disable"} {
+		if !tt.HasText(want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
+
+func TestGatewayDisabledKey(t *testing.T) {
+	st := gwPlanStore(time.Now().Add(time.Minute))
+	st.gwPlans[0].KeyStates = []api.GatewayKeyHealth{{Ref: "disabled-key", Present: true, Disabled: true}}
+	tt := gwFrame(t, st)
+	for _, want := range []string{"disabled-key", "Disabled", "Enable"} {
+		if !tt.HasText(want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
+
+func TestGatewayKeyReasonsAreSanitized(t *testing.T) {
+	st := gwPlanStore(time.Now().Add(time.Minute))
+	unsafe := gwUnsafeReason()
+	st.gwPlans[0].KeyStates = []api.GatewayKeyHealth{{
+		Ref: "key", Present: true, Healthy: true, LastError: unsafe,
+		CoolingModels: []api.GatewayModelCooldown{{Model: "glm-5", Reason: unsafe}},
+	}}
+	tt := gwFrame(t, st)
+	count := 0
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, gwUnclassifiedReason) {
+			count++
+		}
+		if strings.Contains(text, "private response") || strings.Contains(text, "secret-token-value") || strings.Contains(text, "UPSTREAM-BODY-MARKER") {
+			t.Errorf("unsafe reason rendered: %q", text)
+		}
+	}
+	if count != 2 {
+		t.Errorf("got %d sanitized reasons, want 2", count)
 	}
 }
 

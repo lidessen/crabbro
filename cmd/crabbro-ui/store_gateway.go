@@ -178,6 +178,50 @@ func (a *app) actResetCooldown(planID string) {
 	}()
 }
 
+func (a *app) actResetKeyCooldown(planID, ref, model string) {
+	a.setBusy("clearing cooldown")
+	go func() {
+		err := a.c.ResetGatewayKeyCooldown(a.ctx, planID, ref, model)
+		if err == nil {
+			a.refreshNow(a.ctx)
+		}
+		a.post(func() {
+			a.setBusy("")
+			if err != nil {
+				a.note("reset cooldown: %v", err)
+			} else if model != "" {
+				a.note("cleared cooldown for %s (%s)", ref, model)
+			} else {
+				a.note("cleared cooldown for %s", ref)
+			}
+			a.nudge("")
+		})
+	}()
+}
+
+func (a *app) actSetKeyDisabled(planID, ref string, disabled bool) {
+	action := "enabling key"
+	if disabled {
+		action = "disabling key"
+	}
+	a.setBusy(action)
+	go func() {
+		err := a.c.SetGatewayKeyDisabled(a.ctx, planID, ref, disabled)
+		a.refreshNow(a.ctx)
+		a.post(func() {
+			a.setBusy("")
+			if err != nil {
+				a.note("%s: %v", action, err)
+			} else if disabled {
+				a.note("disabled key %s", ref)
+			} else {
+				a.note("enabled key %s", ref)
+			}
+			a.nudge("")
+		})
+	}()
+}
+
 func (a *app) actReloadGateway() {
 	a.setBusy("reloading gateway")
 	go func() {

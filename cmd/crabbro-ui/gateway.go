@@ -271,7 +271,7 @@ func (a *app) gwPlansCard(c *ui.Context, p *palette, st store) {
 		gwCardColumns(c, gwGridColumns(c, 334, 2), len(plans), func(i int) {
 			a.gwPlanTile(c, p, plans[i])
 		})
-		ui.Text(c, "Plan state above is plan-level cooldown only; model-level cooldowns are not reported, so a plan not cooling may still hold cooling models.").
+		ui.Text(c, "Plan health reflects configured credentials and active cooldowns; model-level rate limits only cool the affected key and model.").
 			FontSize(11.5).TextColor(p.faint).FillWidth()
 	})
 }
@@ -320,7 +320,7 @@ func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 			a.gwWindowBar(c, p, fmt.Sprintf("%s:%d", pl.ID, wi), w)
 		}
 		hairline(c, p)
-		gwPlanCredentials(c, p, pl)
+		a.gwPlanCredentials(c, p, pl)
 		gwMetadata(c, p, "Endpoints", pl.Endpoints)
 		gwMetadata(c, p, "Models", pl.Models)
 		if !pl.Healthy {
@@ -331,7 +331,81 @@ func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 	})
 }
 
-func gwPlanCredentials(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
+func (a *app) gwPlanCredentials(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
+	if len(pl.KeyStates) > 0 {
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			caption(c, p, "Keys")
+			if pl.CredentialPool != nil {
+				var strategy string
+				switch pl.CredentialPool.Strategy {
+				case "priority":
+					strategy = "Priority failover"
+				case "round-robin":
+					strategy = "Round robin"
+				case "quota-weighted":
+					strategy = "Quota weighted"
+				}
+				if strategy != "" {
+					tag(c, p, strategy)
+				}
+			}
+		})
+		for _, kh := range pl.KeyStates {
+			label, tone := gwKeyState(p, kh)
+			borderTone := p.text.Alpha(0.08)
+			if kh.Disabled || !kh.Present || len(kh.CoolingModels) > 0 {
+				borderTone = p.warning().Alpha(0.25)
+			}
+			if !kh.Disabled && !kh.Healthy && kh.Present {
+				borderTone = p.removed.Alpha(0.25)
+			}
+			ui.Column(c.Key("gw-key:"+pl.ID+":"+kh.Ref)).FillWidth().MinWidth(0).
+				Padding(8, 10).Gap(6).Radius(8).Background(p.text.Alpha(0.032)).Border(1, borderTone).Children(func() {
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(tone)
+					ui.Text(c, kh.Ref).MinWidth(0).Font(mono()).FontSize(12).FontWeight(600).TextColor(p.text)
+					ui.Text(c, label).Grow(1).MinWidth(0).FontSize(11).TextColor(tone)
+					if !kh.Healthy || (kh.CooldownUntil != nil && !kh.CooldownUntil.IsZero()) {
+						a.ghostButton(c, "gw-key-reset:"+pl.ID+":"+kh.Ref, "Reset", iconUndo).Clicked(func() {
+							a.actResetKeyCooldown(pl.ID, kh.Ref, "")
+						})
+					}
+					toggle := "Disable"
+					if kh.Disabled {
+						toggle = "Enable"
+					}
+					a.ghostButton(c, "gw-key-toggle:"+pl.ID+":"+kh.Ref, toggle, nil).Clicked(func() {
+						a.actSetKeyDisabled(pl.ID, kh.Ref, !kh.Disabled)
+					})
+				})
+				if reason := gwSafeReason(kh.LastError); reason != "" {
+					ui.Text(c, "Reason: "+reason).FillWidth().Font(mono()).FontSize(11).TextColor(p.muted)
+				}
+				if len(kh.CoolingModels) > 0 {
+					ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+						for _, mc := range kh.CoolingModels {
+							ui.Row(c.Key("gw-key-model:"+pl.ID+":"+kh.Ref+":"+mc.Model)).Gap(6).AlignItems(ui.Center).
+								Padding(3, 8).Radius(6).Background(p.warning().Alpha(p.wash())).Children(func() {
+								label := mc.Model
+								if remaining := time.Until(mc.Until); !mc.Until.IsZero() && remaining > 0 {
+									label = fmt.Sprintf("%s (%s left)", mc.Model, remaining.Round(time.Second))
+								}
+								ui.Text(c, label).FontSize(11).TextColor(p.text)
+								if reason := gwSafeReason(mc.Reason); reason != "" {
+									ui.Text(c, reason).FontSize(11).TextColor(p.muted)
+								}
+								a.ghostButton(c, "gw-key-model-reset:"+pl.ID+":"+kh.Ref+":"+mc.Model, "Reset", iconUndo).Clicked(func() {
+									a.actResetKeyCooldown(pl.ID, kh.Ref, mc.Model)
+								})
+							})
+						}
+					})
+				}
+			})
+		}
+		return
+	}
+
 	pool := pl.CredentialPool
 	if pool == nil || len(pool.Refs) == 0 {
 		gwMetadata(c, p, "Credential", []string{pl.Credential})
@@ -346,6 +420,27 @@ func gwPlanCredentials(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 		gwMetadata(c, p, "Key pool", []string{"Quota weighted"})
 	}
 	gwMetadata(c, p, "Keys", pool.Refs)
+}
+
+func gwKeyState(p *palette, kh api.GatewayKeyHealth) (string, ui.Color) {
+	switch {
+	case kh.Disabled:
+		return "Disabled", p.faint
+	case !kh.Present:
+		return "Missing", p.warning()
+	case !kh.Healthy:
+		if kh.CooldownUntil != nil && kh.CooldownUntil.After(time.Now()) {
+			return fmt.Sprintf("Cooling (%s left)", time.Until(*kh.CooldownUntil).Round(time.Second)), p.removed
+		}
+		if kh.CooldownUntil != nil && !kh.CooldownUntil.IsZero() {
+			return "Cooldown ended", p.warning()
+		}
+		return "Unhealthy", p.removed
+	case len(kh.CoolingModels) > 0:
+		return fmt.Sprintf("%d model cooling", len(kh.CoolingModels)), p.warning()
+	default:
+		return "Ready", p.added
+	}
 }
 
 func gwQuotaTone(p *palette, remaining float64) ui.Color {
