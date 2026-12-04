@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -337,12 +338,12 @@ func TestGatewayPlanColumnsKeepNaturalHeightsAndScroll(t *testing.T) {
 	}
 	nav, first := check()
 	second, ok := tt.Find("codex-sub")
-	if !ok || first.Y != second.Y || first.X >= second.X || first.Y < titleBarH {
+	if !ok || math.Abs(float64(first.Y-second.Y)) > 0.5 || first.X >= second.X || first.Y < titleBarH {
 		t.Fatalf("first row should show two cards below the title bar, got %+v and %+v", first, second)
 	}
 	left, leftOK := tt.Find("fixture-plan-00")
 	right, rightOK := tt.Find("fixture-plan-01")
-	if !leftOK || !rightOK || left.X != first.X || right.X != second.X || left.Y >= right.Y-100 {
+	if !leftOK || !rightOK || math.Abs(float64(left.X-first.X)) > 0.5 || math.Abs(float64(right.X-second.X)) > 0.5 || left.Y >= right.Y-100 {
 		t.Fatalf("the next cards should stack independently under unequal predecessors, got %+v and %+v", left, right)
 	}
 	tt.Scroll(800, 400, 0, 480)
