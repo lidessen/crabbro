@@ -596,7 +596,7 @@ func (r *Router) estimateWarmGravity(rt *config.Route, snap *config.Snapshot, wa
 	if ref := warm.LastCredentialRef; ref != "" {
 		if !slices.Contains(plan.CredentialRefs(), ref) ||
 			(r.Secrets != nil && !r.Secrets.Has(ref)) ||
-			(r.Health != nil && r.Health.IsKeyCooling(plan.ID, ref, now)) {
+			(r.Health != nil && (r.Health.IsKeyDisabled(plan.ID, ref) || r.Health.IsKeyCooling(plan.ID, ref, now) || r.Health.IsKeyModelCooling(plan.ID, ref, warm.LastModel, now))) {
 			return 0
 		}
 		if r.Quotas != nil {
@@ -679,7 +679,7 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		}
 
 		for _, ref := range plan.CredentialRefs() {
-			if (r.Secrets == nil || r.Secrets.Has(ref)) && (r.Health == nil || !r.Health.IsKeyCooling(plan.ID, ref, now)) {
+			if (r.Secrets == nil || r.Secrets.Has(ref)) && (r.Health == nil || !(r.Health.IsKeyDisabled(plan.ID, ref) || r.Health.IsKeyCooling(plan.ID, ref, now) || r.Health.IsKeyModelCooling(plan.ID, ref, tgt.Model, now))) {
 				cand.CredentialRefs = append(cand.CredentialRefs, ref)
 			}
 		}

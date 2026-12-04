@@ -439,7 +439,7 @@ func TestCredentialPoolRateLimitFailsOverWithinPlan(t *testing.T) {
 	if rec.Code != http.StatusOK || calls != 2 {
 		t.Fatalf("status=%d calls=%d", rec.Code, calls)
 	}
-	if !exec.Router.Health.IsKeyCooling(plan.ID, plan.Credential, time.Now()) || exec.Router.Health.IsKeyCooling(plan.ID, "second", time.Now()) {
+	if !exec.Router.Health.IsKeyModelCooling(plan.ID, plan.Credential, snap.Routes[0].Targets[0].Model, time.Now()) || exec.Router.Health.IsKeyCooling(plan.ID, "second", time.Now()) || exec.Router.Health.IsKeyCooling(plan.ID, plan.Credential, time.Now()) || exec.Router.Health.IsKeyModelCooling(plan.ID, plan.Credential, "another-model", time.Now()) {
 		t.Fatal("incorrect key cooldown")
 	}
 	if cool, _, _ := exec.Router.Health.IsPlanCooling(plan.ID, time.Now()); cool {

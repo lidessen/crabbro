@@ -206,3 +206,32 @@ func TestHealthStoreSnapshotOmitsUnrecognizedDirectState(t *testing.T) {
 		assertNoLeakedText(t, got)
 	}
 }
+
+func TestKeyHealthSnapshotsAndScopedReset(t *testing.T) {
+	now := time.Now()
+	var nilStore *HealthStore
+	if got := nilStore.SnapshotWithCredentials("p", []string{"b", "a"}, now); len(got.KeyStates) != 2 || got.KeyStates[0].Ref != "b" || !got.KeyStates[1].Healthy {
+		t.Fatalf("defaults: %+v", got)
+	}
+	h := NewHealthStore()
+	h.EnterKeyCooldownWithReason("p", "a", "payment or quota required (402)", time.Minute, now)
+	h.EnterKeyModelCooldown("p", "b", "z", "rate limited (429)", time.Minute, now)
+	h.EnterKeyModelCooldown("p", "b", "a", "secret text", time.Minute, now)
+	got := h.SnapshotWithCredentials("p", []string{"a", "b"}, now)
+	if !got.Healthy || got.KeyStates[0].LastError != "payment or quota required (402)" || len(got.KeyStates[1].CoolingModels) != 2 || got.KeyStates[1].CoolingModels[0].Model != "a" || got.KeyStates[1].CoolingModels[0].Reason != unclassifiedReason {
+		t.Fatalf("snapshot: %+v", got)
+	}
+	h.SetKeyDisabled("p", "b", true)
+	got = h.SnapshotWithCredentials("p", []string{"a", "b"}, now)
+	if got.Healthy || got.CooldownScope != "key" || got.CooldownUntil == nil {
+		t.Fatalf("unavailable: %+v", got)
+	}
+	h.ResetKeyCooldown("p", "b", "a")
+	if h.IsKeyModelCooling("p", "b", "a", now) || !h.IsKeyModelCooling("p", "b", "z", now) || !h.IsKeyCooling("p", "a", now) {
+		t.Fatal("model reset not isolated")
+	}
+	h.ResetKeyCooldown("p", "b", "")
+	if h.IsKeyModelCooling("p", "b", "z", now) || !h.IsKeyDisabled("p", "b") || !h.IsKeyCooling("p", "a", now) {
+		t.Fatal("key reset not isolated")
+	}
+}

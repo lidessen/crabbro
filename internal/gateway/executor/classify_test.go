@@ -135,3 +135,18 @@ func TestClassifySSEFailureBoundsHugeMessage(t *testing.T) {
 	}
 	assertSafeSummary(t, fc.Summary)
 }
+
+func TestRateLimitCooldownScopes(t *testing.T) {
+	httpRate := ClassifyHTTPFailure(http.StatusTooManyRequests, nil, nil, "p", nil)
+	sseRate := ClassifySSEFailure("rate_limit", "", "p", nil)
+	for _, fc := range []FailureClass{httpRate, sseRate} {
+		if fc.CooldownScope != "key_model" || fc.CooldownLabel != "key_model:15s" {
+			t.Fatalf("rate limit: %+v", fc)
+		}
+	}
+	for _, fc := range []FailureClass{ClassifyHTTPFailure(http.StatusTooManyRequests, []byte("insufficient_quota"), nil, "p", nil), ClassifyHTTPFailure(http.StatusPaymentRequired, nil, nil, "p", nil), ClassifySSEFailure("quota", "", "p", nil)} {
+		if fc.CooldownScope != "key" {
+			t.Fatalf("quota: %+v", fc)
+		}
+	}
+}

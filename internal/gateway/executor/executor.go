@@ -297,5 +297,5 @@ func (e *Executor) candidateCooling(cand router.Candidate) bool {
 	}
 	now := time.Now().UTC()
 	planCooling, _, _ := h.IsPlanCooling(cand.Plan.ID, now)
-	return planCooling || h.IsModelCooling(cand.Plan.ID, cand.Target.Model, now) || h.IsKeyCooling(cand.Plan.ID, cand.CredentialRef, now)
+	return planCooling || h.IsModelCooling(cand.Plan.ID, cand.Target.Model, now) || h.IsKeyCooling(cand.Plan.ID, cand.CredentialRef, now) || h.IsKeyDisabled(cand.Plan.ID, cand.CredentialRef) || h.IsKeyModelCooling(cand.Plan.ID, cand.CredentialRef, cand.Target.Model, now)
 }

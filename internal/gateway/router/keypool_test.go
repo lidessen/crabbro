@@ -149,3 +149,35 @@ func TestAnthropicSearchCacheAffinity(t *testing.T) {
 		t.Fatalf("cooled account must not confer affinity on another account: %+v", got)
 	}
 }
+
+func TestKeyModelCooldownAndDisableRouting(t *testing.T) {
+	r, snap, _, sec := setupRouterFixture(t)
+	p := snap.Plans["kimi-coding"]
+	if err := sec.Set("second", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	p.Credentials = &config.CredentialPool{Refs: []string{"k1", "second"}}
+	p.Models["model-b"] = p.Models["kimi-k2.5"]
+	rt := snap.Routes[0]
+	rt.Targets = []config.Target{{Plan: p.ID, Model: "kimi-k2.5"}, {Plan: p.ID, Model: "model-b"}}
+	now := time.Now()
+	r.Health.EnterKeyCooldownWithReason(p.ID, "k1", "payment or quota required (402)", time.Minute, now)
+	r.Health.EnterKeyModelCooldown(p.ID, "second", "kimi-k2.5", "rate limited (429)", time.Minute, now)
+	candidates := r.evalTargets(snap, rt, Signals{Protocol: config.ProtocolAnthropic}, config.TierStrong, SessionCacheEntry{}, false, now, false)
+	if candidates[0].Eligible || !candidates[1].Eligible || !reflect.DeepEqual(candidates[1].CredentialRefs, []string{"second"}) {
+		t.Fatalf("candidates: %+v", candidates)
+	}
+	if !r.Health.SnapshotWithCredentials(p.ID, []string{"k1", "second"}, now).Healthy {
+		t.Fatal("plan should remain healthy")
+	}
+	r.Health.ResetKeyCooldown(p.ID, "second", "kimi-k2.5")
+	if r.Health.IsKeyModelCooling(p.ID, "second", "kimi-k2.5", now) || !r.Health.IsKeyCooling(p.ID, "k1", now) {
+		t.Fatal("reset affected wrong cooldown")
+	}
+	r.Health.SetKeyDisabled(p.ID, "second", true)
+	r.Health.ResetCooldown(p.ID)
+	candidates = r.evalTargets(snap, rt, Signals{Protocol: config.ProtocolAnthropic}, config.TierStrong, SessionCacheEntry{}, false, now, false)
+	if !r.Health.IsKeyDisabled(p.ID, "second") || !reflect.DeepEqual(candidates[0].CredentialRefs, []string{"k1"}) {
+		t.Fatalf("disabled key routed: %+v", candidates[0])
+	}
+}

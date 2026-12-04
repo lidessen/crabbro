@@ -29,7 +29,9 @@ func (e *Executor) applyFailure(cand router.Candidate, fc FailureClass, latencyM
 		e.health().RecordOutcome(cand.Plan.ID, true, latencyMs)
 		switch fc.CooldownScope {
 		case "key":
-			e.health().EnterKeyCooldown(cand.Plan.ID, cand.CredentialRef, fc.CooldownDur, now)
+			e.health().EnterKeyCooldownWithReason(cand.Plan.ID, cand.CredentialRef, fc.Summary, fc.CooldownDur, now)
+		case "key_model":
+			e.health().EnterKeyModelCooldown(cand.Plan.ID, cand.CredentialRef, cand.Target.Model, fc.Summary, fc.CooldownDur, now)
 		case "plan":
 			e.health().EnterPlanCooldown(cand.Plan.ID, "plan", fc.Summary, fc.CooldownDur, now)
 		case "model":

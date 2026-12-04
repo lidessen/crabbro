@@ -69,7 +69,7 @@ func ClassifyHTTPFailure(status int, body []byte, h http.Header, planID string, 
 			dur = maxDuration(dur, 5*time.Minute)
 			return classifiedFailure(ErrKindQuotaExhausted, true, false, "key", dur, "key:"+dur.String(), "quota exhausted (429)")
 		}
-		return classifiedFailure(ErrKindRateLimit, true, false, "key", dur, "key:"+dur.String(), "rate limited (429)")
+		return classifiedFailure(ErrKindRateLimit, true, false, "key_model", dur, "key_model:"+dur.String(), "rate limited (429)")
 	case http.StatusPaymentRequired:
 		return classifiedFailure(ErrKindQuotaExhausted, true, false, "key", 5*time.Minute, "key:5m", "payment or quota required (402)")
 	case http.StatusUnauthorized:
@@ -120,7 +120,7 @@ func ClassifySSEFailure(code, msg, planID string, health *router.HealthStore, re
 				dur = health.NextRateLimitBackoff(planID)
 			}
 		}
-		return classifiedFailure(ErrKindRateLimit, true, false, "key", dur, "key:"+dur.String(), "upstream SSE error (rate_limit)")
+		return classifiedFailure(ErrKindRateLimit, true, false, "key_model", dur, "key_model:"+dur.String(), "upstream SSE error (rate_limit)")
 	case strings.Contains(combined, "quota") || strings.Contains(combined, "credit") || strings.Contains(combined, "balance"):
 		return classifiedFailure(ErrKindQuotaExhausted, true, false, "key", 5*time.Minute, "key:5m", "upstream SSE error (quota_exhausted)")
 	case strings.Contains(combined, "auth") || strings.Contains(combined, "invalid_api_key") || strings.Contains(combined, "permission"):

@@ -5,6 +5,7 @@ package router
 import (
 	"container/list"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -161,8 +162,24 @@ func (s *SessionCacheStore) Update(entry SessionCacheEntry) {
 	s.entries[entry.SessionKey] = elem
 }
 
+type ModelCooldownSnapshot struct {
+	Model  string
+	Until  time.Time
+	Reason string
+}
+
+type KeyHealthSnapshot struct {
+	Ref           string
+	Disabled      bool
+	Healthy       bool
+	CooldownUntil *time.Time
+	LastError     string
+	CoolingModels []ModelCooldownSnapshot
+}
+
 // PlanHealthSnapshot summarizes live cooldown and EWMA health for one plan.
 type PlanHealthSnapshot struct {
+	KeyStates     []KeyHealthSnapshot
 	Healthy       bool
 	CooldownUntil *time.Time
 	CooldownScope string
@@ -173,17 +190,21 @@ type PlanHealthSnapshot struct {
 }
 
 type planState struct {
-	cooldownUntil time.Time
-	cooldownScope string
-	lastError     string
-	cooldownStep  int
-	inFlight      int
-	errorEWMA     float64
-	latencyEWMA   float64
-	modelCool     map[string]time.Time
-	keyCool       map[string]time.Time
-	keyStep       map[string]int
-	cursor        uint64
+	cooldownUntil  time.Time
+	cooldownScope  string
+	lastError      string
+	cooldownStep   int
+	inFlight       int
+	errorEWMA      float64
+	latencyEWMA    float64
+	modelCool      map[string]time.Time
+	keyCool        map[string]time.Time
+	keyStep        map[string]int
+	keyReason      map[string]string
+	keyModelCool   map[string]time.Time
+	keyModelReason map[string]string
+	keyDisabled    map[string]bool
+	cursor         uint64
 }
 
 // HealthStore tracks active plan/model cooldowns, concurrency, and EWMA health.
@@ -202,7 +223,7 @@ func NewHealthStore() *HealthStore {
 func (h *HealthStore) ensureLocked(planID string) *planState {
 	st, ok := h.plans[planID]
 	if !ok {
-		st = &planState{modelCool: map[string]time.Time{}, keyCool: map[string]time.Time{}, keyStep: map[string]int{}}
+		st = &planState{modelCool: map[string]time.Time{}, keyCool: map[string]time.Time{}, keyStep: map[string]int{}, keyReason: map[string]string{}, keyModelCool: map[string]time.Time{}, keyModelReason: map[string]string{}, keyDisabled: map[string]bool{}}
 		h.plans[planID] = st
 	}
 	return st
@@ -248,6 +269,10 @@ func (h *HealthStore) ResetKeyBackoff(planID, ref string) {
 	delete(st.keyStep, ref)
 }
 func (h *HealthStore) EnterKeyCooldown(planID, ref string, dur time.Duration, now time.Time) {
+	h.EnterKeyCooldownWithReason(planID, ref, "", dur, now)
+}
+
+func (h *HealthStore) EnterKeyCooldownWithReason(planID, ref, reason string, dur time.Duration, now time.Time) {
 	if h == nil || ref == "" || dur <= 0 {
 		return
 	}
@@ -258,6 +283,8 @@ func (h *HealthStore) EnterKeyCooldown(planID, ref string, dur time.Duration, no
 	if until.After(st.keyCool[ref]) {
 		st.keyCool[ref] = until
 	}
+	st.keyReason[ref] = SanitizeReason(reason)
+	st.lastError = st.keyReason[ref]
 }
 func (h *HealthStore) IsKeyCooling(planID, ref string, now time.Time) bool {
 	if h == nil {
@@ -268,6 +295,90 @@ func (h *HealthStore) IsKeyCooling(planID, ref string, now time.Time) bool {
 	st := h.plans[planID]
 	return st != nil && now.Before(st.keyCool[ref])
 }
+func (h *HealthStore) EnterKeyModelCooldown(planID, ref, model, reason string, dur time.Duration, now time.Time) {
+	if h == nil || ref == "" || model == "" || dur <= 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := h.ensureLocked(planID)
+	key := ref + "\x00" + model
+	if until := now.Add(dur); until.After(st.keyModelCool[key]) {
+		st.keyModelCool[key] = until
+	}
+	st.keyModelReason[key] = SanitizeReason(reason)
+	st.lastError = st.keyModelReason[key]
+}
+
+func (h *HealthStore) IsKeyModelCooling(planID, ref, model string, now time.Time) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := h.plans[planID]
+	return st != nil && now.Before(st.keyModelCool[ref+"\x00"+model])
+}
+
+func (h *HealthStore) IsKeyDisabled(planID, ref string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := h.plans[planID]
+	return st != nil && st.keyDisabled[ref]
+}
+
+func (h *HealthStore) SetKeyDisabled(planID, ref string, disabled bool) {
+	if h == nil || planID == "" || ref == "" {
+		return
+	}
+	h.mu.Lock()
+	st := h.ensureLocked(planID)
+	st.keyDisabled[ref] = disabled
+	cb := h.OnChange
+	h.mu.Unlock()
+	if cb != nil {
+		state := "key_enabled"
+		if disabled {
+			state = "key_disabled"
+		}
+		cb(planID, state, "")
+	}
+}
+
+func (h *HealthStore) ResetKeyCooldown(planID, ref, model string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := h.plans[planID]
+	if st == nil {
+		return
+	}
+	prefix := ref + "\x00"
+	if model != "" {
+		delete(st.keyModelCool, prefix+model)
+		delete(st.keyModelReason, prefix+model)
+		return
+	}
+	delete(st.keyCool, ref)
+	delete(st.keyReason, ref)
+	delete(st.keyStep, ref)
+	for key := range st.keyModelCool {
+		if strings.HasPrefix(key, prefix) {
+			delete(st.keyModelCool, key)
+		}
+	}
+	for key := range st.keyModelReason {
+		if strings.HasPrefix(key, prefix) {
+			delete(st.keyModelReason, key)
+		}
+	}
+}
+
 func (h *HealthStore) NextKeyCursor(planID string) uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -363,6 +474,9 @@ func (h *HealthStore) ResetCooldown(planID string) {
 		st.modelCool = map[string]time.Time{}
 		st.keyCool = map[string]time.Time{}
 		st.keyStep = map[string]int{}
+		st.keyReason = map[string]string{}
+		st.keyModelCool = map[string]time.Time{}
+		st.keyModelReason = map[string]string{}
 	}
 	cb := h.OnChange
 	h.mu.Unlock()
@@ -442,41 +556,61 @@ func (h *HealthStore) Snapshot(planID string, now time.Time) PlanHealthSnapshot 
 // SnapshotWithCredentials includes cooldowns when every usable credential is cooling.
 func (h *HealthStore) SnapshotWithCredentials(planID string, refs []string, now time.Time) PlanHealthSnapshot {
 	snap := PlanHealthSnapshot{Healthy: true}
+	for _, ref := range refs {
+		snap.KeyStates = append(snap.KeyStates, KeyHealthSnapshot{Ref: ref, Healthy: true})
+	}
 	if h == nil {
 		return snap
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	st, ok := h.plans[planID]
-	if !ok {
+	st := h.plans[planID]
+	if st == nil {
 		return snap
 	}
 	snap.InFlight = st.inFlight
 	snap.ErrorEWMA = st.errorEWMA
 	snap.LatencyEWMAMs = st.latencyEWMA
 	snap.LastError = SanitizeReason(st.lastError)
-	if !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil) {
+	if now.Before(st.cooldownUntil) {
 		t := st.cooldownUntil
 		snap.Healthy = false
 		snap.CooldownUntil = &t
 		snap.CooldownScope = st.cooldownScope
 	}
-	if len(refs) > 0 {
-		var earliest time.Time
-		for _, ref := range refs {
-			until := st.keyCool[ref]
-			if !now.Before(until) {
-				return snap
-			}
+	available := false
+	var earliest time.Time
+	for i := range snap.KeyStates {
+		ks := &snap.KeyStates[i]
+		ks.Disabled = st.keyDisabled[ks.Ref]
+		if until := st.keyCool[ks.Ref]; now.Before(until) {
+			t := until
+			ks.CooldownUntil = &t
+			ks.LastError = SanitizeReason(st.keyReason[ks.Ref])
 			if earliest.IsZero() || until.Before(earliest) {
 				earliest = until
 			}
 		}
-		if snap.CooldownUntil == nil || earliest.After(*snap.CooldownUntil) {
-			snap.CooldownUntil = &earliest
-			snap.CooldownScope = "key"
+		ks.Healthy = !ks.Disabled && ks.CooldownUntil == nil
+		if ks.Healthy {
+			available = true
 		}
+		prefix := ks.Ref + "\x00"
+		for key, until := range st.keyModelCool {
+			if strings.HasPrefix(key, prefix) && now.Before(until) {
+				ks.CoolingModels = append(ks.CoolingModels, ModelCooldownSnapshot{Model: strings.TrimPrefix(key, prefix), Until: until, Reason: SanitizeReason(st.keyModelReason[key])})
+			}
+		}
+		sort.Slice(ks.CoolingModels, func(i, j int) bool { return ks.CoolingModels[i].Model < ks.CoolingModels[j].Model })
+	}
+	if len(refs) > 0 && !available {
 		snap.Healthy = false
+		if snap.CooldownUntil == nil {
+			snap.CooldownScope = "key"
+			if !earliest.IsZero() {
+				snap.CooldownUntil = &earliest
+			}
+		}
 	}
 	return snap
 }
