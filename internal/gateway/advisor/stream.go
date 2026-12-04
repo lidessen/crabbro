@@ -1,7 +1,8 @@
-package gateway
+package advisor
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -128,7 +129,7 @@ type advisorEvent struct {
 	Usage        json.RawMessage `json:"usage"`
 }
 
-func (g *Gateway) readAdvisorRound(req *http.Request, snap *config.Snapshot, ingress codec.IngressInfo, body []byte, output *advisorOutput) (*advisorRound, error) {
+func (g *Handler) readAdvisorRound(req *http.Request, snap *config.Snapshot, ingress codec.IngressInfo, body []byte, output *advisorOutput) (*advisorRound, error) {
 	response, err := pipeResponse(req, func(w http.ResponseWriter, r *http.Request) {
 		g.Executor.ServeHTTP(w, r, snap, ingress, body)
 	})
@@ -388,4 +389,79 @@ func (o *advisorOutput) appendClientTool(block map[string]any) error {
 		}
 	}
 	return o.stopBlock(index)
+}
+
+func pipeResponse(req *http.Request, handle http.HandlerFunc) (*http.Response, error) {
+	if req == nil || req.Context().Err() != nil {
+		return nil, errors.New("gateway request canceled")
+	}
+	reader, writer := io.Pipe()
+	ready := make(chan *http.Response, 1)
+	stop := contextClose(req, reader)
+	go func() {
+		w := &offloadWriter{header: make(http.Header), pipe: writer, ready: ready}
+		defer func() {
+			if recover() != nil {
+				_ = writer.CloseWithError(errors.New("gateway handler failed"))
+				select {
+				case ready <- nil:
+				default:
+				}
+			} else {
+				w.commit(http.StatusOK)
+				_ = writer.Close()
+			}
+		}()
+		handle(w, req)
+	}()
+	select {
+	case resp := <-ready:
+		if resp == nil {
+			stop()
+			_ = reader.Close()
+			return nil, errors.New("gateway handler failed")
+		}
+		resp.Body = &offloadBody{ReadCloser: reader, stop: stop}
+		return resp, nil
+	case <-req.Context().Done():
+		stop()
+		_ = reader.CloseWithError(req.Context().Err())
+		return nil, req.Context().Err()
+	}
+}
+
+func contextClose(req *http.Request, reader *io.PipeReader) func() bool {
+	return context.AfterFunc(req.Context(), func() { _ = reader.CloseWithError(req.Context().Err()) })
+}
+
+type offloadBody struct {
+	io.ReadCloser
+	stop func() bool
+}
+
+func (b *offloadBody) Close() error { b.stop(); return b.ReadCloser.Close() }
+
+type offloadWriter struct {
+	header    http.Header
+	pipe      *io.PipeWriter
+	ready     chan<- *http.Response
+	committed bool
+}
+
+func (w *offloadWriter) Header() http.Header { return w.header }
+func (w *offloadWriter) commit(status int) {
+	if w.committed {
+		return
+	}
+	w.committed = true
+	w.ready <- &http.Response{StatusCode: status, Header: w.header.Clone()}
+}
+func (w *offloadWriter) WriteHeader(status int)      { w.commit(status) }
+func (w *offloadWriter) Write(b []byte) (int, error) { w.commit(http.StatusOK); return w.pipe.Write(b) }
+func (w *offloadWriter) Flush()                      { w.commit(http.StatusOK) }
+
+func writeJSONError(w http.ResponseWriter, status int, code, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": code, "message": msg}})
 }

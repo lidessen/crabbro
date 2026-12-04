@@ -1,4 +1,4 @@
-package gateway
+package advisor
 
 import (
 	"encoding/json"
@@ -11,6 +11,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/lidessen/crabbro/internal/gateway/executor"
+	"github.com/lidessen/crabbro/internal/gateway/ledger"
+	"github.com/lidessen/crabbro/internal/gateway/router"
+	"github.com/lidessen/crabbro/internal/shared"
 
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
@@ -553,7 +559,28 @@ func writeTruncatedAdvisor(w http.ResponseWriter, partial bool) {
 	send("message_stop", map[string]any{})
 }
 
-func setupAdvisorGateway(t *testing.T, upstream string, off bool, mode string) *Gateway {
+type testGateway struct {
+	Config  *config.Store
+	handler Handler
+}
+
+func (g *testGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		panic(err)
+	}
+	ingress, err := codec.ParseIngress(r, body)
+	if err != nil {
+		panic(err)
+	}
+	snap := g.Config.Snapshot()
+	if policy := g.handler.LocalPolicy(snap, ingress); policy != nil && g.handler.Serve(w, r, snap, ingress, body, policy) {
+		return
+	}
+	g.handler.Executor.ServeHTTP(w, r, snap, ingress, body)
+}
+
+func setupAdvisorGateway(t *testing.T, upstream string, off bool, mode string) *testGateway {
 	t.Helper()
 	dir := t.TempDir()
 	sec := secret.New(filepath.Join(dir, "secrets"))
@@ -563,11 +590,18 @@ func setupAdvisorGateway(t *testing.T, upstream string, off bool, mode string) *
 	if err := sec.Set("review-key", "synthetic-review-key"); err != nil {
 		t.Fatal(err)
 	}
-	g, err := New(Options{RootDir: filepath.Join(dir, "gateway")}, sec, nil)
+	root := filepath.Join(dir, "gateway")
+	ldg, err := ledger.Open(filepath.Join(root, "usage.db"), 24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = g.Stop() })
+	rtr := router.New(sec, router.NewSessionCacheStore(4096), router.NewHealthStore(), ldg)
+	exec := executor.New(rtr, sec, ldg, nil)
+	exec.Bridge = codec.NewBridge()
+	exec.CaptureMode = executor.CapturePreview
+	exec.MaxRequestBody = shared.DefaultMaxGatewayRequestBody
+	g := &testGateway{Config: config.Open(root), handler: Handler{Executor: exec, MaxBody: shared.DefaultMaxGatewayRequestBody}}
+	t.Cleanup(func() { exec.Transports.Close(); _ = ldg.Close() })
 	contextMode := ""
 	if mode != "" {
 		contextMode = "\n    contextMode: " + mode

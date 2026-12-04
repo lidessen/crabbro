@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/lidessen/crabbro/internal/capture"
+	"github.com/lidessen/crabbro/internal/gateway/advisor"
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/executor"
@@ -281,7 +282,8 @@ func (g *Gateway) serveIngress(w http.ResponseWriter, r *http.Request) {
 		g.serveModels(w, snap, ingress.Profile)
 		return
 	}
-	if advisor := g.localAdvisorPolicy(snap, ingress); advisor != nil && g.serveWithAdvisor(w, r, snap, ingress, body, advisor) {
+	handler := advisor.Handler{Executor: g.Executor, Token: g.Token, MaxBody: g.maxBody}
+	if policy := handler.LocalPolicy(snap, ingress); policy != nil && handler.Serve(w, r, snap, ingress, body, policy) {
 		return
 	}
 	g.Executor.ServeHTTP(w, r, snap, ingress, body)

@@ -1,4 +1,4 @@
-package gateway
+package advisor
 
 import (
 	"bytes"
@@ -19,6 +19,13 @@ import (
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
 )
+
+// Handler provides local advisor handling using gateway dependencies.
+type Handler struct {
+	Executor *executor.Executor
+	Token    string
+	MaxBody  int64
+}
 
 const (
 	advisorToolType        = "advisor_20260301"
@@ -52,7 +59,7 @@ func advisorWithoutArguments(mode string) bool {
 	return mode == config.AdvisorContextConversation || mode == config.AdvisorContextTranscript
 }
 
-func (g *Gateway) localAdvisorPolicy(snap *config.Snapshot, ingress codec.IngressInfo) *config.RoutePolicy {
+func (g *Handler) LocalPolicy(snap *config.Snapshot, ingress codec.IngressInfo) *config.RoutePolicy {
 	if ingress.Protocol != config.ProtocolAnthropic || ingress.Action != "messages" {
 		return nil
 	}
@@ -277,7 +284,7 @@ func advisorSummary(raw json.RawMessage, secrets []string) string {
 	return "Context summary:\n" + secret.ScrubText(args.Summary, secrets...) + "\n\nQuestion:\n" + secret.ScrubText(args.Question, secrets...)
 }
 
-func (g *Gateway) askAdvisor(ctx context.Context, snap *config.Snapshot, profile, route string, turn *advisorTurn, raw json.RawMessage, before []map[string]any) advisorReply {
+func (g *Handler) askAdvisor(ctx context.Context, snap *config.Snapshot, profile, route string, turn *advisorTurn, raw json.RawMessage, before []map[string]any) advisorReply {
 	routeConfig := snap.AllRoutes
 	var selected *config.Route
 	for _, candidate := range routeConfig {
@@ -294,7 +301,7 @@ func (g *Gateway) askAdvisor(ctx context.Context, snap *config.Snapshot, profile
 	if g.Executor.Secrets != nil {
 		secrets = append(secrets, g.Executor.Secrets.AllValues()...)
 	}
-	body, failure := turn.advisorRequest(route, raw, before, secrets, g.maxBody)
+	body, failure := turn.advisorRequest(route, raw, before, secrets, g.MaxBody)
 	if failure.code != "" {
 		return failure
 	}
@@ -357,7 +364,7 @@ func advisorHTTPError(ctx context.Context, status int) string {
 	}
 }
 
-func (g *Gateway) serveWithAdvisor(w http.ResponseWriter, r *http.Request, snap *config.Snapshot, ingress codec.IngressInfo, raw []byte, policy *config.RoutePolicy) bool {
+func (g *Handler) Serve(w http.ResponseWriter, r *http.Request, snap *config.Snapshot, ingress codec.IngressInfo, raw []byte, policy *config.RoutePolicy) bool {
 	enabled := policy.Advisor == nil || policy.Advisor.Enabled
 	var mode string
 	if policy.Advisor != nil {
@@ -374,7 +381,7 @@ func (g *Gateway) serveWithAdvisor(w http.ResponseWriter, r *http.Request, snap 
 	if !enabled {
 		turn.clearAdvisorChoice()
 		body := turn.requestBody()
-		if int64(len(body)) > g.maxBody {
+		if int64(len(body)) > g.MaxBody {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request exceeds body limit")
 			return true
 		}
@@ -387,7 +394,7 @@ func (g *Gateway) serveWithAdvisor(w http.ResponseWriter, r *http.Request, snap 
 	ingress.RouteOverride = ""
 	for attempt := 0; attempt <= turn.maxUses; attempt++ {
 		body := turn.roundBody()
-		if len(body) == 0 || int64(len(body)) > g.maxBody {
+		if len(body) == 0 || int64(len(body)) > g.MaxBody {
 			output.fail(http.StatusRequestEntityTooLarge, "Advisor continuation exceeds request body limit")
 			return true
 		}
