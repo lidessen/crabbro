@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/lidessen/crabbro/internal/configstage"
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
@@ -372,10 +373,7 @@ func (s *Store) Draft(kind, id string, body []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, id+".yaml.draft"), body, 0o600)
+	return configstage.WriteDraft(dir, id, body)
 }
 
 // ValidateFile checks the draft if present, otherwise the live file, including cross-file checks.
@@ -387,16 +385,14 @@ func (s *Store) ValidateFile(kind, id string) []shared.Diagnostic {
 	if err != nil {
 		return []shared.Diagnostic{{Path: "$", Message: err.Error()}}
 	}
-	draft := filepath.Join(dir, id+".yaml.draft")
-	live := filepath.Join(dir, id+".yaml")
-	path := live
-	if _, err := os.Stat(draft); err == nil {
-		path = draft
-	}
-	b, err := os.ReadFile(path)
+	path, b, err := configstage.ReadDraftOrLive(dir, id)
 	if err != nil {
 		return []shared.Diagnostic{{File: filepath.Base(path), Path: "$", Message: "unreadable"}}
 	}
+	return s.validateBytes(kind, id, filepath.Base(path), b)
+}
+
+func (s *Store) validateBytes(kind, id, name string, b []byte) []shared.Diagnostic {
 	snap := s.Snapshot()
 	plansCopy := make(map[string]*Plan, len(snap.AllPlans)+1)
 	for k, v := range snap.AllPlans {
@@ -409,14 +405,14 @@ func (s *Store) ValidateFile(kind, id string) []shared.Diagnostic {
 
 	switch kind {
 	case KindPlan:
-		p, diags := ValidatePlanBytes(filepath.Base(path), id, b)
+		p, diags := ValidatePlanBytes(name, id, b)
 		if len(diags) > 0 {
 			return diags
 		}
 		plansCopy[id] = p
 		return filterDiagsByFile(ValidateCrossFile(plansCopy, routesCopy), "")
 	case KindRoute:
-		r, diags := ValidateRouteBytes(filepath.Base(path), id, b)
+		r, diags := ValidateRouteBytes(name, id, b)
 		if len(diags) > 0 {
 			return diags
 		}
@@ -449,42 +445,23 @@ func (s *Store) Commit(kind, id string) error {
 	if err != nil {
 		return err
 	}
-	draft := filepath.Join(dir, id+".yaml.draft")
-	b, err := os.ReadFile(draft)
-	if err != nil {
-		return fmt.Errorf("no draft for %q", id)
-	}
-	if diags := s.ValidateFile(kind, id); len(diags) > 0 {
-		return fmt.Errorf("%s: %s", diags[0].Path, diags[0].Message)
-	}
-	live := filepath.Join(dir, id+".yaml")
-	tmp, err := os.CreateTemp(dir, "."+id+".commit-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
+	err = configstage.CommitFile(dir, id, func(name string, body []byte) error {
+		if diags := s.validateBytes(kind, id, name, body); len(diags) > 0 {
+			return fmt.Errorf("%s: %s", diags[0].Path, diags[0].Message)
 		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
+		return nil
+	})
+	if e, ok := err.(*os.PathError); ok && e.Path == filepath.Join(dir, id+".yaml.draft") {
+		if e.Op == "open" {
+			return fmt.Errorf("no draft for %q", id)
+		}
+		if e.Op == "remove" {
+			err = nil
+		}
+	}
+	if err != nil {
 		return err
 	}
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, live); err != nil {
-		return err
-	}
-	cleanup = false
-	_ = os.Remove(draft)
 	s.Reload()
 	return nil
 }
@@ -498,7 +475,7 @@ func (s *Store) Discard(kind, id string) error {
 	if err != nil {
 		return err
 	}
-	return os.Remove(filepath.Join(dir, id+".yaml.draft"))
+	return configstage.DiscardDraft(dir, id)
 }
 
 // SetSnapshot directly installs an in-memory snapshot (useful in unit tests).

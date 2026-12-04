@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lidessen/crabbro/internal/configstage"
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
@@ -220,10 +221,7 @@ func (d *Dir) Draft(id string, body []byte) error {
 	if !idPattern.MatchString(id) {
 		return fmt.Errorf("invalid id")
 	}
-	if err := os.MkdirAll(d.Path, 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(d.Path, id+".yaml.draft"), body, 0o600)
+	return configstage.WriteDraft(d.Path, id, body)
 }
 
 // ValidateFile checks the draft if present, otherwise the live file.
@@ -231,13 +229,7 @@ func (d *Dir) ValidateFile(id string, offline bool, rt Runtime) []Diagnostic {
 	if !idPattern.MatchString(id) {
 		return []Diagnostic{{Path: "$.id", Message: "invalid id"}}
 	}
-	draft := filepath.Join(d.Path, id+".yaml.draft")
-	live := filepath.Join(d.Path, id+".yaml")
-	path := live
-	if _, err := os.Stat(draft); err == nil {
-		path = draft
-	}
-	b, err := os.ReadFile(path)
+	path, b, err := configstage.ReadDraftOrLive(d.Path, id)
 	if err != nil {
 		return []Diagnostic{{File: filepath.Base(path), Path: "$", Message: "unreadable"}}
 	}
@@ -251,39 +243,16 @@ func (d *Dir) Commit(id string) error {
 	if !idPattern.MatchString(id) {
 		return fmt.Errorf("invalid id")
 	}
-	draft := filepath.Join(d.Path, id+".yaml.draft")
-	live := filepath.Join(d.Path, id+".yaml")
-	b, err := os.ReadFile(draft)
-	if err != nil {
+	err := configstage.CommitFile(d.Path, id, func(name string, body []byte) error {
+		if len(validateBytes(name, id, body, true, nil)) > 0 {
+			return fmt.Errorf("draft is invalid")
+		}
+		return nil
+	})
+	if e, ok := err.(*os.PathError); ok && e.Op == "open" && e.Path == filepath.Join(d.Path, id+".yaml.draft") {
 		return fmt.Errorf("no draft")
 	}
-	if len(validateBytes(id+".yaml.draft", id, b, true, nil)) > 0 {
-		return fmt.Errorf("draft is invalid")
-	}
-	tmp, err := os.CreateTemp(d.Path, "."+id+"-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, live); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return os.Remove(draft)
+	return err
 }
 
 // Discard deletes the draft.
@@ -291,7 +260,7 @@ func (d *Dir) Discard(id string) error {
 	if !idPattern.MatchString(id) {
 		return fmt.Errorf("invalid id")
 	}
-	err := os.Remove(filepath.Join(d.Path, id+".yaml.draft"))
+	err := configstage.DiscardDraft(d.Path, id)
 	if os.IsNotExist(err) {
 		return fmt.Errorf("no draft")
 	}
