@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/media"
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
 )
 
@@ -39,7 +40,7 @@ type Signals struct {
 	NeedStructuredOutput bool
 	SummaryText          string
 	textInputTokens      int
-	images               []requestImage
+	images               media.RequestImages
 	toolPrefix           [sha256.Size]byte
 	mayBeAuxiliary       bool
 	hasAuxiliaryPrompt   bool
@@ -85,10 +86,10 @@ func ExtractSignals(profile, proto, family, requestedModel, sessionHint string, 
 	case config.ProtocolGemini:
 		sig.MessageCount, sysPrefix, firstUser, lastUser, isToolLoop = inspectGemini(doc, &sig)
 	}
-	media := extractRequestImages(proto, doc)
-	if len(media.images) > 0 {
-		sig.textInputTokens = int(float64(max(0, len(body)-media.transportBytes)) / 3.5)
-		sig.images = media.images
+	images := media.ExtractRequestImages(proto, doc)
+	if len(images.Images) > 0 {
+		sig.textInputTokens = int(float64(max(0, len(body)-images.TransportBytes)) / 3.5)
+		sig.images = images
 		sig.EstimatedInputTokens = sig.inputTokensForModel("")
 	}
 

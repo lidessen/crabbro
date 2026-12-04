@@ -1,4 +1,4 @@
-package router
+package media
 
 import (
 	"encoding/base64"
@@ -11,23 +11,24 @@ import (
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	_ "golang.org/x/image/webp"
 )
 
-type requestImage struct {
-	width, height int
-	lowDetail     bool
+type RequestImage struct {
+	Width, Height int
+	LowDetail     bool
 }
 
-type requestImages struct {
-	images         []requestImage
-	transportBytes int
+type RequestImages struct {
+	Images         []RequestImage
+	TransportBytes int
 }
 
 // Inspect only message parts. Strings that resemble images inside text, tool
 // arguments, or schemas still contribute to the text estimate.
-func extractRequestImages(proto string, doc map[string]any) requestImages {
-	var media requestImages
+func ExtractRequestImages(proto string, doc map[string]any) RequestImages {
+	var media RequestImages
 	switch proto {
 	case config.ProtocolAnthropic, config.ProtocolOpenAIChat:
 		messages, _ := doc["messages"].([]any)
@@ -58,7 +59,7 @@ func extractRequestImages(proto string, doc map[string]any) requestImages {
 	return media
 }
 
-func (m *requestImages) addParts(proto string, content any) {
+func (m *RequestImages) addParts(proto string, content any) {
 	parts, _ := content.([]any)
 	for _, raw := range parts {
 		part, _ := raw.(map[string]any)
@@ -66,7 +67,7 @@ func (m *requestImages) addParts(proto string, content any) {
 	}
 }
 
-func (m *requestImages) addPart(proto string, part map[string]any) {
+func (m *RequestImages) addPart(proto string, part map[string]any) {
 	switch proto {
 	case config.ProtocolAnthropic:
 		switch part["type"] {
@@ -130,7 +131,7 @@ func (m *requestImages) addPart(proto string, part map[string]any) {
 	}
 }
 
-func (m *requestImages) addURL(url, detail string) {
+func (m *RequestImages) addURL(url, detail string) {
 	if strings.HasPrefix(url, "data:image/") {
 		header, data, ok := strings.Cut(url, ",")
 		if ok && strings.HasSuffix(header, ";base64") && data != "" {
@@ -141,11 +142,11 @@ func (m *requestImages) addURL(url, detail string) {
 	}
 }
 
-func (m *requestImages) add(transport, base64Data, detail string) {
+func (m *RequestImages) add(transport, base64Data, detail string) {
 	if transport == "" {
 		return
 	}
-	img := requestImage{lowDetail: detail == "low"}
+	img := RequestImage{LowDetail: detail == "low"}
 	if base64Data != "" {
 		// Read dimensions from a bounded prefix without decoding pixels or
 		// fetching remote images. Unknown dimensions use the model's budget.
@@ -153,22 +154,23 @@ func (m *requestImages) add(transport, base64Data, detail string) {
 		decoded := base64.NewDecoder(base64.StdEncoding, strings.NewReader(base64Data))
 		cfg, _, err := image.DecodeConfig(io.LimitReader(decoded, imageHeaderLimit))
 		if err == nil {
-			img.width, img.height = cfg.Width, cfg.Height
+			img.Width, img.Height = cfg.Width, cfg.Height
 		}
 	}
-	m.transportBytes += len(transport)
-	m.images = append(m.images, img)
+	m.TransportBytes += len(transport)
+	m.Images = append(m.Images, img)
 }
 
-func (sig Signals) inputTokensForModel(model string) int {
-	if len(sig.images) == 0 {
-		return sig.EstimatedInputTokens
+// EstimateTokens combines text and image estimates for the requested model.
+func EstimateTokens(images []RequestImage, textTokens int, model string, fallback int) int {
+	if len(images) == 0 {
+		return fallback
 	}
-	tokens := sig.textInputTokens
+	tokens := textTokens
 	deepSeekVision := usesDeepSeekFlashVision(model)
-	for _, img := range sig.images {
+	for _, img := range images {
 		if deepSeekVision {
-			tokens += deepSeekImageTokens(img)
+			tokens += DeepSeekImageTokens(img)
 		} else {
 			tokens += roughImageTokens(img)
 		}
@@ -177,7 +179,7 @@ func (sig Signals) inputTokensForModel(model string) int {
 }
 
 func usesDeepSeekFlashVision(model string) bool {
-	model = strings.ToLower(NormalizeModelName(model))
+	model = strings.ToLower(protocol.NormalizeModelName(model))
 	model = strings.TrimPrefix(strings.TrimPrefix(model, "deepseek/"), "deepseek.")
 	switch model {
 	case "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp",
@@ -188,15 +190,15 @@ func usesDeepSeekFlashVision(model string) bool {
 	}
 }
 
-func roughImageTokens(img requestImage) int {
+func roughImageTokens(img RequestImage) int {
 	// A local fallback based on Claude's 28px visual patches and high
 	// resolution budget. Other providers can use a different projection.
 	// https://platform.claude.com/docs/en/build-with-claude/vision
 	const maxTokens = 4784
-	if img.width <= 0 || img.height <= 0 {
+	if img.Width <= 0 || img.Height <= 0 {
 		return maxTokens
 	}
-	tokens := math.Ceil(float64(img.width)/28) * math.Ceil(float64(img.height)/28)
+	tokens := math.Ceil(float64(img.Width)/28) * math.Ceil(float64(img.Height)/28)
 	return int(min(tokens, maxTokens))
 }
 
@@ -208,12 +210,12 @@ const (
 
 // DeepSeek V4.1 Flash projects a resized image onto a visual token grid.
 // https://api-docs.deepseek.com/quick_start/token_usage/#calculate-image-token-usage
-func deepSeekImageTokens(img requestImage) int {
-	if img.width <= 0 || img.height <= 0 {
+func DeepSeekImageTokens(img RequestImage) int {
+	if img.Width <= 0 || img.Height <= 0 {
 		return deepSeekImageBudget
 	}
-	width, height := float64(img.width), float64(img.height)
-	if img.lowDetail && max(width, height) > 512 {
+	width, height := float64(img.Width), float64(img.Height)
+	if img.LowDetail && max(width, height) > 512 {
 		scale := 512 / max(width, height)
 		width, height = max(1, math.Floor(width*scale)), max(1, math.Floor(height*scale))
 	}

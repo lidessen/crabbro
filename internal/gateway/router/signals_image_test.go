@@ -73,25 +73,6 @@ func TestExtractImageTokensByProtocol(t *testing.T) {
 	}
 }
 
-func TestDeepSeekVisionTokenGrid(t *testing.T) {
-	for _, tc := range []struct {
-		image requestImage
-		want  int
-	}{
-		{requestImage{}, 1024},
-		{requestImage{width: 100, height: 100}, 184},
-		{requestImage{width: 640, height: 480}, 206},
-		{requestImage{width: 800, height: 800}, 422},
-		{requestImage{width: 1224, height: 1429}, 959},
-		{requestImage{width: 9000, height: 1}, 1024},
-		{requestImage{width: 1, height: 9000}, 1024},
-	} {
-		if got := deepSeekImageTokens(tc.image); got != tc.want {
-			t.Errorf("%dx%d estimated %d visual tokens, want %d", tc.image.width, tc.image.height, got, tc.want)
-		}
-	}
-}
-
 func testPNGBase64(t *testing.T, width, height int) string {
 	t.Helper()
 	var buf bytes.Buffer

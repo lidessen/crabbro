@@ -13,6 +13,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/ir"
 	"github.com/lidessen/crabbro/internal/gateway/ledger"
+	"github.com/lidessen/crabbro/internal/gateway/media"
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
 	"github.com/lidessen/crabbro/internal/secret"
@@ -864,4 +865,8 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		out = append(out, cand)
 	}
 	return out
+}
+
+func (sig Signals) inputTokensForModel(model string) int {
+	return media.EstimateTokens(sig.images.Images, sig.textInputTokens, model, sig.EstimatedInputTokens)
 }
