@@ -58,8 +58,64 @@ func TestOffloadPreservesImageAndTextWithPublicMetadata(t *testing.T) {
 	if parts[1].Text != "js node cli main true click check-text custom-model scroll [REDACTED] [REDACTED]" {
 		t.Fatal("public metadata or credential copies were handled incorrectly")
 	}
-	if req.URL.RawQuery != "" || req.Header.Get("Authorization") != "" || req.Header.Get("X-Stainless-Lang") != "js" || req.Header.Get("X-Client-Mode") != "customModeZZ" {
+	if req.URL.RawQuery != "beta=true&mode=check-text" || req.Header.Get("Authorization") != "" || req.Header.Get("X-Stainless-Lang") != "js" || req.Header.Get("X-Client-Mode") != "customModeZZ" {
 		t.Fatal("discarded transport metadata leaked into the outbound request")
+	}
+}
+
+func TestOffloadPreservesRawFieldsAndRemovesMCPSecrets(t *testing.T) {
+	body := `{"system":{"z":1,"a":2},"messages":[{"role":"user","content":"mcp-secret"}],"tools":[{"z":1,"a":2}],"metadata":{"z":1,"a":2},"large":900719925474099312345,"mcp_servers":[{"nested":{"authorization_token":"mcp-secret"}}],"account_id":"private-account"}`
+	src, err := http.NewRequest(http.MethodPost, "https://subscription.example/?beta=true&keep=1&token=synthetic-query&api_key=synthetic-key&echo=mcp-secret", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"X-Crabbro-Session", "X-Crabbro-Replay", "X-Crabbro-Offload-Failure", "X-Crabbro-Initiator", "X-Crabbro-Page"} {
+		src.Header.Set(name, "private")
+	}
+	req, err := buildOffloadRequest(src, "anthropic-messages", "route/model", 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer req.Body.Close()
+	out, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := req.URL.Query()
+	if query.Get("beta") != "true" || query.Get("keep") != "1" || query.Get("echo") != "[REDACTED]" || query.Has("token") || query.Has("api_key") {
+		t.Fatalf("unexpected query: %s", req.URL.RawQuery)
+	}
+	for name := range req.Header {
+		if strings.HasPrefix(strings.ToLower(name), "x-crabbro-") {
+			t.Fatalf("internal header retained: %s", name)
+		}
+	}
+	for _, want := range []string{`"system":{"z":1,"a":2}`, `"tools":[{"z":1,"a":2}]`, `"metadata":{"z":1,"a":2}`, `"large":900719925474099312345`, `"content":"[REDACTED]"`} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("missing %s in %s", want, out)
+		}
+	}
+	for _, unwanted := range []string{"mcp_servers", "mcp-secret", "account_id", "private-account"} {
+		if strings.Contains(string(out), unwanted) {
+			t.Errorf("unexpected %s in %s", unwanted, out)
+		}
+	}
+}
+
+func TestOffloadPreservesUntouchedMessageBytes(t *testing.T) {
+	body := `{"messages":[ { "z":900719925474099312345, "a":2 } ],"metadata":{"z":1,"a":2}}`
+	src, _ := http.NewRequest(http.MethodPost, "https://subscription.example/?beta=true&keep=1", strings.NewReader(body))
+	req, err := buildOffloadRequest(src, "anthropic-messages", "route/model", 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer req.Body.Close()
+	out, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.URL.RawQuery != "beta=true&keep=1" || !strings.Contains(string(out), `"messages":[ { "z":900719925474099312345, "a":2 } ]`) {
+		t.Fatalf("original field bytes or query changed: %s %s", req.URL, out)
 	}
 }
 

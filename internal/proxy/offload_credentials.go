@@ -61,7 +61,7 @@ func offloadCredentialsFromRequest(src *http.Request) offloadCredentials {
 func offloadCredentialField(name string) bool {
 	switch strings.ToLower(name) {
 	case "authorization", "api_key", "api-key", "apikey",
-		"access_token", "accesstoken", "refresh_token", "refreshtoken", "auth_token", "token",
+		"access_token", "accesstoken", "refresh_token", "refreshtoken", "auth_token", "authorization_token", "token",
 		"session", "session_id", "sessionid", "session_token", "password", "cookie":
 		return true
 	default:
@@ -86,6 +86,8 @@ func (c offloadCredentials) collectBody(source map[string]any, strip bool) {
 func (c offloadCredentials) collectEnvelope(envelope map[string]any, strip bool) {
 	for key, item := range envelope {
 		switch {
+		case key == "mcp_servers":
+			c.collectNestedCredentials(item)
 		case offloadCredentialField(key):
 			if value, ok := item.(string); ok {
 				c.add(value)
@@ -112,6 +114,22 @@ func (c offloadCredentials) collectEnvelope(envelope map[string]any, strip bool)
 		}
 		if strip {
 			delete(envelope, key)
+		}
+	}
+}
+
+func (c offloadCredentials) collectNestedCredentials(value any) {
+	switch v := value.(type) {
+	case map[string]any:
+		for name, item := range v {
+			if text, ok := item.(string); ok && offloadCredentialField(name) {
+				c.add(text)
+			}
+			c.collectNestedCredentials(item)
+		}
+	case []any:
+		for _, item := range v {
+			c.collectNestedCredentials(item)
 		}
 	}
 }

@@ -7,11 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
+	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
-	"github.com/lidessen/crabbro/internal/inspect"
 	"github.com/lidessen/crabbro/internal/scrub"
 	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/transform"
@@ -65,6 +66,20 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 		path = "/v1/messages/count_tokens"
 	default:
 		return nil, nil, errors.New("unsupported offload adapter")
+	}
+	var origRaw map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &origRaw); err != nil {
+		return nil, nil, errors.New("invalid offload JSON fields")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	source = nil
+	if err := decoder.Decode(&source); err != nil {
+		return nil, nil, errors.New("invalid offload JSON fields")
+	}
+	original := make(map[string][]byte, len(source))
+	for name, value := range source {
+		original[name], _ = json.Marshal(value)
 	}
 	var rawHint string
 	if metadata, ok := source["metadata"].(map[string]any); ok {
@@ -125,14 +140,60 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 		}
 	}
 	clean["model"] = model
-	body, err := json.Marshal(clean)
-	if err != nil {
-		return nil, nil, errors.New("invalid offload JSON fields")
+	names := make([]string, 0, len(clean))
+	for name := range clean {
+		names = append(names, name)
 	}
+	slices.Sort(names)
+	var encoded bytes.Buffer
+	encoded.WriteByte('{')
+	for i, name := range names {
+		if i > 0 {
+			encoded.WriteByte(',')
+		}
+		key, _ := json.Marshal(name)
+		value, err := json.Marshal(clean[name])
+		if err != nil {
+			return nil, nil, errors.New("invalid offload JSON fields")
+		}
+		if len(rewrites) == 0 && name != "model" && bytes.Equal(value, original[name]) && origRaw[name] != nil {
+			value = origRaw[name]
+		}
+		encoded.Write(key)
+		encoded.WriteByte(':')
+		encoded.Write(value)
+	}
+	encoded.WriteByte('}')
+	body := encoded.Bytes()
 	if int64(len(body)) > maxBody {
 		return nil, nil, errors.New("offload body exceeds limit")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://gateway.internal"+path, bytes.NewReader(body))
+	cleanQuery := ""
+	if src.URL != nil && src.URL.RawQuery != "" {
+		cleanQuery = codec.CleanQuery(src.URL.RawQuery)
+	}
+	if cleanQuery != "" {
+		query, _ := url.ParseQuery(cleanQuery)
+		cleaned := make(url.Values, len(query))
+		for name, values := range query {
+			if strings.EqualFold(name, "key") || offloadCredentialField(name) {
+				continue
+			}
+			for _, value := range values {
+				cleanName, cleanValue := name, value
+				if redact != nil {
+					cleanName, cleanValue = redact.Replace(name), redact.Replace(value)
+				}
+				cleaned.Add(cleanName, cleanValue)
+			}
+		}
+		cleanQuery = cleaned.Encode()
+	}
+	target := "http://gateway.internal" + path
+	if cleanQuery != "" {
+		target += "?" + cleanQuery
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, errors.New("failed creating offload request")
 	}
@@ -141,9 +202,8 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 		cleanHeaders = make(http.Header)
 	}
 	stripHopByHop(cleanHeaders)
-	inspect.StripStamps(cleanHeaders)
 	for name, values := range cleanHeaders {
-		if offloadCredentialField(name) || strings.EqualFold(name, "Accept-Encoding") || strings.EqualFold(name, "Content-Encoding") || strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Host") {
+		if strings.HasPrefix(strings.ToLower(name), "x-crabbro-") || offloadCredentialField(name) || strings.EqualFold(name, "Accept-Encoding") || strings.EqualFold(name, "Content-Encoding") || strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Host") {
 			delete(cleanHeaders, name)
 			continue
 		}
