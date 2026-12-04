@@ -454,6 +454,55 @@ func TestBridgePromptCacheKeyRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPromptCacheKeyNormalization(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"trim", "  session-1  ", "session-1"},
+		{"oversized", strings.Repeat("x", 65), "pc_9537c5fdf120482f7d58d25e9ed583f5"},
+		{"empty", "  ", ""},
+	} {
+		for _, proto := range []string{config.ProtocolOpenAIResponses, config.ProtocolOpenAIChat} {
+			t.Run(tc.name+"/"+proto, func(t *testing.T) {
+				input, err := json.Marshal(map[string]any{"model": "m", "max_tokens": 20, "metadata": map[string]any{"user_id": tc.input}, "messages": []any{}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, _, err := NewBridge().BuildUpstreamBody(testCand(proto, "model"), IngressInfo{Protocol: config.ProtocolAnthropic, Family: config.FamilyGenerative}, input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var payload map[string]any
+				if err := json.Unmarshal(body, &payload); err != nil {
+					t.Fatal(err)
+				}
+				got, exists := payload["prompt_cache_key"]
+				if (tc.want == "" && exists) || (tc.want != "" && got != tc.want) {
+					t.Fatalf("prompt_cache_key = %v (present %v), want %q", got, exists, tc.want)
+				}
+				var encode func(*ir.GenRequest) ([]byte, error)
+				if proto == config.ProtocolOpenAIChat {
+					encode = (oaChatCodec{}).EncodeRequest
+				} else {
+					encode = (oaResponsesCodec{}).EncodeRequest
+				}
+				body, err = encode(&ir.GenRequest{PromptCacheKey: tc.input})
+				if err != nil {
+					t.Fatal(err)
+				}
+				payload = nil
+				if err := json.Unmarshal(body, &payload); err != nil {
+					t.Fatal(err)
+				}
+				got, exists = payload["prompt_cache_key"]
+				if (tc.want == "" && exists) || (tc.want != "" && got != tc.want) {
+					t.Fatalf("direct prompt_cache_key = %v (present %v), want %q", got, exists, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestPromptCacheKeyPreservesExtraFields(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

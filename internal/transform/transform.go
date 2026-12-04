@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// Spec describes operations applied in strip, set, URL, drop, rename, set order.
+// Spec describes operations applied in strip, set, URL, drop, rename, set, bodyRewrites order.
 // Query values replace a key; null removes it. Path and PathPrefix are decoded paths.
 type Spec struct {
 	StripHeaders     []string           `yaml:"stripHeaders,omitempty" json:"stripHeaders,omitempty"`

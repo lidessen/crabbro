@@ -1,6 +1,8 @@
 package codec
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +15,15 @@ import (
 const defaultAnthropicMaxTokens = 4096
 
 type anthropicCodec struct{}
+
+func normalizePromptCacheKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) > 64 {
+		sum := sha256.Sum256([]byte(trimmed))
+		return "pc_" + hex.EncodeToString(sum[:16])
+	}
+	return trimmed
+}
 
 func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRequest, error) {
 	var raw struct {
@@ -54,7 +65,7 @@ func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRe
 		StopSequences:  raw.StopSequences,
 		Stream:         raw.Stream || ingress.Stream,
 		SessionHint:    ingress.SessionHint,
-		PromptCacheKey: raw.Metadata.UserID,
+		PromptCacheKey: normalizePromptCacheKey(raw.Metadata.UserID),
 	}
 	if len(raw.System) > 0 {
 		out.System = decodeAnthContent(raw.System)
@@ -355,12 +366,12 @@ func (anthropicCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 		}
 		if metadata != nil {
 			if _, exists := metadata["user_id"]; !exists {
-				copy := make(map[string]any, len(metadata)+1)
+				cloned := make(map[string]any, len(metadata)+1)
 				for k, v := range metadata {
-					copy[k] = v
+					cloned[k] = v
 				}
-				copy["user_id"] = req.PromptCacheKey
-				payload["metadata"] = copy
+				cloned["user_id"] = req.PromptCacheKey
+				payload["metadata"] = cloned
 			}
 		}
 	}

@@ -369,7 +369,7 @@ request:
 
 A pipeline cannot produce more than one of `crabbro.mock-response`,
 `crabbro.block`, `crabbro.abort`, and `crabbro.gateway-offload`. `failureMode` on the stored rule is
-`fail-open` (default) or `fail-closed`. fail-open skips a rule that errors.
+`fail-open` (default) or `fail-closed` (plan-managed inline offloads default to `fail-closed`). fail-open skips a rule that errors.
 fail-closed answers 403. Gateway offload requires an enabled local gateway;
 invalid input or an unavailable gateway returns an error without forwarding to
 the original upstream. Only allowlisted protocol fields and the configured

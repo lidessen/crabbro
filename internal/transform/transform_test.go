@@ -11,6 +11,20 @@ import (
 )
 
 func str(s string) *string { return &s }
+
+func TestJSONRewriteUnknownFields(t *testing.T) {
+	dec := json.NewDecoder(strings.NewReader(`{"bodyRewrites":[{"select":"$","set":{"x":1},"unknown":true}]}`))
+	dec.DisallowUnknownFields()
+	var spec Spec
+	if err := dec.Decode(&spec); err == nil {
+		t.Fatal("expected unknown bodyRewrites field to be rejected")
+	}
+	_, err := ParseJSONRewrites(map[string]any{"edits": []any{map[string]any{"select": "$", "set": map[string]any{"x": 1}, "unknown": true}}})
+	if err == nil {
+		t.Fatal("expected unknown edit field to be rejected")
+	}
+}
+
 func TestApply(t *testing.T) {
 	u, _ := url.Parse("https://example.com/v1/messages?keep=1&remove=2")
 	h := http.Header{"Anthropic-Beta": {"feature"}, "X-Stainless-Lang": {"go"}, "User-Agent": {"agent"}, "Content-Length": {"200"}}

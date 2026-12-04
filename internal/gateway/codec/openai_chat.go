@@ -350,9 +350,9 @@ func (oaChatCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 		payload["stream_options"] = map[string]any{"include_usage": true}
 	}
 	mergeExtraFields(payload, req.ExtraBody)
-	if req.PromptCacheKey != "" {
+	if key := normalizePromptCacheKey(req.PromptCacheKey); key != "" {
 		if _, exists := payload["prompt_cache_key"]; !exists {
-			payload["prompt_cache_key"] = req.PromptCacheKey
+			payload["prompt_cache_key"] = key
 		}
 	}
 	return json.Marshal(payload)

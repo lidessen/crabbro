@@ -95,9 +95,11 @@ func TestGatewayAutoResetClearsCooldown(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/monitor/usage/quota/limit":
 			used := 10.0
+			mu.Lock()
 			if exhausted {
 				used = 100.0
 			}
+			mu.Unlock()
 			fmt.Fprintf(w, `{"code":0,"data":{"level":"lite","limits":[{"unit":3,"usage":100,"remaining":%.2f}]}}`, 100-used)
 		case "/api/biz/customer-package-reset/list":
 			mu.Lock()

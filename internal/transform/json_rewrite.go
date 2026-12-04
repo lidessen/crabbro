@@ -81,6 +81,7 @@ func CompileJSONRewrites(specs []JSONRewriteSpec) ([]JSONRewrite, error) {
 	}
 	var normalized []JSONRewriteSpec
 	dec := json.NewDecoder(bytes.NewReader(encoded))
+	dec.DisallowUnknownFields()
 	dec.UseNumber()
 	if err := dec.Decode(&normalized); err != nil {
 		return nil, errors.New("invalid JSON rewrite parameters")
