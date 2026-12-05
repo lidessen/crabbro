@@ -38,20 +38,6 @@ go install github.com/lidessen/crabbro/cmd/crabbrod@latest
 
 `crabbro daemon start` looks for `crabbrod` beside the CLI binary, then on `PATH`.
 
-## Migrating from Chiling
-
-This project was renamed from Chiling on 2026-11-18; the old name remains only in git history. To carry local state over, move the config directory and update names the old version wrote into files:
-
-```sh
-mv ~/.chiling ~/.crabbro
-```
-
-- Rule pipelines: `uses: chiling.<action>` becomes `uses: crabbro.<action>`.
-- Plugin manifests: the `"chiling"` object in `package.json` becomes `"crabbro"`.
-- Environment variables: `CHILING_*` becomes `CRABBRO_*`; schema URIs move from `chiling.dev` to `crabbro.dev`.
-- MITM: the CA subject changed. Remove the old `chiling root CA` from the system trust store, then run `crabbro mitm install-ca` to install the new one.
-- HTTP headers: `X-Chiling-*` becomes `X-Crabbro-*`.
-
 ## Agent workflow
 
 JSON is the default output. Add `--pretty` where a command supports it for a short text view.
@@ -135,7 +121,7 @@ HTTP/2 (extended CONNECT) is not implemented.
 
 ### Claude Code proxy setup
 
-With the local daemon running, select **Gateway → Offload → Configure Claude Code proxy**
+With the local daemon running, use **Gateway → Offload → Install / Update / Uninstall Claude Code proxy** in the desktop UI
 or run `crabbro mitm setup-claude`. This updates Claude Code user settings,
 preserves certificates from its existing `NODE_EXTRA_CA_CERTS` bundle, and enables
 MITM for `api.anthropic.com` now and on subsequent default daemon launches.
@@ -372,9 +358,11 @@ A pipeline cannot produce more than one of `crabbro.mock-response`,
 `fail-open` (default) or `fail-closed` (plan-managed inline offloads default to `fail-closed`). fail-open skips a rule that errors.
 fail-closed answers 403. Gateway offload requires an enabled local gateway;
 invalid input or an unavailable gateway returns an error without forwarding to
-the original upstream. Only allowlisted protocol fields and the configured
-model enter the gateway request and proxy capture; subscription headers and
-query parameters are excluded. Streaming gateway responses pass through without
+the original upstream. Compatible request fields (including `metadata`),
+non-authentication headers, and sanitized query parameters are preserved;
+authentication, `oauth-*`/`x-oauth-*`, `X-Crabbro-*`, and account headers or
+fields (plus `oauth-*` tokens in `anthropic-beta`) are stripped, and credential
+copies are redacted. Streaming gateway responses pass through without
 response rule rewrites.
 
 A `run` stage returns `{match, actions}` against the same `ctx` the old
@@ -475,7 +463,7 @@ The window has five pages:
   (match, description, priority, and the builtin stages with their parameters) and the raw YAML code; rules
   the form cannot express — hooks, `vars`, `select`, `parallel`, plugin stages — open in code. Saving goes
   through `PUT /v1/rules/{id}`.
-- **Gateway** — inspect gateway status, plans, routes, and quota state.
+- **Gateway** — inspect gateway status, plans (with read-only transform and inline offload summaries), routes, quota state, offload rules (including read-only plan-managed entries), and Claude Code proxy install/update/uninstall controls.
 - **Trajectory** — the timeline tail, newest first; a step's request id opens it in Requests.
 - **Daemon** — status, the recording session, history, MITM, and the scope.
 
@@ -523,6 +511,9 @@ go run ./examples/ui-client
 | `docs/design/ui-api.md` | Methods, events, pagination, and how a native view consumes them |
 | `scripts/install.sh` | Local install: `Crabbro.app` on macOS, CLI on Linux |
 | `internal/proxy` | Listener, exchange pipeline, CONNECT, replay |
+| `internal/gateway` | Multi-protocol LLM & Decision gateway, codecs, router, executor, quotas |
+| `internal/transform` | Request/response transforms and `bodyRewrites` (`select`/`where`/`set`/`remove`) |
+| `internal/claudecfg` | Explicit Claude Code proxy install, update, and uninstall helpers |
 | `internal/mitm` | CA and client-facing TLS |
 | `internal/rule` | YAML pipelines, Goja `run` stages, rule files |
 | `internal/plugin` | Node plugin host |
