@@ -1,0 +1,1 @@
+{"name":"crabbro-web","private":true,"type":"module","scripts":{"dev":"vite","build":"vite build --outDir ../cmd/crabbro-web/dist --emptyOutDir","typecheck":"tsc --noEmit","test":"bun test"},"dependencies":{"meowcss":"0.3.0-alpha.6","meowjsx":"0.3.0-alpha.7","meowtail":"0.4.0-alpha.15"},"devDependencies":{"typescript":"^5.9.3","vite":"^7.2.2"}}

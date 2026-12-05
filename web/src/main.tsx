@@ -1,0 +1,15 @@
+import { createRuntime } from "meowjsx";
+import { createWebRenderer } from "meowjsx/web";
+import { mapSignal } from "meowjsx/signal";
+import { createMeowtail } from "meowtail";
+import { defineMeowtailTheme,irisPreset,standardOptions } from "meowtail/theme";
+import { createMeowtailTheme } from "meowtail/web";
+import { App } from "./App";
+import { snapshot,theme } from "./data";
+import { loadSnapshot } from "./bridge";
+import "./styles.css";
+const root=document.querySelector<HTMLElement>("#app");
+if (!root) throw new Error("Missing app root");
+const runtime=createRuntime({plugins:[createMeowtail(),createMeowtailTheme({theme:defineMeowtailTheme({preset:irisPreset}),config:mapSignal(theme,scheme => standardOptions.select({scheme}))})]});
+createWebRenderer(runtime).render(<App/>,root);
+void loadSnapshot().then(s => snapshot.value=s);
