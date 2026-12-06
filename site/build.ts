@@ -1,6 +1,5 @@
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { spawnSync } from "node:child_process";
 import { themeAttributes } from "meowcss";
 import { buildSite, docsTheme } from "meowpress/build";
 import { loadDocs } from "./src/docs";
@@ -9,16 +8,6 @@ import { createSiteConfig } from "./site.config";
 export async function buildCrabbroSite(): Promise<void> {
   const root = resolve(import.meta.dir, "..");
   const dist = resolve(import.meta.dir, "dist");
-  const assetsDir = resolve(import.meta.dir, "content/assets");
-  await mkdir(assetsDir, { recursive: true });
-  const source = resolve(root, "assets/logos/crabbro-crab-coral.png");
-  for (const [name, size] of [["logo.png", "256"], ["favicon.png", "64"]]) {
-    const output = resolve(assetsDir, name);
-    await copyFile(source, output);
-    const result = spawnSync("/usr/bin/sips", ["-Z", size, output], { stdio: "ignore" });
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(`Failed to resize ${name}: sips exited ${result.status}`);
-  }
   await buildSite(createSiteConfig(await loadDocs(root)));
   const index = await readFile(resolve(dist, "index.html"), "utf8");
   const stylesheet = index.match(/<link\b[^>]*rel="stylesheet"[^>]*href="([^"]+)"/)?.[1];
