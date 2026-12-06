@@ -14,3 +14,7 @@ coverage.*
 
 # agent worker scratch
 /.claude/
+
+# site
+site/dist/
+site/node_modules/

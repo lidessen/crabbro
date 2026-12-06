@@ -1,0 +1,22 @@
+{
+  "name": "@crabbro/site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.ts",
+    "preview": "bunx --no-install meowpress preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test tests"
+  },
+  "dependencies": {
+    "marked": "^18.0.12",
+    "meowcss": "^0.3.0-alpha.6",
+    "meowjsx": "^0.3.0-alpha.5",
+    "meowpress": "^0.3.0-alpha.11",
+    "meowtail": "^0.4.0-alpha.16"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.0",
+    "typescript": "^5.9.0"
+  }
+}
