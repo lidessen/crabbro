@@ -8,8 +8,8 @@
         "marked": "^18.0.12",
         "meowcss": "^0.3.0-alpha.6",
         "meowjsx": "^0.3.0-alpha.5",
-        "meowpress": "^0.3.0-alpha.11",
-        "meowtail": "^0.4.0-alpha.16",
+        "meowpress": "^0.3.0-alpha.12",
+        "meowtail": "^0.4.0-alpha.17",
       },
       "devDependencies": {
         "@types/bun": "^1.3.0",
@@ -198,9 +198,9 @@
 
     "meowjsx": ["meowjsx@0.3.0-alpha.7", "", {}, "sha512-aI00T3nWYElEbyJZBZbV/solpf4mOTPtMnU5xLADHara4amFH2k7p25+JCQh+OVqOU4ARuTc7ea7LJswAZV2wA=="],
 
-    "meowpress": ["meowpress@0.3.0-alpha.11", "", { "dependencies": { "@dagrejs/dagre": "^3.1.1", "@fontsource-variable/inter": "^5.3.0", "@fontsource-variable/jetbrains-mono": "^5.3.0", "@fontsource-variable/newsreader": "^5.3.0", "@mdx-js/mdx": "^3.1.1", "mdast-util-from-markdown": "^2.0.3", "meowtail": "^0.4.0-alpha.16", "remark-gfm": "^4.0.1", "yaml": "^2.9.0" }, "peerDependencies": { "meowcss": "^0.3.0-alpha.6", "meowjsx": "^0.3.0-alpha.5" }, "bin": { "meowpress": "dist/src/cli.js" } }, "sha512-VQq1u0NnC66RbIk99g2dXWhrGUmlsrTt4Yrar/+voEjQRBdwpSWKajoiQr9DXN56I1gzL7P87IWjKWEgHKSWvQ=="],
+    "meowpress": ["meowpress@0.3.0-alpha.12", "", { "dependencies": { "@dagrejs/dagre": "^3.1.1", "@fontsource-variable/inter": "^5.3.0", "@fontsource-variable/jetbrains-mono": "^5.3.0", "@fontsource-variable/newsreader": "^5.3.0", "@mdx-js/mdx": "^3.1.1", "mdast-util-from-markdown": "^2.0.3", "meowtail": "^0.4.0-alpha.17", "remark-gfm": "^4.0.1", "yaml": "^2.9.0" }, "peerDependencies": { "meowcss": "^0.3.0-alpha.6", "meowjsx": "^0.3.0-alpha.5" }, "bin": { "meowpress": "dist/src/cli.js" } }, "sha512-GnO5tl58xBjyf14XnLmHdngevf74SlijspBVWVNpTi8be8eUAE1QbyvXH5y9C3NydqLzVR/WmuQ2f5XdJqVP/A=="],
 
-    "meowtail": ["meowtail@0.4.0-alpha.16", "", { "dependencies": { "@floating-ui/dom": "^1.8.0", "@shikijs/langs": "4.3.1", "clsx": "2.1.1", "lucide": "1.59.0", "marked": "18.0.12", "pele": "1.9.0", "shiki": "4.3.1", "tailwind-merge": "3.7.1", "tailwindcss": "4.3.5" }, "peerDependencies": { "meowcss": "^0.3.0-alpha.6", "meowjsx": "^0.3.0-alpha.5" } }, "sha512-sN0Q4V+Qn+zRMSEAeImw9tLNDl/95Vhcsj4/UK//fNI/A9v7ETZKnfx64AdCoVvOyOouFNFN3NOGk3KjhO/fvw=="],
+    "meowtail": ["meowtail@0.4.0-alpha.17", "", { "dependencies": { "@floating-ui/dom": "^1.8.0", "@shikijs/langs": "4.3.1", "clsx": "2.1.1", "lucide": "1.59.0", "marked": "18.0.12", "pele": "1.9.0", "shiki": "4.3.1", "tailwind-merge": "3.7.1", "tailwindcss": "4.3.5" }, "peerDependencies": { "meowcss": "^0.3.0-alpha.6", "meowjsx": "^0.3.0-alpha.5" } }, "sha512-1OczgLtUjqO+hlN5UghkFj35eSVez5wYJ30brpeTopJti7ZKzEuiTDgJB7jR0E1LPuLmqvW/qHHgQRm5RyS+zA=="],
 
     "micromark": ["micromark@4.0.3", "", { "dependencies": { "@types/debug": "^4.0.0", "debug": "^4.0.0", "decode-named-character-reference": "^1.0.0", "devlop": "^1.0.0", "micromark-core-commonmark": "^2.0.0", "micromark-factory-space": "^2.0.0", "micromark-util-character": "^2.0.0", "micromark-util-chunked": "^2.0.0", "micromark-util-combine-extensions": "^2.0.0", "micromark-util-decode-numeric-character-reference": "^2.0.0", "micromark-util-edit-map": "^1.0.0", "micromark-util-encode": "^2.0.0", "micromark-util-normalize-identifier": "^2.0.0", "micromark-util-resolve-all": "^2.0.0", "micromark-util-sanitize-uri": "^2.0.0", "micromark-util-subtokenize": "^2.0.0", "micromark-util-symbol": "^2.0.0", "micromark-util-types": "^2.0.0" } }, "sha512-oGYfQzHSG5dOMovQcJ3fyTmZlWAWpi0XA0sJwJs+i6OT88o1+Jtw/8z0CmdowSLxGhhFK89rQ/oXph/wN02PNw=="],
 
