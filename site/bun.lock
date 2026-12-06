@@ -8,7 +8,7 @@
         "marked": "^18.0.12",
         "meowcss": "^0.3.0-alpha.6",
         "meowjsx": "^0.3.0-alpha.5",
-        "meowpress": "^0.3.0-alpha.12",
+        "meowpress": "^0.3.0-alpha.13",
         "meowtail": "^0.4.0-alpha.17",
       },
       "devDependencies": {
@@ -198,7 +198,7 @@
 
     "meowjsx": ["meowjsx@0.3.0-alpha.7", "", {}, "sha512-aI00T3nWYElEbyJZBZbV/solpf4mOTPtMnU5xLADHara4amFH2k7p25+JCQh+OVqOU4ARuTc7ea7LJswAZV2wA=="],
 
-    "meowpress": ["meowpress@0.3.0-alpha.12", "", { "dependencies": { "@dagrejs/dagre": "^3.1.1", "@fontsource-variable/inter": "^5.3.0", "@fontsource-variable/jetbrains-mono": "^5.3.0", "@fontsource-variable/newsreader": "^5.3.0", "@mdx-js/mdx": "^3.1.1", "mdast-util-from-markdown": "^2.0.3", "meowtail": "^0.4.0-alpha.17", "remark-gfm": "^4.0.1", "yaml": "^2.9.0" }, "peerDependencies": { "meowcss": "^0.3.0-alpha.6", "meowjsx": "^0.3.0-alpha.5" }, "bin": { "meowpress": "dist/src/cli.js" } }, "sha512-GnO5tl58xBjyf14XnLmHdngevf74SlijspBVWVNpTi8be8eUAE1QbyvXH5y9C3NydqLzVR/WmuQ2f5XdJqVP/A=="],
+    "meowpress": ["meowpress@0.3.0-alpha.13", "", { "dependencies": { "@dagrejs/dagre": "^3.1.1", "@fontsource-variable/inter": "^5.3.0", "@fontsource-variable/jetbrains-mono": "^5.3.0", "@fontsource-variable/newsreader": "^5.3.0", "@mdx-js/mdx": "^3.1.1", "mdast-util-from-markdown": "^2.0.3", "meowtail": "^0.4.0-alpha.17", "remark-gfm": "^4.0.1", "yaml": "^2.9.0" }, "peerDependencies": { "meowcss": "^0.3.0-alpha.6", "meowjsx": "^0.3.0-alpha.5" }, "bin": { "meowpress": "dist/src/cli.js" } }, "sha512-TS1JhH7Mnms81kLi01Vla5t5mYbLIgC4n491dBuywMP9WrrQhMn8NpeeP/wyBO3SVivn7S1TX88klp4+f39Cdg=="],
 
     "meowtail": ["meowtail@0.4.0-alpha.17", "", { "dependencies": { "@floating-ui/dom": "^1.8.0", "@shikijs/langs": "4.3.1", "clsx": "2.1.1", "lucide": "1.59.0", "marked": "18.0.12", "pele": "1.9.0", "shiki": "4.3.1", "tailwind-merge": "3.7.1", "tailwindcss": "4.3.5" }, "peerDependencies": { "meowcss": "^0.3.0-alpha.6", "meowjsx": "^0.3.0-alpha.5" } }, "sha512-1OczgLtUjqO+hlN5UghkFj35eSVez5wYJ30brpeTopJti7ZKzEuiTDgJB7jR0E1LPuLmqvW/qHHgQRm5RyS+zA=="],
 

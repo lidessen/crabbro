@@ -12,7 +12,7 @@
     "marked": "^18.0.12",
     "meowcss": "^0.3.0-alpha.6",
     "meowjsx": "^0.3.0-alpha.5",
-    "meowpress": "^0.3.0-alpha.12",
+    "meowpress": "^0.3.0-alpha.13",
     "meowtail": "^0.4.0-alpha.17"
   },
   "devDependencies": {
