@@ -11,7 +11,7 @@ From a checkout with Go 1.27.3 or newer, run:
 crabbro daemon start
 ```
 
-On macOS the installer builds Crabbro.app and links the CLI; on Linux it installs the CLI. It does not trust the MITM CA or change the system proxy. Installer options include `--app-dir ~/Applications`, `--prefix ~/.local/bin`, `--no-cli-link`, `--dry-run`, and `--uninstall`.
+On macOS the installer builds Crabbro.app and links the CLI; on Linux it installs the CLI. It does not trust the MITM CA or change the system proxy. Installer options include `--app-dir ~/Applications`, `--prefix ~/.local/bin`, `--no-cli-link`, `--no-restart`, `--dry-run`, and `--uninstall`.
 
 Alternatively, install the binaries on your PATH:
 
@@ -32,4 +32,7 @@ For HTTPS interception, see [HTTPS and MITM](https-and-mitm.md). JSON is the def
 
 ## Desktop app
 
-The native app provides Requests, Rules, Gateway, Trajectory, and Daemon pages. It can inspect captured traffic, edit rules, manage gateway settings, and control recording and MITM. See the [control API and UI design](../../../docs/design/ui-api.md).
+The native app provides Requests, Rules, Gateway, Trajectory, and Daemon pages. It can inspect captured traffic, edit rules, manage gateway settings, and control recording and MITM. `cmd/crabbro-ui` is the immediate-mode desktop app. `cmd/crabbro-web`
+embeds the `web/` meowtail Web UI with MyGo and attaches to the same `/v1`
+Unix socket with TCP fallback. It accepts `--uds-path`, `--tcp-addr`, and
+`--api-token`; `--generate-ts` writes TypeScript bindings and exits. See the [control API and UI design](../../../docs/design/ui-api.md).

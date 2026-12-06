@@ -27,7 +27,7 @@ crabbro daemon start
 crabbro mitm install-ca
 ```
 
-Useful flags: `--app-dir ~/Applications`, `--prefix ~/.local/bin`, `--no-cli-link`, `--dry-run`, `--uninstall`.
+Useful flags: `--app-dir ~/Applications`, `--prefix ~/.local/bin`, `--no-cli-link`, `--no-restart`, `--dry-run`, `--uninstall`.
 
 `go install` still works if you only want the binaries on `PATH`:
 
@@ -121,8 +121,14 @@ HTTP/2 (extended CONNECT) is not implemented.
 
 ### Claude Code proxy setup
 
+Inspect readiness with `crabbro gateway offload status [--pretty]`, and use
+`crabbro gateway offload enable [rule-id]` or `disable [rule-id]` to toggle a
+rule; the ID is required when multiple offload rules exist. For direct gateway
+client configuration, `crabbro gateway client-env <claude|codex>` prints shell
+exports (or JSON with `--json`); see the [offload recipe](docs/recipes/claude-code-offload.md).
+
 With the local daemon running, use **Gateway → Offload → Install / Update / Uninstall Claude Code proxy** in the desktop UI
-or run `crabbro mitm setup-claude`. This updates Claude Code user settings,
+or run `crabbro gateway offload setup-claude` (`crabbro mitm setup-claude` is the legacy equivalent shortcut). This updates Claude Code user settings,
 preserves certificates from its existing `NODE_EXTRA_CA_CERTS` bundle, and enables
 MITM for `api.anthropic.com` now and on subsequent default daemon launches.
 Setup adds **Crabbro Worker** to Claude Code's `modelPicker.options` and sets
@@ -454,7 +460,12 @@ toolkit. The contract, the event types, and the snapshot-then-follow pattern are
 go run ./cmd/crabbro-ui
 ```
 
-The window has five pages:
+`cmd/crabbro-web` embeds the `web/` meowtail Web UI with MyGo and attaches to
+the same `/v1` Unix socket with TCP fallback. It accepts `--uds-path`,
+`--tcp-addr`, and `--api-token`; `--generate-ts` writes TypeScript bindings
+and exits.
+
+The native window has five pages:
 
 - **Requests** — the live table (newest first, search, hidden rows) and, below it, the detail of
   the request chosen: headers, bodies, and the rule trace. A replay button sends it back through
@@ -504,7 +515,8 @@ go run ./examples/ui-client
 |---|---|
 | `cmd/crabbrod` | Daemon |
 | `cmd/crabbro` | CLI |
-| `cmd/crabbro-ui` | MyGo native UI (the Crabbro.app window) |
+| `cmd/crabbro-ui` | MyGo immediate-mode native UI (the Crabbro.app window) |
+| `cmd/crabbro-web`, `web/` | MyGo-embedded meowtail Web UI |
 | `pkg/api` | `/v1` JSON types shared by the daemon and clients |
 | `pkg/client` | Typed control-socket client (`Subscribe`, trajectory, scope, rules) |
 | `examples/ui-client` | Prints the trajectory and the live event stream |

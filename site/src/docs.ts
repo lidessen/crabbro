@@ -13,6 +13,7 @@ export const catalog = [
   ["plugins", "docs/design/plugins.md", "Plugin Host & SDK", "Architecture"],
   ["ui-api", "docs/design/ui-api.md", "Control API & Desktop UI", "Architecture"],
   ["inspect", "docs/design/inspect.md", "Capture & Inspection Scope", "Architecture"],
+  ["local-endpoints", "docs/design/local-endpoints.md", "Local Endpoint Discovery", "Architecture"],
 ] as const;
 
 export interface Doc { slug: string; title: string; group: string; markdown: string; html: string; }

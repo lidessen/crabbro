@@ -3,8 +3,9 @@
 This recipe intercepts Claude Code's Anthropic Messages requests at the local
 proxy and sends them to a configured gateway route. The example is limited to
 `POST api.anthropic.com/v1/messages`; adapt the host if your client uses a
-different endpoint. Offloaded requests do not go to the subscription upstream,
-including when the gateway returns an error.
+different endpoint. By default, offloaded requests do not go to the subscription upstream,
+including when the gateway returns an error; the explicit exceptions below can
+forward selected requests or failures upstream.
 
 1. Configure an enabled generative gateway route named `coding-main` with
    appropriate targets and credentials. For multiple attempts, configure the
@@ -19,8 +20,20 @@ including when the gateway returns an error.
 
 3. Enable HTTPS interception for the actual host, configure the client to trust
    the Crabbro CA, and point Claude Code at the local proxy. See
-   [HTTPS setup](../../README.md#https) and the README's agent workflow. Verify
-   a request and its rule trace and gateway status before relying on the route.
+   [HTTPS setup](../../README.md#https) and the README's agent workflow.
+   `crabbro gateway offload setup-claude` configures Claude Code explicitly;
+   `crabbro mitm setup-claude` is the legacy equivalent shortcut. Restart Claude
+   Code. Use `crabbro gateway offload enable [rule-id]` or `disable [rule-id]`
+   to toggle a rule; supply the ID when multiple offload rules exist.
+4. Run `crabbro gateway offload status --pretty` and resolve reported issues.
+   Send a Claude Code request, then inspect its capture and rule trace and check
+   gateway status and usage to confirm the request reached the intended route.
+   Recheck `crabbro gateway offload status --pretty` before relying on it.
+
+For direct gateway access instead of proxy interception, `crabbro gateway
+client-env <claude|codex>` prints client exports. It accepts `--model`,
+`--base-url`, `--token`, and `--json`; without a token it references
+`$CRABBRO_GATEWAY_TOKEN`.
 
 ## Model selection and failover
 
@@ -61,7 +74,9 @@ Offload creates a new gateway request. It preserves compatible request fields,
 including `metadata`, along with non-authentication headers and sanitized query
 parameters. The selected gateway target replaces `model`; the original upstream
 URL and transport are not forwarded. Authentication, account and hop-by-hop
-headers are removed. Nested sensitive keys are removed and identified secret
+headers are removed, including `OAuth-*` and `X-OAuth-*`. In
+`anthropic-beta`, OAuth-prefixed tokens are removed while other tokens are
+retained and redacted as needed. Nested sensitive keys are removed and identified secret
 copies are redacted from the retained data. Preservation does not guarantee
 that a bridged target supports every field.
 
