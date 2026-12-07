@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"sync"
+
 	"github.com/lidessen/crabbro/pkg/api"
 )
 
@@ -36,6 +39,35 @@ type gwAnswers struct {
 	usageRequest gwUsageRequest
 	secrets      []api.SecretSummary
 	secretsOK    bool
+}
+
+// fetchGateway waits for every endpoint so each answer can update its own cache.
+func (a *app) fetchGateway(ctx context.Context) gwAnswers {
+	// Capture the selection once so the result keeps its original range and revision.
+	ans := gwAnswers{usageRequest: a.currentUsageRequest()}
+	var requests sync.WaitGroup
+	requests.Go(func() {
+		status, err := a.c.GatewayStatus(ctx)
+		ans.status, ans.statusOK = status, err == nil
+	})
+	requests.Go(func() {
+		plans, err := a.c.ListGatewayPlans(ctx)
+		ans.plans, ans.plansOK = plans, err == nil
+	})
+	requests.Go(func() {
+		routes, err := a.c.ListGatewayRoutes(ctx)
+		ans.routes, ans.routesOK = routes, err == nil
+	})
+	requests.Go(func() {
+		usage, err := a.c.GatewayUsage(ctx, ans.usageRequest.window, "")
+		ans.usage, ans.usageOK = usage, err == nil
+	})
+	requests.Go(func() {
+		secrets, err := a.c.ListSecrets(ctx)
+		ans.secrets, ans.secretsOK = secrets, err == nil
+	})
+	requests.Wait()
+	return ans
 }
 
 type gwUsageRequest struct {
@@ -85,17 +117,6 @@ func (st *store) applyGateway(ans gwAnswers) {
 	st.gwSecretsFetch = gwNext(st.gwSecretsFetch, ans.secretsOK)
 	if ans.secretsOK {
 		st.gwSecrets = ans.secrets
-	}
-}
-
-func kindForIndex(idx int) string {
-	switch idx {
-	case 1:
-		return "proxy"
-	case 2:
-		return "gateway"
-	default:
-		return ""
 	}
 }
 

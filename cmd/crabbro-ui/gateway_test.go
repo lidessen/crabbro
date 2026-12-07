@@ -278,12 +278,12 @@ func TestGatewayUIViewsRenderLightAndDark(t *testing.T) {
 		}
 		click("7d")
 		week := a.currentUsageRequest()
-		a.st.applyGateway(gwAnswers{usageRequest: oneHour})
+		a.st.applyGateway(gwAnswers{status: a.st.gwStatus, statusOK: true, usageRequest: oneHour})
 		tt.Frame()
-		if !tt.HasText("Loading 7d · Showing 24h") || tt.HasText("stale") || tt.HasText("Range mismatch") {
+		if !tt.HasText("Loading 7d · Showing 24h") || tt.HasText("Stale") || tt.HasText("Range mismatch") {
 			t.Fatal("a failed request for an earlier selection should leave the new selection loading")
 		}
-		a.st.applyGateway(gwAnswers{usageRequest: week})
+		a.st.applyGateway(gwAnswers{status: a.st.gwStatus, statusOK: true, usageRequest: week})
 		tt.Frame()
 		if tt.HasText("Loading 7d") || !tt.HasText("the latest usage request failed") || !tt.HasText("Range mismatch") {
 			t.Fatal("a failed request for the current selection should show the warning")

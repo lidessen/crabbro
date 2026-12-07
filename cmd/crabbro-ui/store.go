@@ -405,14 +405,7 @@ func (a *app) refreshNow(ctx context.Context) {
 	scope, hasScope := a.scopeIfNeeded(ctx, sess)
 	mitm, mitmErr := a.c.CAStatus(ctx)
 	traceReqs, traceErr := a.traceRequests(ctx, query, reqs, reqErr)
-	gwSt, gwStErr := a.c.GatewayStatus(ctx)
-	gwPlans, gwPlansErr := a.c.ListGatewayPlans(ctx)
-	gwRoutes, gwRoutesErr := a.c.ListGatewayRoutes(ctx)
-	// Take the range once, and keep it with the answer: reading it again
-	// after the fetch could pair one range's numbers with another's label.
-	usageRequest := a.currentUsageRequest()
-	gwUsage, gwUsageErr := a.c.GatewayUsage(ctx, usageRequest.window, "")
-	gwSecrets, gwSecretsErr := a.c.ListSecrets(ctx)
+	gateway := a.fetchGateway(ctx)
 	var claudeCfg claudecfg.Status
 	claudeCfgKnown := err == nil && status.ProxyAddr != ""
 	if claudeCfgKnown {
@@ -440,19 +433,7 @@ func (a *app) refreshNow(ctx context.Context) {
 	if mitmErr == nil {
 		a.st.mitm = mitm
 	}
-	a.st.applyGateway(gwAnswers{
-		status:       gwSt,
-		statusOK:     gwStErr == nil,
-		plans:        gwPlans,
-		plansOK:      gwPlansErr == nil,
-		routes:       gwRoutes,
-		routesOK:     gwRoutesErr == nil,
-		usage:        gwUsage,
-		usageOK:      gwUsageErr == nil,
-		usageRequest: usageRequest,
-		secrets:      gwSecrets,
-		secretsOK:    gwSecretsErr == nil,
-	})
+	a.st.applyGateway(gateway)
 	a.mu.Unlock()
 
 	a.refreshDetail(ctx)

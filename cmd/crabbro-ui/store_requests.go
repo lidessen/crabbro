@@ -8,6 +8,17 @@ import (
 	"time"
 )
 
+func kindForIndex(idx int) string {
+	switch idx {
+	case 1:
+		return "proxy"
+	case 2:
+		return "gateway"
+	default:
+		return ""
+	}
+}
+
 // nudge asks the sync goroutine for a new snapshot, folding repeats.
 func (a *app) nudge(query string) {
 	select {

@@ -135,12 +135,8 @@ func latestOffloadHits(requests []api.RequestSummary) map[api.RuleID]gatewayOffl
 func (a *app) gwOffloads(c *ui.Context, p *palette, st store) {
 	hits := latestOffloadHits(st.traceReqs)
 	a.gwCard(c, p, "offloads", "Offload", iconRoute, nil, func() {
-		switch st.rulesFetch {
-		case gwUnknown:
-			ui.Text(c, "Offload rules unavailable").FontSize(13).TextColor(p.muted)
+		if !gwFreshnessNote(c, p, st.rulesFetch, "rules", "Offload rules unavailable") {
 			return
-		case gwStale:
-			gwStaleNote(c, p, "rules")
 		}
 		if len(st.offloadRules) == 0 {
 			ui.Text(c, "No gateway offload rules reported").FontSize(13).TextColor(p.muted)

@@ -105,13 +105,8 @@ func (a *app) gwStatusCard(c *ui.Context, p *palette, st store) {
 			a.fillButton(c, "gw-daemon-start", "Start crabbrod", iconPlay, a.busy != "").Clicked(func() { a.actStartDaemon() })
 			return
 		}
-		if !answered {
-			ui.Text(c, "Gateway state unknown: crabbrod has not answered the status request, so neither on nor off is asserted.").
-				FontSize(13).TextColor(p.muted).FillWidth()
+		if !gwFreshnessNote(c, p, st.gwStatusFetch, "status", "Gateway state unknown: crabbrod has not answered the status request, so neither on nor off is asserted.") {
 			return
-		}
-		if st.gwStatusFetch == gwStale {
-			gwStaleNote(c, p, "status")
 		}
 		if !st.gwStatus.Enabled {
 			ui.Text(c, "The multi-protocol gateway is currently off. You can start it now.").
@@ -156,15 +151,21 @@ func gwPlanCounts(st api.GatewayStatusResponse) string {
 // gwStaleTag marks a card whose badge or count is the last successful
 // answer rather than the latest one.
 func gwStaleTag(c *ui.Context, p *palette) {
-	ui.Text(c, "stale").FontSize(11).FontWeight(500).Font(mono()).TextColor(p.warning()).
+	ui.Text(c, "Stale").FontSize(11).FontWeight(500).Font(mono()).TextColor(p.warning()).
 		Padding(2, 7).Radius(6).Background(p.warning().Alpha(p.wash())).SingleLine().Shrink(0)
 }
 
-// gwStaleNote says a card shows kept data: the latest what request failed,
-// so this is the last successful answer and nothing newer is asserted.
-func gwStaleNote(c *ui.Context, p *palette, what string) {
-	ui.Text(c, fmt.Sprintf("Stale: the latest %s request failed; this is the last successful answer.", what)).
-		FontSize(11.5).Font(mono()).TextColor(p.warning()).FillWidth()
+// gwFreshnessNote renders the state of a fetch and reports whether it has data.
+func gwFreshnessNote(c *ui.Context, p *palette, fetch gwFetch, what, unknown string) bool {
+	switch fetch {
+	case gwUnknown:
+		ui.Text(c, unknown).FontSize(13).TextColor(p.muted).FillWidth()
+		return false
+	case gwStale:
+		ui.Text(c, fmt.Sprintf("Stale: the latest %s request failed; this is the last successful answer.", what)).
+			FontSize(11.5).Font(mono()).TextColor(p.warning()).FillWidth()
+	}
+	return true
 }
 
 // gwOffNow says the status card's answer is fresh and says the gateway is
@@ -192,24 +193,17 @@ func gwOffCaveat(c *ui.Context, p *palette) {
 		FontSize(11.5).TextColor(p.faint).FillWidth()
 }
 
-// gwOffNote is an answer whose emptiness is explained by a fresh off status:
-// the endpoint reports nothing because the gateway is off, which is not the
-// same as there being nothing to report.
-func gwOffNote(c *ui.Context, p *palette, what string) {
-	ui.Text(c, fmt.Sprintf("No %s reported: the gateway is off, and this endpoint answers empty rather than listing a config. Whether any are configured is not known from here.", what)).
-		FontSize(13).TextColor(p.muted).FillWidth()
-}
-
-// gwOffUsageNote is the usage ledger's off case: an off gateway answers the
-// usage endpoint empty whatever usage.db holds, so the empty answer is a
-// placeholder and no absence of recorded usage may be inferred from it.
-func gwOffUsageNote(c *ui.Context, p *palette, reported string) {
-	ui.Text(c, "No usage reported: the gateway is off, and this endpoint answers empty whatever the ledger holds. Whether any usage is recorded is not known from here.").
-		FontSize(13).TextColor(p.muted).FillWidth()
-	if reported == "" {
-		ui.Text(c, "The off answer did not name the range it covers.").
-			FontSize(11.5).TextColor(p.faint).FillWidth()
+// gwEmptyAnswer handles the empty states while the gateway is confirmed off.
+func gwEmptyAnswer(c *ui.Context, p *palette, st store, fetch gwFetch, fresh, stale string) bool {
+	if !gwOffNow(st) || fetch == gwUnknown {
+		return false
 	}
+	message := fresh
+	if fetch == gwStale {
+		message = stale
+	}
+	ui.Text(c, message).FontSize(13).TextColor(p.muted).FillWidth()
+	return true
 }
 
 func (a *app) gwPlansCard(c *ui.Context, p *palette, st store) {
@@ -223,49 +217,30 @@ func (a *app) gwPlansCard(c *ui.Context, p *palette, st store) {
 		}
 	}
 	ui.Column(c.Key("gw:plans")).FillWidth().Gap(12).Children(func() {
-		if st.gwPlansFetch == gwUnknown {
-			ui.Text(c, "Plans unknown: crabbrod has not answered the plans request, so no plan is asserted configured or absent.").
-				FontSize(13).TextColor(p.muted).FillWidth()
+		if st.gwPlansFetch != gwUnknown {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, fmt.Sprintf("%d provider plans", len(plans))).FontSize(13).TextColor(p.muted)
+				if st.gwPlansFetch == gwStale {
+					gwStaleTag(c, p)
+				}
+				ui.Spacer(c)
+				a.quietButton(c, "gw-refresh-quotas", "Refresh quotas", iconReplay).Clicked(func() { a.actRefreshGatewayQuotas() })
+			})
+		}
+		if !gwFreshnessNote(c, p, st.gwPlansFetch, "plans", "Plans unknown: crabbrod has not answered the plans request, so no plan is asserted configured or absent.") {
 			return
 		}
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("%d provider plans", len(plans))).FontSize(13).TextColor(p.muted)
-			if st.gwPlansFetch == gwStale {
-				gwStaleTag(c, p)
-			}
-			ui.Spacer(c)
-			a.quietButton(c, "gw-refresh-quotas", "Refresh quotas", iconReplay).Clicked(func() { a.actRefreshGatewayQuotas() })
-		})
-		if st.gwPlansFetch == gwStale {
-			gwStaleNote(c, p, "plans")
-		}
 		if len(plans) == 0 {
-			// What an empty answer proves depends on the status answer, which
-			// is a different fetch: only a fresh off status may explain it as
-			// the gateway being off, and no empty list proves none configured.
-			switch {
-			case st.gwPlansFetch == gwFresh && gwOffNow(st):
-				ui.Text(c, "Plans unavailable: the gateway is off, so plan and quota state is not reported.").
-					FontSize(13).TextColor(p.muted).FillWidth()
-			case st.gwPlansFetch == gwStale && gwOffNow(st):
-				// The kept empty list predates the current off state: it was
-				// not freshly observed while the gateway is off, so it may
-				// never be explained by it.
-				ui.Text(c, "No plans in the kept answer: that empty list is stale and was not freshly observed while the gateway is off, so whether any plans are configured is not known from here.").
-					FontSize(13).TextColor(p.muted).FillWidth()
-			case st.gwStatusFetch != gwFresh:
-				// A kept or missing status cannot explain the empty list as
-				// the gateway being off: say that, then give the same empty
-				// answer caveat rather than asserting an empty plan set.
+			if gwEmptyAnswer(c, p, st, st.gwPlansFetch,
+				"Plans unavailable: the gateway is off, so plan and quota state is not reported.",
+				"No plans in the kept answer: that empty list is stale and was not freshly observed while the gateway is off, so whether any plans are configured is not known from here.") {
+				return
+			}
+			if st.gwStatusFetch != gwFresh {
 				ui.Text(c, "No plans reported. The gateway's own on/off state is stale or unknown here, so this is neither confirmed as a disabled gateway nor as an empty plan set.").
 					FontSize(13).TextColor(p.muted).FillWidth()
-				gwEmptyNote(c, p, "plans", "~/.crabbro/gateway/plans/")
-			default:
-				// Fresh or kept, an empty list alongside a gateway on is an
-				// observation, not a verdict on the config: a disabled plan
-				// may simply be absent from the answer.
-				gwEmptyNote(c, p, "plans", "~/.crabbro/gateway/plans/")
 			}
+			gwEmptyNote(c, p, "plans", "~/.crabbro/gateway/plans/")
 			return
 		}
 		gwCardColumns(c, gwGridColumns(c, 334, 2), len(plans), func(i int) {
@@ -487,7 +462,7 @@ func gwPlanStatusDot(c *ui.Context, tone ui.Color, label string) {
 func gwPlanState(p *palette, plan api.GatewayPlanStatus) (string, ui.Color) {
 	switch {
 	case !plan.Enabled:
-		return "disabled", p.faint
+		return "Disabled", p.faint
 	case !plan.HasSecret:
 		return "Missing credential", p.warning()
 	case plan.Healthy:
@@ -537,7 +512,7 @@ func (a *app) gwRoutesCard(c *ui.Context, p *palette, st store) {
 	routes := st.gwRoutes
 	a.gwCard(c, p, "routes", "Configured routes", iconRoute, func() {
 		if st.gwRoutesFetch == gwUnknown {
-			tag(c, p, "routes unknown")
+			tag(c, p, "Routes unknown")
 			return
 		}
 		tag(c, p, fmt.Sprintf("%d routes", len(routes)))
@@ -545,27 +520,13 @@ func (a *app) gwRoutesCard(c *ui.Context, p *palette, st store) {
 			gwStaleTag(c, p)
 		}
 	}, func() {
-		if st.gwRoutesFetch == gwUnknown {
-			ui.Text(c, "Routes unknown: crabbrod has not answered the routes request.").
-				FontSize(13).TextColor(p.muted).FillWidth()
+		if !gwFreshnessNote(c, p, st.gwRoutesFetch, "routes", "Routes unknown: crabbrod has not answered the routes request.") {
 			return
 		}
-		if st.gwRoutesFetch == gwStale {
-			gwStaleNote(c, p, "routes")
-		}
 		if len(routes) == 0 {
-			// An off gateway answers the routes endpoint with an empty list
-			// whatever the config holds: only a fresh off status explains
-			// that, and no empty answer asserts an empty config.
-			switch {
-			case st.gwRoutesFetch == gwFresh && gwOffNow(st):
-				gwOffNote(c, p, "routes")
-			case st.gwRoutesFetch == gwStale && gwOffNow(st):
-				// A kept empty list was not freshly observed while the
-				// gateway is off, so the current off state does not explain it.
-				ui.Text(c, "No routes in the kept answer: that empty list is stale and routes were not freshly observed while the gateway is off, so whether any are configured is not known from here.").
-					FontSize(13).TextColor(p.muted).FillWidth()
-			default:
+			if !gwEmptyAnswer(c, p, st, st.gwRoutesFetch,
+				"No routes reported: the gateway is off, and this endpoint answers empty rather than listing a config. Whether any are configured is not known from here.",
+				"No routes in the kept answer: that empty list is stale and routes were not freshly observed while the gateway is off, so whether any are configured is not known from here.") {
 				gwEmptyNote(c, p, "routes", "~/.crabbro/gateway/routes/")
 			}
 			return
@@ -736,13 +697,8 @@ func (a *app) gwUsageCard(c *ui.Context, p *palette, st store) {
 		}
 		win := gwUsageWindowFact{selected: selected, asked: st.gwUsageAsked, reported: usage.Window}
 		mismatch, unconfirmed := win.mismatch(), win.unconfirmed()
-		if st.gwUsageFetch == gwUnknown {
-			ui.Text(c, "Usage unknown: crabbrod has not answered the usage request.").
-				FontSize(13).TextColor(p.muted).FillWidth()
+		if !gwFreshnessNote(c, p, st.gwUsageFetch, "usage", "Usage unknown: crabbrod has not answered the usage request.") {
 			return
-		}
-		if st.gwUsageFetch == gwStale {
-			gwStaleNote(c, p, "usage")
 		}
 		switch {
 		case mismatch && win.reported != "":
@@ -775,19 +731,16 @@ func (a *app) gwUsageCard(c *ui.Context, p *palette, st store) {
 			gwUsageMetrics(c, p, usage.Totals)
 		}
 		if len(usage.Buckets) == 0 {
-			// Zero buckets is what the endpoint answered. With the gateway
-			// off that is a placeholder, and even on it proves no usage in
-			// the answered range only — not none recorded anywhere, and not
-			// none in the selected range while the ranges differ.
+			if gwEmptyAnswer(c, p, st, st.gwUsageFetch,
+				"No usage reported: the gateway is off, and this endpoint answers empty whatever the ledger holds. Whether any usage is recorded is not known from here.",
+				"No usage buckets in the kept answer: that empty list is a stale kept answer and was not freshly observed while the gateway is off, so whether any usage is recorded is not known from here.") {
+				if st.gwUsageFetch == gwFresh && usage.Window == "" {
+					ui.Text(c, "The off answer did not name the range it covers.").
+						FontSize(11.5).TextColor(p.faint).FillWidth()
+				}
+				return
+			}
 			switch {
-			case st.gwUsageFetch == gwFresh && gwOffNow(st):
-				gwOffUsageNote(c, p, usage.Window)
-			case st.gwUsageFetch == gwStale && gwOffNow(st):
-				// The kept empty buckets were not freshly observed while the
-				// gateway is off, so the current off state does not explain
-				// them and they prove no absence of usage.
-				ui.Text(c, "No usage buckets in the kept answer: that empty list is a stale kept answer and was not freshly observed while the gateway is off, so whether any usage is recorded is not known from here.").
-					FontSize(13).TextColor(p.muted).FillWidth()
 			case unconfirmed:
 				ui.Text(c, "No usage buckets in this answer; the window it covers was not named in the response, and zero buckets does not prove none are recorded elsewhere.").
 					FontSize(13).TextColor(p.muted).FillWidth()
@@ -886,7 +839,7 @@ func (a *app) gwSecretsCard(c *ui.Context, p *palette, st store) {
 	secrets := st.gwSecrets
 	a.gwCard(c, p, "secrets", "Stored credentials", iconLock, func() {
 		if st.gwSecretsFetch == gwUnknown {
-			tag(c, p, "secrets unknown")
+			tag(c, p, "Secrets unknown")
 			return
 		}
 		tag(c, p, fmt.Sprintf("%d stored", len(secrets)))
@@ -907,29 +860,23 @@ func (a *app) gwSecretsCard(c *ui.Context, p *palette, st store) {
 				})
 		})
 		hairline(c, p)
-		if st.gwSecretsFetch == gwUnknown {
-			ui.Text(c, "Credentials unknown: crabbrod has not answered the secrets request, so none is asserted stored or absent.").
-				FontSize(13).TextColor(p.muted).FillWidth()
-		} else {
-			if st.gwSecretsFetch == gwStale {
-				gwStaleNote(c, p, "secrets")
-			}
-			for _, sec := range secrets {
-				s := sec
-				ui.Row(c.Key("gw-sec:" + s.Name)).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, s.Name).FontSize(12.5).Font(mono()).TextColor(p.text).SingleLine().Grow(1).MinWidth(60)
-					ui.Text(c, fmt.Sprintf("%d B · %s", s.SizeBytes, s.UpdatedAt.Local().Format("2006-01-02 15:04"))).
-						FontSize(11).Font(mono()).TextColor(p.faint).SingleLine()
-					remove := a.ghostButton(c, "gw-sec-del:"+s.Name, "", iconTrash)
-					ui.Element(remove).Label("Delete " + s.Name).Tooltip("Delete credential")
-					remove.Clicked(func() { a.actDeleteSecret(s.Name) })
-				})
-			}
-			if len(secrets) == 0 {
-				ui.Text(c, "No secrets stored yet under ~/.crabbro/secrets/.").FontSize(13).TextColor(p.muted).FillWidth()
-			}
+		if !gwFreshnessNote(c, p, st.gwSecretsFetch, "secrets", "Credentials unknown: crabbrod has not answered the secrets request, so none is asserted stored or absent.") {
+			return
 		}
-
+		for _, sec := range secrets {
+			s := sec
+			ui.Row(c.Key("gw-sec:" + s.Name)).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, s.Name).FontSize(12.5).Font(mono()).TextColor(p.text).SingleLine().Grow(1).MinWidth(60)
+				ui.Text(c, fmt.Sprintf("%d B · %s", s.SizeBytes, s.UpdatedAt.Local().Format("2006-01-02 15:04"))).
+					FontSize(11).Font(mono()).TextColor(p.faint).SingleLine()
+				remove := a.ghostButton(c, "gw-sec-del:"+s.Name, "", iconTrash)
+				ui.Element(remove).Label("Delete " + s.Name).Tooltip("Delete credential")
+				remove.Clicked(func() { a.actDeleteSecret(s.Name) })
+			})
+		}
+		if len(secrets) == 0 {
+			ui.Text(c, "No secrets stored yet under ~/.crabbro/secrets/.").FontSize(13).TextColor(p.muted).FillWidth()
+		}
 	})
 }
 

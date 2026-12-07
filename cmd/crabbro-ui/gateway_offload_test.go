@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -126,7 +125,7 @@ func TestGatewayOffloadOverview(t *testing.T) {
 func TestGatewayOffloadToggleUsesRuleEndpoint(t *testing.T) {
 	var body api.ToggleRuleRequest
 	received := make(chan api.ToggleRuleRequest, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	control := newTestControlClient(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/rules/claude-offload/toggle" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
@@ -135,14 +134,13 @@ func TestGatewayOffloadToggleUsesRuleEndpoint(t *testing.T) {
 		}
 		received <- body
 		_ = json.NewEncoder(w).Encode(api.Rule{ID: "claude-offload", Enabled: body.Enabled})
-	}))
-	defer server.Close()
+	})
 
 	rules := []api.Rule{{ID: "claude-offload", Enabled: true, Script: offloadOverviewRule}}
 	st := store{conn: connConnected}
 	st.applyOffloadInputs(rules, describeGatewayOffloads(rules), nil, nil, nil)
 	a := newAppForTest(st, 1)
-	a.c = client.New(client.Options{BaseURL: server.URL})
+	a.c = control
 	a.gwSection = gwOverview
 	tt := ui.NewTester(a.view, 900, 740)
 	tt.Frame()
