@@ -463,9 +463,12 @@ go run ./cmd/crabbro-ui
 `cmd/crabbro-web` embeds the `web/` meowtail Web UI with MyGo and attaches to
 the same `/v1` Unix socket with TCP fallback. It accepts `--uds-path`,
 `--tcp-addr`, and `--api-token`; `--generate-ts` writes TypeScript bindings
-and exits.
+and exits. The web workbench opens a Gateway section from a fragment such
+as `#gateway/plans`. Open the same section in the native window with
+`go run ./cmd/crabbro-ui --open-view gateway/plans`. Both workbenches have
+dedicated Offload and Settings views.
 
-The native window has five pages:
+The native window has these pages:
 
 - **Requests** — the live table (newest first, search, hidden rows) and, below it, the detail of
   the request chosen: headers, bodies, and the rule trace. A replay button sends it back through
@@ -474,7 +477,11 @@ The native window has five pages:
   (match, description, priority, and the builtin stages with their parameters) and the raw YAML code; rules
   the form cannot express — hooks, `vars`, `select`, `parallel`, plugin stages — open in code. Saving goes
   through `PUT /v1/rules/{id}`.
-- **Gateway** — inspect gateway status, plans (with read-only transform and inline offload summaries), routes, quota state, offload rules (including read-only plan-managed entries), and Claude Code proxy install/update/uninstall controls.
+- **Gateway** — inspect gateway status, plans (with read-only transform and inline offload summaries),
+  quota state, routes, and usage.
+- **Offload** — inspect offload rules, including read-only plan-managed entries, and manage the
+  Claude Code proxy integration.
+- **Settings** — manage stored credentials used by the proxy and gateway.
 - **Trajectory** — the timeline tail, newest first; a step's request id opens it in Requests.
 - **Daemon** — status, the recording session, history, MITM, and the scope.
 

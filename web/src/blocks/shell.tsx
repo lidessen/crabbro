@@ -1,9 +1,60 @@
 import { mapSignal } from "meowjsx/signal";
-import { AppBar,AppBarIdentity,AppBarTitle,Card,CardContent,PageFrame,PageFrameHeader,Sidebar,SidebarHeader,SidebarFooter } from "meowtail";
-import { activeView,snapshot,theme,type View } from "../data";
+import {
+  AppBar, AppBarIdentity, AppBarTitle, Card, CardContent, PageFrame, PageFrameHeader,
+  Sidebar, SidebarHeader, SidebarFooter,
+} from "meowtail";
+import { snapshot, theme } from "../data";
+import { refreshGateway, runGatewayAction } from "../gateway-store";
+import { activeView, selectGatewaySection, type View } from "../navigation";
 import { RequestsView } from "./requests-view";
 import { GatewayView } from "./gateway-view";
 import { RulesView } from "./rules-view";
 import { DaemonView } from "./daemon-view";
-const views:View[]=["requests","gateway","rules","daemon"];
-export function Shell() { return <div class="shell"><Sidebar aria-label="Crabbro navigation"><SidebarHeader><div class="brand">Crabbro <small>CONTROL PLANE</small></div></SidebarHeader><nav><p>WORK</p>{views.slice(0,3).map(v => <button onClick={() => activeView.value=v}>{v}</button>)}<p>SYSTEM</p><button onClick={() => activeView.value="daemon"}>Daemon</button></nav><SidebarFooter><Card><CardContent>{mapSignal(snapshot,s => <span class="status">● {s.connected ? "Live connection" : "Demo mode"}</span>)}<button class="theme" onClick={() => { theme.value=theme.value === "light" ? "dark" : "light"; document.documentElement.style.colorScheme=theme.value; }}>Toggle light / dark</button></CardContent></Card></SidebarFooter></Sidebar><PageFrame variant="inset" scrollOwner="layout" headerPlacement="panel" bodyInset="panel"><PageFrameHeader><AppBar surface="none"><AppBarIdentity><AppBarTitle>{mapSignal(activeView,v => v[0].toUpperCase()+v.slice(1))}</AppBarTitle></AppBarIdentity></AppBar></PageFrameHeader><main>{mapSignal(activeView,v => v === "requests" ? <RequestsView/> : v === "gateway" ? <GatewayView/> : v === "rules" ? <RulesView/> : <DaemonView/>)}</main></PageFrame></div>; }
+import { OffloadView } from "./offload-view";
+import { SettingsView } from "./settings-view";
+
+const labels: Record<View, string> = {
+  requests: "Requests", gateway: "Gateway", offload: "Offload", rules: "Rules", daemon: "Daemon", settings: "Settings",
+};
+
+function destinations(views: View[], selected: View) {
+  return views.map(view => <a href={`#${view}`} aria-current={view === selected ? "page" : undefined}>{labels[view]}</a>);
+}
+
+function destination(view: View) {
+  switch (view) {
+    case "gateway": return <GatewayView onSelect={selectGatewaySection} onAction={runGatewayAction} onRefresh={refreshGateway}/>;
+    case "offload": return <OffloadView/>;
+    case "rules": return <RulesView/>;
+    case "daemon": return <DaemonView/>;
+    case "settings": return <SettingsView/>;
+    default: return <RequestsView/>;
+  }
+}
+
+export function Shell() {
+  return <div class="shell">
+    <Sidebar aria-label="Crabbro navigation">
+      <SidebarHeader><div class="brand">Crabbro <small>CONTROL PLANE</small></div></SidebarHeader>
+      {mapSignal(activeView, selected => <nav aria-label="Workbench">
+        <p>Work</p>
+        {destinations(["requests", "gateway", "offload", "rules"], selected)}
+        <p>System</p>
+        {destinations(["daemon", "settings"], selected)}
+      </nav>)}
+      <SidebarFooter><Card><CardContent>
+        {mapSignal(snapshot, data => <span class="status">● {data.connected ? "Live connection" : "Offline"}</span>)}
+        <button class="theme" onClick={() => {
+          theme.value = theme.value === "light" ? "dark" : "light";
+          document.documentElement.style.colorScheme = theme.value;
+        }}>Toggle light / dark</button>
+      </CardContent></Card></SidebarFooter>
+    </Sidebar>
+    <PageFrame variant="inset" scrollOwner="layout" headerPlacement="panel" bodyInset="panel">
+      <PageFrameHeader><AppBar surface="none"><AppBarIdentity>
+        <AppBarTitle>{mapSignal(activeView, view => labels[view])}</AppBarTitle>
+      </AppBarIdentity></AppBar></PageFrameHeader>
+      <main>{mapSignal(activeView, destination)}</main>
+    </PageFrame>
+  </div>;
+}

@@ -295,7 +295,7 @@ func TestGatewayUIViewsRenderLightAndDark(t *testing.T) {
 		if !tt.HasText("24h (as answered)") || tt.HasText("Loading 24h") || tt.HasText("Range mismatch") {
 			t.Fatal("a matching reply should clear the loading state")
 		}
-		click("Credentials")
+		click("Settings")
 		if !tt.HasText("Stored credentials") || !tt.HasText("glm_key") {
 			t.Fatal("credentials should show stored names")
 		}
@@ -425,5 +425,30 @@ offload:
 		if !view.HasText(label) {
 			t.Errorf("missing %q", label)
 		}
+	}
+}
+
+func TestOpenGatewayView(t *testing.T) {
+	for _, tc := range []struct {
+		path    string
+		page    string
+		section gatewaySection
+	}{
+		{"gateway", pageGateway, gwOverview},
+		{"gateway/plans", pageGateway, gwPlans},
+		{"gateway/routes", pageGateway, gwRoutes},
+		{"gateway/usage", pageGateway, gwUsage},
+		{"gateway/credentials", pageSettings, ""},
+		{"settings", pageSettings, ""},
+		{"offload", pageOffload, ""},
+	} {
+		var a app
+		if !a.openGatewayView(tc.path) || a.page != tc.page || a.gwSection != tc.section {
+			t.Errorf("open %q: got %q / %q", tc.path, a.page, a.gwSection)
+		}
+	}
+	var a app
+	if a.openGatewayView("gateway/missing") {
+		t.Fatal("unknown section accepted")
 	}
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+
+	"github.com/lidessen/crabbro/internal/gatewayview"
 	"github.com/lidessen/crabbro/pkg/api"
 	"github.com/lidessen/crabbro/pkg/client"
 )
@@ -13,15 +15,14 @@ type Bridge struct {
 	udsPath string
 }
 type SnapshotPayload struct {
-	UDSPath   string                    `json:"udsPath"`
-	Connected bool                      `json:"connected"`
-	Error     string                    `json:"error,omitempty"`
-	Status    api.DaemonStatus          `json:"status"`
-	Gateway   api.GatewayStatusResponse `json:"gateway"`
-	Plans     []api.GatewayPlanStatus   `json:"plans"`
-	Routes    []api.GatewayRouteStatus  `json:"routes"`
-	Requests  []api.RequestSummary      `json:"requests"`
-	Rules     []api.Rule                `json:"rules"`
+	RulesAvailable bool                      `json:"rulesAvailable"`
+	UDSPath        string                    `json:"udsPath"`
+	Connected      bool                      `json:"connected"`
+	Error          string                    `json:"error,omitempty"`
+	Status         api.DaemonStatus          `json:"status"`
+	Requests       []api.RequestSummary      `json:"requests"`
+	Offloads       []gatewayview.OffloadRule `json:"offloads"`
+	Rules          []api.Rule                `json:"rules"`
 }
 
 func (b *Bridge) Snapshot() (SnapshotPayload, error) {
@@ -32,15 +33,6 @@ func (b *Bridge) Snapshot() (SnapshotPayload, error) {
 		return p, nil
 	}
 	p.Connected = true
-	if p.Gateway, err = b.client.GatewayStatus(b.ctx); err != nil {
-		p.Error = fmt.Sprintf("gateway status: %v", err)
-	}
-	if p.Plans, err = b.client.ListGatewayPlans(b.ctx); err != nil {
-		p.Error += fmt.Sprintf(" plans: %v", err)
-	}
-	if p.Routes, err = b.client.ListGatewayRoutes(b.ctx); err != nil {
-		p.Error += fmt.Sprintf(" routes: %v", err)
-	}
 	requests, err := b.client.ListRequests(b.ctx, client.RequestQuery{Limit: 100})
 	if err != nil {
 		p.Error += fmt.Sprintf(" requests: %v", err)
@@ -48,10 +40,13 @@ func (b *Bridge) Snapshot() (SnapshotPayload, error) {
 	p.Requests = requests.Requests
 	if p.Rules, err = b.client.ListRules(b.ctx); err != nil {
 		p.Error += fmt.Sprintf(" rules: %v", err)
+	} else {
+		p.RulesAvailable = true
+		p.Offloads = gatewayview.DescribeOffloadRules(p.Rules)
 	}
 	return p, nil
 }
-func (b *Bridge) GetRequest(id string) (any, error) {
+func (b *Bridge) GetRequest(id string) (api.RequestDetailResponse, error) {
 	return b.client.GetRequest(b.ctx, id, client.Include{Headers: true, Body: true})
 }
 func (b *Bridge) SetRuleEnabled(id string, enabled bool) (api.Rule, error) {

@@ -14,6 +14,8 @@ const (
 	pageGateway    = "gateway"
 	pageTrajectory = "trajectory"
 	pageDaemon     = "daemon"
+	pageOffload    = "offload"
+	pageSettings   = "settings"
 )
 
 // mono is the family code, paths and ids draw in.
@@ -71,6 +73,8 @@ func (a *app) titleBar(c *ui.Context, p *palette) {
 			a.navWord(c, p, pageRequests, "Requests", len(st.requests))
 			a.navWord(c, p, pageRules, "Rules", len(st.rules))
 			a.navWord(c, p, pageGateway, "Gateway", len(st.gwPlans))
+			a.navWord(c, p, pageOffload, "Offload", 0)
+			a.navWord(c, p, pageSettings, "Settings", 0)
 			a.navWord(c, p, pageDaemon, "Daemon", 0)
 		})
 		ui.Spacer(c)
@@ -313,6 +317,10 @@ func (a *app) pageBody(c *ui.Context, p *palette) {
 		a.rulesPage(c, p)
 	case pageGateway:
 		a.gatewayPage(c, p)
+	case pageOffload:
+		a.offloadPage(c, p)
+	case pageSettings:
+		a.settingsPage(c, p)
 	case pageDaemon:
 		a.daemonPage(c, p)
 	default:

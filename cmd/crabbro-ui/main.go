@@ -54,6 +54,7 @@ func main() {
 	udsPath := flag.String("uds-path", api.DefaultUDSPath, "control API Unix socket")
 	tcpAddr := flag.String("tcp-addr", api.DefaultTCPAddr, "control API TCP fallback")
 	token := flag.String("api-token", "", "bearer token for the TCP fallback (default: api.token beside the socket)")
+	openView := flag.String("open-view", "", "open a workbench view, such as gateway/plans, offload, or settings")
 	flag.Parse()
 
 	*token = strings.TrimSpace(*token)
@@ -69,6 +70,9 @@ func main() {
 		TCP:   *tcpAddr,
 		Token: *token,
 	}), ctx)
+	if *openView != "" && !a.openGatewayView(strings.TrimPrefix(*openView, "#")) {
+		log.Fatal("Unknown workbench view")
+	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)

@@ -199,10 +199,13 @@ func TestShots(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		tt.SetDark(dark)
 		sfx := map[bool]string{false: "light", true: "dark"}[dark]
-		for section, name := range map[gatewaySection]string{gwOverview: "overview", gwPlans: "plans", gwRoutes: "routes", gwUsage: "usage", gwCredentials: "credentials"} {
+		for section, name := range map[gatewaySection]string{gwOverview: "overview", gwPlans: "plans", gwRoutes: "routes", gwUsage: "usage"} {
 			gw.gwSection = section
 			shot("gateway-" + name + "-" + sfx)
 		}
+		gw.page = pageSettings
+		shot("settings-credentials-" + sfx)
+		gw.page = pageGateway
 	}
 	tt.SetSize(860, 540)
 	tt.SetDark(false)
