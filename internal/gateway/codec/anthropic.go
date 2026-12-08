@@ -16,6 +16,52 @@ const defaultAnthropicMaxTokens = 4096
 
 type anthropicCodec struct{}
 
+// NormalizeAnthropicCompatibleMessages adapts inline system messages for
+// compatible endpoints that accept only user and assistant roles. Keep active
+// instructions at their original position and discard reminders already cleared
+// by a later user message.
+func NormalizeAnthropicCompatibleMessages(body []byte) ([]byte, error) {
+	if len(body) == 0 {
+		return body, nil
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, err
+	}
+	var messages []map[string]json.RawMessage
+	if err := json.Unmarshal(payload["messages"], &messages); err != nil {
+		return body, nil
+	}
+	changed := false
+	laterUser := false
+	firstKept := len(messages)
+	for i := len(messages) - 1; i >= 0; i-- {
+		message := messages[i]
+		switch rawString(message["role"]) {
+		case "user":
+			laterUser = true
+		case "system":
+			changed = true
+			if laterUser && rawString(message["clear_at"]) == "next_user_message" {
+				continue
+			}
+			message["role"] = json.RawMessage(`"user"`)
+			delete(message, "clear_at")
+		}
+		firstKept--
+		messages[firstKept] = message
+	}
+	if !changed {
+		return body, nil
+	}
+	encoded, err := json.Marshal(messages[firstKept:])
+	if err != nil {
+		return nil, err
+	}
+	payload["messages"] = encoded
+	return json.Marshal(payload)
+}
+
 func normalizePromptCacheKey(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) > 64 {

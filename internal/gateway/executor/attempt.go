@@ -164,6 +164,12 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 		upReq.Header.Set("User-Agent", "crabbro-gateway/1.0")
 	}
 	upBody, err = transform.Request(upReq, upBody, cand.Endpoint.AuthHeader, planRequestTransform(cand.Plan), cand.Endpoint.RequestTransform, cand.ModelSpec.RequestTransform)
+	if err == nil && cand.EndpointProto == config.ProtocolAnthropic && !strings.EqualFold(upReq.URL.Hostname(), "api.anthropic.com") {
+		upBody, err = codec.NormalizeAnthropicCompatibleMessages(upBody)
+		if err == nil {
+			upBody, err = transform.Request(upReq, upBody, cand.Endpoint.AuthHeader)
+		}
+	}
 	if err != nil {
 		ttftTimer.Stop()
 		*attempts = append(*attempts, shared.GatewayAttempt{Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Model: cand.Target.Model, Protocol: cand.EndpointProto, Status: http.StatusBadRequest, ErrorKind: ErrKindClientBadRequest, ErrorMessage: secret.ScrubText(err.Error(), scrubVals...)})

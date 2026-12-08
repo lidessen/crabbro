@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -103,6 +104,77 @@ func serveAnthropicAs(t *testing.T, exec *Executor, snap *config.Snapshot, model
 }
 
 const anthropicOK = `{"id":"msg_1","type":"message","role":"assistant","model":"claude","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":1}}`
+
+func TestAnthropicReviewReminderOnCompatibleEndpoint(t *testing.T) {
+	up := &testUpstream{server: &httptest.Server{URL: "https://review.example"}}
+	exec, snap := newExecutorFixture(t, up)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			System   string
+			Messages []struct {
+				Role    string
+				ClearAt string `json:"clear_at"`
+				Content json.RawMessage
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.URL.Hostname() == "api.anthropic.com" {
+			if len(request.Messages) != 6 || request.Messages[1].Role != "system" ||
+				request.Messages[2].ClearAt != "next_user_message" {
+				t.Errorf("unexpected native review conversation: %+v", request)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, anthropicOK)
+			return
+		}
+		for i, message := range request.Messages {
+			if message.Role != "user" && message.Role != "assistant" {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprintf(w, `{"error":{"type":"invalid_request_error","message":"Invalid discriminator value. Expected user | assistant at messages.%d.role"}}`, i)
+				return
+			}
+		}
+		if len(request.Messages) != 5 || request.System != "Review instructions" {
+			t.Errorf("unexpected review conversation: %+v", request)
+		} else if reminder := request.Messages[4]; request.Messages[1].Role != "user" ||
+			request.Messages[1].ClearAt != "" || string(request.Messages[1].Content) != `"Focus on correctness"` ||
+			reminder.Role != "user" || reminder.ClearAt != "" ||
+			!strings.Contains(string(reminder.Content), "Check for regressions") {
+			t.Errorf("unexpected current reminder: %+v", reminder)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, anthropicOK)
+	})
+	exec.roundTrip = func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w.Result(), nil
+	}
+	const body = `{
+		"model":"coding-main","max_tokens":64,"system":"Review instructions",
+		"messages":[
+			{"role":"user","content":"Review the patch"},
+			{"role":"system","clear_at":"never","content":"Focus on correctness"},
+			{"role":"system","clear_at":"next_user_message","content":"Expired reminder"},
+			{"role":"assistant","content":"I reviewed the patch"},
+			{"role":"user","content":"Review the latest changes"},
+			{"role":"system","clear_at":"next_user_message","content":[{"type":"text","text":"Check for regressions"}]}
+		]
+	}`
+	for _, baseURL := range []string{"https://review.example", "https://api.anthropic.com"} {
+		t.Run(baseURL, func(t *testing.T) {
+			snap.Plans["plan-0"].Endpoints[config.ProtocolAnthropic].BaseURL = baseURL
+			rec := serveAnthropic(t, exec, snap, body)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("review returned %d: %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
 
 func TestFailoverLedgerSeparatesRetriesAndMissingTTFT(t *testing.T) {
 	first := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
