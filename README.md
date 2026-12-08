@@ -462,9 +462,9 @@ go run ./cmd/crabbro-ui
 
 `cmd/crabbro-web` embeds the `web/` meowtail Web UI with MyGo and attaches to
 the same `/v1` Unix socket with TCP fallback. It accepts `--uds-path`,
-`--tcp-addr`, and `--api-token`; `--generate-ts` writes TypeScript bindings
-and exits. The web workbench opens a Gateway section from a fragment such
-as `#gateway/plans`. Open the same section in the native window with
+`--tcp-addr`, and `--api-token`. The `--generate-ts` flag writes TypeScript
+bindings that import `mygo-runtime`, then exits. The web workbench opens a
+Gateway section from a fragment such as `#gateway/plans`. Open the same section in the native window with
 `go run ./cmd/crabbro-ui --open-view gateway/plans`. Both workbenches have
 dedicated Offload and Settings views.
 

@@ -11,8 +11,8 @@ import (
 	"regexp"
 	"strings"
 
+	"go.yaml.in/yaml/v4"
 	"golang.org/x/net/idna"
-	"gopkg.in/yaml.v3"
 )
 
 const startupPolicyFile = "mitm.yaml"

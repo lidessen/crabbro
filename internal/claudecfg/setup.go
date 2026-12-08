@@ -17,7 +17,7 @@ import (
 
 	"github.com/lidessen/crabbro/internal/mitm"
 	"github.com/lidessen/crabbro/pkg/client"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 const workerModel = "crabbro-worker"

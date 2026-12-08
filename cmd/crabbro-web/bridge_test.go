@@ -39,9 +39,18 @@ func TestGeneratedBindingProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, call := range []string{`call("Bridge.Snapshot")`, `call("Bridge.GetRequest", id)`, `call("Bridge.SetRuleEnabled", id, enabled)`, `call("Bridge.ReplayRequest", id)`, `call("Bridge.GatewaySnapshot", window)`, `call("Bridge.GatewayAction", kind, payload)`, `call("Bridge.ListSecrets")`} {
-		if !strings.Contains(string(src), call) {
-			t.Errorf("missing generated call %s", call)
+	for _, binding := range []string{
+		`import { bind } from "mygo-runtime";`,
+		`snapshot: bind<[], SnapshotPayload>("Bridge.Snapshot", () => [])`,
+		`getRequest: bind<[string], RequestDetailResponse>("Bridge.GetRequest", (id: string) => [id])`,
+		`setRuleEnabled: bind<[string, boolean], Rule>("Bridge.SetRuleEnabled", (id: string, enabled: boolean) => [id, enabled])`,
+		`replayRequest: bind<[string], VerifyResult>("Bridge.ReplayRequest", (id: string) => [id])`,
+		`gatewaySnapshot: bind<[string], GatewayPayload>("Bridge.GatewaySnapshot", (window: string) => [window])`,
+		`gatewayAction: bind<[string, GatewayActionPayload], void>("Bridge.GatewayAction", (kind: string, payload: GatewayActionPayload) => [kind, payload])`,
+		`listSecrets: bind<[], SecretSummary[]>("Bridge.ListSecrets", () => [])`,
+	} {
+		if !strings.Contains(string(src), binding) {
+			t.Errorf("missing generated binding %s", binding)
 		}
 	}
 }

@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/shared"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // Scaffold builds a YAML rule that matches a captured request.

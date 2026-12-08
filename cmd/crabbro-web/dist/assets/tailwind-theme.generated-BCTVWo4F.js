@@ -1,4 +1,4 @@
-const o="4.3.5",l=`@theme default {
+var e=`4.3.5`,t=`@theme default {
   --font-sans:
     -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', 'Noto Sans', Arial,
     sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
@@ -508,4 +508,4 @@ const o="4.3.5",l=`@theme default {
   --radius: 0.25rem;
   --max-width-prose: 65ch;
 }
-`;export{l as tailwindThemeCss,o as tailwindThemeVersion};
+`;export{t as tailwindThemeCss,e as tailwindThemeVersion};
