@@ -2,26 +2,18 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/lidessen/crabbro/pkg/api"
 )
 
-// gwFetch says how fresh one gateway card's data is. The sync goroutine
-// refetches the five gateway endpoints together, but each answers on its
-// own, so a card whose fetch failed keeps its last-good data as stale
-// beside a card whose fetch answered.
-type gwFetch int
+type gwFetch = api.Freshness
 
 const (
-	// gwUnknown: no successful answer yet. Nothing may be asserted — not
-	// even that the gateway is off, which a zero value would read as.
-	gwUnknown gwFetch = iota
-	// gwFresh: the latest fetch answered.
-	gwFresh
-	// gwStale: the latest fetch failed; the last-good answer is kept and
-	// shown as stale, never as current.
-	gwStale
+	gwUnknown = api.FreshnessUnknown
+	gwFresh   = api.FreshnessFresh
+	gwStale   = api.FreshnessStale
 )
 
 // gwAnswers is one round of the five gateway endpoint answers, each
@@ -39,34 +31,42 @@ type gwAnswers struct {
 	usageRequest gwUsageRequest
 	secrets      []api.SecretSummary
 	secretsOK    bool
+	err          error
 }
 
 // fetchGateway waits for every endpoint so each answer can update its own cache.
-func (a *app) fetchGateway(ctx context.Context) gwAnswers {
+func (a *app) fetchGateway(ctx context.Context, usageRequest gwUsageRequest) gwAnswers {
 	// Capture the selection once so the result keeps its original range and revision.
-	ans := gwAnswers{usageRequest: a.currentUsageRequest()}
+	ans := gwAnswers{usageRequest: usageRequest}
+	var statusErr, plansErr, routesErr, usageErr, secretsErr error
 	var requests sync.WaitGroup
 	requests.Go(func() {
 		status, err := a.c.GatewayStatus(ctx)
 		ans.status, ans.statusOK = status, err == nil
+		statusErr = refreshFailure("gateway status", err)
 	})
 	requests.Go(func() {
 		plans, err := a.c.ListGatewayPlans(ctx)
 		ans.plans, ans.plansOK = plans, err == nil
+		plansErr = refreshFailure("gateway plans", err)
 	})
 	requests.Go(func() {
 		routes, err := a.c.ListGatewayRoutes(ctx)
 		ans.routes, ans.routesOK = routes, err == nil
+		routesErr = refreshFailure("gateway routes", err)
 	})
 	requests.Go(func() {
 		usage, err := a.c.GatewayUsage(ctx, ans.usageRequest.window, "")
 		ans.usage, ans.usageOK = usage, err == nil
+		usageErr = refreshFailure("gateway usage", err)
 	})
 	requests.Go(func() {
 		secrets, err := a.c.ListSecrets(ctx)
 		ans.secrets, ans.secretsOK = secrets, err == nil
+		secretsErr = refreshFailure("secrets", err)
 	})
 	requests.Wait()
+	ans.err = errors.Join(statusErr, plansErr, routesErr, usageErr, secretsErr)
 	return ans
 }
 
@@ -79,13 +79,7 @@ type gwUsageRequest struct {
 // a failed round keeps the last-good answer as stale, and only a card that
 // has never answered stays unknown.
 func gwNext(prev gwFetch, ok bool) gwFetch {
-	if ok {
-		return gwFresh
-	}
-	if prev == gwUnknown {
-		return gwUnknown
-	}
-	return gwStale
+	return prev.AfterFetch(ok)
 }
 
 // applyGateway writes one round of gateway answers into the store. A

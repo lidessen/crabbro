@@ -3,9 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"time"
+
 	"github.com/lidessen/crabbro/pkg/api"
 	"github.com/lidessen/crabbro/pkg/client"
-	"time"
 )
 
 func kindForIndex(idx int) string {
@@ -64,10 +65,14 @@ func (a *app) showHiddenNow() bool {
 // is the unfiltered list: the table's search and its hidden switch narrow
 // what the table shows, not what the trace can describe. When the table's
 // own fetch already is that list, it is reused.
-func (a *app) traceRequests(ctx context.Context, query string, table api.ListRequestsResponse, tableErr error) ([]api.RequestSummary, error) {
-	if tableErr == nil && query == "" && a.showHiddenNow() && a.currentKind() == "" {
+func (a *app) traceRequests(ctx context.Context, query string, table api.ListRequestsResponse, tableErr error, list client.RequestQuery) ([]api.RequestSummary, error) {
+	if tableErr == nil && query == "" && list.All && list.Kind == "" {
 		return table.Requests, nil
 	}
+	return a.listTraceRequests(ctx)
+}
+
+func (a *app) listTraceRequests(ctx context.Context) ([]api.RequestSummary, error) {
 	all, err := a.c.ListRequests(ctx, client.RequestQuery{Limit: requestListLimit, All: true})
 	return all.Requests, err
 }
@@ -75,21 +80,21 @@ func (a *app) traceRequests(ctx context.Context, query string, table api.ListReq
 // scopeIfNeeded fetches the scope when something can show it: the daemon
 // page, or a session to classify. GET /v1/scope starts an implicit session
 // when none is recording, so a passive window does not ask for it.
-func (a *app) scopeIfNeeded(ctx context.Context, sess *api.Session) (api.ScopeState, bool) {
-	if a.currentPage() == pageDaemon || sess != nil {
+func (a *app) scopeIfNeeded(ctx context.Context, page string, sess *api.Session) (api.ScopeState, bool, error) {
+	if page == pageDaemon || sess != nil {
 		sc, err := a.c.Scope(ctx)
-		return sc, err == nil
+		return sc, err == nil, err
 	}
-	return api.ScopeState{}, false
+	return api.ScopeState{}, false, nil
 }
 
 // refreshDetail fetches the selected request's detail when it is stale.
-func (a *app) refreshDetail(ctx context.Context) {
+func (a *app) refreshDetail(ctx context.Context) error {
 	a.mu.Lock()
 	id := a.st.detailID
 	a.mu.Unlock()
 	if id == "" {
-		return
+		return nil
 	}
 	d, err := a.c.GetRequest(ctx, id, client.Include{Headers: true, Body: true, RuleTrace: true})
 	a.mu.Lock()
@@ -102,6 +107,7 @@ func (a *app) refreshDetail(ctx context.Context) {
 	}
 	a.mu.Unlock()
 	a.invalidate()
+	return err
 }
 
 // currentDetailID is the request the detail pane shows, "" for none.

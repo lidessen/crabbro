@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/lidessen/crabbro/internal/gatewayview"
 	"github.com/lidessen/crabbro/pkg/api"
 	"github.com/lidessen/crabbro/pkg/client"
 )
@@ -36,8 +37,8 @@ func TestGatewayOffloadOverviewShowsGroupedTargets(t *testing.T) {
             target: fast-route
           - models: [review]
             target: plan/strong`, 1)
-	got := describeGatewayOffloads([]api.Rule{{ID: "claude-offload", Enabled: true, Script: script}})
-	if len(got) != 1 || strings.Join(got[0].targets, ",") != "fast-route,plan/strong" {
+	got := gatewayview.DescribeOffloadRules([]api.Rule{{ID: "claude-offload", Enabled: true, Script: script}})
+	if len(got) != 1 || strings.Join(got[0].Targets, ",") != "fast-route,plan/strong" {
 		t.Fatalf("unexpected grouped gateway targets: %+v", got)
 	}
 }
@@ -64,14 +65,14 @@ func TestGatewayOffloadOverview(t *testing.T) {
 			}}},
 		},
 	}
-	st.applyOffloadInputs(rules, describeGatewayOffloads(rules), nil, []api.RequestSummary{
+	st.applyOffloadInputs(rules, gatewayview.DescribeOffloadRules(rules), nil, []api.RequestSummary{
 		{StartedAt: at.Format(time.RFC3339), Status: 502, OffloadAttempts: []api.OffloadAttempt{
 			{RuleID: "claude-offload", Outcome: api.OffloadForwarded},
 		}},
 		{StartedAt: at.Add(time.Minute).Format(time.RFC3339), Status: 200, GatewayRoute: "route-name"},
 	}, nil)
 	a := newAppForTest(st, 1)
-	a.gwSection = gwOverview
+	a.setPage(pageOffload)
 	tt := ui.NewTester(a.view, 900, 740)
 	tt.Frame()
 	for _, label := range []string{
@@ -81,7 +82,7 @@ func TestGatewayOffloadOverview(t *testing.T) {
 		"Claude subscription", "Refresh Claude usage", "Refresh to check the local Claude Code subscription.",
 	} {
 		if !tt.HasText(label) {
-			t.Errorf("overview is missing %q", label)
+			t.Errorf("offload is missing %q", label)
 		}
 	}
 	a.claudeSubscription.complete(claudeSubscriptionSnapshot{
@@ -96,7 +97,7 @@ func TestGatewayOffloadOverview(t *testing.T) {
 		"Claude usage unavailable",
 	} {
 		if !tt.HasText(label) {
-			t.Errorf("overview is missing stale subscription state %q", label)
+			t.Errorf("offload is missing stale subscription state %q", label)
 		}
 	}
 	usageReadAt := time.Now().UTC()
@@ -138,10 +139,10 @@ func TestGatewayOffloadToggleUsesRuleEndpoint(t *testing.T) {
 
 	rules := []api.Rule{{ID: "claude-offload", Enabled: true, Script: offloadOverviewRule}}
 	st := store{conn: connConnected}
-	st.applyOffloadInputs(rules, describeGatewayOffloads(rules), nil, nil, nil)
+	st.applyOffloadInputs(rules, gatewayview.DescribeOffloadRules(rules), nil, nil, nil)
 	a := newAppForTest(st, 1)
 	a.c = control
-	a.gwSection = gwOverview
+	a.setPage(pageOffload)
 	tt := ui.NewTester(a.view, 900, 740)
 	tt.Frame()
 	if err := tt.Click("Disable rule"); err != nil {
@@ -198,7 +199,7 @@ func TestGatewayOffloadRouteIDMatchesPlan(t *testing.T) {
 
 func TestGatewayOffloadEmptySetup(t *testing.T) {
 	a := newAppForTest(store{conn: connConnected, rulesFetch: gwFresh}, 1)
-	a.gwSection = gwOverview
+	a.setPage(pageOffload)
 	tt := ui.NewTester(a.view, 900, 740)
 	tt.Frame()
 	for _, label := range []string{"No gateway offload rules reported", "Open Rules", "crabbro rules create examples/rules/claude-code-offload.yaml --name claude-code-offload --priority 100", "Install Claude Code proxy"} {
@@ -219,11 +220,11 @@ func TestGatewayOffloadEmptySetup(t *testing.T) {
 
 func TestGatewayOffloadReadinessAndClaudeStatus(t *testing.T) {
 	rules := []api.Rule{{ID: "offload", Enabled: true, Script: offloadOverviewRule}}
-	st := store{conn: connConnected, rulesFetch: gwFresh, rules: rules, offloadRules: describeGatewayOffloads(rules), gwStatusFetch: gwFresh, gwStatus: api.GatewayStatusResponse{Enabled: true}, mitmKnown: true, claudeCfgKnown: true}
+	st := store{conn: connConnected, rulesFetch: gwFresh, rules: rules, offloadRules: gatewayview.DescribeOffloadRules(rules), gwStatusFetch: gwFresh, gwStatus: api.GatewayStatusResponse{Enabled: true}, mitmKnown: true, claudeCfgKnown: true}
 	st.claudeCfg.Detail = "Claude Code CA bundle is missing"
 	st.claudeCfg.Installed = true
 	a := newAppForTest(st, 1)
-	a.gwSection = gwOverview
+	a.setPage(pageOffload)
 	tt := ui.NewTester(a.view, 900, 740)
 	tt.Frame()
 	for _, label := range []string{"HTTPS interception is off", "Enable HTTPS interception", "Claude Code CA bundle is missing", "Update Claude Code proxy", "Uninstall"} {
@@ -250,10 +251,10 @@ func TestGatewayOffloadReadinessAndClaudeStatus(t *testing.T) {
 
 func TestGatewayOffloadEditRuleSelectsRule(t *testing.T) {
 	rules := []api.Rule{{ID: "other"}, {ID: "offload", Enabled: true, Script: offloadOverviewRule}}
-	st := store{conn: connConnected, rulesFetch: gwFresh, rules: rules, offloadRules: describeGatewayOffloads(rules)}
+	st := store{conn: connConnected, rulesFetch: gwFresh, rules: rules, offloadRules: gatewayview.DescribeOffloadRules(rules)}
 	a := newAppForTest(st, 1)
 	a.c = client.New(client.Options{BaseURL: "http://127.0.0.1:1"})
-	a.gwSection = gwOverview
+	a.setPage(pageOffload)
 	tt := ui.NewTester(a.view, 900, 740)
 	tt.Frame()
 	if err := tt.Click("Edit rule"); err != nil {
@@ -278,8 +279,8 @@ func TestPlanManagedOffloadActions(t *testing.T) {
 	} {
 		t.Run(tc.source+fmt.Sprint(tc.enabled), func(t *testing.T) {
 			rules := []api.Rule{{ID: "test", Source: tc.source, Enabled: tc.enabled, Script: offloadOverviewRule}}
-			described := describeGatewayOffloads(rules)
-			if len(described) != 1 || described[0].source != tc.source {
+			described := gatewayview.DescribeOffloadRules(rules)
+			if len(described) != 1 || described[0].Source != tc.source {
 				t.Fatalf("source: %+v", described)
 			}
 			st := store{conn: connConnected, rulesFetch: gwFresh, rules: rules}

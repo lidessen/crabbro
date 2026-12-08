@@ -9,93 +9,12 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/lidessen/crabbro/internal/claudecfg"
+	"github.com/lidessen/crabbro/internal/gatewayview"
 	"github.com/lidessen/crabbro/internal/mitm"
-	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/pkg/api"
 )
 
-type gatewayOffloadRule struct {
-	id         api.RuleID
-	name       string
-	source     string
-	match      string
-	host       string
-	targets    []string
-	enabled    bool
-	createdAt  time.Time
-	usesClaude bool
-}
-
-func describeGatewayOffloads(rules []api.Rule) []gatewayOffloadRule {
-	var offloads []gatewayOffloadRule
-	for _, r := range rules {
-		if !strings.Contains(r.Script, "crabbro.gateway-offload") {
-			continue
-		}
-		doc, err := rule.ParseYAML(r.Script)
-		if err != nil || doc.Request == nil || doc.On.Request == nil {
-			continue
-		}
-		offload := gatewayOffloadRule{id: r.ID, enabled: r.Enabled, source: r.Source}
-		offload.addStages(doc.Request.Pipeline)
-		if len(offload.targets) == 0 {
-			continue
-		}
-		m := doc.On.Request
-		offload.host = m.Host
-		path := m.Path
-		if path == "" && m.PathPrefix != "" {
-			path = m.PathPrefix + "*"
-		}
-		match := strings.TrimSpace(m.Method + " " + m.Host + path)
-		if match == "" {
-			match = "Any request"
-		}
-		name := r.Name
-		if name == "" {
-			name = string(r.ID)
-		}
-		offload.name, offload.match = name, match
-		if r.Source != "file" {
-			offload.createdAt = r.CreatedAt
-		}
-		offloads = append(offloads, offload)
-	}
-	return offloads
-}
-
-func (r *gatewayOffloadRule) addStages(stages []rule.Stage) {
-	for _, stage := range stages {
-		if stage.Uses == "crabbro.gateway-offload" {
-			if groups, ok := stage.With["modelOverrides"].([]any); ok {
-				for _, group := range groups {
-					fields, _ := group.(map[string]any)
-					r.addTarget(fields["target"])
-				}
-			} else {
-				r.addTarget(stage.With["model"])
-			}
-			r.usesClaude = r.usesClaude || stage.With["protocol"] == "anthropic-messages"
-		}
-		if stage.Select != nil {
-			for _, option := range stage.Select.Cases {
-				r.addStages(option.Pipeline)
-			}
-			if stage.Select.Default != nil {
-				r.addStages(stage.Select.Default.Pipeline)
-			}
-		}
-	}
-}
-
-func (r *gatewayOffloadRule) addTarget(value any) {
-	target, _ := value.(string)
-	if !slices.Contains(r.targets, target) {
-		r.targets = append(r.targets, target)
-	}
-}
-
-func (st *store) applyOffloadInputs(rules []api.Rule, offloads []gatewayOffloadRule, rulesErr error, requests []api.RequestSummary, traceErr error) {
+func (st *store) applyOffloadInputs(rules []api.Rule, offloads []gatewayview.OffloadRule, rulesErr error, requests []api.RequestSummary, traceErr error) {
 	st.rulesFetch = gwNext(st.rulesFetch, rulesErr == nil)
 	if rulesErr == nil {
 		st.rules = rules
@@ -162,8 +81,8 @@ func (a *app) gwOffloads(c *ui.Context, p *palette, st store) {
 		}
 		if st.conn == connConnected && !gwOffNow(st) && st.gwStatusFetch == gwFresh && st.status.MITMEnabled && st.mitmKnown {
 			for _, r := range st.offloadRules {
-				if r.enabled && r.host != "" && (slices.ContainsFunc(st.mitm.DenyPatterns, func(pattern string) bool { return mitm.HostMatches(r.host, pattern) }) || !allowsOffloadHost(st.mitm.AllowPatterns, r.host)) {
-					ui.Text(c, "HTTPS interception does not allow "+r.host).FontSize(12).TextColor(p.warning()).FillWidth()
+				if r.Enabled && r.Host != "" && (slices.ContainsFunc(st.mitm.DenyPatterns, func(pattern string) bool { return mitm.HostMatches(r.Host, pattern) }) || !allowsOffloadHost(st.mitm.AllowPatterns, r.Host)) {
+					ui.Text(c, "HTTPS interception does not allow "+r.Host).FontSize(12).TextColor(p.warning()).FillWidth()
 				}
 			}
 		}
@@ -171,11 +90,11 @@ func (a *app) gwOffloads(c *ui.Context, p *palette, st store) {
 			if i > 0 {
 				hairline(c, p)
 			}
-			a.gwOffloadRow(c.Key("gw-offload:"+string(r.id)), p, st, r, hits[r.id])
+			a.gwOffloadRow(c.Key("gw-offload:"+string(r.ID)), p, st, r, hits[r.ID])
 		}
 		ui.Text(c, "Rule switches apply at runtime. File-backed rules reload their saved settings.").
 			FontSize(11.5).TextColor(p.faint).FillWidth()
-		if slices.ContainsFunc(st.offloadRules, func(r gatewayOffloadRule) bool { return r.usesClaude }) {
+		if slices.ContainsFunc(st.offloadRules, func(r gatewayview.OffloadRule) bool { return r.UsesClaude }) {
 			hairline(c, p)
 			a.gwClaudeProxyActions(c, p, st)
 			ui.Text(c, "Updates Claude Code user settings and enables HTTPS interception for api.anthropic.com.").FontSize(12).TextColor(p.muted).FillWidth()
@@ -207,12 +126,12 @@ func allowsOffloadHost(patterns []string, host string) bool {
 	return slices.ContainsFunc(patterns, func(pattern string) bool { return mitm.HostMatches(host, pattern) })
 }
 
-func (a *app) gwOffloadRow(c *ui.Context, p *palette, st store, r gatewayOffloadRule, hit gatewayOffloadHit) {
+func (a *app) gwOffloadRow(c *ui.Context, p *palette, st store, r gatewayview.OffloadRule, hit gatewayOffloadHit) {
 	ui.Column(c).FillWidth().Gap(5).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, r.name).Grow(1).MinWidth(0).FontSize(13).FontWeight(600).TextColor(p.text)
+			ui.Text(c, r.Name).Grow(1).MinWidth(0).FontSize(13).FontWeight(600).TextColor(p.text)
 			state, tone, action := "Disabled", p.muted, "Enable rule"
-			if r.enabled {
+			if r.Enabled {
 				state, tone, action = "Enabled", p.added, "Disable rule"
 			}
 			if st.rulesFetch != gwFresh || st.conn != connConnected {
@@ -220,12 +139,12 @@ func (a *app) gwOffloadRow(c *ui.Context, p *palette, st store, r gatewayOffload
 				state = "Last seen " + strings.ToLower(state)
 			}
 			ui.Text(c, state).FontSize(11.5).FontWeight(500).TextColor(tone).SingleLine().Shrink(0)
-			if r.source == "gateway-plan" {
+			if r.Source == "gateway-plan" {
 				wordTag(c, p, "Managed by plan")
 			} else {
 				a.quietButton(c, "offload-edit", "Edit rule", nil).Clicked(func() {
 					for i, rule := range st.rules {
-						if rule.ID == r.id {
+						if rule.ID == r.ID {
 							a.ruleSel = i
 							break
 						}
@@ -234,20 +153,20 @@ func (a *app) gwOffloadRow(c *ui.Context, p *palette, st store, r gatewayOffload
 				})
 				a.ghostButton(c, "offload-toggle", action, iconSwitch).
 					Disabled(a.busy != "" || st.rulesFetch != gwFresh || st.conn != connConnected).
-					Clicked(func() { a.actToggleRule(string(r.id), !r.enabled) })
+					Clicked(func() { a.actToggleRule(string(r.ID), !r.Enabled) })
 			}
 		})
-		targets := slices.Clone(r.targets)
+		targets := slices.Clone(r.Targets)
 		for i, target := range targets {
 			if target == "" || strings.Contains(target, "${{") {
 				targets[i] = "Dynamic target"
 			}
 		}
-		ui.Text(c, r.match+" → "+strings.Join(targets, " · ")).
+		ui.Text(c, r.Match+" → "+strings.Join(targets, " · ")).
 			FontSize(12).Font(mono()).TextColor(p.muted).FillWidth()
-		ui.Text(c, offloadHitLabel(st.traceReqsFetch, hit, r.createdAt)).
+		ui.Text(c, offloadHitLabel(st.traceReqsFetch, hit, r.CreatedAt)).
 			FontSize(11.5).TextColor(p.muted).FillWidth()
-		for _, target := range configuredOffloadPlans(st, r.targets) {
+		for _, target := range configuredOffloadPlans(st, r.Targets) {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				stale := st.gwPlansFetch == gwStale || st.gwRoutesFetch == gwStale
 				summary := offloadQuotaLabel(target, stale)
@@ -260,6 +179,7 @@ func (a *app) gwOffloadRow(c *ui.Context, p *palette, st store, r gatewayOffload
 				a.quietButton(c, "offload-plan:"+target.plan.ID, "View plan", nil).Clicked(func() {
 					a.gwFocusedPlan = target.plan.ID
 					a.gwSection = gwPlans
+					a.setPage(pageGateway)
 				})
 			})
 		}

@@ -4,9 +4,10 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
-type gatewaySection int
+type gatewaySection = api.GatewaySection
 
 const (
 	gwCardGap      = 12
@@ -16,22 +17,21 @@ const (
 )
 
 const (
-	gwOverview gatewaySection = iota
-	gwPlans
-	gwRoutes
-	gwUsage
-	gwCredentials
+	gwOverview = api.GatewayOverview
+	gwPlans    = api.GatewayPlans
+	gwRoutes   = api.GatewayRoutes
+	gwUsage    = api.GatewayUsage
 )
 
 var gatewaySections = [...]struct {
+	id    gatewaySection
 	title string
 	icon  *ui.SVG
 }{
-	{"Overview", iconServer},
-	{"Plans & Quotas", iconSliders},
-	{"Routes", iconRoute},
-	{"Usage", iconChart},
-	{"Credentials", iconLock},
+	{gwOverview, "Overview", iconServer},
+	{gwPlans, "Plans & Quotas", iconSliders},
+	{gwRoutes, "Routes", iconRoute},
+	{gwUsage, "Usage", iconChart},
 }
 
 func (a *app) gatewayPage(c *ui.Context, p *palette) {
@@ -39,19 +39,25 @@ func (a *app) gatewayPage(c *ui.Context, p *palette) {
 	ui.Row(c.Key("gateway-workspace")).Grow(1).FillWidth().MinHeight(0).AlignItems(ui.Stretch).Background(p.chrome).Clip().Children(func() {
 		a.gatewaySidebar(c, p)
 		section := a.gwSection
-		scrollKey := fmt.Sprintf("gw-scroll:%d", section)
+		if section == "" {
+			section = gwOverview
+		}
+		scrollKey := "gw-scroll:" + string(section)
 		if section == gwPlans && a.gwFocusedPlan != "" {
 			scrollKey += ":" + a.gwFocusedPlan
 		}
 		ui.Scroll(c.Key(scrollKey)).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().MaxWidth(gwContentWidth).AlignSelf(ui.Center).Padding(28, gwContentInset, 36).Gap(16).Children(func() {
 				if section != gwUsage {
-					ui.Text(c, gatewaySections[section].title).FontSize(26).FontWeight(600).TextColor(p.text).SingleLine()
+					for _, item := range gatewaySections {
+						if item.id == section {
+							ui.Text(c, item.title).FontSize(26).FontWeight(600).TextColor(p.text).SingleLine()
+						}
+					}
 				}
 				switch section {
 				case gwOverview:
 					a.gwStatusCard(c, p, st)
-					a.gwOffloads(c, p, st)
 					a.gwOverviewHealth(c, p, st)
 					a.gwOverviewUsage(c, p, st)
 				case gwPlans:
@@ -60,8 +66,6 @@ func (a *app) gatewayPage(c *ui.Context, p *palette) {
 					a.gwRoutesCard(c, p, st)
 				case gwUsage:
 					a.gwUsageCard(c, p, st)
-				case gwCredentials:
-					a.gwSecretsCard(c, p, st)
 				}
 			})
 		})
@@ -75,10 +79,10 @@ func (a *app) gatewaySidebar(c *ui.Context, p *palette) {
 			gwGlyph(c, p, iconRoute, p.accent)
 			ui.Text(c, "Gateway").FontSize(15).FontWeight(600).TextColor(p.text).SingleLine()
 		})
-		for i, section := range gatewaySections {
-			b := ui.ButtonBase(c.Key(fmt.Sprintf("gw-nav:%d", i))).Label(section.title).
+		for _, section := range gatewaySections {
+			b := ui.ButtonBase(c.Key("gw-nav:"+string(section.id))).Label(section.title).
 				FillWidth().Height(36).Radius(7).Padding(0, 9).Gap(9).AlignItems(ui.Center).Justify(ui.Start)
-			active := a.gwSection == gatewaySection(i)
+			active := a.gwSection == section.id || a.gwSection == "" && section.id == gwOverview
 			tone := p.muted
 			switch {
 			case active:
@@ -93,8 +97,7 @@ func (a *app) gatewaySidebar(c *ui.Context, p *palette) {
 				ui.Text(c, section.title).FontSize(13).FontWeight(500).TextColor(tone).SingleLine()
 			})
 			if b.Clicked() {
-				a.gwFocusedPlan = ""
-				a.gwSection = gatewaySection(i)
+				a.gwSection = section.id
 			}
 		}
 	})
@@ -187,4 +190,41 @@ func (a *app) gwOverviewUsage(c *ui.Context, p *palette, st store) {
 	}, func() {
 		gwUsageMetrics(c, p, usage.Totals)
 	})
+}
+
+func (a *app) offloadPage(c *ui.Context, p *palette) {
+	ui.Scroll(c.Key("offload-page")).Grow(1).FillWidth().Children(func() {
+		ui.Column(c).FillWidth().MaxWidth(gwContentWidth).AlignSelf(ui.Center).Padding(28, gwContentInset, 36).Children(func() {
+			a.gwOffloads(c, p, a.snapshotState())
+		})
+	})
+}
+
+func (a *app) settingsPage(c *ui.Context, p *palette) {
+	ui.Scroll(c.Key("settings-page")).Grow(1).FillWidth().Children(func() {
+		ui.Column(c).FillWidth().MaxWidth(gwContentWidth).AlignSelf(ui.Center).Padding(28, gwContentInset, 36).Children(func() {
+			a.gwSecretsCard(c, p, a.snapshotState())
+		})
+	})
+}
+
+// openGatewayView opens the same section paths used by the web workbench.
+func (a *app) openGatewayView(path string) bool {
+	switch path {
+	case "gateway", "gateway/overview":
+		a.page, a.gwSection = pageGateway, gwOverview
+	case "gateway/plans":
+		a.page, a.gwSection = pageGateway, gwPlans
+	case "gateway/routes":
+		a.page, a.gwSection = pageGateway, gwRoutes
+	case "gateway/usage":
+		a.page, a.gwSection = pageGateway, gwUsage
+	case "offload":
+		a.page = pageOffload
+	case "settings", "gateway/credentials":
+		a.page = pageSettings
+	default:
+		return false
+	}
+	return true
 }

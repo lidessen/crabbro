@@ -2,15 +2,18 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
+	"time"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/lidessen/crabbro/internal/claudecfg"
 	"github.com/lidessen/crabbro/internal/daemonctl"
+	"github.com/lidessen/crabbro/internal/gatewayview"
 	"github.com/lidessen/crabbro/pkg/api"
 	"github.com/lidessen/crabbro/pkg/client"
-	"sync"
-	"time"
 )
 
 // connState is how the app last saw the daemon.
@@ -51,7 +54,7 @@ type store struct {
 	traceReqsFetch  gwFetch
 	rules           []api.Rule
 	rulesFetch      gwFetch
-	offloadRules    []gatewayOffloadRule
+	offloadRules    []gatewayview.OffloadRule
 	scope           api.ScopeState
 	hasScope        bool
 	session         *api.Session
@@ -303,25 +306,19 @@ func (a *app) snapshot(ctx context.Context, query string) error {
 		return err
 	}
 	sess, _ := a.c.CurrentSession(ctx)
-	scope, hasScope := a.scopeIfNeeded(ctx, sess)
+	scope, hasScope, _ := a.scopeIfNeeded(ctx, a.currentPage(), sess)
 	if query == "" {
 		query = currentQuery(a)
 	}
-	reqs, reqErr := a.c.SearchRequests(ctx, query, client.RequestQuery{Limit: requestListLimit, All: a.showHiddenNow(), Kind: a.currentKind()})
-	traceReqs, traceErr := a.traceRequests(ctx, query, reqs, reqErr)
+	list := client.RequestQuery{Limit: requestListLimit, All: a.showHiddenNow(), Kind: a.currentKind()}
+	reqs, reqErr := a.c.SearchRequests(ctx, query, list)
+	traceReqs, traceErr := a.traceRequests(ctx, query, reqs, reqErr, list)
 	rules, rulesErr := a.c.ListRules(ctx)
-	offloads := describeGatewayOffloads(rules)
+	offloads := gatewayview.DescribeOffloadRules(rules)
 	mitm, mitmErr := a.c.CAStatus(ctx)
 	hist, _ := a.c.History(ctx)
 	traj, _ := a.c.Activity(ctx, "", "", trajFetch)
-	gwSt, gwStErr := a.c.GatewayStatus(ctx)
-	gwPlans, gwPlansErr := a.c.ListGatewayPlans(ctx)
-	gwRoutes, gwRoutesErr := a.c.ListGatewayRoutes(ctx)
-	// Take the range once, and keep it with the answer: reading it again
-	// after the fetch could pair one range's numbers with another's label.
-	usageRequest := a.currentUsageRequest()
-	gwUsage, gwUsageErr := a.c.GatewayUsage(ctx, usageRequest.window, "")
-	gwSecrets, gwSecretsErr := a.c.ListSecrets(ctx)
+	gateway := a.fetchGateway(ctx, a.currentUsageRequest())
 	var claudeCfg claudecfg.Status
 	claudeCfgKnown := err == nil && status.ProxyAddr != ""
 	if claudeCfgKnown {
@@ -343,19 +340,7 @@ func (a *app) snapshot(ctx context.Context, query string) error {
 	a.st.mitm, a.st.mitmKnown = mitm, mitmErr == nil
 	a.st.history = hist
 	a.st.traj = reverseActivity(traj.Items)
-	a.st.applyGateway(gwAnswers{
-		status:       gwSt,
-		statusOK:     gwStErr == nil,
-		plans:        gwPlans,
-		plansOK:      gwPlansErr == nil,
-		routes:       gwRoutes,
-		routesOK:     gwRoutesErr == nil,
-		usage:        gwUsage,
-		usageOK:      gwUsageErr == nil,
-		usageRequest: usageRequest,
-		secrets:      gwSecrets,
-		secretsOK:    gwSecretsErr == nil,
-	})
+	a.st.applyGateway(gateway)
 	a.mu.Unlock()
 	a.invalidate()
 	return nil
@@ -382,7 +367,7 @@ func (a *app) follow(ctx context.Context, events <-chan api.Event) {
 			// uptime on the daemon page. Off that page it runs every third.
 			ticks++
 			pg := a.currentPage()
-			if pg == pageDaemon || pg == pageGateway || ticks%3 == 0 {
+			if pg == pageDaemon || pg == pageGateway || pg == pageOffload || pg == pageSettings || ticks%3 == 0 {
 				a.refreshNow(ctx)
 			}
 		case <-ctx.Done():
@@ -394,23 +379,67 @@ func (a *app) follow(ctx context.Context, events <-chan api.Event) {
 // refreshNow refetches the light state: the list, the rules, the session,
 // and the daemon status. The trajectory only grows by events and the
 // snapshot; the detail follows its own request id.
-func (a *app) refreshNow(ctx context.Context) {
-	query := currentQuery(a)
-
-	status, err := a.c.Status(ctx)
-	reqs, reqErr := a.c.SearchRequests(ctx, query, client.RequestQuery{Limit: requestListLimit, All: a.showHiddenNow(), Kind: a.currentKind()})
-	rules, rulesErr := a.c.ListRules(ctx)
-	offloads := describeGatewayOffloads(rules)
-	sess, sessErr := a.c.CurrentSession(ctx)
-	scope, hasScope := a.scopeIfNeeded(ctx, sess)
-	mitm, mitmErr := a.c.CAStatus(ctx)
-	traceReqs, traceErr := a.traceRequests(ctx, query, reqs, reqErr)
-	gateway := a.fetchGateway(ctx)
-	var claudeCfg claudecfg.Status
-	claudeCfgKnown := err == nil && status.ProxyAddr != ""
-	if claudeCfgKnown {
-		claudeCfg = claudecfg.InspectDefault(status.ProxyAddr)
+func (a *app) refreshNow(ctx context.Context) error {
+	a.mu.Lock()
+	query, page, usageRequest := a.mirrorSearch, a.mirrorPage, a.mirrorUsage
+	list := client.RequestQuery{Limit: requestListLimit, All: a.mirrorHidden, Kind: a.mirrorKind}
+	a.mu.Unlock()
+	if usageRequest.window == "" {
+		usageRequest.window = windowForIndex(1)
 	}
+
+	var (
+		status         api.DaemonStatus
+		reqs           api.ListRequestsResponse
+		rules          []api.Rule
+		sess           *api.Session
+		scope          api.ScopeState
+		hasScope       bool
+		traceReqs      []api.RequestSummary
+		gateway        gwAnswers
+		claudeCfg      claudecfg.Status
+		claudeCfgKnown bool
+		err            error
+		reqErr         error
+		rulesErr       error
+		sessErr        error
+		scopeErr       error
+		mitmErr        error
+		traceErr       error
+		detailErr      error
+	)
+	var requests sync.WaitGroup
+	requests.Go(func() {
+		status, err = a.c.Status(ctx)
+		claudeCfgKnown = err == nil && status.ProxyAddr != ""
+		if claudeCfgKnown {
+			claudeCfg = claudecfg.InspectDefault(status.ProxyAddr)
+		}
+	})
+	traceUsesTable := query == "" && list.All && list.Kind == ""
+	requests.Go(func() {
+		reqs, reqErr = a.c.SearchRequests(ctx, query, list)
+		if traceUsesTable {
+			traceReqs, traceErr = a.traceRequests(ctx, query, reqs, reqErr, list)
+		}
+	})
+	if !traceUsesTable {
+		requests.Go(func() {
+			traceReqs, traceErr = a.listTraceRequests(ctx)
+		})
+	}
+	requests.Go(func() { rules, rulesErr = a.c.ListRules(ctx) })
+	requests.Go(func() {
+		sess, sessErr = a.c.CurrentSession(ctx)
+		// Scope can create an implicit session, so read the session first.
+		scope, hasScope, scopeErr = a.scopeIfNeeded(ctx, page, sess)
+	})
+	var mitm api.MITMStatusResponse
+	requests.Go(func() { mitm, mitmErr = a.c.CAStatus(ctx) })
+	requests.Go(func() { gateway = a.fetchGateway(ctx, usageRequest) })
+	requests.Go(func() { detailErr = a.refreshDetail(ctx) })
+	requests.Wait()
+	offloads := gatewayview.DescribeOffloadRules(rules)
 
 	a.mu.Lock()
 	if err == nil {
@@ -426,8 +455,9 @@ func (a *app) refreshNow(ctx context.Context) {
 	a.st.applyOffloadInputs(rules, offloads, rulesErr, traceReqs, traceErr)
 	if sessErr == nil {
 		a.st.session = sess
-		a.st.scope = scope
-		a.st.hasScope = hasScope
+	}
+	if scopeErr == nil && (page == pageDaemon || sessErr == nil) {
+		a.st.scope, a.st.hasScope = scope, hasScope
 	}
 	a.st.mitmKnown = mitmErr == nil
 	if mitmErr == nil {
@@ -436,8 +466,25 @@ func (a *app) refreshNow(ctx context.Context) {
 	a.st.applyGateway(gateway)
 	a.mu.Unlock()
 
-	a.refreshDetail(ctx)
 	a.invalidate()
+	return errors.Join(
+		refreshFailure("daemon status", err),
+		refreshFailure("requests", reqErr),
+		refreshFailure("rules", rulesErr),
+		refreshFailure("session", sessErr),
+		refreshFailure("scope", scopeErr),
+		refreshFailure("MITM status", mitmErr),
+		refreshFailure("trace requests", traceErr),
+		refreshFailure("request detail", detailErr),
+		gateway.err,
+	)
+}
+
+func refreshFailure(endpoint string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", endpoint, err)
 }
 
 // applyEvent applies one event to the store, per the UI API doc: request

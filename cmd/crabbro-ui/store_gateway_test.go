@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,26 +28,44 @@ func newTestControlClient(handler http.HandlerFunc) *client.Client {
 	})
 }
 
-func TestRefreshNowFetchesGatewayConcurrently(t *testing.T) {
+func TestRefreshNowFetchesIndependentEndpointsConcurrently(t *testing.T) {
 	answers := map[string]string{
-		"/v1/gateway/status": `{"enabled":true}`,
-		"/v1/gateway/plans":  `{"plans":[{"id":"fresh-plan"}]}`,
-		"/v1/gateway/routes": "",
-		"/v1/gateway/usage":  `{"window":"24h"}`,
-		"/v1/secrets":        `{"secrets":[]}`,
+		"/v1/status":           `{"version":"test"}`,
+		"/v1/requests":         `{"requests":[]}`,
+		"/v1/rules":            "",
+		"/v1/sessions/current": `{}`,
+		"/v1/mitm/status":      `{}`,
+		"/v1/requests/detail":  `{"request":{"id":"detail"}}`,
+		"/v1/gateway/status":   `{"enabled":true}`,
+		"/v1/gateway/plans":    `{"plans":[{"id":"fresh-plan"}]}`,
+		"/v1/gateway/routes":   "",
+		"/v1/gateway/usage":    `{"window":"24h"}`,
+		"/v1/secrets":          `{"secrets":[]}`,
 	}
 	started := make(chan string, len(answers))
 	release := make(chan struct{})
 	a := &app{
-		mirrorUsage: gwUsageRequest{window: "24h", revision: 1},
+		mirrorHidden: true,
+		mirrorPage:   pageDaemon,
+		mirrorUsage:  gwUsageRequest{window: "24h", revision: 1},
 		st: store{
+			detailID:      "detail",
 			gwRoutesFetch: gwFresh,
 			gwRoutes:      []api.GatewayRouteStatus{{ID: "kept-route"}},
 		},
 	}
 	a.c = newTestControlClient(func(w http.ResponseWriter, req *http.Request) {
-		answer, gateway := answers[req.URL.Path]
-		if !gateway {
+		if req.URL.Path == "/v1/scope" {
+			select {
+			case <-release:
+				_, _ = io.WriteString(w, `{}`)
+			default:
+				t.Error("scope ran before session response")
+			}
+			return
+		}
+		answer, expected := answers[req.URL.Path]
+		if !expected {
 			http.NotFound(w, req)
 			return
 		}
@@ -60,7 +79,7 @@ func TestRefreshNowFetchesGatewayConcurrently(t *testing.T) {
 			return
 		}
 		if answer == "" {
-			http.Error(w, "route endpoint failed", http.StatusServiceUnavailable)
+			http.Error(w, "endpoint failed", http.StatusServiceUnavailable)
 			return
 		}
 		_, _ = io.WriteString(w, answer)
@@ -68,9 +87,10 @@ func TestRefreshNowFetchesGatewayConcurrently(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	done := make(chan struct{})
+	refreshResult := make(chan error, 1)
 	go func() {
 		defer close(done)
-		a.refreshNow(ctx)
+		refreshResult <- a.refreshNow(ctx)
 	}()
 	defer func() {
 		cancel()
@@ -82,11 +102,11 @@ func TestRefreshNowFetchesGatewayConcurrently(t *testing.T) {
 		select {
 		case path := <-started:
 			if seen[path] {
-				t.Fatalf("duplicate gateway request for %s", path)
+				t.Fatalf("duplicate refresh request for %s", path)
 			}
 			seen[path] = true
 		case <-ctx.Done():
-			t.Fatalf("only %d gateway requests started before any could finish", len(seen))
+			t.Fatalf("only %d refresh requests started before any could finish", len(seen))
 		}
 	}
 	a.mu.Lock()
@@ -95,7 +115,13 @@ func TestRefreshNowFetchesGatewayConcurrently(t *testing.T) {
 	close(release)
 	<-done
 
+	if err := <-refreshResult; err == nil || !strings.Contains(err.Error(), "gateway routes:") || !strings.Contains(err.Error(), "rules:") {
+		t.Fatalf("expected both failed endpoints in refresh error, got %v", err)
+	}
 	st := a.snapshotState()
+	if st.status.Version != "test" || st.detail == nil || !st.hasScope {
+		t.Fatal("successful non-gateway endpoints did not update")
+	}
 	if st.gwRoutesFetch != gwStale || len(st.gwRoutes) != 1 || st.gwRoutes[0].ID != "kept-route" {
 		t.Fatal("failed routes request must retain its last successful answer as stale")
 	}
