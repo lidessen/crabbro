@@ -85,9 +85,12 @@ func (b *Bridge) BuildUpstreamBody(cand Target, ingress IngressInfo, rawBody []b
 	if ingress.Family == protocol.FamilyDecision {
 		var dreq *ir.DecisionRequest
 		var decErr error
-		if ingress.Protocol == protocol.ProtocolOpenAIDecisions {
+		switch ingress.Protocol {
+		case protocol.ProtocolOpenAIDecisions:
 			dreq, decErr = DecodeOpenAIDecisionsRequest(rawBody)
-		} else {
+		case protocol.ProtocolGeminiDecisions:
+			dreq, decErr = DecodeGeminiDecisionRequest(rawBody)
+		default:
 			dreq, decErr = DecodeDecisionRequest(rawBody)
 		}
 		if decErr != nil {
@@ -122,6 +125,9 @@ func (b *Bridge) BuildUpstreamBody(cand Target, ingress IngressInfo, rawBody []b
 				body, err = PatchModelAndExtraBody(body, proto, model, extra)
 			}
 			return body, st, err
+		}
+		if ingress.Protocol == protocol.ProtocolGeminiDecisions && len(dreq.Assets) > 0 {
+			return nil, nil, fmt.Errorf("image decision translation unsupported for %q", proto)
 		}
 		greq, err = ir.DecisionToGenRequest(dreq, model)
 		if err != nil {
@@ -172,12 +178,7 @@ func (b *Bridge) TranslateResponse(cand Target, ingress IngressInfo, state any, 
 		if err != nil {
 			return status, nil, nil, shared.TokenUsage{}, err
 		}
-		var out []byte
-		if ingress.Protocol == protocol.ProtocolOpenAIDecisions {
-			out, err = EncodeOpenAIDecisionsResponse(dresp)
-		} else {
-			out, err = EncodeDecisionResponse(dresp)
-		}
+		out, err := encodeIngressDecisionResponse(ingress.Protocol, dresp)
 		h := make(http.Header)
 		h.Set("Content-Type", "application/json")
 		// This gateway-generated marker means the referenced PNG was validated and
@@ -208,13 +209,7 @@ func (b *Bridge) TranslateResponse(cand Target, ingress IngressInfo, state any, 
 		if dErr != nil {
 			return status, nil, nil, gresp.Usage, dErr
 		}
-		var outBody []byte
-		var eErr error
-		if ingress.Protocol == protocol.ProtocolOpenAIDecisions {
-			outBody, eErr = EncodeOpenAIDecisionsResponse(dresp)
-		} else {
-			outBody, eErr = EncodeDecisionResponse(dresp)
-		}
+		outBody, eErr := encodeIngressDecisionResponse(ingress.Protocol, dresp)
 		if eErr != nil {
 			return status, nil, nil, gresp.Usage, eErr
 		}
@@ -230,6 +225,17 @@ func (b *Bridge) TranslateResponse(cand Target, ingress IngressInfo, state any, 
 		return status, nil, nil, gresp.Usage, err
 	}
 	return status, outHdr, outBody, gresp.Usage, nil
+}
+
+func encodeIngressDecisionResponse(proto string, resp *ir.DecisionResponse) ([]byte, error) {
+	switch proto {
+	case protocol.ProtocolOpenAIDecisions:
+		return EncodeOpenAIDecisionsResponse(resp)
+	case protocol.ProtocolGeminiDecisions:
+		return EncodeGeminiDecisionResponse(resp)
+	default:
+		return EncodeDecisionResponse(resp)
+	}
 }
 
 // TranslateStream streams upstream SSE events through the upstream decoder -> GenIR -> ingress encoder.

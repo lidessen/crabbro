@@ -97,6 +97,10 @@ func ParseIngress(r *http.Request, body []byte) (IngressInfo, error) {
 		info.Protocol = protocol.ProtocolOpenAIDecisions
 		info.Family = protocol.FamilyDecision
 		info.Action = "decisions"
+	case cleanPath == "/v1beta/decisions":
+		info.Protocol = protocol.ProtocolGeminiDecisions
+		info.Family = protocol.FamilyDecision
+		info.Action = protocol.OperationGeminiDecisions
 	case cleanPath == "/v1/systemone":
 		info.Protocol = protocol.ProtocolTypeSafeJev
 		info.Family = protocol.FamilyDecision

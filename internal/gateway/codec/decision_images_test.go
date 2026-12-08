@@ -41,3 +41,27 @@ func TestDecisionImageTranslation(t *testing.T) {
 		t.Fatal("unsupported image route accepted")
 	}
 }
+
+func TestGeminiDecisionImageIngress(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	data := base64.StdEncoding.EncodeToString(buf.Bytes())
+	raw := []byte(`{"input":[{"type":"text","text":"hello"},{"type":"image","mime_type":"image/png","data":"` + data + `"}],"questions":{"ok":{"type":"noul"}}}`)
+	ingress := IngressInfo{Family: config.FamilyDecision, Protocol: config.ProtocolGeminiDecisions}
+	for _, tc := range []struct{ proto, expected string }{
+		{config.ProtocolTypeSafeJev, `"data_base64":"` + data + `"`},
+		{config.ProtocolOpenAIDecisions, "data:image/png;base64," + data},
+	} {
+		t.Run(tc.proto, func(t *testing.T) {
+			body, _, err := NewBridge().BuildUpstreamBody(router.Candidate{EndpointProto: tc.proto}, ingress, raw)
+			if err != nil || !strings.Contains(string(body), tc.expected) || !strings.Contains(string(body), "hello") {
+				t.Fatalf("image translation = %s, %v", body, err)
+			}
+		})
+	}
+	if _, _, err := NewBridge().BuildUpstreamBody(router.Candidate{EndpointProto: config.ProtocolOpenAIChat}, ingress, raw); err == nil {
+		t.Fatal("image emulation accepted")
+	}
+}

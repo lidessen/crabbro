@@ -32,6 +32,8 @@ const (
 	FamilyDecision          = "decision"
 )
 
+const OperationGeminiDecisions = "gemini_decisions"
+
 // IsAnthropicWebSearchTool identifies versioned Anthropic server tool types.
 func IsAnthropicWebSearchTool(toolType string) bool {
 	return strings.HasPrefix(toolType, "web_search_")
@@ -50,6 +52,8 @@ func IngressProtocolForOperation(operation string) string {
 		return ProtocolTypeSafeJev
 	case "decisions":
 		return ProtocolOpenAIDecisions
+	case OperationGeminiDecisions:
+		return ProtocolGeminiDecisions
 	case "generateContent", "streamGenerateContent":
 		return ProtocolGemini
 	default:

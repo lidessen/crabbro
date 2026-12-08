@@ -11,6 +11,7 @@ import (
 
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/ir"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/scrub"
@@ -34,6 +35,7 @@ type candidateAttempt struct {
 	scrubVals            []string
 	needBridge           bool
 	bridgeState          any
+	geminiDecisionReq    *ir.DecisionRequest
 	upBody               []byte
 	tr                   http.RoundTripper
 	upReq                *http.Request
@@ -87,7 +89,12 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	var upBody []byte
 	var bridgeState any
 	if !needBridge {
-		upBody, err = codec.PatchModelAndExtraBody(rawBody, cand.EndpointProto, cand.Target.Model, cand.ModelSpec.ExtraBody)
+		if cand.EndpointProto == config.ProtocolGeminiDecisions {
+			a.geminiDecisionReq, err = codec.DecodeGeminiDecisionRequest(rawBody)
+		}
+		if err == nil {
+			upBody, err = codec.PatchModelAndExtraBody(rawBody, cand.EndpointProto, cand.Target.Model, cand.ModelSpec.ExtraBody)
+		}
 		if err == nil {
 			// Same-protocol failover can cross providers/model families. A
 			// native body otherwise carries vendor signatures verbatim into
@@ -398,17 +405,23 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 		// Remember which exact upstream minted each thinking signature so the
 		// next same-protocol turn can preserve it only for that target.
 		e.Signatures.RecordResponse(cand.EndpointProto, codec.CandidateSignatureOrigin(cand), respBytes)
-		if cand.EndpointProto == config.ProtocolOpenAIDecisions {
-			dreq, decErr := codec.DecodeOpenAIDecisionsRequest(rawBody)
+		var decErr error
+		switch cand.EndpointProto {
+		case config.ProtocolOpenAIDecisions:
+			var dreq *ir.DecisionRequest
+			dreq, decErr = codec.DecodeOpenAIDecisionsRequest(rawBody)
 			if decErr == nil {
 				_, decErr = codec.DecodeOpenAIDecisionsResponse(respBytes, dreq)
 			}
-			if decErr != nil {
-				fc := ClassifyHTTPFailure(http.StatusBadGateway, []byte(decErr.Error()), nil, cand.Plan.ID, e.health(), cand.CredentialRef)
-				e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts)
-				*attempts = append(*attempts, shared.GatewayAttempt{Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Model: cand.Target.Model, Protocol: cand.EndpointProto, Status: http.StatusBadGateway, ErrorKind: fc.Kind, ErrorMessage: decErr.Error(), LatencyMs: latMs})
-				return attemptOutcome{retryable: true, errMsg: decErr.Error()}
-			}
+		case config.ProtocolGeminiDecisions:
+			_, decErr = codec.DecodeGeminiDecisionResponse(respBytes, a.geminiDecisionReq, cand.Target.Model)
+		}
+		if decErr != nil {
+			msg := secret.ScrubText(decErr.Error(), scrubVals...)
+			fc := ClassifyHTTPFailure(http.StatusBadGateway, []byte(msg), nil, cand.Plan.ID, e.health(), cand.CredentialRef)
+			e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts)
+			*attempts = append(*attempts, shared.GatewayAttempt{Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Model: cand.Target.Model, Protocol: cand.EndpointProto, Status: http.StatusBadGateway, ErrorKind: fc.Kind, ErrorMessage: msg, LatencyMs: latMs})
+			return attemptOutcome{retryable: true, errMsg: msg}
 		}
 		usage = codec.ExtractUsageJSON(cand.EndpointProto, respBytes)
 	} else {

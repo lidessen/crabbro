@@ -106,6 +106,102 @@ func EncodeGeminiDecisionRequest(req *ir.DecisionRequest, model string) ([]byte,
 	}{model, wireInput, questions})
 }
 
+// DecodeGeminiDecisionRequest translates the Gemini Decisions input into DecisionIR.
+func DecodeGeminiDecisionRequest(body []byte) (*ir.DecisionRequest, error) {
+	var wire struct {
+		Model          string                     `json:"model"`
+		Input          json.RawMessage            `json:"input"`
+		PromptCacheKey string                     `json:"prompt_cache_key"`
+		Questions      map[string]json.RawMessage `json:"questions"`
+		Stream         bool                       `json:"stream"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		return nil, fmt.Errorf("invalid gemini-decisions request: %w", err)
+	}
+	if wire.Stream {
+		return nil, fmt.Errorf("gemini-decisions does not support streaming")
+	}
+	if len(wire.Questions) == 0 {
+		return nil, fmt.Errorf("gemini-decisions request requires questions")
+	}
+	req := &ir.DecisionRequest{
+		Model: wire.Model, PromptCacheKey: wire.PromptCacheKey,
+		Questions: make(map[string]ir.DecisionQuestion, len(wire.Questions)),
+	}
+	for name, raw := range wire.Questions {
+		if name == "" {
+			return nil, fmt.Errorf("decision question requires name")
+		}
+		var question struct {
+			Type         string          `json:"type"`
+			Instructions string          `json:"instructions"`
+			Criteria     json.RawMessage `json:"criteria"`
+		}
+		if err := json.Unmarshal(raw, &question); err != nil {
+			return nil, fmt.Errorf("invalid decision question %q: %w", name, err)
+		}
+		q := ir.DecisionQuestion{ID: name, Type: question.Type, Instructions: question.Instructions}
+		switch q.Type {
+		case ir.DecisionKindNoul:
+		case ir.DecisionKindChoice:
+			var criteria map[string]string
+			if json.Unmarshal(question.Criteria, &criteria) != nil || criteria == nil {
+				return nil, fmt.Errorf("decision choice %q requires a criteria object", name)
+			}
+			q.Criteria = criteria
+		case ir.DecisionKindScore:
+			var criteria []string
+			if json.Unmarshal(question.Criteria, &criteria) != nil || criteria == nil {
+				return nil, fmt.Errorf("decision score %q requires a criteria array", name)
+			}
+			q.Criteria = criteria
+		default:
+			return nil, fmt.Errorf("unsupported decision question type %q", q.Type)
+		}
+		req.Questions[name] = q
+	}
+	var input *string
+	if json.Unmarshal(wire.Input, &input) == nil && input != nil {
+		req.State = *input
+		return req, nil
+	}
+	var parts []struct {
+		Type     string  `json:"type"`
+		Text     *string `json:"text"`
+		Data     string  `json:"data"`
+		MIMEType string  `json:"mime_type"`
+	}
+	if json.Unmarshal(wire.Input, &parts) != nil || len(parts) != 2 ||
+		parts[0].Type != "text" || parts[0].Text == nil ||
+		parts[1].Type != "image" || parts[1].MIMEType != "image/png" {
+		return nil, fmt.Errorf("decision input requires text or text followed by one PNG image")
+	}
+	req.State = map[string]any{"text": *parts[0].Text, "image": "input"}
+	req.Assets = map[string]ir.DecisionAsset{
+		"input": {Type: "image", Format: "png", DataBase64: parts[1].Data},
+	}
+	if _, _, _, err := decisionImage(req); err != nil {
+		return nil, err
+	}
+	return req, nil
+}
+
+// EncodeGeminiDecisionResponse serializes answers and token usage in Gemini Decisions format.
+func EncodeGeminiDecisionResponse(resp *ir.DecisionResponse) ([]byte, error) {
+	if resp == nil {
+		return nil, fmt.Errorf("decision response is nil")
+	}
+	return json.Marshal(struct {
+		Answers map[string]ir.DecisionAnswer `json:"answers"`
+		Usage   geminiDecisionUsage          `json:"usage"`
+	}{resp.Answers, geminiDecisionUsage{Input: resp.Usage.InputTokens, Output: resp.Usage.OutputTokens}})
+}
+
+type geminiDecisionUsage struct {
+	Input  int64 `json:"total_input_tokens"`
+	Output int64 `json:"total_output_tokens"`
+}
+
 func DecodeGeminiDecisionResponse(body []byte, orig *ir.DecisionRequest, model string) (*ir.DecisionResponse, error) {
 	var wire struct {
 		Answers map[string]struct {

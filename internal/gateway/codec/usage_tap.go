@@ -45,10 +45,7 @@ func ExtractUsageJSON(proto string, body []byte) shared.TokenUsage {
 		}
 	case protocol.ProtocolGeminiDecisions:
 		var doc struct {
-			Usage struct {
-				Input  int64 `json:"total_input_tokens"`
-				Output int64 `json:"total_output_tokens"`
-			} `json:"usage"`
+			Usage geminiDecisionUsage `json:"usage"`
 		}
 		if json.Unmarshal(body, &doc) == nil {
 			return shared.TokenUsage{InputTokens: doc.Usage.Input, OutputTokens: doc.Usage.Output}
