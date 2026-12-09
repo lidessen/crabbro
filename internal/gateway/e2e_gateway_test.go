@@ -1,10 +1,14 @@
 package gateway
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -483,28 +487,64 @@ func TestE2EToolLoopCachePinTTLExpiryAndDecisionHTTP(t *testing.T) {
 	_ = sec.Set("k2", "sk-2")
 
 	var p1Hits, p2Hits atomic.Int32
-	up1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	up1 := func(w http.ResponseWriter, r *http.Request) {
 		p1Hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"id":"m1","model":"m","stop_reason":"end_turn","content":[{"type":"text","text":"p1"}],"usage":{"input_tokens":10,"output_tokens":5}}`)
-	}))
-	defer up1.Close()
+	}
 
-	up2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	up2 := func(w http.ResponseWriter, r *http.Request) {
 		p2Hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"id":"c2","model":"gpt","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"answers\":{\"score\":{\"score\":0.75,\"confidence\":0.9}}}"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
-	}))
-	defer up2.Close()
+		io.WriteString(w, `{"id":"c2","model":"gpt","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{\"answers\":{\"score\":{\"score\":0.75,\"confidence\":0.9}}}"}]}],"usage":{"input_tokens":10,"output_tokens":5,"input_tokens_details":{"cached_tokens":3,"cache_write_tokens":2}}}`)
+	}
 
 	gw, err := New(Options{
-		ListenAddr: "127.0.0.1:0",
-		RootDir:    filepath.Join(dir, "gateway"),
+		RootDir: filepath.Join(dir, "gateway"),
 	}, sec, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer gw.Stop()
+	transport, err := gw.Executor.Transports.ForProxy("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreams := map[string]http.HandlerFunc{"p1.invalid": up1, "p2.invalid": up2}
+	transport.DisableKeepAlives = true
+	transport.DialContext = func(_ context.Context, _, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		handler := upstreams[host]
+		if handler == nil {
+			return nil, fmt.Errorf("unexpected upstream %q", host)
+		}
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			req, err := http.ReadRequest(bufio.NewReader(server))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer req.Body.Close()
+			w := httptest.NewRecorder()
+			handler(w, req)
+			resp := w.Result()
+			defer resp.Body.Close()
+			if err := resp.Write(server); err != nil {
+				t.Error(err)
+			}
+		}()
+		return client, nil
+	}
+	send := func(req *http.Request) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		gw.ServeHTTP(w, req)
+		return w
+	}
 
 	p1YAML := fmt.Sprintf(`version: 1
 id: p1
@@ -524,18 +564,18 @@ models:
   m-p1:
     tier: strong
     codingScore: 0.90
-`, up1.URL)
+`, "http://p1.invalid")
 	p2YAML := fmt.Sprintf(`version: 1
 id: p2
 credential: k2
 endpoints:
-  openai-chat:
+  openai-responses:
     baseUrl: %s
 models:
   m-p2:
     tier: fast
     codingScore: 0.80
-`, up2.URL)
+`, "http://p2.invalid")
 	rtGen := `version: 1
 id: gen
 enabled: true
@@ -563,7 +603,7 @@ policy:
 targets:
   - plan: p2
     model: m-p2
-    endpointProtocol: openai-chat
+    endpointProtocol: openai-responses
 `
 	for _, cfg := range []struct{ k, id, y string }{
 		{config.KindPlan, "p1", p1YAML},
@@ -578,32 +618,22 @@ targets:
 			t.Fatal(err)
 		}
 	}
-	if err := gw.Start(); err != nil {
-		t.Fatal(err)
-	}
-
-	req1, _ := http.NewRequest(http.MethodPost, "http://"+gw.Addr()+"/v1/messages",
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/messages",
 		bytes.NewBufferString(`{"model":"coding","max_tokens":64,"messages":[{"role":"user","content":"turn 1"}]}`))
 	req1.Header.Set("Content-Type", "application/json")
 	req1.Header.Set("X-Crabbro-Session", "sess-ttl-1")
-	r1, err := http.DefaultClient.Do(req1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r1 := send(req1).Result()
 	r1.Body.Close()
 	if r1.Header.Get("X-Crabbro-Plan") != "p1" {
 		t.Fatalf("turn 1 plan = %q, want p1", r1.Header.Get("X-Crabbro-Plan"))
 	}
 
 	// Turn 2 with tool_result stays hard-pinned to p1 while within 50ms TTL.
-	req2, _ := http.NewRequest(http.MethodPost, "http://"+gw.Addr()+"/v1/messages",
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/messages",
 		bytes.NewBufferString(`{"model":"coding","max_tokens":64,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}]}`))
 	req2.Header.Set("Content-Type", "application/json")
 	req2.Header.Set("X-Crabbro-Session", "sess-ttl-1")
-	r2, err := http.DefaultClient.Do(req2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r2 := send(req2).Result()
 	r2.Body.Close()
 	if r2.Header.Get("X-Crabbro-Plan") != "p1" || p1Hits.Load() != 2 {
 		t.Fatalf("turn 2 expected ToolLoop pin to p1, got plan=%q p1Hits=%d", r2.Header.Get("X-Crabbro-Plan"), p1Hits.Load())
@@ -612,25 +642,31 @@ targets:
 	// Wait past 50ms TTL so CacheGravity decays completely.
 	time.Sleep(80 * time.Millisecond)
 
-	// HTTP /v1/systemone decision endpoint emulated via OpenAI Chat returns calibrated=false, mode=emulated.
-	jevResp, err := http.Post("http://"+gw.Addr()+"/v1/systemone", "application/json",
+	// HTTP /v1/systemone decision endpoint emulated via OpenAI Responses returns calibrated=false, mode=emulated.
+	jevReq := httptest.NewRequest(http.MethodPost, "/v1/systemone",
 		strings.NewReader(`{"model":"dec","state":{"ok":true},"questions":{"score":{"type":"score","instructions":"rate"}}}`))
-	if err != nil {
-		t.Fatal(err)
+	jevReq.Header.Set("Content-Type", "application/json")
+	jevResp := send(jevReq)
+	jb := jevResp.Body.Bytes()
+	if jevResp.Code != http.StatusOK {
+		t.Fatalf("POST /v1/systemone = %d: %s", jevResp.Code, jb)
 	}
-	jb, _ := io.ReadAll(jevResp.Body)
-	jevResp.Body.Close()
-	if jevResp.StatusCode != 200 {
-		t.Fatalf("POST /v1/systemone = %d: %s", jevResp.StatusCode, jb)
+	var parsed struct {
+		ir.DecisionResponse
+		Usage map[string]int64 `json:"usage"`
 	}
-	var dresp shared.GatewayTrace
-	_ = dresp
-	var parsed ir.DecisionResponse
 	if err := json.Unmarshal(jb, &parsed); err != nil {
 		t.Fatal(err)
 	}
 	if parsed.Calibrated || parsed.Mode != "emulated" || parsed.Answers["score"].Score == nil || *parsed.Answers["score"].Score != 0.75 {
 		t.Fatalf("unexpected HTTP emulated DecisionResponse: %+v", parsed)
+	}
+	wantUsage := map[string]int64{
+		"input_tokens": 10, "output_tokens": 5, "cached_tokens": 3,
+		"cache_creation_input_tokens": 2, "total_tokens": 20,
+	}
+	if !maps.Equal(parsed.Usage, wantUsage) {
+		t.Fatalf("HTTP /v1/systemone usage = %v, want exactly %v", parsed.Usage, wantUsage)
 	}
 	if p2Hits.Load() != 1 {
 		t.Fatalf("expected p2Hits=1, got %d", p2Hits.Load())

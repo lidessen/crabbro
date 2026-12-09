@@ -53,15 +53,24 @@ func ExtractUsageJSON(proto string, body []byte) shared.TokenUsage {
 	case protocol.ProtocolTypeSafeJev:
 		var doc struct {
 			Usage *struct {
-				InputTokens  int64 `json:"input_tokens"`
-				OutputTokens int64 `json:"output_tokens"`
+				InputTokens        *int64 `json:"input_tokens"`
+				OutputTokens       *int64 `json:"output_tokens"`
+				LegacyInputTokens  int64  `json:"inputTokens"`
+				LegacyOutputTokens int64  `json:"outputTokens"`
 			} `json:"usage"`
 		}
 		if json.Unmarshal(body, &doc) == nil && doc.Usage != nil {
-			return shared.TokenUsage{
-				InputTokens:  doc.Usage.InputTokens,
-				OutputTokens: doc.Usage.OutputTokens,
+			usage := shared.TokenUsage{
+				InputTokens:  doc.Usage.LegacyInputTokens,
+				OutputTokens: doc.Usage.LegacyOutputTokens,
 			}
+			if doc.Usage.InputTokens != nil {
+				usage.InputTokens = *doc.Usage.InputTokens
+			}
+			if doc.Usage.OutputTokens != nil {
+				usage.OutputTokens = *doc.Usage.OutputTokens
+			}
+			return usage
 		}
 	}
 	return shared.TokenUsage{}

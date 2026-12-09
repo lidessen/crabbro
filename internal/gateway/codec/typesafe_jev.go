@@ -30,12 +30,34 @@ func EncodeDecisionRequest(req *ir.DecisionRequest) ([]byte, error) {
 	return json.Marshal(req)
 }
 
+type jevDecisionUsage struct {
+	InputTokens              int64 `json:"input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
+	CachedTokens             int64 `json:"cached_tokens,omitempty"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens,omitempty"`
+	ReasoningTokens          int64 `json:"reasoning_tokens,omitempty"`
+	TotalTokens              int64 `json:"total_tokens,omitempty"`
+}
+
 // EncodeDecisionResponse serializes a DecisionResponse back to HTTP JSON.
 func EncodeDecisionResponse(resp *ir.DecisionResponse) ([]byte, error) {
 	if resp == nil {
 		return nil, fmt.Errorf("decision response is nil")
 	}
-	return json.Marshal(resp)
+	return json.Marshal(struct {
+		*ir.DecisionResponse
+		Usage jevDecisionUsage `json:"usage"`
+	}{
+		DecisionResponse: resp,
+		Usage: jevDecisionUsage{
+			InputTokens:              resp.Usage.InputTokens,
+			OutputTokens:             resp.Usage.OutputTokens,
+			CachedTokens:             resp.Usage.CacheReadTokens,
+			CacheCreationInputTokens: resp.Usage.CacheWriteTokens,
+			ReasoningTokens:          resp.Usage.ReasoningTokens,
+			TotalTokens:              resp.Usage.Total(),
+		},
+	})
 }
 
 // decisionImage resolves the supported Jev image state without discarding fields.
