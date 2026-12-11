@@ -57,10 +57,9 @@ func endpointIdentity(raw string) string {
 	return scheme + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.Path, "/")
 }
 
-// SignatureProvenance records which upstream minted each opaque thinking
-// signature. It is deliberately in-memory and bounded: after a restart every
-// signature is treated as unknown, which safely degrades to stripping signed
-// thinking instead of forwarding a possibly foreign signature.
+// SignatureProvenance records the upstream for thinking signatures, redacted
+// blobs, and unsigned thinking text. The in-memory registry is bounded and
+// starts empty after a restart.
 type SignatureProvenance struct {
 	mu      sync.RWMutex
 	entries map[string]SignatureOrigin
@@ -85,10 +84,19 @@ func signatureKey(value string) string {
 
 // Record stores the origin of one opaque signature/blob.
 func (p *SignatureProvenance) Record(value string, origin SignatureOrigin) {
-	if p == nil || value == "" || origin.PlanID == "" || origin.Provider == "" || origin.Protocol == "" || origin.Model == "" {
+	p.record("", value, origin)
+}
+
+// RecordUnsignedThinking stores the origin of unsigned Anthropic thinking text.
+func (p *SignatureProvenance) RecordUnsignedThinking(text string, origin SignatureOrigin) {
+	p.record("unsigned:", text, origin)
+}
+
+func (p *SignatureProvenance) record(namespace, value string, origin SignatureOrigin) {
+	if p == nil || value == "" || !origin.matches(origin) {
 		return
 	}
-	key := signatureKey(value)
+	key := namespace + signatureKey(value)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.entries == nil {
@@ -108,17 +116,26 @@ func (p *SignatureProvenance) Record(value string, origin SignatureOrigin) {
 
 // Matches reports whether value is known to have been minted by target.
 func (p *SignatureProvenance) Matches(value string, target SignatureOrigin) bool {
+	return p.matches("", value, target)
+}
+
+// MatchesUnsignedThinking reports whether target produced the unsigned text.
+func (p *SignatureProvenance) MatchesUnsignedThinking(text string, target SignatureOrigin) bool {
+	return p.matches("unsigned:", text, target)
+}
+
+func (p *SignatureProvenance) matches(namespace, value string, target SignatureOrigin) bool {
 	if p == nil || value == "" {
 		return false
 	}
-	key := signatureKey(value)
+	key := namespace + signatureKey(value)
 	p.mu.RLock()
 	origin, ok := p.entries[key]
 	p.mu.RUnlock()
 	return ok && origin.matches(target)
 }
 
-// RecordResponse registers every thinking signature / redacted blob in a
+// RecordResponse registers thinking provenance in a
 // complete (non-streaming) upstream response.
 func (p *SignatureProvenance) RecordResponse(proto string, origin SignatureOrigin, body []byte) {
 	if p == nil || len(body) == 0 {
@@ -137,6 +154,7 @@ func recordAnthropicSignatures(p *SignatureProvenance, origin SignatureOrigin, b
 		Content []struct {
 			Type      string `json:"type"`
 			Signature string `json:"signature"`
+			Thinking  string `json:"thinking"`
 			Data      string `json:"data"`
 		} `json:"content"`
 	}
@@ -146,7 +164,11 @@ func recordAnthropicSignatures(p *SignatureProvenance, origin SignatureOrigin, b
 	for _, block := range doc.Content {
 		switch block.Type {
 		case "thinking":
-			p.Record(block.Signature, origin)
+			if block.Signature != "" {
+				p.Record(block.Signature, origin)
+			} else {
+				p.RecordUnsignedThinking(block.Thinking, origin)
+			}
 		case "redacted_thinking":
 			p.Record(block.Data, origin)
 		}
@@ -175,7 +197,7 @@ func recordGeminiSignatures(p *SignatureProvenance, origin SignatureOrigin, body
 }
 
 // NormalizeSameProtocolBody sanitizes a native protocol request body before it
-// is forwarded to a candidate using the same wire protocol. Anthropic signed
+// is forwarded to a candidate using the same wire protocol. Anthropic
 // thinking and Gemini thought-signature parts are preserved only when their
 // provenance is known to match the target plan/provider/model; otherwise the
 // thinking is removed so a foreign signature can never reach the wrong
@@ -231,7 +253,14 @@ func normalizeAnthropicBody(body []byte, target SignatureOrigin, prov *Signature
 		for _, block := range blocks {
 			switch rawString(block["type"]) {
 			case "thinking":
-				if !prov.Matches(rawString(block["signature"]), target) {
+				var matches bool
+				rawSignature := block["signature"]
+				if sig := rawString(rawSignature); sig != "" {
+					matches = prov.Matches(sig, target)
+				} else if len(rawSignature) == 0 || bytes.Equal(rawSignature, []byte(`""`)) {
+					matches = prov.MatchesUnsignedThinking(rawString(block["thinking"]), target)
+				}
+				if !matches {
 					changed = true
 					continue
 				}
@@ -344,26 +373,30 @@ func normalizeGeminiBody(body []byte, target SignatureOrigin, prov *SignaturePro
 }
 
 // SignatureStreamTap consumes raw upstream SSE bytes and records signature
-// provenance from Anthropic/Gemini stream events. It never buffers more than
-// one line's worth of incomplete data and never logs or exposes the values.
+// provenance from Anthropic/Gemini stream events. It assembles Anthropic
+// thinking blocks in memory and never logs or exposes the values.
 type SignatureStreamTap struct {
 	proto  string
 	origin SignatureOrigin
 	prov   *SignatureProvenance
 
-	pending  []byte
-	event    string
-	data     []string
-	thinking map[int]*strings.Builder
+	pending            []byte
+	event              string
+	data               []string
+	thinking           map[int]*strings.Builder
+	thinkingText       map[int]*strings.Builder
+	seenStartSignature map[int]bool
 }
 
 // NewSignatureStreamTap creates a non-blocking SSE provenance recorder.
 func NewSignatureStreamTap(proto string, origin SignatureOrigin, prov *SignatureProvenance) *SignatureStreamTap {
 	return &SignatureStreamTap{
-		proto:    proto,
-		origin:   origin,
-		prov:     prov,
-		thinking: map[int]*strings.Builder{},
+		proto:              proto,
+		origin:             origin,
+		prov:               prov,
+		thinking:           map[int]*strings.Builder{},
+		thinkingText:       map[int]*strings.Builder{},
+		seenStartSignature: map[int]bool{},
 	}
 }
 
@@ -400,10 +433,23 @@ func (t *SignatureStreamTap) Close() {
 }
 
 func (t *SignatureStreamTap) flushThinking() {
-	for index, builder := range t.thinking {
-		t.prov.Record(builder.String(), t.origin)
-		delete(t.thinking, index)
+	for index := range t.thinkingText {
+		t.finishThinking(index)
 	}
+	for index := range t.thinking {
+		t.finishThinking(index)
+	}
+}
+
+func (t *SignatureStreamTap) finishThinking(index int) {
+	if sig := t.thinking[index]; sig != nil && sig.Len() > 0 {
+		t.prov.Record(sig.String(), t.origin)
+	} else if text := t.thinkingText[index]; text != nil && !t.seenStartSignature[index] {
+		t.prov.RecordUnsignedThinking(text.String(), t.origin)
+	}
+	delete(t.thinking, index)
+	delete(t.thinkingText, index)
+	delete(t.seenStartSignature, index)
 }
 
 func (t *SignatureStreamTap) line(line string) {
@@ -442,11 +488,13 @@ func (t *SignatureStreamTap) observeAnthropic(event, data string) {
 		ContentBlock *struct {
 			Type      string `json:"type"`
 			Signature string `json:"signature"`
+			Thinking  string `json:"thinking"`
 			Data      string `json:"data"`
 		} `json:"content_block"`
 		Delta *struct {
 			Type      string `json:"type"`
 			Signature string `json:"signature"`
+			Thinking  string `json:"thinking"`
 		} `json:"delta"`
 	}
 	if json.Unmarshal([]byte(data), &doc) != nil {
@@ -458,13 +506,30 @@ func (t *SignatureStreamTap) observeAnthropic(event, data string) {
 		if doc.ContentBlock != nil {
 			switch doc.ContentBlock.Type {
 			case "thinking":
-				t.prov.Record(doc.ContentBlock.Signature, t.origin)
+				text := &strings.Builder{}
+				text.WriteString(doc.ContentBlock.Thinking)
+				t.thinkingText[doc.Index] = text
+				if doc.ContentBlock.Signature != "" {
+					t.prov.Record(doc.ContentBlock.Signature, t.origin)
+					t.seenStartSignature[doc.Index] = true
+				}
 			case "redacted_thinking":
 				t.prov.Record(doc.ContentBlock.Data, t.origin)
 			}
 		}
 	case "content_block_delta":
-		if doc.Delta != nil && doc.Delta.Type == "signature_delta" && doc.Delta.Signature != "" {
+		if doc.Delta == nil {
+			return
+		}
+		switch doc.Delta.Type {
+		case "thinking_delta":
+			if text := t.thinkingText[doc.Index]; text != nil {
+				text.WriteString(doc.Delta.Thinking)
+			}
+		case "signature_delta":
+			if doc.Delta.Signature == "" {
+				return
+			}
 			builder := t.thinking[doc.Index]
 			if builder == nil {
 				builder = &strings.Builder{}
@@ -473,10 +538,7 @@ func (t *SignatureStreamTap) observeAnthropic(event, data string) {
 			builder.WriteString(doc.Delta.Signature)
 		}
 	case "content_block_stop":
-		if builder := t.thinking[doc.Index]; builder != nil {
-			t.prov.Record(builder.String(), t.origin)
-			delete(t.thinking, doc.Index)
-		}
+		t.finishThinking(doc.Index)
 	case "message_stop":
 		t.flushThinking()
 	}

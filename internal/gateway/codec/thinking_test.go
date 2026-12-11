@@ -393,3 +393,114 @@ func TestAnthropicDecodeRedactedThinking(t *testing.T) {
 		t.Fatalf("redacted=%d thinking=%d parts=%+v", redacted, thinking, req.Messages[0].Parts)
 	}
 }
+
+func TestNormalizeAnthropicUnsignedThinkingResponse(t *testing.T) {
+	origin := anthTarget()
+	prov := NewSignatureProvenance()
+	prov.RecordResponse(config.ProtocolAnthropic, origin, []byte(`{"content":[
+		{"type":"thinking","thinking":"explicit empty","signature":""},
+		{"type":"thinking","thinking":"omitted signature"},
+		{"type":"thinking","thinking":"signed text","signature":"sig"}
+	]}`))
+	body := []byte(`{"messages":[{"role":"assistant","content":[
+		{"type":"thinking","thinking":"explicit empty","signature":""},
+		{"type":"thinking","thinking":"omitted signature"},
+		{"type":"thinking","thinking":"signed text"},
+		{"type":"thinking","thinking":"unknown text","signature":"explicit empty"},
+		{"type":"thinking","thinking":"explicit empty","signature":["malformed signature"]},
+		{"type":"redacted_thinking","data":"omitted signature"},
+		{"type":"text","text":"answer"}
+	]}]}`)
+
+	otherPlan, otherModel, otherProvider, otherProtocol := origin, origin, origin, origin
+	otherPlan.PlanID = "plan-b"
+	otherModel.Model = "claude-b"
+	otherProvider.Provider = "https://api.b.example/anthropic"
+	otherProtocol.Protocol = config.ProtocolGemini
+	for _, tc := range []struct {
+		name   string
+		target SignatureOrigin
+		keep   bool
+	}{
+		{"same upstream", origin, true},
+		{"other plan", otherPlan, false},
+		{"other model", otherModel, false},
+		{"other provider", otherProvider, false},
+		{"other protocol", otherProtocol, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := NormalizeSameProtocolBody(body, config.ProtocolAnthropic, tc.target, prov)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, thinking := range []string{"explicit empty", "omitted signature"} {
+				if strings.Contains(string(out), thinking) != tc.keep {
+					t.Fatalf("unexpected replay of %q: %s", thinking, out)
+				}
+			}
+			for _, banned := range []string{"signed text", "unknown text", "redacted_thinking", "malformed signature"} {
+				if strings.Contains(string(out), banned) {
+					t.Fatalf("unexpected replay of %q: %s", banned, out)
+				}
+			}
+		})
+	}
+}
+
+func TestNormalizeAnthropicUnsignedThinkingStream(t *testing.T) {
+	origin := anthTarget()
+	prov := NewSignatureProvenance()
+	tap := NewSignatureStreamTap(config.ProtocolAnthropic, origin, prov)
+	events := []string{
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"streamed "}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"unsigned text"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"flushed text"}}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":"signed at start","signature":"start-sig"}}`,
+		`{"type":"content_block_start","index":3,"content_block":{"type":"thinking","thinking":"signed by delta"}}`,
+		`{"type":"content_block_delta","index":3,"delta":{"type":"signature_delta","signature":"delta-sig"}}`,
+		`{"type":"content_block_stop","index":3}`,
+		`{"type":"message_stop"}`,
+	}
+	for _, event := range events {
+		_, _ = tap.Write([]byte("data: " + event + "\n\n"))
+	}
+	if !prov.Matches("start-sig", origin) || !prov.Matches("delta-sig", origin) {
+		t.Fatal("missing signed stream provenance")
+	}
+
+	body := []byte(`{"messages":[{"role":"assistant","content":[
+		{"type":"thinking","thinking":"streamed unsigned text","signature":""},
+		{"type":"thinking","thinking":"flushed text"},
+		{"type":"thinking","thinking":"signed at start"},
+		{"type":"thinking","thinking":"signed by delta"},
+		{"type":"text","text":"answer"}
+	]}]}`)
+	foreign := origin
+	foreign.Provider = "https://api.b.example/anthropic"
+	for _, tc := range []struct {
+		name   string
+		target SignatureOrigin
+		prov   *SignatureProvenance
+		keep   bool
+	}{
+		{"same upstream", origin, prov, true},
+		{"foreign upstream", foreign, prov, false},
+		{"empty provenance", origin, NewSignatureProvenance(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := NormalizeSameProtocolBody(body, config.ProtocolAnthropic, tc.target, tc.prov)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, thinking := range []string{"streamed unsigned text", "flushed text"} {
+				if strings.Contains(string(out), thinking) != tc.keep {
+					t.Fatalf("unexpected replay of %q: %s", thinking, out)
+				}
+			}
+			if strings.Contains(string(out), "signed at start") || strings.Contains(string(out), "signed by delta") {
+				t.Fatalf("signed text was recorded as unsigned: %s", out)
+			}
+		})
+	}
+}
