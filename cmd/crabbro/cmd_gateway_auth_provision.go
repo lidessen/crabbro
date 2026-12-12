@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,16 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+var gatewayAuthIsTerminal = func(input io.Reader) bool {
+	file, ok := input.(*os.File)
+	if !ok {
+		return false
+	}
+	check := exec.Command("stty", "-g")
+	check.Stdin = file
+	return check.Run() == nil
+}
+
 var gatewayPlanID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID string, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer, login func(siwc.Store, gatewaySIWCStatusEntry) error) (err error) {
@@ -33,67 +44,63 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 		}
 		return nil
 	}
-	// A local plan takes precedence over a provider with the same ID.
-	local, exists, err := readGatewayAuthPlan(target)
-	if err != nil {
-		return err
-	}
-	if exists {
-		if planID != "" && planID != target {
-			return errors.New("--plan cannot rename an existing plan")
-		}
-		return loginGatewayExisting(local, method, fromStdin, input, out, loginExisting)
-	}
 	p, isProvider := provider.Lookup(target)
 	if planID == "" {
-		refs, remoteErr := gatewayAuthPlan(cfg, target)
-		if remoteErr == nil {
-			if method != "" && method != provider.OAuthSIWC || fromStdin {
-				return errors.New("existing plan uses oauth-siwc")
-			}
-			return loginExisting(refs)
+		local, found, err := readGatewayAuthPlan(target)
+		if err != nil {
+			return err
 		}
-		if !isProvider || !errors.Is(remoteErr, errGatewayPlanNotFound) {
-			return remoteErr
+		if found && (method == "" || !isProvider || gatewayAuthPlanMatches(local, p.ID, method)) {
+			return loginGatewayExisting(local, method, fromStdin, input, out, loginExisting)
 		}
 		planID = target
+		if found {
+			planID = gatewayAuthDerivedPlanID(target, method)
+		} else {
+			refs, remoteErr := gatewayAuthPlan(cfg, target)
+			switch {
+			case remoteErr == nil:
+				if method == "" || method == provider.OAuthSIWC {
+					if fromStdin {
+						return errors.New("--stdin requires api-key authentication")
+					}
+					return loginExisting(refs)
+				}
+				if !isProvider {
+					return errors.New("existing plan uses oauth-siwc")
+				}
+				planID = gatewayAuthDerivedPlanID(target, method)
+			case isProvider && method != "" && errors.Is(remoteErr, errGatewayPlanNotSIWC):
+				planID = gatewayAuthDerivedPlanID(target, method)
+			case !isProvider || !errors.Is(remoteErr, errGatewayPlanNotFound):
+				return remoteErr
+			}
+		}
 	} else if !isProvider {
 		return errors.New("provider not found")
 	}
-	if !isProvider {
-		return errors.New("provider not found")
+
+	if !gatewayPlanID.MatchString(planID) {
+		return errors.New("invalid gateway plan ID")
 	}
-	if method == "" {
-		if len(p.SupportedAuth) != 1 {
-			choices := make([]string, 0, len(p.SupportedAuth))
-			for _, m := range p.SupportedAuth {
-				choices = append(choices, string(m.Kind))
-			}
-			return fmt.Errorf("choose an authentication method with --method: %s", strings.Join(choices, ", "))
-		}
-		method = p.SupportedAuth[0].Kind
-	}
-	supported := false
-	for _, m := range p.SupportedAuth {
-		if m.Kind == method {
-			supported = true
-		}
-	}
-	if !supported {
-		return errors.New("authentication method is not supported by provider")
-	}
-	if method != provider.APIKey && method != provider.OAuthSIWC {
-		return errors.New("this authentication method cannot be provisioned by login")
-	}
-	if fromStdin && method != provider.APIKey {
-		return errors.New("--stdin requires api-key authentication")
-	}
-	if existing, found, err := readGatewayAuthPlan(planID); err != nil {
+	existing, _, err := readGatewayAuthPlan(planID)
+	if err != nil {
 		return err
-	} else if found {
-		if existing.Provider != p.ID || existing.EffectiveAuth() == nil || existing.EffectiveAuth().Kind != method {
-			return errors.New("plan already exists with different provider or authentication")
+	}
+	if existing != nil {
+		auth := existing.EffectiveAuth()
+		if existing.Provider != p.ID || auth == nil || (method != "" && auth.Kind != method) {
+			return fmt.Errorf("gateway plan %q already exists with different provider or authentication", planID)
 		}
+		if method == "" {
+			method = auth.Kind
+		}
+	}
+	method, err = selectGatewayAuthMethod(p, method, fromStdin, input, out)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
 		return loginGatewayExisting(existing, method, fromStdin, input, out, loginExisting)
 	}
 	if p.DefaultBaseURL == "" || len(p.DefaultEndpoints) == 0 {
@@ -184,6 +191,62 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 		fmt.Fprintln(out, "Replace the placeholder model in the plan with a model ID before use.")
 	}
 	return nil
+}
+
+func gatewayAuthPlanMatches(plan *config.Plan, providerID string, method provider.AuthKind) bool {
+	auth := plan.EffectiveAuth()
+	return plan.Provider == providerID && auth != nil && auth.Kind == method
+}
+
+func gatewayAuthDerivedPlanID(providerID string, method provider.AuthKind) string {
+	return providerID + "-" + strings.TrimPrefix(string(method), "oauth-")
+}
+
+func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer) (provider.AuthKind, error) {
+	var choices []provider.AuthKind
+	for _, auth := range p.SupportedAuth {
+		if method != "" && auth.Kind != method {
+			continue
+		}
+		switch auth.Kind {
+		case provider.APIKey, provider.OAuthSIWC:
+			choices = append(choices, auth.Kind)
+		case method:
+			return "", errors.New("this authentication method cannot be provisioned by login")
+		}
+	}
+	if len(choices) == 0 {
+		return "", errors.New("no matching login method is supported by provider")
+	}
+	if fromStdin {
+		for _, choice := range choices {
+			if choice == provider.APIKey {
+				return choice, nil
+			}
+		}
+		return "", errors.New("--stdin requires api-key authentication")
+	}
+	if len(choices) == 1 {
+		return choices[0], nil
+	}
+	if !gatewayAuthIsTerminal(input) {
+		return "", errors.New("choose an authentication method with --method: oauth-siwc, api-key")
+	}
+	if _, err := fmt.Fprint(out, "Select an authentication method:\n  1) OAuth (oauth-siwc)\n  2) API Key (api-key)\nChoice [1/2]: "); err != nil {
+		return "", err
+	}
+	choice, err := bufio.NewReader(io.LimitReader(input, 128)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", errors.New("read authentication method failed")
+	}
+	switch strings.TrimSpace(choice) {
+	case "1":
+		return provider.OAuthSIWC, nil
+	case "2":
+		return provider.APIKey, nil
+	default:
+		return "", errors.New("invalid authentication method choice")
+	}
 }
 
 func readGatewayAuthPlan(id string) (*config.Plan, bool, error) {

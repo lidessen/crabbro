@@ -61,6 +61,13 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		if fs.NArg() != 1 || fs.Arg(0) == "" {
 			return errors.New("usage: crabbro gateway auth login <provider-or-plan> [--method <kind>] [--plan <plan-id>] [--stdin] [--no-browser]")
 		}
+		if *planID == "" {
+			emptyPlan := false
+			fs.Visit(func(f *flag.Flag) { emptyPlan = emptyPlan || f.Name == "plan" })
+			if emptyPlan {
+				return errors.New("invalid gateway plan ID")
+			}
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -122,7 +129,10 @@ func gatewayAuthProviders(args []string, out io.Writer) error {
 	return enc.Encode(list)
 }
 
-var errGatewayPlanNotFound = errors.New("gateway plan not found")
+var (
+	errGatewayPlanNotFound = errors.New("gateway plan not found")
+	errGatewayPlanNotSIWC  = errors.New("gateway plan does not use account authentication")
+)
 
 func gatewayAuthLogout(store siwc.Store, refs gatewaySIWCStatusEntry) error {
 	if refs.SessionRef == refs.HostIDRef || secret.ValidRef(refs.SessionRef) != nil || secret.ValidRef(refs.HostIDRef) != nil {
@@ -173,7 +183,7 @@ func gatewayAuthPlan(cfg *clientConfig, id string) (gatewaySIWCStatusEntry, erro
 			HostIDRef  string `json:"hostIdRef"`
 		}
 		if string(p.SIWC) == "null" {
-			return gatewaySIWCStatusEntry{}, errors.New("gateway plan does not use account authentication")
+			return gatewaySIWCStatusEntry{}, errGatewayPlanNotSIWC
 		}
 		if json.Unmarshal(p.SIWC, &refs) != nil || secret.ValidRef(refs.SessionRef) != nil || secret.ValidRef(refs.HostIDRef) != nil || refs.SessionRef == refs.HostIDRef {
 			return gatewaySIWCStatusEntry{}, errors.New("invalid gateway authentication references")
