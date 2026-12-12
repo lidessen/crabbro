@@ -300,27 +300,19 @@ func TestRemoteQuotaExhaustionRejectsAllCandidates(t *testing.T) {
 	}
 }
 
-func TestRemoteQuotaExhaustionCredentialPool(t *testing.T) {
-	r, snap, _, sec := setupRouterFixture(t)
-	if err := sec.Set("extra", "fixture"); err != nil {
-		t.Fatal(err)
-	}
-	p := snap.Plans["kimi-coding"]
-	p.Credentials = &config.CredentialPool{Refs: []string{"k1", "extra"}}
+func TestRemoteQuotaExhaustionLeavesOtherRouteLoginAvailable(t *testing.T) {
+	r, snap, _, _ := setupRouterFixture(t)
 	used := 100.0
-	r.Quotas = quotaFixture{
-		p.ID:         {UsagePct: &used},
-		p.ID + "/k1": {UsagePct: &used},
-	}
+	r.Quotas = quotaFixture{"kimi-coding/k1": {UsagePct: &used}}
 	sig := ExtractSignals("", config.ProtocolAnthropic, config.FamilyGenerative, "coding-main", "", []byte(`{"model":"coding-main","messages":[{"role":"user","content":"hello"}]}`))
 	sel, err := r.Select(context.Background(), snap, sig)
-	if err != nil || sel.Candidates[0].Plan.ID != p.ID || len(sel.Candidates[0].CredentialRefs) != 1 || sel.Candidates[0].CredentialRefs[0] != "extra" {
-		t.Fatalf("unknown credential should remain available: selection=%+v error=%v", sel, err)
+	if err != nil || len(sel.Candidates) != 1 || sel.Candidates[0].Plan.ID != "glm-coding" {
+		t.Fatalf("other login should remain available: selection=%+v error=%v", sel, err)
 	}
-	r.Quotas = quotaFixture{p.ID + "/k1": {UsagePct: &used}, p.ID + "/extra": {UsagePct: &used}}
-	sel, err = r.Select(context.Background(), snap, sig)
-	if err != nil || sel.Candidates[0].Plan.ID != "glm-coding" || sel.AllEvaluated[1].RejectReason != "quota exhausted" {
-		t.Fatalf("exhausted pool should be rejected: selection=%+v error=%v", sel, err)
+	for _, c := range sel.AllEvaluated {
+		if c.Plan.ID == "kimi-coding" && (c.Eligible || c.RejectReason != "quota exhausted") {
+			t.Fatalf("exhausted login remained available: %+v", c)
+		}
 	}
 }
 

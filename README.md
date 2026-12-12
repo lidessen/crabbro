@@ -176,12 +176,18 @@ printed authorization URL yourself.
 
 New OpenAI OAuth plans default to `openai-oauth`. Supply `--plan <plan-id>` to
 choose the exact local plan ID. If that plan already exists, the provider and
-authentication method must match. Existing plans such as `openai-siwc` keep their
-IDs and credential references. To sign in again with that plan, run
-`crabbro gateway auth login openai-siwc --method oauth`. The YAML authentication
-kind for OpenAI OAuth remains `oauth-siwc`.
+authentication method must match. To sign in again, pass the existing Plan ID
+to `crabbro gateway auth login <plan-id> --method oauth`.
 
-Credentials live mode `0600` in `~/.crabbro/secrets/` and are referenced by name from YAML plans and routes under `~/.crabbro/gateway/plans/*.yaml` and `~/.crabbro/gateway/routes/*.yaml` (validated with Draft 2020-12 schemas and staged/committed via `crabbro config`):
+An OpenAI OAuth Plan stores its session and host ID references under `siwc`.
+An API-key Plan declares one secret reference under `credential`. To pool
+accounts or keys, create one Plan per login and add each Plan to the Route
+as a target.
+
+Credentials live mode `0600` in `~/.crabbro/secrets/`. YAML Plans under
+`~/.crabbro/gateway/plans/` refer to those secrets by name. Plans and Routes
+are validated with Draft 2020-12 schemas and staged and committed with
+`crabbro config`.
 
 ```sh
 # Store credentials safely (never written into YAML files or captured history)

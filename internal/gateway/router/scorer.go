@@ -44,7 +44,6 @@ type DecisionCaller func(ctx context.Context, routeID string, req *ir.DecisionRe
 // Candidate represents one ranked target produced by Router.Select.
 type Candidate struct {
 	CredentialRef  string
-	CredentialRefs []string
 	Target         config.Target
 	Plan           *config.Plan
 	Endpoint       *config.EndpointSpec
@@ -594,7 +593,7 @@ func (r *Router) estimateWarmGravity(rt *config.Route, snap *config.Snapshot, wa
 		return 0
 	}
 	if ref := warm.LastCredentialRef; ref != "" {
-		if !slices.Contains(plan.CredentialRefs(), ref) ||
+		if plan.CredentialRef() != ref ||
 			(r.Secrets != nil && !r.Secrets.Has(ref)) ||
 			(r.Health != nil && (r.Health.IsKeyDisabled(plan.ID, ref) || r.Health.IsKeyCooling(plan.ID, ref, now) || r.Health.IsKeyModelCooling(plan.ID, ref, warm.LastModel, now))) {
 			return 0
@@ -678,51 +677,24 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			continue
 		}
 
-		for _, ref := range plan.CredentialRefs() {
-			if (r.Secrets == nil || r.Secrets.Has(ref)) && (r.Health == nil || !(r.Health.IsKeyDisabled(plan.ID, ref) || r.Health.IsKeyCooling(plan.ID, ref, now) || r.Health.IsKeyModelCooling(plan.ID, ref, tgt.Model, now))) {
-				cand.CredentialRefs = append(cand.CredentialRefs, ref)
-			}
-		}
-		if len(cand.CredentialRefs) == 0 {
+		ref := plan.CredentialRef()
+		cand.CredentialRef = ref
+		if ref == "" || (r.Secrets != nil && !r.Secrets.Has(ref)) ||
+			(r.Health != nil && (r.Health.IsKeyDisabled(plan.ID, ref) || r.Health.IsKeyCooling(plan.ID, ref, now) || r.Health.IsKeyModelCooling(plan.ID, ref, tgt.Model, now))) {
 			cand.RejectReason = "no available credentials"
 			out = append(out, cand)
 			continue
 		}
 		if r.Quotas != nil {
-			// The plan snapshot represents one credential, not the whole pool.
-			// Prefer per-key evidence whenever it exists, and leave unknown or
-			// stale snapshots available for routing.
-			refs := make([]string, 0, len(cand.CredentialRefs))
-			hasKeySnapshot := false
-			for _, ref := range cand.CredentialRefs {
-				q, ok := r.Quotas.Get(plan.ID + "/" + ref)
-				if ok && q != nil {
-					hasKeySnapshot = true
-				}
-				if !remoteQuotaExhausted(q) {
-					refs = append(refs, ref)
-				}
+			q, _ := r.Quotas.Get(plan.ID + "/" + ref)
+			if q == nil {
+				q, _ = r.Quotas.Get(plan.ID)
 			}
-			if !hasKeySnapshot && len(plan.CredentialRefs()) == 1 {
-				q, _ := r.Quotas.Get(plan.ID)
-				if remoteQuotaExhausted(q) {
-					refs = nil
-				}
-			}
-			if len(refs) == 0 {
+			if remoteQuotaExhausted(q) {
 				cand.RejectReason = "quota exhausted"
 				out = append(out, cand)
 				continue
 			}
-			cand.CredentialRefs = refs
-		}
-		if plan.CredentialStrategy() == "round-robin" && r.Health != nil {
-			n := int(r.Health.NextKeyCursor(plan.ID) % uint64(len(cand.CredentialRefs)))
-			cand.CredentialRefs = append(append([]string{}, cand.CredentialRefs[n:]...), cand.CredentialRefs[:n]...)
-		} else if plan.CredentialStrategy() == "quota-weighted" {
-			sort.SliceStable(cand.CredentialRefs, func(i, j int) bool {
-				return r.keyRemaining(plan.ID, cand.CredentialRefs[i]) > r.keyRemaining(plan.ID, cand.CredentialRefs[j])
-			})
 		}
 		if rt.EffectiveFamily() == config.FamilyDecision {
 			if config.ProtocolFamily(epProto) == config.FamilyDecision {
@@ -780,22 +752,9 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		}
 
 		quotaScore, blockedHard, blockedSoft := r.computeQuotaScore(plan, now)
-		// Key-specific snapshots override the shared quota score. Unknown keys
-		// participate with neutral remaining capacity.
 		if r.Quotas != nil {
-			best, hasKeyQuota := 0.0, false
-			for _, ref := range cand.CredentialRefs {
-				remaining := 0.5
-				if q, ok := r.Quotas.Get(plan.ID + "/" + ref); ok && q != nil && !q.Stale && q.UsagePct != nil {
-					remaining = clamp01(1 - *q.UsagePct/100)
-					hasKeyQuota = true
-				}
-				if remaining > best {
-					best = remaining
-				}
-			}
-			if hasKeyQuota {
-				quotaScore = best - 0.5
+			if q, ok := r.Quotas.Get(plan.ID + "/" + ref); ok && q != nil && !q.Stale && q.UsagePct != nil {
+				quotaScore = clamp01(1-*q.UsagePct/100) - 0.5
 			}
 		}
 		if blockedHard {
@@ -819,8 +778,7 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		}
 
 		var cacheRaw, continuity float64
-		warmKeyIndex := slices.Index(cand.CredentialRefs, warm.LastCredentialRef)
-		if hasWarm && (warm.LastProtocol == "" || warm.LastProtocol == epProto) && (warm.LastCredentialRef == "" || warmKeyIndex >= 0) {
+		if hasWarm && (warm.LastProtocol == "" || warm.LastProtocol == epProto) && (warm.LastCredentialRef == "" || warm.LastCredentialRef == ref) {
 			ttl := effectiveCacheTTL(rt, plan, ms)
 			if ms.AllowsPromptCache() {
 				cacheRaw = computeCacheGravity(warm.LastPlan, warm.LastModel, plan.ID, tgt.Model, warm, sig, ttl, now)
@@ -828,12 +786,7 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			if sig.TurnPhase == PhaseToolLoop && warm.LastPlan == plan.ID && warm.LastModel == tgt.Model && now.Sub(warm.LastSuccessAt) < ttl {
 				continuity = 10
 			}
-			if (cacheRaw > 0 || continuity > 0) && weights.cache > 0 && warmKeyIndex > 0 {
-				// Prefer the warm account, retaining the configured order for
-				// remaining credentials and excluding cooled or exhausted keys.
-				copy(cand.CredentialRefs[1:warmKeyIndex+1], cand.CredentialRefs[:warmKeyIndex])
-				cand.CredentialRefs[0] = warm.LastCredentialRef
-			}
+
 		}
 		qualRaw := computeQualityMatch(ms, demandTier)
 		protoRaw := 0.0

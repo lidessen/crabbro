@@ -87,14 +87,10 @@ func TestGatewayUIViewsRenderLightAndDark(t *testing.T) {
 				ID:         "glm-coding",
 				Enabled:    true,
 				Credential: "glm_key",
-				CredentialPool: &api.GatewayKeyPool{
-					Strategy: "priority",
-					Refs:     []string{"glm_key", "glm_key_2", "glm_key_3", "glm_key_4"},
-				},
-				HasSecret: true,
-				Endpoints: []string{"anthropic", "openai-chat"},
-				Models:    []string{"glm-4.7"},
-				Healthy:   true,
+				HasSecret:  true,
+				Endpoints:  []string{"anthropic", "openai-chat"},
+				Models:     []string{"glm-4.7"},
+				Healthy:    true,
 				Windows: []api.GatewayWindowUsage{
 					{Name: "5h", Duration: "5h", Mode: "hard", UsedTokens: 12000, MaxTokens: 100000, RemainingRatio: 0.88, Surplus: 0.31},
 				},
@@ -220,13 +216,8 @@ func TestGatewayUIViewsRenderLightAndDark(t *testing.T) {
 		if !tt.HasText("127.0.0.1:8081") || tt.HasText("127.0.0.1:8080") {
 			t.Fatal("the Gateway workspace should show only the Gateway listener")
 		}
-		if !tt.HasText("Priority failover") || !tt.HasText("codex_key") {
-			t.Fatal("plans should show the pool strategy and the single credential")
-		}
-		keys, keysOK := tt.Find("glm_key · glm_key_2 · glm_key_3 · glm_key_4")
-		label, labelOK := tt.Find("Keys")
-		if !keysOK || !labelOK || keys.Y != label.Y || tt.HasText("Key 1") {
-			t.Fatal("plans should show all four references in configuration order in one Keys field")
+		if !tt.HasText("glm_key") || !tt.HasText("codex_key") {
+			t.Fatal("plans should show each login reference")
 		}
 		click("Routes")
 		if !tt.HasText("Configured routes") || tt.HasText("Targets in configuration order") {

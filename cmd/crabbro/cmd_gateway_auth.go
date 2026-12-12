@@ -70,10 +70,9 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 			}
 		}
 		authKind := provider.AuthKind(*method)
-		switch *method {
-		case "oauth":
-			authKind = provider.OAuthSIWC
-		case string(provider.OAuthSIWC):
+		switch authKind {
+		case "", provider.APIKey, provider.OAuthSIWC:
+		default:
 			return errors.New("invalid authentication method; use --method oauth or --method api-key")
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -124,9 +123,9 @@ func gatewayAuthProviders(args []string, out io.Writer) error {
 	}
 	list := make([]entry, 0)
 	for _, p := range provider.List() {
-		e := entry{ID: p.ID, DisplayName: p.DisplayName, DefaultBaseURL: p.DefaultBaseURL, DefaultEndpoints: append([]string{}, p.DefaultEndpoints...)}
-		for _, m := range p.SupportedAuth {
-			e.AuthMethods = append(e.AuthMethods, m.Kind.PublicName())
+		e := entry{ID: p.ID, DisplayName: p.DisplayName, AuthMethods: []string{}, DefaultBaseURL: p.DefaultBaseURL, DefaultEndpoints: append([]string{}, p.DefaultEndpoints...)}
+		for _, m := range gatewayLoginMethods(p) {
+			e.AuthMethods = append(e.AuthMethods, string(m))
 		}
 		list = append(list, e)
 	}

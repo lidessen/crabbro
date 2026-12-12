@@ -10,7 +10,6 @@ import (
 
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
-	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/scrub"
 	"github.com/lidessen/crabbro/internal/siwc"
@@ -30,13 +29,9 @@ type keyAuthenticator struct {
 	executor  *Executor
 	candidate router.Candidate
 	value     string
-	invalid   bool
 }
 
 func (a *keyAuthenticator) Load(_ context.Context) error {
-	if a.invalid {
-		return errors.New("unsupported authentication kind")
-	}
 	var err error
 	a.value, err = a.executor.Secrets.Get(a.candidate.CredentialRef)
 	return err
@@ -124,9 +119,8 @@ func (a *siwcAuthenticator) ProcessResponse(resp *http.Response, stream bool) er
 	return nil
 }
 func (e *Executor) authenticator(c router.Candidate) Authenticator {
-	if a := c.Plan.EffectiveAuth(); a != nil && a.Kind == provider.OAuthSIWC {
+	if a := c.Plan.SIWC; a != nil {
 		return &siwcAuthenticator{executor: e, candidate: c, ref: a.SessionRef}
 	}
-	a := c.Plan.EffectiveAuth()
-	return &keyAuthenticator{executor: e, candidate: c, invalid: a != nil && a.Kind != provider.APIKey && a.Kind != provider.KeyPool}
+	return &keyAuthenticator{executor: e, candidate: c}
 }

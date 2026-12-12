@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -23,7 +22,6 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/executor"
 	"github.com/lidessen/crabbro/internal/gateway/ir"
 	"github.com/lidessen/crabbro/internal/gateway/ledger"
-	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/secret"
@@ -408,16 +406,8 @@ func (g *Gateway) InvokeDecision(ctx context.Context, routeID string, req *ir.De
 	return g.Executor.ExecuteDecision(ctx, g.Config.Snapshot(), routeID, req)
 }
 
-func planHasAnySecret(p *config.Plan, secrets *secret.Store) bool {
-	if secrets == nil {
-		return false
-	}
-	for _, ref := range p.CredentialRefs() {
-		if secrets.Has(ref) {
-			return true
-		}
-	}
-	return false
+func planHasSecret(p *config.Plan, secrets *secret.Store) bool {
+	return secrets != nil && secrets.Has(p.CredentialRef())
 }
 
 // DecisionStatus reports whether an enabled decision route exists and its primary target.
@@ -439,7 +429,7 @@ func (g *Gateway) DecisionStatus(routeID string) (configured bool, provider, mod
 				if pl == nil {
 					continue
 				}
-				if g.Secrets != nil && !planHasAnySecret(pl, g.Secrets) {
+				if g.Secrets != nil && !planHasSecret(pl, g.Secrets) {
 					continue
 				}
 				ep := tgt.EndpointProtocol
@@ -507,39 +497,23 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 			mods = append(mods, k)
 		}
 		sort.Strings(mods)
-		var usableRefs []string
-		for _, ref := range p.CredentialRefs() {
-			if g.Secrets != nil && g.Secrets.Has(ref) {
-				usableRefs = append(usableRefs, ref)
-			}
-		}
-		hs := g.Health.SnapshotWithCredentials(id, usableRefs, now)
-		keySnapshot := g.Health.SnapshotWithCredentials(id, p.CredentialRefs(), now)
-		var keyStates []wire.GatewayKeyHealth
-		for _, key := range keySnapshot.KeyStates {
-			present := g.Secrets != nil && g.Secrets.Has(key.Ref)
-			state := wire.GatewayKeyHealth{Ref: key.Ref, Present: present, Disabled: key.Disabled, Healthy: present && key.Healthy, CooldownUntil: key.CooldownUntil, LastError: key.LastError}
+		ref := p.CredentialRef()
+		hasSec := planHasSecret(p, g.Secrets)
+		hs := g.Health.SnapshotWithCredential(id, ref, hasSec, now)
+		var keyState *wire.GatewayKeyHealth
+		if key := hs.KeyState; key != nil {
+			keyState = &wire.GatewayKeyHealth{Ref: ref, Present: hasSec, Disabled: key.Disabled, Healthy: hasSec && key.Healthy, CooldownUntil: key.CooldownUntil, LastError: key.LastError}
 			for _, model := range key.CoolingModels {
-				state.CoolingModels = append(state.CoolingModels, wire.GatewayModelCooldown{Model: model.Model, Until: model.Until, Reason: model.Reason})
-			}
-			keyStates = append(keyStates, state)
-		}
-		hasSec := g.Secrets != nil && planHasAnySecret(p, g.Secrets)
-		auth := p.EffectiveAuth()
-		var credentialPool *shared.GatewayKeyPool
-		if auth != nil && auth.Kind == provider.KeyPool {
-			credentialPool = &shared.GatewayKeyPool{
-				Strategy: p.CredentialStrategy(),
-				Refs:     slices.Clone(auth.Refs),
+				keyState.CoolingModels = append(keyState.CoolingModels, wire.GatewayModelCooldown{Model: model.Model, Until: model.Until, Reason: model.Reason})
 			}
 		}
 		out = append(out, shared.GatewayPlanStatus{
 			ID: p.ID,
 			SIWC: func() *shared.GatewaySIWCRefs {
-				if auth == nil || auth.Kind != provider.OAuthSIWC {
+				if p.SIWC == nil {
 					return nil
 				}
-				return &shared.GatewaySIWCRefs{SessionRef: auth.SessionRef, HostIDRef: auth.HostIDRef}
+				return &shared.GatewaySIWCRefs{SessionRef: p.SIWC.SessionRef, HostIDRef: p.SIWC.HostIDRef}
 			}(),
 			Enabled: p.IsEnabled(),
 			AutoReset: func() *shared.PlanAutoResetSpec {
@@ -564,9 +538,8 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 			TransformSummary: planTransformSummary(p),
 			OffloadCount:     len(p.Offload),
 			Credential:       p.Credential,
-			CredentialPool:   credentialPool,
 			HasSecret:        hasSec,
-			KeyStates:        keyStates,
+			KeyState:         keyState,
 			Endpoints:        eps,
 			Models:           mods,
 			Healthy:          hs.Healthy,
@@ -671,7 +644,7 @@ func (g *Gateway) ResetCooldown(planID string) error {
 // ResetKeyCooldown clears cooldown state for a configured credential and optional model.
 func (g *Gateway) ResetKeyCooldown(planID, ref, model string) error {
 	p := g.Config.Snapshot().AllPlans[planID]
-	if p == nil || !slices.Contains(p.CredentialRefs(), ref) {
+	if p == nil || (ref == "" || p.CredentialRef() != ref) {
 		return fmt.Errorf("plan %q or credential %q not found", planID, ref)
 	}
 	g.Health.ResetKeyCooldown(planID, ref, model)
@@ -681,7 +654,7 @@ func (g *Gateway) ResetKeyCooldown(planID, ref, model string) error {
 // SetKeyDisabled changes the availability of a configured credential.
 func (g *Gateway) SetKeyDisabled(planID, ref string, disabled bool) error {
 	p := g.Config.Snapshot().AllPlans[planID]
-	if p == nil || !slices.Contains(p.CredentialRefs(), ref) {
+	if p == nil || (ref == "" || p.CredentialRef() != ref) {
 		return fmt.Errorf("plan %q or credential %q not found", planID, ref)
 	}
 	g.Health.SetKeyDisabled(planID, ref, disabled)

@@ -156,7 +156,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	}
 
 	maxAttempts := sel.Route.Policy.EffectiveMaxAttempts()
-	sel.Candidates = expandCredentialCandidates(sel.Candidates)
+	sel.Candidates = uniqueCandidates(sel.Candidates)
 	if maxAttempts > len(sel.Candidates) {
 		maxAttempts = len(sel.Candidates)
 	}
@@ -272,23 +272,15 @@ func (e *Executor) tryCandidate(
 	return e.finishJSONAttempt(a)
 }
 
-func expandCredentialCandidates(candidates []router.Candidate) []router.Candidate {
-	var out []router.Candidate
-	seen := make(map[string]bool)
+// uniqueCandidates keeps the highest-ranked occurrence of each route target.
+func uniqueCandidates(candidates []router.Candidate) []router.Candidate {
+	out := make([]router.Candidate, 0, len(candidates))
+	seen := make(map[[3]string]bool)
 	for _, cand := range candidates {
-		refs := cand.CredentialRefs
-		if len(refs) == 0 {
-			refs = cand.Plan.CredentialRefs()
-		}
-		for _, ref := range refs {
-			key := cand.Plan.ID + "\x00" + cand.Target.Model + "\x00" + cand.EndpointProto + "\x00" + ref
-			if seen[key] {
-				continue
-			}
+		key := [3]string{cand.Plan.ID, cand.Target.Model, cand.EndpointProto}
+		if !seen[key] {
 			seen[key] = true
-			c := cand
-			c.CredentialRef = ref
-			out = append(out, c)
+			out = append(out, cand)
 		}
 	}
 	return out

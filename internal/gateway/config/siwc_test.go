@@ -25,7 +25,7 @@ func TestSIWCPlanValidation(t *testing.T) {
 			if (len(diags) == 0) != tc.valid {
 				t.Fatalf("valid = %v, diagnostics = %+v", tc.valid, diags)
 			}
-			if tc.valid && (plan.SIWC.HostIDRef != "host" || len(plan.CredentialRefs()) != 1 || plan.CredentialRefs()[0] != "session") {
+			if tc.valid && (plan.SIWC.HostIDRef != "host" || plan.CredentialRef() != "session") {
 				t.Fatalf("incorrect SIWC references: %+v", plan.SIWC)
 			}
 		})

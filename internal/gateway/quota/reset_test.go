@@ -296,18 +296,16 @@ func TestExplicitResetDryRunAndRedeemption(t *testing.T) {
 	}
 }
 
-func TestResetSkipsMissingCredential(t *testing.T) {
-	mock := newBigModelMock(t)
-	server := httptest.NewServer(mock)
-	defer server.Close()
+func TestResetWithMissingCredential(t *testing.T) {
 	s := newTestSyncer(t)
-	p := zcodePlan(server.URL, config.AutoResetSpec{})
-	p.Credentials = &config.CredentialPool{Refs: []string{"missing", "zcode_key"}}
-	if _, err := s.Reset(context.Background(), map[string]*config.Plan{p.ID: p}, p.ID, "", true); err != nil {
-		t.Fatalf("reset with later available credential: %v", err)
-	}
-	if mock.auth() != "sk-zcode-test" {
-		t.Fatal("reset did not use the available credential")
+	s.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("attempted a provider reset without a credential")
+		return nil, nil
+	})
+	p := zcodePlan("https://example.com", config.AutoResetSpec{})
+	p.Credential = "missing"
+	if _, err := s.Reset(context.Background(), map[string]*config.Plan{p.ID: p}, p.ID, "", true); err == nil {
+		t.Fatal("reset accepted a Plan with no stored credential")
 	}
 }
 

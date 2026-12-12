@@ -342,17 +342,3 @@ func windowBounds(w config.WindowSpec, dur time.Duration, now time.Time) (since,
 		return now.UTC().Add(-dur), time.Time{}, 0.5
 	}
 }
-
-// keyRemaining uses a key-specific snapshot when present, falling back to the plan snapshot.
-func (r *Router) keyRemaining(planID, ref string) float64 {
-	if r.Quotas != nil {
-		q, ok := r.Quotas.Get(planID + "/" + ref)
-		if !ok {
-			q, ok = r.Quotas.Get(planID)
-		}
-		if ok && q != nil && !q.Stale && q.UsagePct != nil {
-			return clamp01(1 - *q.UsagePct/100)
-		}
-	}
-	return 0.5
-}

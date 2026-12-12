@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -484,43 +485,50 @@ func TestExecutorSSEPreCommitFailoverAndPostCommitNoRetry(t *testing.T) {
 	})
 }
 
-func TestCredentialPoolRateLimitFailsOverWithinPlan(t *testing.T) {
-	calls := 0
-	up := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
+func TestRouteRateLimitFailsOverToAnotherLogin(t *testing.T) {
+	first := &testUpstream{server: &httptest.Server{URL: "https://first.example"}}
+	second := &testUpstream{server: &httptest.Server{URL: "https://second.example"}}
+	exec, snap := newExecutorFixture(t, first, second)
+	var calls []string
+	exec.roundTrip = func(req *http.Request) (*http.Response, error) {
+		calls = append(calls, req.URL.Host)
+		rec := httptest.NewRecorder()
+		switch req.URL.Host {
+		case "first.example":
+			if req.Header.Get("x-api-key") != "fixture-first" {
+				t.Error("first target received the wrong login")
+			}
+			rec.WriteHeader(http.StatusTooManyRequests)
+		case "second.example":
+			if req.Header.Get("x-api-key") != "fixture-second" {
+				t.Error("second target received the wrong login")
+			}
+			rec.Header().Set("Content-Type", "application/json")
+			_, _ = rec.WriteString(anthropicOK)
+		default:
+			t.Errorf("unexpected upstream host %s", req.URL.Host)
+			rec.WriteHeader(http.StatusInternalServerError)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(anthropicOK))
-	})
-	exec, snap := newExecutorFixture(t, up)
-	plan := snap.Plans["plan-0"]
-	if plan == nil {
-		for _, p := range snap.Plans {
-			plan = p
-			break
-		}
+		return rec.Result(), nil
 	}
-	if err := exec.Secrets.Set("second", "another-test-key"); err != nil {
+	if err := exec.Secrets.Set("plan-0", "fixture-first"); err != nil {
 		t.Fatal(err)
 	}
-	plan.Credentials = &config.CredentialPool{Refs: []string{plan.Credential, "second"}}
-	snap.Routes[0].Policy.MaxAttempts = 2
+	if err := exec.Secrets.Set("plan-1", "fixture-second"); err != nil {
+		t.Fatal(err)
+	}
 	rec := serveAnthropic(t, exec, snap, `{"model":"coding-main","messages":[{"role":"user","content":"hi"}],"max_tokens":10}`)
-	if rec.Code != http.StatusOK || calls != 2 {
-		t.Fatalf("status=%d calls=%d", rec.Code, calls)
+	if rec.Code != http.StatusOK || !slices.Equal(calls, []string{"first.example", "second.example"}) {
+		t.Fatalf("status=%d upstreams=%v", rec.Code, calls)
 	}
-	if !exec.Router.Health.IsKeyModelCooling(plan.ID, plan.Credential, snap.Routes[0].Targets[0].Model, time.Now()) || exec.Router.Health.IsKeyCooling(plan.ID, "second", time.Now()) || exec.Router.Health.IsKeyCooling(plan.ID, plan.Credential, time.Now()) || exec.Router.Health.IsKeyModelCooling(plan.ID, plan.Credential, "another-model", time.Now()) {
-		t.Fatal("incorrect key cooldown")
-	}
-	if cool, _, _ := exec.Router.Health.IsPlanCooling(plan.ID, time.Now()); cool {
-		t.Fatal("plan cooled")
+	now := time.Now()
+	if !exec.Router.Health.IsKeyModelCooling("plan-0", "plan-0", "claude-0", now) ||
+		exec.Router.Health.IsKeyModelCooling("plan-1", "plan-1", "claude-1", now) {
+		t.Fatal("model cooldown did not stay with the failing login")
 	}
 }
 
-func TestExpandCredentialCandidatesPreservesModelAndProtocol(t *testing.T) {
+func TestUniqueCandidatesPreservesModelAndProtocol(t *testing.T) {
 	p := &config.Plan{ID: "p", Credential: "key"}
 	candidates := []router.Candidate{
 		{Plan: p, Target: config.Target{Model: "a"}, EndpointProto: "one"},
@@ -528,7 +536,7 @@ func TestExpandCredentialCandidatesPreservesModelAndProtocol(t *testing.T) {
 		{Plan: p, Target: config.Target{Model: "a"}, EndpointProto: "two"},
 		{Plan: p, Target: config.Target{Model: "a"}, EndpointProto: "one"},
 	}
-	if got := expandCredentialCandidates(candidates); len(got) != 3 {
+	if got := uniqueCandidates(candidates); len(got) != 3 {
 		t.Fatalf("candidates: %+v", got)
 	}
 }
@@ -554,31 +562,41 @@ func TestSamePlanModelFailover(t *testing.T) {
 }
 
 func TestDecisionCoolingDoesNotConsumeAttempt(t *testing.T) {
-	first := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) })
-	second := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"model":"ok","answers":{"ok":{"type":"noul","noul":0.8}}}`)
-	})
+	first := &testUpstream{server: &httptest.Server{URL: "https://first.example"}}
+	second := &testUpstream{server: &httptest.Server{URL: "https://second.example"}}
 	exec, snap := newExecutorFixture(t, first, second)
+	var calls []string
+	transport := &http.Transport{}
+	transport.RegisterProtocol("https", siwcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		calls = append(calls, req.URL.Host)
+		rec := httptest.NewRecorder()
+		if req.URL.Host == "first.example" {
+			rec.WriteHeader(http.StatusPaymentRequired)
+		} else {
+			fmt.Fprint(rec, `{"model":"ok","answers":{"ok":{"type":"noul","noul":0.8}}}`)
+		}
+		return rec.Result(), nil
+	}))
+	exec.Transports.transports[""] = transport
 	for _, p := range snap.Plans {
 		p.Endpoints = map[string]*config.EndpointSpec{config.ProtocolTypeSafeJev: p.Endpoints[config.ProtocolAnthropic]}
 		for _, model := range p.Models {
 			model.Capabilities.StructuredOutput = true
 		}
 	}
-	p := snap.Plans["plan-0"]
-	if err := exec.Secrets.Set("second", "fixture"); err != nil {
-		t.Fatal(err)
-	}
-	p.Credentials = &config.CredentialPool{Refs: []string{p.Credential, "second"}}
 	rt := snap.Routes[0]
 	rt.ID = "decision"
 	rt.Family = config.FamilyDecision
 	rt.Match.Protocols = []string{config.ProtocolTypeSafeJev}
 	rt.Match.Models = nil
+	firstPlan := snap.Plans["plan-0"]
+	firstPlan.Models["alternate"] = firstPlan.Models["claude-0"]
+	rt.Targets[1].Priority = 3
+	rt.Targets = append(rt.Targets, config.Target{Plan: firstPlan.ID, Model: "alternate", Priority: 2})
 	rt.Policy.MaxAttempts = 2
 	result, err := exec.ExecuteDecision(context.Background(), snap, "decision", &ir.DecisionRequest{State: "hello", Questions: map[string]ir.DecisionQuestion{"ok": {Type: "noul"}}})
-	if err != nil || result == nil || first.hits.Load() != 1 || second.hits.Load() != 1 {
-		t.Fatalf("result=%+v error=%v hits=%d,%d", result, err, first.hits.Load(), second.hits.Load())
+	if err != nil || result == nil || !slices.Equal(calls, []string{"first.example", "second.example"}) {
+		t.Fatalf("result=%+v error=%v upstreams=%v", result, err, calls)
 	}
 }
 

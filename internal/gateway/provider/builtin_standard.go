@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-var openaiModule = SpecModule{ProviderSpec{ID: "openai", DisplayName: "OpenAI", DefaultBaseURL: "https://api.openai.com/v1", DefaultEndpoints: []string{"openai-chat", "openai-responses"}, SupportedAuth: []AuthMethodSpec{{APIKey}, {KeyPool}, {OAuthSIWC}}}}
+var openaiModule = SpecModule{ProviderSpec{ID: "openai", DisplayName: "OpenAI", DefaultBaseURL: "https://api.openai.com/v1", DefaultEndpoints: []string{"openai-chat", "openai-responses"}}}
 var anthropicModule = SpecModule{ProviderSpec{ID: "anthropic", DisplayName: "Anthropic", DefaultBaseURL: "https://api.anthropic.com", DefaultEndpoints: []string{"anthropic"}}}
 var googleModule = SpecModule{ProviderSpec{ID: "google", DisplayName: "Google", DefaultBaseURL: "https://generativelanguage.googleapis.com", DefaultEndpoints: []string{"gemini"}}}
 var typesafeModule = SpecModule{ProviderSpec{ID: "typesafe", DisplayName: "TypeSafe", DefaultBaseURL: "https://api.typesafe.ai", DefaultEndpoints: []string{"typesafe-jev"}}}

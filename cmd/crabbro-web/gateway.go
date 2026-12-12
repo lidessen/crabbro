@@ -24,7 +24,7 @@ type PlanView struct {
 	Name           string            `json:"name"`
 	State          api.PlanState     `json:"state"`
 	Endpoints      []string          `json:"endpoints,omitempty"`
-	KeyStates      []KeyView         `json:"keyStates,omitempty"`
+	KeyState       *KeyView          `json:"keyState,omitempty"`
 	QuotaWindows   []QuotaWindowView `json:"quotaWindows"`
 	QuotaFreshness api.Freshness     `json:"quotaFreshness"`
 	LastQuotaError string            `json:"lastQuotaError,omitempty"`
@@ -58,8 +58,8 @@ func planView(plan api.GatewayPlanStatus, now time.Time) PlanView {
 		ID: plan.ID, Name: plan.ID, State: plan.StateAt(now), Endpoints: plan.Endpoints,
 		QuotaWindows: make([]QuotaWindowView, 0),
 	}
-	for _, key := range plan.KeyStates {
-		view.KeyStates = append(view.KeyStates, KeyView{ID: key.Ref, State: key.StateAt(now)})
+	if key := plan.KeyState; key != nil {
+		view.KeyState = &KeyView{ID: key.Ref, State: key.StateAt(now)}
 	}
 	for _, window := range plan.Windows {
 		name := window.Name

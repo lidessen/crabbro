@@ -80,7 +80,7 @@ func TestGatewayAuthProviders(t *testing.T) {
 		if len(entries) != len(provider.List()) {
 			t.Fatal("missing providers")
 		}
-		if entries[0].ID != "openai" || entries[0].DisplayName != "OpenAI" || !slices.Equal(entries[0].AuthMethods, []string{"api-key", "key-pool", "oauth"}) || entries[0].DefaultBaseURL == "" || len(entries[0].DefaultEndpoints) != 2 {
+		if entries[0].ID != "openai" || entries[0].DisplayName != "OpenAI" || !slices.Equal(entries[0].AuthMethods, []string{"api-key", "oauth"}) || entries[0].DefaultBaseURL == "" || len(entries[0].DefaultEndpoints) != 2 {
 			t.Fatal("incorrect provider details")
 		}
 	}
@@ -134,7 +134,7 @@ func TestGatewayAuthAPIKeyProvision(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, diags := config.ValidatePlanBytes("my-plan.yaml", "my-plan", body)
-	if len(diags) != 0 || p.Provider != "openai" || p.Auth.Kind != provider.APIKey || p.Auth.Ref != "my-plan_api_key" {
+	if len(diags) != 0 || p.Provider != "openai" || p.SIWC != nil || p.Credential != "my-plan_api_key" {
 		t.Fatal("invalid provisioned plan")
 	}
 	secretPath := filepath.Join(gatewayAuthStore().Secrets.Dir, "my-plan_api_key")
@@ -343,10 +343,10 @@ func TestGatewayAuthLoginRoundTrip(t *testing.T) {
 					t.Fatal("session permissions incorrect")
 				}
 				p, exists, err := readGatewayAuthPlan("account")
-				if err != nil || !exists || p.Provider != "openai" || p.Auth.Kind != provider.OAuthSIWC || p.Auth.HostIDRef != "account_siwc_host" {
+				if err != nil || !exists || p.Provider != "openai" || p.SIWC == nil || p.SIWC.HostIDRef != "account_siwc_host" {
 					t.Fatal("valid SIWC plan not created")
 				}
-				if !store.Secrets.Has(p.Auth.HostIDRef) {
+				if !store.Secrets.Has(p.SIWC.HostIDRef) {
 					t.Fatal("host ID not saved")
 				}
 				return
@@ -473,9 +473,7 @@ func TestGatewayAuthMethodSelection(t *testing.T) {
 		{name: "invalid choice", providerID: "openai", input: "3\n", terminal: true, wantError: "invalid authentication method choice"},
 		{name: "noninteractive ambiguity", providerID: "openai", wantError: "choose an authentication method with --method: oauth, api-key"},
 		{name: "stdin selects API key", providerID: "openai", stdin: true, input: "test-value", wantPlan: "openai", wantMethod: provider.APIKey},
-		{name: "key pool is excluded", providerID: "anthropic", selectionOnly: true, wantMethod: provider.APIKey},
 		{name: "single method stdin", providerID: "anthropic", stdin: true, input: "test-value", wantPlan: "anthropic", wantMethod: provider.APIKey},
-		{name: "explicit key pool", providerID: "openai", method: provider.KeyPool, wantError: "cannot be provisioned"},
 		{name: "explicit OAuth noninteractive", providerID: "openai", method: provider.OAuthSIWC, wantPlan: "openai-oauth", wantMethod: provider.OAuthSIWC},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -576,7 +574,7 @@ func TestGatewayAuthDerivedPlanConflict(t *testing.T) {
 		t.Fatalf("expected derived plan conflict, got %v", err)
 	}
 	plan := assertGatewayAuthPlan(t, "openai-api-key", provider.APIKey)
-	key, err := gatewayAuthStore().Secrets.Get(plan.EffectiveAuth().Ref)
+	key, err := gatewayAuthStore().Secrets.Get(plan.Credential)
 	if plan.Provider != "anthropic" || err != nil || key != "original" {
 		t.Fatal("derived plan conflict changed the plan or credential")
 	}
@@ -605,7 +603,7 @@ func fakeGatewayOAuthLogin(store siwc.Store, refs gatewaySIWCStatusEntry) error 
 func assertGatewayAuthPlan(t *testing.T, id string, method provider.AuthKind) *config.Plan {
 	t.Helper()
 	plan, found, err := readGatewayAuthPlan(id)
-	if err != nil || !found || plan.EffectiveAuth() == nil || plan.EffectiveAuth().Kind != method {
+	if err != nil || !found || gatewayPlanLoginMethod(plan) != method {
 		t.Fatalf("expected plan %s with %s, found %t, error %v", id, method, found, err)
 	}
 	return plan
@@ -667,7 +665,7 @@ func TestGatewayAuthDefaultOAuthPlanConflict(t *testing.T) {
 		t.Fatalf("expected default OAuth plan conflict, got %v", err)
 	}
 	plan := assertGatewayAuthPlan(t, id, provider.APIKey)
-	key, err := gatewayAuthStore().Secrets.Get(plan.EffectiveAuth().Ref)
+	key, err := gatewayAuthStore().Secrets.Get(plan.Credential)
 	if err != nil || key != "original" {
 		t.Fatal("default OAuth plan conflict changed the credential")
 	}
@@ -684,7 +682,7 @@ func TestGatewayAuthLegacyLocalOAuthPlan(t *testing.T) {
 	body := []byte(`version: 1
 id: openai-siwc
 provider: openai
-auth: {kind: oauth-siwc, sessionRef: legacy_session, hostIdRef: legacy_host}
+siwc: {sessionRef: legacy_session, hostIdRef: legacy_host}
 endpoints:
   openai-responses: {baseUrl: https://api.openai.com/v1}
 models:
@@ -693,7 +691,7 @@ models:
 	if err := os.WriteFile(path, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	legacy := assertGatewayAuthPlan(t, id, provider.OAuthSIWC).EffectiveAuth()
+	legacy := assertGatewayAuthPlan(t, id, provider.OAuthSIWC).SIWC
 	store := gatewayAuthStore()
 	if err := store.Save(legacy.SessionRef, siwc.Tokens{AccessToken: "legacy-test-token"}); err != nil {
 		t.Fatal(err)

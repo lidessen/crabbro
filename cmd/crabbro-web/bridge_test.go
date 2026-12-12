@@ -71,7 +71,7 @@ func TestGatewaySnapshotPartialAnswer(t *testing.T) {
 			case "/v1/gateway/status":
 				fmt.Fprint(w, `{"enabled":true}`)
 			case "/v1/gateway/plans":
-				fmt.Fprint(w, `{"plans":[{"id":"test","enabled":true,"healthy":true,"hasSecret":true,"keyStates":[{"ref":"primary","present":true,"healthy":true}],"windows":[{"remainingRatio":0.1,"source":"local"}]}]}`)
+				fmt.Fprint(w, `{"plans":[{"id":"test","enabled":true,"healthy":true,"hasSecret":true,"keyState":{"ref":"primary","present":true,"healthy":true},"windows":[{"remainingRatio":0.1,"source":"local"}]}]}`)
 			case "/v1/gateway/routes":
 				http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
 			case "/v1/gateway/usage":
@@ -92,7 +92,7 @@ func TestGatewaySnapshotPartialAnswer(t *testing.T) {
 		t.Fatalf("unexpected partial answer: %+v", payload)
 	}
 	plan := payload.Plans[0]
-	if plan.State != api.PlanReady || plan.KeyStates[0].State != api.KeyReady || plan.QuotaWindows[0].State != api.QuotaCritical {
+	if plan.State != api.PlanReady || plan.KeyState == nil || plan.KeyState.State != api.KeyReady || plan.QuotaWindows[0].State != api.QuotaCritical {
 		t.Fatalf("unexpected plan view: %+v", plan)
 	}
 	body, err := json.Marshal(payload)

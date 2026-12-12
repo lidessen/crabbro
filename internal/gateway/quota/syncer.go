@@ -300,71 +300,51 @@ func (s *Syncer) syncPlan(ctx context.Context, p *config.Plan, hook bool) {
 		return
 	}
 
-	refs := p.CredentialRefs()
-	if len(refs) == 0 {
-		refs = []string{""}
+	ref := p.CredentialRef()
+	id := p.ID + "/" + ref
+	key, err := s.secrets.Get(ref)
+	var q RemoteQuota
+	if err == nil && key != "" {
+		q, err = s.fetchQuota(ctx, p, key)
+	} else {
+		err = http.ErrNoCookie
 	}
-	var selected RemoteQuota
-	var selectedRef string
-	selectedSet, selectedHealthy := false, false
-	for _, ref := range refs {
-		id := p.ID + "/" + ref
-		key, err := s.secrets.Get(ref)
-		var q RemoteQuota
-		if err == nil && key != "" {
-			q, err = s.fetchQuota(ctx, p, key)
-		} else {
-			err = http.ErrNoCookie
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		s.mu.Lock()
-		if err != nil {
-			status, syncFault := sanitizedSyncError(err)
-			if !syncFault {
-				s.mu.Unlock()
-				continue
-			}
-			q = s.values[id]
-			// Preserve snapshots created before per-key storage was introduced.
-			if q.SyncedAt == nil && len(refs) == 1 {
-				q = s.values[p.ID]
-			}
-			q.Stale = true
-			q.LastError = status
-			if q.SyncedAt != nil {
-				q.SyncSource = "cached"
-			}
-		} else {
-			now := time.Now().UTC()
-			q.SyncedAt = &now
-			q.SyncSource = "live-api"
-			trendNow := s.now()
-			for i := range q.Windows {
-				q.Windows[i].Trend = windowTrend(q.Windows[i], trendNow)
-			}
-		}
-		s.values[id] = q
-		s.leads[id] = p.QuotaReminder.LeadTimeDuration()
-		s.mu.Unlock()
-		if !selectedSet || (!selectedHealthy && err == nil) {
-			selected, selectedRef, selectedSet, selectedHealthy = q, ref, true, err == nil
-		}
-	}
-	if !selectedSet {
+	if ctx.Err() != nil {
 		return
 	}
 	s.mu.Lock()
-	s.values[p.ID] = selected
-	s.leads[p.ID] = p.QuotaReminder.LeadTimeDuration()
+	if err != nil {
+		status, syncFault := sanitizedSyncError(err)
+		if !syncFault {
+			s.mu.Unlock()
+			return
+		}
+		q = s.values[id]
+		if q.SyncedAt == nil {
+			q = s.values[p.ID]
+		}
+		q.Stale = true
+		q.LastError = status
+		if q.SyncedAt != nil {
+			q.SyncSource = "cached"
+		}
+	} else {
+		now := time.Now().UTC()
+		q.SyncedAt = &now
+		q.SyncSource = "live-api"
+		trendNow := s.now()
+		for i := range q.Windows {
+			q.Windows[i].Trend = windowTrend(q.Windows[i], trendNow)
+		}
+	}
+	lead := p.QuotaReminder.LeadTimeDuration()
+	s.values[id], s.values[p.ID] = q, q
+	s.leads[id], s.leads[p.ID] = lead, lead
 	s.mu.Unlock()
-	if selectedHealthy {
-		s.checkExpiryReminders(p.ID, &selected, s.now(), p.QuotaReminder.LeadTimeDuration())
+	if err == nil {
+		s.checkExpiryReminders(p.ID, &q, s.now(), lead)
 		if hook {
-			resetPlan := *p
-			resetPlan.Credential = selectedRef
-			s.maybeAutoReset(&resetPlan, selected)
+			s.maybeAutoReset(p, q)
 		}
 	}
 }

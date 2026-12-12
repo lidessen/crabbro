@@ -2,11 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://crabbro.dev/schemas/gateway-plan.v1.json",
   "title": "Crabbro gateway plan",
-  "description": "Schema for an API-key coding plan or decision backend under ~/.crabbro/gateway/plans/<id>.yaml.",
+  "description": "Schema for a single API-key or OAuth login under ~/.crabbro/gateway/plans/<id>.yaml.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "id", "endpoints", "models"],
-  "oneOf": [{"required": ["credential"]}, {"required": ["credentials"]}, {"required": ["siwc"]}, {"required": ["auth"]}],
+  "oneOf": [{"required": ["credential"]}, {"required": ["siwc"]}],
   "properties": {
     "offload": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/planOffload" } },
     "version": { "const": 1 },
@@ -19,30 +19,10 @@
     } },
     "description": { "type": "string", "maxLength": 1024 },
     "provider": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
-    "auth": {
-      "type": "object", "additionalProperties": false, "required": ["kind"],
-      "properties": {
-        "kind": { "enum": ["api-key", "key-pool", "oauth-siwc"] },
-        "ref": { "$ref": "#/$defs/secretRef" },
-        "refs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/secretRef" } },
-        "strategy": { "enum": ["priority", "round-robin", "quota-weighted"] },
-        "sessionRef": { "$ref": "#/$defs/secretRef" },
-        "hostIdRef": { "$ref": "#/$defs/secretRef" }
-      },
-      "oneOf": [
-        { "properties": { "kind": { "const": "api-key" } }, "required": ["ref"], "not": { "anyOf": [{"required": ["refs"]}, {"required": ["strategy"]}, {"required": ["sessionRef"]}, {"required": ["hostIdRef"]}] } },
-        { "properties": { "kind": { "const": "key-pool" } }, "required": ["refs"], "not": { "anyOf": [{"required": ["ref"]}, {"required": ["sessionRef"]}, {"required": ["hostIdRef"]}] } },
-        { "properties": { "kind": { "const": "oauth-siwc" } }, "required": ["sessionRef", "hostIdRef"], "not": { "anyOf": [{"required": ["ref"]}, {"required": ["refs"]}, {"required": ["strategy"]}] } }
-      ]
-    },
-    "credential": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+    "credential": { "$ref": "#/$defs/secretRef" },
     "siwc": { "type": "object", "additionalProperties": false, "required": ["sessionRef", "hostIdRef"], "properties": {
-      "sessionRef": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
-      "hostIdRef": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" }
-    } },
-    "credentials": { "type": "object", "additionalProperties": false, "required": ["refs"], "properties": {
-      "strategy": { "enum": ["priority", "round-robin", "quota-weighted"] },
-      "refs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" } }
+      "sessionRef": { "$ref": "#/$defs/secretRef" },
+      "hostIdRef": { "$ref": "#/$defs/secretRef" }
     } },
     "proxyUrl": { "type": "string", "format": "uri", "pattern": "^(https?|socks5h?)://" },
     "timeout": {

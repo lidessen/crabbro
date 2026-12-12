@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
@@ -96,12 +97,12 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 		return err
 	}
 	if existing != nil {
-		auth := existing.EffectiveAuth()
-		if existing.Provider != p.ID || auth == nil || (method != "" && auth.Kind != method) {
+		existingMethod := gatewayPlanLoginMethod(existing)
+		if existing.Provider != p.ID || (method != "" && existingMethod != method) {
 			return fmt.Errorf("gateway plan %q already exists with different provider or authentication", planID)
 		}
 		if method == "" {
-			method = auth.Kind
+			method = existingMethod
 		}
 	}
 	if explicitPlan {
@@ -127,12 +128,6 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 			endpoints[ep] = map[string]string{"baseUrl": p.DefaultBaseURL}
 		}
 	}
-	auth := map[string]string{"kind": string(method)}
-	if method == provider.APIKey {
-		auth["ref"] = keyRef
-	} else {
-		auth["sessionRef"], auth["hostIdRef"] = refs.SessionRef, refs.HostIDRef
-	}
 	models := map[string]any{}
 	for _, model := range p.DefaultModels {
 		models[model] = map[string]any{}
@@ -141,7 +136,13 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 	if placeholder {
 		models["replace-with-model-id"] = map[string]any{}
 	}
-	body, err := yaml.Marshal(map[string]any{"version": 1, "id": planID, "provider": p.ID, "auth": auth, "endpoints": endpoints, "models": models})
+	plan := map[string]any{"version": 1, "id": planID, "provider": p.ID, "endpoints": endpoints, "models": models}
+	if method == provider.APIKey {
+		plan["credential"] = keyRef
+	} else {
+		plan["siwc"] = config.SIWCSpec{SessionRef: refs.SessionRef, HostIDRef: refs.HostIDRef}
+	}
+	body, err := yaml.Marshal(plan)
 	if err != nil {
 		return errors.New("prepare gateway plan failed")
 	}
@@ -204,26 +205,39 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 }
 
 func gatewayAuthPlanMatches(plan *config.Plan, providerID string, method provider.AuthKind) bool {
-	auth := plan.EffectiveAuth()
-	return plan.Provider == providerID && auth != nil && auth.Kind == method
+	return plan.Provider == providerID && gatewayPlanLoginMethod(plan) == method
+}
+
+func gatewayPlanLoginMethod(plan *config.Plan) provider.AuthKind {
+	if plan.SIWC != nil {
+		return provider.OAuthSIWC
+	}
+	return provider.APIKey
+}
+
+func gatewayLoginMethods(p provider.ProviderSpec) []provider.AuthKind {
+	if p.ID == "openai" {
+		return []provider.AuthKind{provider.APIKey, provider.OAuthSIWC}
+	}
+	if len(p.PluginAuthMethods) == 0 || slices.ContainsFunc(p.PluginAuthMethods, func(auth provider.AuthMethodSpec) bool {
+		return auth.Kind == provider.APIKey
+	}) {
+		return []provider.AuthKind{provider.APIKey}
+	}
+	return nil
 }
 
 func gatewayAuthDerivedPlanID(providerID string, method provider.AuthKind) string {
-	return providerID + "-" + method.PublicName()
+	return providerID + "-" + string(method)
 }
 
 func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer) (provider.AuthKind, error) {
-	var choices []provider.AuthKind
-	for _, auth := range p.SupportedAuth {
-		if method != "" && auth.Kind != method {
-			continue
+	choices := gatewayLoginMethods(p)
+	if method != "" {
+		if !slices.Contains(choices, method) {
+			return "", errors.New("no matching login method is supported by provider")
 		}
-		switch auth.Kind {
-		case provider.APIKey, provider.OAuthSIWC:
-			choices = append(choices, auth.Kind)
-		case method:
-			return "", errors.New("this authentication method cannot be provisioned by login")
-		}
+		choices = []provider.AuthKind{method}
 	}
 	if len(choices) == 0 {
 		return "", errors.New("no matching login method is supported by provider")
@@ -280,18 +294,18 @@ func readGatewayAuthPlan(id string) (*config.Plan, bool, error) {
 }
 
 func loginGatewayExisting(p *config.Plan, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer, login func(gatewaySIWCStatusEntry) error) error {
-	a := p.EffectiveAuth()
-	if a == nil || (method != "" && method != a.Kind) {
+	existingMethod := gatewayPlanLoginMethod(p)
+	if method != "" && method != existingMethod {
 		return errors.New("authentication method does not match existing plan")
 	}
-	switch a.Kind {
+	switch existingMethod {
 	case provider.OAuthSIWC:
 		if fromStdin {
 			return errors.New("--stdin requires api-key authentication")
 		}
-		return login(gatewaySIWCStatusEntry{PlanID: p.ID, SessionRef: a.SessionRef, HostIDRef: a.HostIDRef})
+		return login(gatewaySIWCStatusEntry{PlanID: p.ID, SessionRef: p.SIWC.SessionRef, HostIDRef: p.SIWC.HostIDRef})
 	case provider.APIKey:
-		if err := saveGatewayAPIKey(gatewayAuthStore().Secrets, a.Ref, fromStdin, input); err != nil {
+		if err := saveGatewayAPIKey(gatewayAuthStore().Secrets, p.Credential, fromStdin, input); err != nil {
 			return err
 		}
 		_, err := fmt.Fprintln(out, "Gateway API key saved.")

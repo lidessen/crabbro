@@ -61,7 +61,7 @@ function Plans({ data, actions, busy }: { data: GatewaySnapshot; actions: Gatewa
     </div>
     <FreshnessNote freshness={data.plansFreshness}/>
     {plans.length === 0 && <p>{emptyAnswer("Plans", data.plansFreshness, gatewayOff, "~/.crabbro/gateway/plans/")}</p>}
-    <div class="grid gateway-plans">{plans.map(plan => <WorkbenchPanel title={plan.name}>
+    <div class="grid gateway-plans">{plans.map(({ keyState, ...plan }) => <WorkbenchPanel title={plan.name}>
         <strong>{planLabels[plan.state]}</strong>
         <div class="gateway-actions">
           <button disabled={disabled} onClick={() => { void actions.onAction("resetPlanCooldown", { plan: plan.id }); }}>Reset plan cooldown</button>
@@ -83,17 +83,17 @@ function Plans({ data, actions, busy }: { data: GatewaySnapshot; actions: Gatewa
             void actions.onAction("resetQuota", { plan: plan.id, scope });
           }
         }}>Redeem quota reset{scope ? ` · ${scope}` : ""}</button>)}
-        {plan.keyStates?.length ? <ul class="gateway-keys">{plan.keyStates.map(key => <li>
-          <span>{key.id} · {keyLabels[key.state]}</span>
+        {keyState ? <div class="gateway-keys">
+          <span>{keyState.id} · {keyLabels[keyState.state]}</span>
           <div class="gateway-actions">
             <button disabled={disabled} onClick={() => {
-              void actions.onAction("setKeyDisabled", { plan: plan.id, key: key.id, disabled: key.state !== "disabled" });
-            }}>{key.state === "disabled" ? "Enable key" : "Disable key"}</button>
+              void actions.onAction("setKeyDisabled", { plan: plan.id, key: keyState.id, disabled: keyState.state !== "disabled" });
+            }}>{keyState.state === "disabled" ? "Enable key" : "Disable key"}</button>
             <button disabled={disabled} onClick={() => {
-              void actions.onAction("resetKeyCooldown", { plan: plan.id, key: key.id });
+              void actions.onAction("resetKeyCooldown", { plan: plan.id, key: keyState.id });
             }}>Reset key cooldown</button>
           </div>
-        </li>)}</ul> : null}
+        </div> : null}
       </WorkbenchPanel>)}</div>
   </>;
 }

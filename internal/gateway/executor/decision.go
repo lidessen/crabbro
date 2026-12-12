@@ -52,7 +52,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 	}
 
 	maxAttempts := sel.Route.Policy.EffectiveMaxAttempts()
-	sel.Candidates = expandCredentialCandidates(sel.Candidates)
+	sel.Candidates = uniqueCandidates(sel.Candidates)
 	if maxAttempts > len(sel.Candidates) {
 		maxAttempts = len(sel.Candidates)
 	}

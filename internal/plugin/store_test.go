@@ -106,7 +106,7 @@ func TestProviderManifestValidation(t *testing.T) {
 			if (err == nil) != tc.valid {
 				t.Fatalf("readPackage error: %v", err)
 			}
-			if tc.valid && (len(meta.Providers) != 1 || string(meta.Providers[0].SupportedAuth[0].Kind) != "plugin-oauth") {
+			if tc.valid && (len(meta.Providers) != 1 || string(meta.Providers[0].PluginAuthMethods[0].Kind) != "plugin-oauth") {
 				t.Fatalf("declaration lost: %+v", meta.Providers)
 			}
 		})

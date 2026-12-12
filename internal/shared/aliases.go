@@ -75,7 +75,6 @@ type (
 	GatewayStatusResponse     = api.GatewayStatusResponse
 	GatewayWindowUsage        = api.GatewayWindowUsage
 	GatewayPlanStatus         = api.GatewayPlanStatus
-	GatewayKeyPool            = api.GatewayKeyPool
 	GatewaySIWCRefs           = api.GatewaySIWCRefs
 	GatewayPlanListResponse   = api.GatewayPlanListResponse
 	GatewayRouteTargetStatus  = api.GatewayRouteTargetStatus

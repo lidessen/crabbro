@@ -21,7 +21,7 @@ export interface PlanView {
   name: string;
   state: PlanState;
   endpoints?: readonly string[];
-  keyStates?: readonly { id: string; state: KeyState }[];
+  keyState?: { readonly id: string; readonly state: KeyState };
   quotaWindows: readonly QuotaWindowView[];
   quotaFreshness: Freshness;
   lastQuotaError?: string;

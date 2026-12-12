@@ -314,7 +314,7 @@ Execution rules:
 ### Stage 3: Hard-constraint filtering
 
 Eliminate any target `(plan, endpoint, model)` where:
-- Plan or target is disabled, or credential is missing from `internal/secret`.
+- Plan or target is disabled, or the Plan's login credential is missing from `internal/secret`.
 - `endpointProtocol` violates the semantic family matrix or `allowCrossProtocol == false`.
 - `count_tokens` requires an Anthropic endpoint. Set `capabilities.countTokens: false` for a model whose Anthropic endpoint does not count. Use `match.operations: [count_tokens]` to give the operation a dedicated route. An explicit model match with an operation takes precedence over an explicit match without one.
 - Plan is in active failure cooldown (`cooldownUntil > now`) or at `limits.concurrency`.
@@ -518,6 +518,12 @@ Gateway configuration follows the exact per-file isolation and atomic commit mod
 ```
 
 Limits: 256 KiB max per YAML file; max 64 plans and 64 routes; symlinks and dotfiles are ignored with diagnostics; filename stem must equal top-level `id` (`^[a-z0-9][a-z0-9-]{0,63}$`).
+
+Each Plan represents one login. An API-key Plan declares a single `credential`
+secret reference. An OpenAI OAuth Plan declares `siwc.sessionRef` and
+`siwc.hostIdRef` for the same login. A Route can pool accounts by targeting
+multiple Plans, including Plans for the same provider and model. Its policy
+ranks eligible targets and sets the failover attempt budget.
 
 ### 8.1 Example configurations
 

@@ -18,7 +18,7 @@ func (m *Manager) ProviderDeclarations(pluginID string) []provider.ProviderSpec 
 	for i, p := range specs {
 		p.DefaultEndpoints = append([]string(nil), p.DefaultEndpoints...)
 		p.DefaultModels = append([]string(nil), p.DefaultModels...)
-		p.SupportedAuth = append([]provider.AuthMethodSpec(nil), p.SupportedAuth...)
+		p.PluginAuthMethods = append([]provider.AuthMethodSpec(nil), p.PluginAuthMethods...)
 		out[i] = p
 	}
 	return out
@@ -60,7 +60,7 @@ func (m *Manager) CallProviderAuth(ctx context.Context, method string, req provi
 		if assigned {
 			for _, p := range m.state.Providers[req.PluginID] {
 				if p.ID == req.ProviderID {
-					for _, a := range p.SupportedAuth {
+					for _, a := range p.PluginAuthMethods {
 						if a.Kind == req.Kind {
 							allowed = true
 						}

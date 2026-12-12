@@ -18,29 +18,21 @@ type AuthKind string
 
 const (
 	APIKey    AuthKind = "api-key"
-	KeyPool   AuthKind = "key-pool"
-	OAuthSIWC AuthKind = "oauth-siwc"
+	OAuthSIWC AuthKind = "oauth"
 )
 
-// PublicName returns the authentication method name used by the CLI.
-func (k AuthKind) PublicName() string {
-	if k == OAuthSIWC {
-		return "oauth"
-	}
-	return string(k)
-}
-
+// AuthMethodSpec declares a method for the plugin authentication RPC.
 type AuthMethodSpec struct {
 	Kind AuthKind `json:"kind"`
 }
 
 type ProviderSpec struct {
-	ID               string           `json:"id"`
-	DisplayName      string           `json:"displayName"`
-	DefaultBaseURL   string           `json:"defaultBaseUrl,omitempty"`
-	DefaultEndpoints []string         `json:"defaultEndpoints,omitempty"`
-	DefaultModels    []string         `json:"defaultModels,omitempty"`
-	SupportedAuth    []AuthMethodSpec `json:"authMethods"`
+	ID                string           `json:"id"`
+	DisplayName       string           `json:"displayName"`
+	DefaultBaseURL    string           `json:"defaultBaseUrl,omitempty"`
+	DefaultEndpoints  []string         `json:"defaultEndpoints,omitempty"`
+	DefaultModels     []string         `json:"defaultModels,omitempty"`
+	PluginAuthMethods []AuthMethodSpec `json:"authMethods,omitempty"`
 }
 
 var identifierPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -66,11 +58,11 @@ func ValidatePluginProvider(p ProviderSpec) error {
 			}
 		}
 	}
-	if len(p.SupportedAuth) == 0 {
+	if len(p.PluginAuthMethods) == 0 {
 		return fmt.Errorf("provider %q requires authMethods", p.ID)
 	}
 	seen := map[AuthKind]bool{}
-	for _, a := range p.SupportedAuth {
+	for _, a := range p.PluginAuthMethods {
 		if !identifierPattern.MatchString(string(a.Kind)) || seen[a.Kind] {
 			return fmt.Errorf("provider %q has invalid or duplicate auth kind %q", p.ID, a.Kind)
 		}
@@ -80,7 +72,7 @@ func ValidatePluginProvider(p ProviderSpec) error {
 }
 
 func clone(p ProviderSpec) ProviderSpec {
-	p.SupportedAuth = append([]AuthMethodSpec(nil), p.SupportedAuth...)
+	p.PluginAuthMethods = append([]AuthMethodSpec(nil), p.PluginAuthMethods...)
 	p.DefaultEndpoints = append([]string(nil), p.DefaultEndpoints...)
 	p.DefaultModels = append([]string(nil), p.DefaultModels...)
 	return p
@@ -103,13 +95,6 @@ func NewEmptyRegistry() *Registry {
 	return &Registry{plugins: make(map[string]registeredProvider), moduleIndex: make(map[string]int)}
 }
 func NewRegistry() *Registry { r := NewEmptyRegistry(); RegisterBuiltins(r); return r }
-func normalizedSpec(m Module) ProviderSpec {
-	p := m.Spec()
-	if len(p.SupportedAuth) == 0 {
-		p.SupportedAuth = []AuthMethodSpec{{APIKey}, {KeyPool}}
-	}
-	return p
-}
 func (r *Registry) RegisterModule(m Module) error {
 	if m == nil {
 		return errors.New("nil module")
@@ -264,7 +249,7 @@ func (r *Registry) List() []ProviderSpec {
 	defer r.mu.RUnlock()
 	out := make([]ProviderSpec, 0, len(r.modules)+len(r.plugins))
 	for _, m := range r.modules {
-		out = append(out, clone(normalizedSpec(m)))
+		out = append(out, clone(m.Spec()))
 	}
 	ids := make([]string, 0, len(r.plugins))
 	for id := range r.plugins {
@@ -281,7 +266,7 @@ func (r *Registry) Lookup(id string) (ProviderSpec, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if i, ok := r.moduleIndex[id]; ok {
-		return clone(normalizedSpec(r.modules[i])), true
+		return clone(r.modules[i].Spec()), true
 	}
 	p, ok := r.plugins[id]
 	if !ok {

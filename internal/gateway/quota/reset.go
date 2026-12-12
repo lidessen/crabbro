@@ -124,7 +124,7 @@ func (s *Syncer) resolveRedeemer(p *config.Plan) (gatewayprovider.ResetRedeemer,
 	if p == nil {
 		return nil, gatewayprovider.TargetContext{}, false
 	}
-	if auth := p.EffectiveAuth(); auth != nil && auth.Kind == gatewayprovider.OAuthSIWC {
+	if p.SIWC != nil {
 		return nil, gatewayprovider.TargetContext{}, false
 	}
 	target := targetForPlan(p)
@@ -408,15 +408,8 @@ func (s *Syncer) redeem(ctx context.Context, p *config.Plan, scope string, dryRu
 	if policy != nil && s.cooldownActive(p.ID, scope, minInterval, now) {
 		return out, ErrResetCooldown
 	}
-	var key string
-	for _, ref := range p.CredentialRefs() {
-		value, err := s.secrets.Get(ref)
-		if err == nil && value != "" {
-			key = value
-			break
-		}
-	}
-	if key == "" {
+	key, err := s.secrets.Get(p.CredentialRef())
+	if err != nil || key == "" {
 		return out, errors.New("plan credential is not set")
 	}
 	// Always re-read the coupon list: never redeem from cached state.

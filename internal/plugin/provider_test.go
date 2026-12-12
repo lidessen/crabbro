@@ -37,7 +37,7 @@ func TestProviderRegistrationAndAuthRPC(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer m.Close()
-			spec := provider.ProviderSpec{ID: "partner", DisplayName: "Partner", SupportedAuth: []provider.AuthMethodSpec{{Kind: "plugin-token"}}}
+			spec := provider.ProviderSpec{ID: "partner", DisplayName: "Partner", PluginAuthMethods: []provider.AuthMethodSpec{{Kind: "plugin-token"}}}
 			m.state.Packages = []PackageRecord{{ID: "p", Path: dir, Entry: "index.mjs", Enabled: true, Isolation: isolation}}
 			m.state.Instances = []InstanceRecord{{Plugin: "p", Name: "local", Enabled: true, Credentials: map[string]string{"token": "assigned"}}}
 			m.state.Providers = map[string][]provider.ProviderSpec{"p": {spec}}
@@ -57,7 +57,7 @@ func TestProviderRegistrationAndAuthRPC(t *testing.T) {
 				t.Fatal("persisted provider missing")
 			}
 			copy := reloaded.ProviderDeclarations("p")
-			copy[0].SupportedAuth[0].Kind = "changed"
+			copy[0].PluginAuthMethods[0].Kind = "changed"
 			req := provider.AuthRequest{PluginID: "p", Instance: "local", ProviderID: "partner", Kind: "plugin-token", CredentialRef: "assigned"}
 			req.CredentialRef = "unrelated"
 			if _, err := reloaded.CallProviderAuth(context.Background(), "provider.auth.prepare", req); err == nil {

@@ -173,21 +173,17 @@ func TestHealthStoreCooldownsStoreClassifiedOrOmittedReasons(t *testing.T) {
 
 // Snapshot is the API boundary: even state written directly must come out as
 // either an allowlisted summary or the fixed unclassified marker.
-func TestSnapshotWithCredentialsCooling(t *testing.T) {
+func TestSnapshotWithCredentialCooling(t *testing.T) {
 	h := NewHealthStore()
 	now := time.Now()
 	h.EnterKeyCooldown("p", "a", time.Minute, now)
-	if snap := h.SnapshotWithCredentials("p", []string{"a"}, now); snap.Healthy || snap.CooldownUntil == nil || !snap.CooldownUntil.Equal(now.Add(time.Minute)) {
-		t.Fatalf("single key snapshot = %+v", snap)
+	if snap := h.SnapshotWithCredential("p", "a", true, now); snap.Healthy || snap.CooldownUntil == nil || !snap.CooldownUntil.Equal(now.Add(time.Minute)) {
+		t.Fatalf("cooling key snapshot = %+v", snap)
 	}
-	if snap := h.SnapshotWithCredentials("p", []string{"a", "b"}, now); !snap.Healthy {
-		t.Fatalf("available key snapshot = %+v", snap)
+	if snap := h.SnapshotWithCredential("p", "b", true, now); !snap.Healthy {
+		t.Fatalf("replacement credential snapshot = %+v", snap)
 	}
-	h.EnterKeyCooldown("p", "b", 2*time.Minute, now)
-	if snap := h.SnapshotWithCredentials("p", []string{"a", "b"}, now); snap.Healthy || snap.CooldownUntil == nil || !snap.CooldownUntil.Equal(now.Add(time.Minute)) {
-		t.Fatalf("all keys cooling snapshot = %+v", snap)
-	}
-	if snap := h.SnapshotWithCredentials("p", []string{"a", "b"}, now.Add(time.Minute)); !snap.Healthy {
+	if snap := h.SnapshotWithCredential("p", "a", true, now.Add(time.Minute)); !snap.Healthy {
 		t.Fatalf("expired cooldown snapshot = %+v", snap)
 	}
 }
@@ -210,20 +206,20 @@ func TestHealthStoreSnapshotOmitsUnrecognizedDirectState(t *testing.T) {
 func TestKeyHealthSnapshotsAndScopedReset(t *testing.T) {
 	now := time.Now()
 	var nilStore *HealthStore
-	if got := nilStore.SnapshotWithCredentials("p", []string{"b", "a"}, now); len(got.KeyStates) != 2 || got.KeyStates[0].Ref != "b" || !got.KeyStates[1].Healthy {
+	if got := nilStore.SnapshotWithCredential("p", "b", true, now); got.KeyState == nil || got.KeyState.Ref != "b" || !got.KeyState.Healthy {
 		t.Fatalf("defaults: %+v", got)
 	}
 	h := NewHealthStore()
 	h.EnterKeyCooldownWithReason("p", "a", "payment or quota required (402)", time.Minute, now)
 	h.EnterKeyModelCooldown("p", "b", "z", "rate limited (429)", time.Minute, now)
 	h.EnterKeyModelCooldown("p", "b", "a", "secret text", time.Minute, now)
-	got := h.SnapshotWithCredentials("p", []string{"a", "b"}, now)
-	if !got.Healthy || got.KeyStates[0].LastError != "payment or quota required (402)" || len(got.KeyStates[1].CoolingModels) != 2 || got.KeyStates[1].CoolingModels[0].Model != "a" || got.KeyStates[1].CoolingModels[0].Reason != unclassifiedReason {
+	got := h.SnapshotWithCredential("p", "b", true, now)
+	if !got.Healthy || len(got.KeyState.CoolingModels) != 2 || got.KeyState.CoolingModels[0].Model != "a" || got.KeyState.CoolingModels[0].Reason != unclassifiedReason {
 		t.Fatalf("snapshot: %+v", got)
 	}
 	h.SetKeyDisabled("p", "b", true)
-	got = h.SnapshotWithCredentials("p", []string{"a", "b"}, now)
-	if got.Healthy || got.CooldownScope != "key" || got.CooldownUntil == nil {
+	got = h.SnapshotWithCredential("p", "b", true, now)
+	if got.Healthy || got.CooldownScope != "key" || got.CooldownUntil != nil {
 		t.Fatalf("unavailable: %+v", got)
 	}
 	h.ResetKeyCooldown("p", "b", "a")

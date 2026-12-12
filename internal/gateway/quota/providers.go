@@ -47,7 +47,7 @@ func (s *Syncer) resolveQuotaProber(p *config.Plan) (gatewayprovider.QuotaProber
 	if p == nil {
 		return nil, gatewayprovider.TargetContext{}, false
 	}
-	if auth := p.EffectiveAuth(); auth != nil && auth.Kind == gatewayprovider.OAuthSIWC {
+	if p.SIWC != nil {
 		return nil, gatewayprovider.TargetContext{}, false
 	}
 	target := targetForPlan(p)

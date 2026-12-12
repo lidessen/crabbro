@@ -19,22 +19,9 @@ func TestCatalog(t *testing.T) {
 	}
 	for _, id := range ids {
 		p, ok := Lookup(id)
-		if !ok || p.ID != id || p.DisplayName == "" || len(p.SupportedAuth) == 0 {
+		if !ok || p.ID != id || p.DisplayName == "" {
 			t.Fatalf("missing provider %s: %+v", id, p)
 		}
-	}
-	p, _ := Lookup("openai")
-	methods := map[AuthKind]bool{}
-	for _, method := range p.SupportedAuth {
-		methods[method.Kind] = true
-	}
-	if !methods[APIKey] || !methods[OAuthSIWC] {
-		t.Fatal("OpenAI methods missing")
-	}
-	p.SupportedAuth[0].Kind = "changed"
-	again, _ := Lookup("openai")
-	if again.SupportedAuth[0].Kind == "changed" {
-		t.Fatal("catalog was mutated")
 	}
 	if _, ok := Lookup("unknown"); ok {
 		t.Fatal("unknown provider found")
@@ -43,13 +30,13 @@ func TestCatalog(t *testing.T) {
 
 func TestRegistryPluginLifecycle(t *testing.T) {
 	r := NewRegistry()
-	p := ProviderSpec{ID: "example", DisplayName: "Example", DefaultEndpoints: []string{"openai-chat"}, DefaultModels: []string{"one"}, SupportedAuth: []AuthMethodSpec{{Kind: "plugin-oauth"}}}
+	p := ProviderSpec{ID: "example", DisplayName: "Example", DefaultEndpoints: []string{"openai-chat"}, DefaultModels: []string{"one"}, PluginAuthMethods: []AuthMethodSpec{{Kind: "plugin-oauth"}}}
 	if err := r.RegisterPluginProvider("plugin-a", p); err != nil {
 		t.Fatal(err)
 	}
 	p.DefaultModels[0] = "mutated"
 	got, ok := r.Lookup("example")
-	if !ok || got.DefaultModels[0] != "one" || got.SupportedAuth[0].Kind != "plugin-oauth" {
+	if !ok || got.DefaultModels[0] != "one" || got.PluginAuthMethods[0].Kind != "plugin-oauth" {
 		t.Fatalf("unexpected provider: %+v", got)
 	}
 	got.DefaultEndpoints[0] = "mutated"
@@ -82,7 +69,7 @@ func TestRegistryPluginLifecycle(t *testing.T) {
 
 func TestRegistryBatchIsAtomic(t *testing.T) {
 	r := NewRegistry()
-	good := ProviderSpec{ID: "valid", DisplayName: "Valid", SupportedAuth: []AuthMethodSpec{{Kind: "plugin-token"}}}
+	good := ProviderSpec{ID: "valid", DisplayName: "Valid", PluginAuthMethods: []AuthMethodSpec{{Kind: "plugin-token"}}}
 	bad := good
 	bad.ID = "openai"
 	if err := r.RegisterPluginProviders("p", []ProviderSpec{good, bad}); err == nil {
@@ -141,7 +128,7 @@ func TestModuleLifecycle(t *testing.T) {
 	if err := r.RegisterModule(m); err != nil || len(r.List()) != 1 {
 		t.Fatal("replacement failed")
 	}
-	if err := r.RegisterPluginProvider("p", ProviderSpec{ID: "sample", DisplayName: "X", SupportedAuth: []AuthMethodSpec{{APIKey}}}); err == nil {
+	if err := r.RegisterPluginProvider("p", ProviderSpec{ID: "sample", DisplayName: "X", PluginAuthMethods: []AuthMethodSpec{{APIKey}}}); err == nil {
 		t.Fatal("collision accepted")
 	}
 	if !r.UnregisterModule("sample") || r.UnregisterModule("sample") {

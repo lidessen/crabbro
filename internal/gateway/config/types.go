@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
-	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/transform"
 )
@@ -111,9 +110,7 @@ type Plan struct {
 	Direct            *DirectSpec              `yaml:"direct,omitempty" json:"direct,omitempty"`
 	Description       string                   `yaml:"description,omitempty" json:"description,omitempty"`
 	Provider          string                   `yaml:"provider,omitempty" json:"provider,omitempty"`
-	Auth              *AuthSpec                `yaml:"auth,omitempty" json:"auth,omitempty"`
 	Credential        string                   `yaml:"credential,omitempty" json:"credential,omitempty"`
-	Credentials       *CredentialPool          `yaml:"credentials,omitempty" json:"credentials,omitempty"`
 	SIWC              *SIWCSpec                `yaml:"siwc,omitempty" json:"siwc,omitempty"`
 	ProxyURL          string                   `yaml:"proxyUrl,omitempty" json:"proxyUrl,omitempty"`
 	Timeout           TimeoutSpec              `yaml:"timeout,omitempty" json:"timeout,omitempty"`
@@ -128,69 +125,21 @@ type Plan struct {
 	Models            map[string]*ModelSpec    `yaml:"models" json:"models"`
 }
 
-// AuthSpec configures one authentication method. Secret values remain in the secret store.
-type AuthSpec struct {
-	Kind       provider.AuthKind `yaml:"kind" json:"kind"`
-	Ref        string            `yaml:"ref,omitempty" json:"ref,omitempty"`
-	Refs       []string          `yaml:"refs,omitempty" json:"refs,omitempty"`
-	Strategy   string            `yaml:"strategy,omitempty" json:"strategy,omitempty"`
-	SessionRef string            `yaml:"sessionRef,omitempty" json:"sessionRef,omitempty"`
-	HostIDRef  string            `yaml:"hostIdRef,omitempty" json:"hostIdRef,omitempty"`
-}
-
-// EffectiveAuth also supports plans constructed directly by older callers.
-func (p *Plan) EffectiveAuth() *AuthSpec {
-	if p == nil {
-		return nil
-	}
-	if p.Auth != nil {
-		return p.Auth
-	}
-	if p.SIWC != nil {
-		return &AuthSpec{Kind: provider.OAuthSIWC, SessionRef: p.SIWC.SessionRef, HostIDRef: p.SIWC.HostIDRef}
-	}
-	if p.Credentials != nil {
-		return &AuthSpec{Kind: provider.KeyPool, Refs: p.Credentials.Refs, Strategy: p.Credentials.Strategy}
-	}
-	if p.Credential != "" {
-		return &AuthSpec{Kind: provider.APIKey, Ref: p.Credential}
-	}
-	return nil
-}
-
 // SIWCSpec contains references to the stored session and persistent host ID.
 type SIWCSpec struct {
 	SessionRef string `yaml:"sessionRef" json:"sessionRef"`
 	HostIDRef  string `yaml:"hostIdRef" json:"hostIdRef"`
 }
 
-// CredentialPool declares an ordered set of secret references.
-type CredentialPool struct {
-	Strategy string   `yaml:"strategy,omitempty" json:"strategy,omitempty"`
-	Refs     []string `yaml:"refs" json:"refs"`
-}
-
-func (p *Plan) CredentialRefs() []string {
+// CredentialRef returns the secret reference used for the plan's login.
+func (p *Plan) CredentialRef() string {
 	if p == nil {
-		return nil
+		return ""
 	}
-	if auth := p.EffectiveAuth(); auth != nil {
-		switch auth.Kind {
-		case provider.OAuthSIWC:
-			return []string{auth.SessionRef}
-		case provider.KeyPool:
-			return auth.Refs
-		case provider.APIKey:
-			return []string{auth.Ref}
-		}
+	if p.SIWC != nil {
+		return p.SIWC.SessionRef
 	}
-	return nil
-}
-func (p *Plan) CredentialStrategy() string {
-	if auth := p.EffectiveAuth(); auth != nil && auth.Kind == provider.KeyPool && auth.Strategy != "" {
-		return auth.Strategy
-	}
-	return "priority"
+	return p.Credential
 }
 
 // IsEnabled reports whether the plan is active (defaults to true when omitted).

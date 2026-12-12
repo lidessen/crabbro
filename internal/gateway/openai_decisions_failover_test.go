@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -121,7 +120,7 @@ targets:
 
 }
 
-func TestDecisionStatusWithSecondCredential(t *testing.T) {
+func TestDecisionStatusUsesRouteWithAvailableLogin(t *testing.T) {
 	dir := t.TempDir()
 	sec := secret.New(filepath.Join(dir, "secrets"))
 	if err := sec.Set("working", "fixture"); err != nil {
@@ -133,9 +132,8 @@ func TestDecisionStatusWithSecondCredential(t *testing.T) {
 	}
 	defer gw.Stop()
 	plan := `version: 1
-id: pooled
-credentials:
-  refs: [missing, working]
+id: first
+credential: missing
 endpoints:
   typesafe-jev:
     baseUrl: http://127.0.0.1:1234
@@ -151,11 +149,15 @@ match:
 policy:
   preset: strict-failover
 targets:
-  - plan: pooled
+  - plan: first
+    model: model-a
+    endpointProtocol: typesafe-jev
+  - plan: second
     model: model-a
     endpointProtocol: typesafe-jev
 `
-	for _, item := range []struct{ k, id, body string }{{config.KindPlan, "pooled", plan}, {config.KindRoute, "decision", route}} {
+	second := strings.NewReplacer("id: first", "id: second", "credential: missing", "credential: working").Replace(plan)
+	for _, item := range []struct{ k, id, body string }{{config.KindPlan, "first", plan}, {config.KindPlan, "second", second}, {config.KindRoute, "decision", route}} {
 		if err := gw.Config.Draft(item.k, item.id, []byte(item.body)); err != nil {
 			t.Fatal(err)
 		}
@@ -165,14 +167,11 @@ targets:
 	}
 	configured, _, _, _ := gw.DecisionStatus("decision")
 	plans := gw.Plans().Plans
-	if !configured || len(plans) != 1 || !plans[0].HasSecret {
+	if !configured || len(plans) != 2 || plans[0].HasSecret || !plans[1].HasSecret {
 		t.Fatalf("configured=%v plans=%+v", configured, plans)
 	}
-	pool := plans[0].CredentialPool
-	if pool == nil || pool.Strategy != "priority" || !slices.Equal(pool.Refs, []string{"missing", "working"}) {
-		t.Fatalf("plan status lost its configured credential order or strategy: %+v", pool)
-	}
-	if plans[0].Credential != "missing" {
-		t.Fatal("the existing credential field should still name the first reference")
+	if plans[0].KeyState == nil || plans[0].KeyState.Present ||
+		plans[1].KeyState == nil || !plans[1].KeyState.Present || plans[1].Credential != "working" {
+		t.Fatalf("unexpected credential state: %+v", plans)
 	}
 }

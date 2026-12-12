@@ -3,7 +3,6 @@ package executor
 import (
 	"context"
 	"github.com/lidessen/crabbro/internal/gateway/config"
-	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/secret"
 	"net/http"
@@ -17,8 +16,8 @@ func TestAuthenticators(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := New(nil, store, nil, nil)
-	for _, kind := range []provider.AuthKind{provider.APIKey, provider.KeyPool} {
-		c := router.Candidate{Plan: &config.Plan{Auth: &config.AuthSpec{Kind: kind}}, CredentialRef: "key", Endpoint: &config.EndpointSpec{}, EndpointProto: config.ProtocolOpenAIChat}
+	{
+		c := router.Candidate{Plan: &config.Plan{Credential: "key"}, CredentialRef: "key", Endpoint: &config.EndpointSpec{}, EndpointProto: config.ProtocolOpenAIChat}
 		a := e.authenticator(c)
 		if err := a.Load(context.Background()); err != nil {
 			t.Fatal(err)
@@ -31,7 +30,7 @@ func TestAuthenticators(t *testing.T) {
 			t.Fatal("key unexpectedly retried")
 		}
 	}
-	c := router.Candidate{Plan: &config.Plan{Auth: &config.AuthSpec{Kind: provider.OAuthSIWC, SessionRef: "session"}}, Endpoint: &config.EndpointSpec{BaseURL: "https://example.com"}, EndpointProto: config.ProtocolOpenAIResponses}
+	c := router.Candidate{Plan: &config.Plan{SIWC: &config.SIWCSpec{SessionRef: "session"}}, Endpoint: &config.EndpointSpec{BaseURL: "https://example.com"}, EndpointProto: config.ProtocolOpenAIResponses}
 	a := e.authenticator(c)
 	if a.DecisionAllowed() || a.Load(context.Background()) == nil {
 		t.Fatal("SIWC must reject untrusted endpoints and decisions")

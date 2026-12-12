@@ -217,14 +217,14 @@ func TestGatewayKeyCooldowns(t *testing.T) {
 	until := time.Now().Add(90 * time.Second)
 	st := gwPlanStore(until)
 	st.gwPlans = st.gwPlans[:1]
-	st.gwPlans[0].KeyStates = []api.GatewayKeyHealth{
-		{Ref: "first-key", Present: true, CooldownUntil: &until, LastError: "quota exhausted"},
-		{Ref: "second-key", Present: true, Healthy: true, CoolingModels: []api.GatewayModelCooldown{
+	st.gwPlans[0].KeyState = &api.GatewayKeyHealth{
+		Ref: "first-key", Present: true, CooldownUntil: &until, LastError: "quota exhausted",
+		CoolingModels: []api.GatewayModelCooldown{
 			{Model: "glm-5", Until: until, Reason: "rate limited (429)"},
-		}},
+		},
 	}
 	tt := gwFrame(t, st)
-	for _, want := range []string{"Ready", "first-key", "Cooling (2m left)", "quota exhausted", "second-key", "1 model cooling", "glm-5 (2m left)", "glm-5: rate limited (429)", "Disable"} {
+	for _, want := range []string{"Ready", "first-key", "Cooling (2m left)", "quota exhausted", "glm-5 (2m left)", "glm-5: rate limited (429)", "Disable"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q", want)
 		}
@@ -234,7 +234,7 @@ func TestGatewayKeyCooldowns(t *testing.T) {
 func TestGatewayDisabledKey(t *testing.T) {
 	st := gwPlanStore(time.Now().Add(time.Minute))
 	until := time.Now().Add(time.Minute)
-	st.gwPlans[0].KeyStates = []api.GatewayKeyHealth{{Ref: "disabled-key", Present: true, Disabled: true, CooldownUntil: &until}}
+	st.gwPlans[0].KeyState = &api.GatewayKeyHealth{Ref: "disabled-key", Present: true, Disabled: true, CooldownUntil: &until}
 	tt := gwFrame(t, st)
 	for _, want := range []string{"disabled-key", "Disabled", "Enable"} {
 		if !tt.HasText(want) {
@@ -249,10 +249,10 @@ func TestGatewayDisabledKey(t *testing.T) {
 func TestGatewayKeyReasonsAreSanitized(t *testing.T) {
 	st := gwPlanStore(time.Now().Add(time.Minute))
 	unsafe := gwUnsafeReason()
-	st.gwPlans[0].KeyStates = []api.GatewayKeyHealth{{
+	st.gwPlans[0].KeyState = &api.GatewayKeyHealth{
 		Ref: "key", Present: true, Healthy: true, LastError: unsafe,
 		CoolingModels: []api.GatewayModelCooldown{{Model: "glm-5", Reason: unsafe}},
-	}}
+	}
 	tt := gwFrame(t, st)
 	count := 0
 	for _, text := range tt.Texts() {

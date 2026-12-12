@@ -214,12 +214,6 @@ type GatewaySIWCRefs struct {
 	HostIDRef  string `json:"hostIdRef"`
 }
 
-// GatewayKeyPool contains the configured strategy and ordered secret references.
-type GatewayKeyPool struct {
-	Strategy string   `json:"strategy"`
-	Refs     []string `json:"refs"`
-}
-
 // GatewayModelCooldown describes an active model-level rate-limit cooldown on one key.
 type GatewayModelCooldown struct {
 	Model  string    `json:"model"`
@@ -251,8 +245,7 @@ type GatewayPlanStatus struct {
 	TransformSummary    string               `json:"transformSummary,omitempty"`
 	OffloadCount        int                  `json:"offloadCount,omitempty"`
 	Credential          string               `json:"credential"`
-	CredentialPool      *GatewayKeyPool      `json:"credentialPool,omitempty"`
-	KeyStates           []GatewayKeyHealth   `json:"keyStates,omitempty"`
+	KeyState            *GatewayKeyHealth    `json:"keyState,omitempty"`
 	HasSecret           bool                 `json:"hasSecret"`
 	Endpoints           []string             `json:"endpoints"`
 	Models              []string             `json:"models"`
