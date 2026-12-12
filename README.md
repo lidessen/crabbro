@@ -154,7 +154,7 @@ see [gateway-managed Advisor](docs/design/gateway.md#local-anthropic-advisor).
 
 ## LLM & Decision Gateway
 
-`crabbrod` embeds an API-key LLM & Decision Gateway on `127.0.0.1:23881` (`--gateway-addr`, or `off` to disable) alongside the forward HTTP proxy. It exposes six wire protocols (with optional `/p/{profile}` path scoping):
+`crabbrod` embeds an LLM & Decision Gateway on `127.0.0.1:23881` (`--gateway-addr`, or `off` to disable) alongside the forward HTTP proxy. It exposes six wire protocols (with optional `/p/{profile}` path scoping):
 
 - **Generative (`family: generative`)**:
   - `openai-chat`: `POST /v1/chat/completions`
@@ -167,6 +167,19 @@ see [gateway-managed Advisor](docs/design/gateway.md#local-anthropic-advisor).
 - **Model listing**: `GET /v1/models`
 
 `gemini-decisions` is available as a route/upstream protocol; it has no ingress endpoint.
+
+Run `crabbro gateway auth login openai` in a terminal to choose OAuth (Sign in with
+ChatGPT) or an API key. Use `crabbro gateway auth login openai --method oauth` to
+select OAuth directly, or use `--method api-key --stdin` to read an API key from
+standard input. OAuth uses a browser for sign-in. Add `--no-browser` to open the
+printed authorization URL yourself.
+
+New OpenAI OAuth plans default to `openai-oauth`. Supply `--plan <plan-id>` to
+choose the exact local plan ID. If that plan already exists, the provider and
+authentication method must match. Existing plans such as `openai-siwc` keep their
+IDs and credential references. To sign in again with that plan, run
+`crabbro gateway auth login openai-siwc --method oauth`. The YAML authentication
+kind for OpenAI OAuth remains `oauth-siwc`.
 
 Credentials live mode `0600` in `~/.crabbro/secrets/` and are referenced by name from YAML plans and routes under `~/.crabbro/gateway/plans/*.yaml` and `~/.crabbro/gateway/routes/*.yaml` (validated with Draft 2020-12 schemas and staged/committed via `crabbro config`):
 

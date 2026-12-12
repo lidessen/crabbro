@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -67,11 +68,11 @@ func TestGatewayAuthProviders(t *testing.T) {
 			t.Fatal(err)
 		}
 		var entries []struct {
-			ID               string              `json:"id"`
-			DisplayName      string              `json:"displayName"`
-			AuthMethods      []provider.AuthKind `json:"authMethods"`
-			DefaultBaseURL   string              `json:"defaultBaseUrl"`
-			DefaultEndpoints []string            `json:"defaultEndpoints"`
+			ID               string   `json:"id"`
+			DisplayName      string   `json:"displayName"`
+			AuthMethods      []string `json:"authMethods"`
+			DefaultBaseURL   string   `json:"defaultBaseUrl"`
+			DefaultEndpoints []string `json:"defaultEndpoints"`
 		}
 		if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
 			t.Fatal(err)
@@ -79,7 +80,7 @@ func TestGatewayAuthProviders(t *testing.T) {
 		if len(entries) != len(provider.List()) {
 			t.Fatal("missing providers")
 		}
-		if entries[0].ID != "openai" || entries[0].DisplayName != "OpenAI" || len(entries[0].AuthMethods) != 3 || entries[0].DefaultBaseURL == "" || len(entries[0].DefaultEndpoints) != 2 {
+		if entries[0].ID != "openai" || entries[0].DisplayName != "OpenAI" || !slices.Equal(entries[0].AuthMethods, []string{"api-key", "key-pool", "oauth"}) || entries[0].DefaultBaseURL == "" || len(entries[0].DefaultEndpoints) != 2 {
 			t.Fatal("incorrect provider details")
 		}
 	}
@@ -467,15 +468,15 @@ func TestGatewayAuthMethodSelection(t *testing.T) {
 		method, wantMethod                           provider.AuthKind
 		terminal, stdin, selectionOnly               bool
 	}{
-		{name: "interactive OAuth", providerID: "openai", input: "1\n", terminal: true, wantPlan: "openai", wantMethod: provider.OAuthSIWC},
+		{name: "interactive OAuth", providerID: "openai", input: "oauth\n", terminal: true, wantPlan: "openai-oauth", wantMethod: provider.OAuthSIWC},
 		{name: "interactive API key", providerID: "openai", input: "2\n", terminal: true, selectionOnly: true, wantMethod: provider.APIKey},
 		{name: "invalid choice", providerID: "openai", input: "3\n", terminal: true, wantError: "invalid authentication method choice"},
-		{name: "noninteractive ambiguity", providerID: "openai", wantError: "choose an authentication method with --method"},
+		{name: "noninteractive ambiguity", providerID: "openai", wantError: "choose an authentication method with --method: oauth, api-key"},
 		{name: "stdin selects API key", providerID: "openai", stdin: true, input: "test-value", wantPlan: "openai", wantMethod: provider.APIKey},
 		{name: "key pool is excluded", providerID: "anthropic", selectionOnly: true, wantMethod: provider.APIKey},
 		{name: "single method stdin", providerID: "anthropic", stdin: true, input: "test-value", wantPlan: "anthropic", wantMethod: provider.APIKey},
 		{name: "explicit key pool", providerID: "openai", method: provider.KeyPool, wantError: "cannot be provisioned"},
-		{name: "explicit OAuth noninteractive", providerID: "openai", method: provider.OAuthSIWC, wantPlan: "openai", wantMethod: provider.OAuthSIWC},
+		{name: "explicit OAuth noninteractive", providerID: "openai", method: provider.OAuthSIWC, wantPlan: "openai-oauth", wantMethod: provider.OAuthSIWC},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateGatewayAuthProvision(t)
@@ -493,7 +494,7 @@ func TestGatewayAuthMethodSelection(t *testing.T) {
 			} else {
 				err = gatewayAuthProvision(context.Background(), &clientConfig{}, tc.providerID, "", tc.method, tc.stdin, input, &out, fakeGatewayOAuthLogin)
 			}
-			if tc.terminal && (!strings.Contains(out.String(), "OAuth (oauth-siwc)") || !strings.Contains(out.String(), "API Key (api-key)") || strings.Contains(out.String(), "key-pool")) {
+			if tc.terminal && (!strings.Contains(out.String(), "OAuth (Sign in with ChatGPT)") || !strings.Contains(out.String(), "API Key (api-key)") || strings.Contains(out.String(), "key-pool")) {
 				t.Fatal("expected a prompt offering only OAuth and API key")
 			}
 			if tc.wantError != "" {
@@ -518,7 +519,7 @@ func TestGatewayAuthSameProviderPlans(t *testing.T) {
 		derived         string
 	}{
 		{provider.OAuthSIWC, provider.APIKey, "openai-api-key"},
-		{provider.APIKey, provider.OAuthSIWC, "openai-siwc"},
+		{provider.APIKey, provider.OAuthSIWC, "openai-oauth"},
 	} {
 		t.Run(tc.derived, func(t *testing.T) {
 			isolateGatewayAuthProvision(t)
@@ -626,8 +627,111 @@ func TestGatewayAuthRemoteLegacyPlan(t *testing.T) {
 	if err := gatewayAuthProvision(ctx, cfg, "openai", "", provider.OAuthSIWC, false, nil, io.Discard, fakeGatewayOAuthLogin); err != nil {
 		t.Fatal(err)
 	}
-	assertGatewayAuthPlan(t, "openai-siwc", provider.OAuthSIWC)
+	assertGatewayAuthPlan(t, "openai-oauth", provider.OAuthSIWC)
 	if _, found, err := readGatewayAuthPlan("openai"); found || err != nil {
 		t.Fatalf("unexpected local plan with daemon plan ID, found %t, error %v", found, err)
+	}
+}
+
+func TestGatewayAuthPublicOAuthMethod(t *testing.T) {
+	for _, tc := range []struct {
+		target, method, wantError string
+	}{
+		{"openai", "oauth", "--stdin requires api-key authentication"},
+		{"anthropic", "oauth", "no matching login method is supported by provider"},
+		{"openai", "oauth-siwc", "invalid authentication method; use --method oauth or --method api-key"},
+	} {
+		t.Run(tc.target+"/"+tc.method, func(t *testing.T) {
+			isolateGatewayAuthProvision(t)
+			err := cmdGateway(&clientConfig{}, []string{"auth", "login", tc.target, "--method", tc.method, "--stdin"})
+			if err == nil || err.Error() != tc.wantError {
+				t.Fatalf("expected %q, got %v", tc.wantError, err)
+			}
+		})
+	}
+}
+
+func TestGatewayAuthDefaultOAuthPlanConflict(t *testing.T) {
+	isolateGatewayAuthProvision(t)
+	ctx := context.Background()
+	cfg := &clientConfig{}
+	login := func(siwc.Store, gatewaySIWCStatusEntry) error {
+		t.Fatal("OAuth ran despite a conflicting plan")
+		return nil
+	}
+	const id = "openai-oauth"
+	if err := gatewayAuthProvision(ctx, cfg, "openai", id, provider.APIKey, true, strings.NewReader("original"), io.Discard, login); err != nil {
+		t.Fatal(err)
+	}
+	if err := gatewayAuthProvision(ctx, cfg, "openai", "", provider.OAuthSIWC, false, nil, io.Discard, login); err == nil || !strings.Contains(err.Error(), "different provider or authentication") {
+		t.Fatalf("expected default OAuth plan conflict, got %v", err)
+	}
+	plan := assertGatewayAuthPlan(t, id, provider.APIKey)
+	key, err := gatewayAuthStore().Secrets.Get(plan.EffectiveAuth().Ref)
+	if err != nil || key != "original" {
+		t.Fatal("default OAuth plan conflict changed the credential")
+	}
+}
+
+func TestGatewayAuthLegacyLocalOAuthPlan(t *testing.T) {
+	isolateGatewayAuthProvision(t)
+	dir := filepath.Join(expandPath("~/.crabbro"), "gateway", "plans")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const id = "openai-siwc"
+	path := filepath.Join(dir, id+".yaml")
+	body := []byte(`version: 1
+id: openai-siwc
+provider: openai
+auth: {kind: oauth-siwc, sessionRef: legacy_session, hostIdRef: legacy_host}
+endpoints:
+  openai-responses: {baseUrl: https://api.openai.com/v1}
+models:
+  example: {}
+`)
+	if err := os.WriteFile(path, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := assertGatewayAuthPlan(t, id, provider.OAuthSIWC).EffectiveAuth()
+	store := gatewayAuthStore()
+	if err := store.Save(legacy.SessionRef, siwc.Tokens{AccessToken: "legacy-test-token"}); err != nil {
+		t.Fatal(err)
+	}
+	hostID, err := store.HostID(legacy.HostIDRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	cfg := &clientConfig{}
+	for _, target := range []struct{ name, plan string }{{id, ""}, {"openai", id}} {
+		called := false
+		err := gatewayAuthProvision(ctx, cfg, target.name, target.plan, provider.OAuthSIWC, false, nil, io.Discard, func(loginStore siwc.Store, refs gatewaySIWCStatusEntry) error {
+			called = true
+			if loginStore.Secrets.Dir != store.Secrets.Dir || refs.PlanID != id || refs.SessionRef != legacy.SessionRef || refs.HostIDRef != legacy.HostIDRef {
+				t.Fatal("legacy login did not reuse existing credential references")
+			}
+			return nil
+		})
+		if err != nil || !called {
+			t.Fatalf("legacy OAuth login did not run: %v", err)
+		}
+	}
+	if err := gatewayAuthProvision(ctx, cfg, "openai", "", provider.OAuthSIWC, false, nil, io.Discard, fakeGatewayOAuthLogin); err != nil {
+		t.Fatal(err)
+	}
+	assertGatewayAuthPlan(t, "openai-oauth", provider.OAuthSIWC)
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, body) {
+		t.Fatal("legacy plan changed")
+	}
+	tokens, err := store.Load(legacy.SessionRef)
+	if err != nil || tokens.AccessToken != "legacy-test-token" {
+		t.Fatal("legacy session changed")
+	}
+	afterHostID, err := store.HostID(legacy.HostIDRef)
+	if err != nil || afterHostID != hostID {
+		t.Fatal("legacy host ID changed")
 	}
 }

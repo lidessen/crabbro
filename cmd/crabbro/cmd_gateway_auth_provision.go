@@ -45,7 +45,8 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 		return nil
 	}
 	p, isProvider := provider.Lookup(target)
-	if planID == "" {
+	explicitPlan := planID != ""
+	if !explicitPlan {
 		local, found, err := readGatewayAuthPlan(target)
 		if err != nil {
 			return err
@@ -67,7 +68,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 					return loginExisting(refs)
 				}
 				if !isProvider {
-					return errors.New("existing plan uses oauth-siwc")
+					return errors.New("existing plan uses oauth authentication")
 				}
 				planID = gatewayAuthDerivedPlanID(target, method)
 			case isProvider && method != "" && errors.Is(remoteErr, errGatewayPlanNotSIWC):
@@ -75,6 +76,13 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 			case !isProvider || !errors.Is(remoteErr, errGatewayPlanNotFound):
 				return remoteErr
 			}
+		}
+		method, err = selectGatewayAuthMethod(p, method, fromStdin, input, out)
+		if err != nil {
+			return err
+		}
+		if method == provider.OAuthSIWC {
+			planID = gatewayAuthDerivedPlanID(target, method)
 		}
 	} else if !isProvider {
 		return errors.New("provider not found")
@@ -96,9 +104,11 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 			method = auth.Kind
 		}
 	}
-	method, err = selectGatewayAuthMethod(p, method, fromStdin, input, out)
-	if err != nil {
-		return err
+	if explicitPlan {
+		method, err = selectGatewayAuthMethod(p, method, fromStdin, input, out)
+		if err != nil {
+			return err
+		}
 	}
 	if existing != nil {
 		return loginGatewayExisting(existing, method, fromStdin, input, out, loginExisting)
@@ -199,7 +209,7 @@ func gatewayAuthPlanMatches(plan *config.Plan, providerID string, method provide
 }
 
 func gatewayAuthDerivedPlanID(providerID string, method provider.AuthKind) string {
-	return providerID + "-" + strings.TrimPrefix(string(method), "oauth-")
+	return providerID + "-" + method.PublicName()
 }
 
 func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer) (provider.AuthKind, error) {
@@ -230,9 +240,9 @@ func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, 
 		return choices[0], nil
 	}
 	if !gatewayAuthIsTerminal(input) {
-		return "", errors.New("choose an authentication method with --method: oauth-siwc, api-key")
+		return "", errors.New("choose an authentication method with --method: oauth, api-key")
 	}
-	if _, err := fmt.Fprint(out, "Select an authentication method:\n  1) OAuth (oauth-siwc)\n  2) API Key (api-key)\nChoice [1/2]: "); err != nil {
+	if _, err := fmt.Fprint(out, "Select an authentication method:\n  1) OAuth (Sign in with ChatGPT)\n  2) API Key (api-key)\nChoice [1/2]: "); err != nil {
 		return "", err
 	}
 	choice, err := bufio.NewReader(io.LimitReader(input, 128)).ReadString('\n')
@@ -240,9 +250,9 @@ func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, 
 		return "", errors.New("read authentication method failed")
 	}
 	switch strings.TrimSpace(choice) {
-	case "1":
+	case "1", "oauth":
 		return provider.OAuthSIWC, nil
-	case "2":
+	case "2", "api-key":
 		return provider.APIKey, nil
 	default:
 		return "", errors.New("invalid authentication method choice")

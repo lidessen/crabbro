@@ -25,6 +25,7 @@ import (
 var gatewayAuthRequest = doRequest
 
 const gatewayAuthUsage = "usage: crabbro gateway auth <providers|login|status|logout>"
+const gatewayAuthLoginUsage = "login <provider-or-plan> [--method <oauth|api-key>] [--plan <plan-id>] [--stdin] [--no-browser]"
 const gatewayAuthSessionSaved = "Gateway authentication session saved."
 
 func gatewayAuth(cfg *clientConfig, args []string) error {
@@ -33,7 +34,7 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
-		fmt.Println(gatewayAuthUsage + "\n  providers [--pretty]\n  login <provider-or-plan> [--method <kind>] [--plan <plan-id>] [--stdin] [--no-browser]\n  status [--pretty]\n  logout <plan-id>")
+		fmt.Println(gatewayAuthUsage + "\n  providers [--pretty]\n  " + gatewayAuthLoginUsage + "\n  status [--pretty]\n  logout <plan-id>")
 		return nil
 	case "providers":
 		return gatewayAuthProviders(args[1:], os.Stdout)
@@ -53,13 +54,13 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		}
 		if err := fs.Parse(loginArgs); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				fmt.Println("usage: crabbro gateway auth login <provider-or-plan> [--method <kind>] [--plan <plan-id>] [--stdin] [--no-browser]")
+				fmt.Println("usage: crabbro gateway auth " + gatewayAuthLoginUsage)
 				return nil
 			}
 			return errors.New("invalid gateway auth login options")
 		}
 		if fs.NArg() != 1 || fs.Arg(0) == "" {
-			return errors.New("usage: crabbro gateway auth login <provider-or-plan> [--method <kind>] [--plan <plan-id>] [--stdin] [--no-browser]")
+			return errors.New("usage: crabbro gateway auth " + gatewayAuthLoginUsage)
 		}
 		if *planID == "" {
 			emptyPlan := false
@@ -68,11 +69,18 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 				return errors.New("invalid gateway plan ID")
 			}
 		}
+		authKind := provider.AuthKind(*method)
+		switch *method {
+		case "oauth":
+			authKind = provider.OAuthSIWC
+		case string(provider.OAuthSIWC):
+			return errors.New("invalid authentication method; use --method oauth or --method api-key")
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
-		return gatewayAuthProvision(ctx, cfg, fs.Arg(0), *planID, provider.AuthKind(*method), *stdin, os.Stdin, os.Stdout, func(store siwc.Store, refs gatewaySIWCStatusEntry) error {
+		return gatewayAuthProvision(ctx, cfg, fs.Arg(0), *planID, authKind, *stdin, os.Stdin, os.Stdout, func(store siwc.Store, refs gatewaySIWCStatusEntry) error {
 			return gatewayAuthLogin(ctx, siwc.Client{}, store, refs, os.Stdout, !*noBrowser, openGatewayAuthBrowser, net.Listen)
 		})
 	case "logout":
@@ -108,17 +116,17 @@ func gatewayAuthProviders(args []string, out io.Writer) error {
 		return errors.New("usage: crabbro gateway auth providers [--pretty]")
 	}
 	type entry struct {
-		ID               string              `json:"id"`
-		DisplayName      string              `json:"displayName"`
-		AuthMethods      []provider.AuthKind `json:"authMethods"`
-		DefaultBaseURL   string              `json:"defaultBaseUrl"`
-		DefaultEndpoints []string            `json:"defaultEndpoints"`
+		ID               string   `json:"id"`
+		DisplayName      string   `json:"displayName"`
+		AuthMethods      []string `json:"authMethods"`
+		DefaultBaseURL   string   `json:"defaultBaseUrl"`
+		DefaultEndpoints []string `json:"defaultEndpoints"`
 	}
 	list := make([]entry, 0)
 	for _, p := range provider.List() {
 		e := entry{ID: p.ID, DisplayName: p.DisplayName, DefaultBaseURL: p.DefaultBaseURL, DefaultEndpoints: append([]string{}, p.DefaultEndpoints...)}
 		for _, m := range p.SupportedAuth {
-			e.AuthMethods = append(e.AuthMethods, m.Kind)
+			e.AuthMethods = append(e.AuthMethods, m.Kind.PublicName())
 		}
 		list = append(list, e)
 	}

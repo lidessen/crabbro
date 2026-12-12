@@ -22,6 +22,14 @@ const (
 	OAuthSIWC AuthKind = "oauth-siwc"
 )
 
+// PublicName returns the authentication method name used by the CLI.
+func (k AuthKind) PublicName() string {
+	if k == OAuthSIWC {
+		return "oauth"
+	}
+	return string(k)
+}
+
 type AuthMethodSpec struct {
 	Kind AuthKind `json:"kind"`
 }
