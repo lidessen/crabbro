@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lidessen/crabbro/internal/rule"
+	"go.yaml.in/yaml/v4"
 )
 
 func TestBuildOffloadRules(t *testing.T) {
@@ -17,8 +17,8 @@ func TestBuildOffloadRules(t *testing.T) {
 		t.Fatal(len(rs))
 	}
 	for i, want := range []struct{ host, path, prefix, model string }{{"api.openai.com", "/v1/responses", "", "plan-id/my-model"}, {"api.anthropic.com", "/v1/messages", "", "other/model"}, {"api.anthropic.com", "", "/custom", "route"}} {
-		d, e := rule.ParseYAML(rs[i].Script)
-		if e != nil {
+		var d offloadRuleDocument
+		if e := yaml.Unmarshal([]byte(rs[i].Script), &d); e != nil {
 			t.Fatal(e)
 		}
 		if rs[i].FailureMode != "fail-closed" || d.FailureMode != "fail-closed" || !strings.Contains(rs[i].Script, "failureMode: fail-closed") {
@@ -34,7 +34,8 @@ func TestBuildOffloadRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc, err := rule.ParseYAML(rs[0].Script)
+	var doc offloadRuleDocument
+	err = yaml.Unmarshal([]byte(rs[0].Script), &doc)
 	if err != nil || rs[0].FailureMode != "fail-open" || doc.FailureMode != "fail-open" || !strings.Contains(rs[0].Script, "failureMode: fail-open") {
 		t.Fatalf("explicit failure mode: rule = %+v, error = %v", rs[0], err)
 	}
@@ -86,5 +87,70 @@ offload:
 		if _, d := ValidatePlanBytes("test.yaml", "test", []byte(change)); len(d) == 0 {
 			t.Fatalf("invalid plan accepted: %s", change)
 		}
+	}
+}
+
+func TestBuildOffloadRulesRejectsInvalidParameters(t *testing.T) {
+	enabled := true
+	for _, test := range []struct {
+		name string
+		edit func(*PlanOffloadSpec)
+		want string
+	}{
+		{"protocol", func(s *PlanOffloadSpec) { s.Protocol = "invalid" }, "protocol"},
+		{"target model", func(s *PlanOffloadSpec) { s.Model = " target " }, "target model"},
+		{"description length", func(s *PlanOffloadSpec) { s.Name = strings.Repeat("x", 1025) }, "description"},
+		{"invalid rule id", func(s *PlanOffloadSpec) { s.ID = "Invalid" }, "id"},
+		{"rule file size", func(s *PlanOffloadSpec) { s.Match = &PlanOffloadMatch{Path: "/" + strings.Repeat("x", 256*1024)} }, "256 KiB"},
+		{"missing override target", func(s *PlanOffloadSpec) {
+			s.Model = ""
+			s.ModelOverrides = []PlanOffloadModelOverride{{Models: []string{"client"}}}
+		}, "modelOverrides"},
+		{"override with model", func(s *PlanOffloadSpec) {
+			s.ModelOverrides = []PlanOffloadModelOverride{{Models: []string{"client"}, Target: "target"}}
+		}, "modelOverrides"},
+		{"duplicate normalized models", func(s *PlanOffloadSpec) {
+			s.Model = ""
+			s.ModelOverrides = []PlanOffloadModelOverride{
+				{Models: []string{"client"}, Target: "target"},
+				{Models: []string{"client[4k]:high"}, Target: "other"},
+			}
+		}, "modelOverrides"},
+		{"duplicate client models", func(s *PlanOffloadSpec) { s.ClientModels = []string{"client", "client"} }, "clientModels"},
+		{"empty model map target", func(s *PlanOffloadSpec) { s.ModelMap = map[string]string{"client": ""} }, "modelMap"},
+		{"web search protocol", func(s *PlanOffloadSpec) { s.WebSearchUpstreamModel = "claude-search" }, "webSearchUpstreamModel"},
+		{"fallback protocol", func(s *PlanOffloadSpec) {
+			s.FallbackToUpstreamOn = []string{"gateway_unavailable"}
+			s.FallbackUpstreamModel = "claude-original"
+		}, "fallbackToUpstreamOn"},
+		{"fallback model without reasons", func(s *PlanOffloadSpec) { s.FallbackUpstreamModel = "claude-original" }, "fallbackUpstreamModel"},
+		{"unsupported fallback", func(s *PlanOffloadSpec) {
+			s.Protocol = "anthropic-messages"
+			s.FallbackToUpstreamOn = []string{"invalid"}
+			s.FallbackUpstreamModel = "claude-original"
+		}, "unsupported failure"},
+		{"duplicate fallback", func(s *PlanOffloadSpec) {
+			s.Protocol = "anthropic-messages"
+			s.FallbackToUpstreamOn = []string{"routing_unavailable", "routing_unavailable"}
+			s.FallbackUpstreamModel = "claude-original"
+		}, "repeats a failure"},
+		{"legacy fallback conflict", func(s *PlanOffloadSpec) {
+			s.Protocol = "anthropic-count-tokens"
+			s.FallbackToUpstreamOn = []string{"upstream_unavailable"}
+			s.FallbackUpstreamModel = "claude-original"
+			s.FallbackToUpstream = &enabled
+		}, "legacy fallback"},
+		{"embedded expression", func(s *PlanOffloadSpec) { s.Model = "prefix/${{ request.model }}" }, "expression"},
+		{"invalid expression", func(s *PlanOffloadSpec) { s.Model = "${{ request.model() }}" }, "expression"},
+		{"out of scope pipeline output", func(s *PlanOffloadSpec) { s.Model = "${{ pipeline[\"previous\"] }}" }, "expression"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			spec := PlanOffloadSpec{Protocol: "responses", Model: "target"}
+			test.edit(&spec)
+			_, err := BuildOffloadRules(&Plan{ID: "test", Offload: []PlanOffloadSpec{spec}})
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %v, want %q", err, test.want)
+			}
+		})
 	}
 }
