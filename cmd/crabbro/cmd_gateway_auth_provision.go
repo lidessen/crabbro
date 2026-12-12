@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -21,24 +20,36 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-var gatewayAuthIsTerminal = func(input io.Reader) bool {
-	file, ok := input.(*os.File)
-	if !ok {
-		return false
-	}
-	check := exec.Command("stty", "-g")
-	check.Stdin = file
-	return check.Run() == nil
-}
+var gatewayAuthIsTerminal = func(input io.Reader) bool { return tuiIsTerminal(input) }
 
 var gatewayPlanID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID string, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer, login func(siwc.Store, gatewaySIWCStatusEntry) error) (err error) {
+	var prompt *tuiPrompt
+	if !fromStdin {
+		prompt = newTUIPrompt(ctx, input, out)
+	}
+	if prompt != nil {
+		if _, err := fmt.Fprintln(out, "┌  Crabbro Gateway Auth"); err != nil {
+			return err
+		}
+		defer func() {
+			if err == nil {
+				return
+			}
+			message := "Gateway authentication failed."
+			if errors.Is(err, errTUICanceled) || ctx.Err() != nil {
+				message = "Gateway authentication canceled or timed out."
+			}
+			fmt.Fprintln(out, "└  ✗ "+message)
+		}()
+	}
+
 	if target == "" {
 		if fromStdin || !gatewayAuthIsTerminal(input) {
 			return errors.New(gatewayAuthLoginFullUsage)
 		}
-		target, err = selectGatewayAuthProvider(method, input, out)
+		target, err = selectGatewayAuthProvider(method, input, out, prompt)
 		if err != nil {
 			return err
 		}
@@ -50,11 +61,25 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 		if err := login(gatewayAuthStore(), refs); err != nil {
 			return err
 		}
+		if prompt != nil {
+			return nil
+		}
 		if _, err := fmt.Fprintln(out, gatewayAuthSessionSaved); err != nil {
 			return errors.New("print gateway authentication status failed")
 		}
 		return nil
 	}
+	loginLocal := func(plan *config.Plan, method provider.AuthKind) error {
+		if err := loginGatewayExisting(plan, method, fromStdin, input, out, prompt, loginExisting); err != nil {
+			return err
+		}
+		if prompt != nil {
+			_, placeholder := plan.Models["replace-with-model-id"]
+			return gatewayAuthSummary(out, plan.ID, plan.Provider, gatewayPlanLoginMethod(plan), gatewayAuthPlanPath(plan.ID), placeholder)
+		}
+		return nil
+	}
+
 	p, isProvider := provider.Lookup(target)
 	explicitPlan := planID != ""
 	if !explicitPlan {
@@ -63,7 +88,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 			return err
 		}
 		if found && (method == "" || !isProvider || gatewayAuthPlanMatches(local, p.ID, method)) {
-			return loginGatewayExisting(local, method, fromStdin, input, out, loginExisting)
+			return loginLocal(local, method)
 		}
 		planID = target
 		if found {
@@ -76,7 +101,13 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 					if fromStdin {
 						return errors.New("--stdin requires api-key authentication")
 					}
-					return loginExisting(refs)
+					if err := loginExisting(refs); err != nil {
+						return err
+					}
+					if prompt != nil {
+						return gatewayAuthSummary(out, refs.PlanID, "openai", provider.OAuthSIWC, "Managed by gateway daemon", false)
+					}
+					return nil
 				}
 				if !isProvider {
 					return errors.New("existing plan uses oauth authentication")
@@ -88,7 +119,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 				return remoteErr
 			}
 		}
-		method, err = selectGatewayAuthMethod(p, method, fromStdin, input, out)
+		method, err = selectGatewayAuthMethod(p, method, fromStdin, input, out, prompt)
 		if err != nil {
 			return err
 		}
@@ -116,13 +147,13 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 		}
 	}
 	if explicitPlan {
-		method, err = selectGatewayAuthMethod(p, method, fromStdin, input, out)
+		method, err = selectGatewayAuthMethod(p, method, fromStdin, input, out, prompt)
 		if err != nil {
 			return err
 		}
 	}
 	if existing != nil {
-		return loginGatewayExisting(existing, method, fromStdin, input, out, loginExisting)
+		return loginLocal(existing, method)
 	}
 	if p.DefaultBaseURL == "" || len(p.DefaultEndpoints) == 0 {
 		return errors.New("provider has no default endpoint; configure a plan manually")
@@ -195,7 +226,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 	}()
 	pending := siwc.Store{Secrets: secret.New(pendingDir)}
 	if method == provider.APIKey {
-		if err := saveGatewayAPIKey(pending.Secrets, keyRef, fromStdin, input); err != nil {
+		if err := saveGatewayAPIKey(pending.Secrets, keyRef, fromStdin, input, prompt); err != nil {
 			return err
 		}
 	} else if err := login(pending, refs); err != nil {
@@ -203,6 +234,9 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 	}
 	if err := createGatewayAuthPlan(ctx, planID, body, pendingDir, secretDir, newRefs); err != nil {
 		return err
+	}
+	if prompt != nil {
+		return gatewayAuthSummary(out, planID, p.ID, method, gatewayAuthPlanPath(planID), placeholder)
 	}
 	if method == provider.OAuthSIWC {
 		fmt.Fprintln(out, gatewayAuthSessionSaved)
@@ -237,7 +271,7 @@ func gatewayLoginMethods(p provider.ProviderSpec) []provider.AuthKind {
 	return nil
 }
 
-func selectGatewayAuthProvider(method provider.AuthKind, input io.Reader, out io.Writer) (string, error) {
+func selectGatewayAuthProvider(method provider.AuthKind, input io.Reader, out io.Writer, inline *tuiPrompt) (string, error) {
 	var choices []provider.ProviderSpec
 	for _, p := range provider.List() {
 		methods := gatewayLoginMethods(p)
@@ -251,6 +285,22 @@ func selectGatewayAuthProvider(method provider.AuthKind, input io.Reader, out io
 			return "", fmt.Errorf("no providers available for gateway auth login with --method %s", method)
 		}
 		return "", errors.New("no providers available for gateway auth login")
+	}
+
+	if inline != nil {
+		options := make([]tuiOption, 0, len(choices))
+		for _, p := range choices {
+			var methods []string
+			for _, method := range gatewayLoginMethods(p) {
+				methods = append(methods, string(method))
+			}
+			options = append(options, tuiOption{
+				value: p.ID,
+				label: fmt.Sprintf("%s (%s)", p.DisplayName, p.ID),
+				hint:  strings.Join(methods, ", "),
+			})
+		}
+		return inline.selectOption("Select a provider", "Provider", options)
 	}
 
 	var prompt strings.Builder
@@ -295,7 +345,7 @@ func gatewayAuthDerivedPlanID(providerID string, method provider.AuthKind) strin
 	return providerID + "-" + string(method)
 }
 
-func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer) (provider.AuthKind, error) {
+func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer, prompt *tuiPrompt) (provider.AuthKind, error) {
 	choices := gatewayLoginMethods(p)
 	if method != "" {
 		if !slices.Contains(choices, method) {
@@ -317,17 +367,25 @@ func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, 
 	if len(choices) == 1 {
 		return choices[0], nil
 	}
+	if prompt != nil {
+		method, err := prompt.selectOption("Select an authentication method", "Authentication", []tuiOption{
+			{value: string(provider.OAuthSIWC), label: "OAuth (Sign in with ChatGPT)", hint: "Use your ChatGPT / Codex subscription"},
+			{value: string(provider.APIKey), label: "API Key", hint: "Direct API key"},
+		})
+		return provider.AuthKind(method), err
+	}
+
 	if !gatewayAuthIsTerminal(input) {
 		return "", errors.New("choose an authentication method with --method: oauth, api-key")
 	}
 	if _, err := fmt.Fprint(out, "Select an authentication method:\n  1) OAuth (Sign in with ChatGPT)\n  2) API Key (api-key)\nChoice [1/2]: "); err != nil {
 		return "", err
 	}
-	choice, err := bufio.NewReader(io.LimitReader(input, 128)).ReadString('\n')
+	choice, err := readGatewayAuthLine(input, 128)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", errors.New("read authentication method failed")
 	}
-	switch strings.TrimSpace(choice) {
+	switch strings.TrimSpace(string(choice)) {
 	case "1", "oauth":
 		return provider.OAuthSIWC, nil
 	case "2", "api-key":
@@ -338,7 +396,7 @@ func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, 
 }
 
 func readGatewayAuthPlan(id string) (*config.Plan, bool, error) {
-	path := filepath.Join(expandPath("~/.crabbro"), "gateway", "plans", id+".yaml")
+	path := gatewayAuthPlanPath(id)
 	fi, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
@@ -357,7 +415,7 @@ func readGatewayAuthPlan(id string) (*config.Plan, bool, error) {
 	return p, true, nil
 }
 
-func loginGatewayExisting(p *config.Plan, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer, login func(gatewaySIWCStatusEntry) error) error {
+func loginGatewayExisting(p *config.Plan, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer, prompt *tuiPrompt, login func(gatewaySIWCStatusEntry) error) error {
 	existingMethod := gatewayPlanLoginMethod(p)
 	if method != "" && method != existingMethod {
 		return errors.New("authentication method does not match existing plan")
@@ -369,8 +427,11 @@ func loginGatewayExisting(p *config.Plan, method provider.AuthKind, fromStdin bo
 		}
 		return login(gatewaySIWCStatusEntry{PlanID: p.ID, SessionRef: p.SIWC.SessionRef, HostIDRef: p.SIWC.HostIDRef})
 	case provider.APIKey:
-		if err := saveGatewayAPIKey(gatewayAuthStore().Secrets, p.Credential, fromStdin, input); err != nil {
+		if err := saveGatewayAPIKey(gatewayAuthStore().Secrets, p.Credential, fromStdin, input, prompt); err != nil {
 			return err
+		}
+		if prompt != nil {
+			return nil
 		}
 		_, err := fmt.Fprintln(out, "Gateway API key saved.")
 		return err
@@ -379,23 +440,40 @@ func loginGatewayExisting(p *config.Plan, method provider.AuthKind, fromStdin bo
 	}
 }
 
-func saveGatewayAPIKey(store *secret.Store, ref string, fromStdin bool, input io.Reader) error {
+func saveGatewayAPIKey(store *secret.Store, ref string, fromStdin bool, input io.Reader, prompt *tuiPrompt) error {
+	var key string
+	var err error
+	if prompt != nil {
+		key, err = prompt.password()
+	} else {
+		key, err = readGatewayAPIKey(fromStdin, input)
+	}
+	if err != nil {
+		return err
+	}
+	if err := store.Set(ref, key); err != nil {
+		return errors.New("save gateway API key failed")
+	}
+	return nil
+}
+
+func readGatewayAPIKey(fromStdin bool, input io.Reader) (string, error) {
 	if !fromStdin {
 		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 		if err != nil {
-			return errors.New("open terminal failed; use --stdin")
+			return "", errors.New("open terminal failed; use --stdin")
 		}
 		defer tty.Close()
 		state := exec.Command("stty", "-g")
 		state.Stdin = tty
 		old, err := state.Output()
 		if err != nil {
-			return errors.New("read terminal settings failed")
+			return "", errors.New("read terminal settings failed")
 		}
 		disable := exec.Command("stty", "-echo")
 		disable.Stdin = tty
 		if err := disable.Run(); err != nil {
-			return errors.New("disable terminal echo failed")
+			return "", errors.New("disable terminal echo failed")
 		}
 		defer func() {
 			restore := exec.Command("stty", strings.TrimSpace(string(old)))
@@ -406,31 +484,46 @@ func saveGatewayAPIKey(store *secret.Store, ref string, fromStdin bool, input io
 		fmt.Fprint(tty, "API key: ")
 		input = tty
 	}
-	// Read a single bounded line without waiting for EOF on a terminal.
+	data, err := readGatewayAuthLine(input, 65536)
+	if err != nil {
+		return "", errors.New("read API key failed")
+	}
+	key := strings.TrimSpace(string(data))
+	if key == "" {
+		return "", errors.New("invalid API key input")
+	}
+	return key, nil
+}
+
+// Read one bounded line without consuming input intended for the next prompt.
+func readGatewayAuthLine(input io.Reader, limit int) ([]byte, error) {
 	var data []byte
 	var b [1]byte
-	for len(data) <= 65536 {
-		n, err := input.Read(b[:])
-		if n > 0 {
-			if b[0] == '\n' {
-				break
-			}
-			data = append(data, b[0])
+	for len(data) <= limit {
+		_, err := io.ReadFull(input, b[:])
+		if errors.Is(err, io.EOF) || (err == nil && b[0] == '\n') {
+			return data, nil
 		}
 		if err != nil {
-			if err != io.EOF {
-				return errors.New("read API key failed")
-			}
-			break
+			return nil, err
+		}
+		data = append(data, b[0])
+	}
+	return nil, errors.New("input line is too long")
+}
+
+func gatewayAuthPlanPath(id string) string {
+	return filepath.Join(expandPath("~/.crabbro"), "gateway", "plans", id+".yaml")
+}
+
+func gatewayAuthSummary(out io.Writer, id, providerID string, method provider.AuthKind, path string, placeholder bool) error {
+	if placeholder {
+		if _, err := fmt.Fprintln(out, "│  Replace the placeholder model in the plan with a model ID before use."); err != nil {
+			return err
 		}
 	}
-	if len(data) > 65536 || strings.TrimSpace(string(data)) == "" {
-		return errors.New("invalid API key input")
-	}
-	if err := store.Set(ref, strings.TrimSpace(string(data))); err != nil {
-		return errors.New("save gateway API key failed")
-	}
-	return nil
+	_, err := fmt.Fprintf(out, "│  Plan: %s\n│  Provider: %s\n│  Authentication: %s\n│  Plan file: %s\n└  ✓ Gateway authentication saved.\n", id, providerID, method, path)
+	return err
 }
 
 func createGatewayAuthPlan(ctx context.Context, id string, body []byte, pendingDir, secretDir string, refs []string) (err error) {

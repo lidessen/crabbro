@@ -81,7 +81,7 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		return gatewayAuthProvision(ctx, cfg, fs.Arg(0), *planID, authKind, *stdin, os.Stdin, os.Stdout, func(store siwc.Store, refs gatewaySIWCStatusEntry) error {
-			return gatewayAuthLogin(ctx, siwc.Client{}, store, refs, os.Stdout, !*noBrowser, openGatewayAuthBrowser, net.Listen)
+			return gatewayAuthLogin(ctx, siwc.Client{}, store, refs, os.Stdout, !*stdin && tuiIsTerminal(os.Stdin) && tuiIsTerminal(os.Stdout), !*noBrowser, openGatewayAuthBrowser, net.Listen)
 		})
 	case "logout":
 		if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
@@ -222,7 +222,7 @@ func openGatewayAuthBrowser(ctx context.Context, authURL string) error {
 	return nil
 }
 
-func gatewayAuthLogin(ctx context.Context, client siwc.Client, store siwc.Store, refs gatewaySIWCStatusEntry, out io.Writer, launch bool, openBrowser func(context.Context, string) error, listen func(string, string) (net.Listener, error)) error {
+func gatewayAuthLogin(ctx context.Context, client siwc.Client, store siwc.Store, refs gatewaySIWCStatusEntry, out io.Writer, animate, launch bool, openBrowser func(context.Context, string) error, listen func(string, string) (net.Listener, error)) error {
 	hostID, err := store.HostID(refs.HostIDRef)
 	if err != nil {
 		return errors.New("prepare gateway host ID failed")
@@ -271,12 +271,15 @@ func gatewayAuthLogin(ctx context.Context, client siwc.Client, store siwc.Store,
 	if launch && openBrowser(ctx, authURL) != nil {
 		fmt.Fprintln(out, "Could not open a browser; open the URL above manually.")
 	}
+	stopWaiting := tuiSpinner(ctx, out, animate, "Waiting for browser authorization...")
+	defer stopWaiting()
 	select {
 	case <-ctx.Done():
 		return errors.New("gateway authentication canceled or timed out")
 	case <-serveErr:
 		return errors.New("authentication callback listener stopped")
 	case result := <-callbacks:
+		stopWaiting()
 		tokens, err := client.Exchange(ctx, d, attempt, result.callback)
 		if err != nil || tokens.IDToken == "" || !tokens.GrantedDirect() {
 			return errors.New("gateway authentication exchange or verification failed")

@@ -276,7 +276,7 @@ func TestGatewayAuthLoginRoundTrip(t *testing.T) {
 						}
 					})
 				}
-				return gatewayAuthLogin(ctx, client, pending, refs, &output, true, func(ctx context.Context, raw string) error {
+				return gatewayAuthLogin(ctx, client, pending, refs, &output, false, true, func(ctx context.Context, raw string) error {
 					if test.cancelLogin {
 						cancel()
 						return nil
@@ -453,11 +453,12 @@ func TestGatewayAuthLoginNoBrowser(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var out bytes.Buffer
-	err := gatewayAuthLogin(ctx, client, siwc.Store{Secrets: secret.New(t.TempDir())}, gatewaySIWCStatusEntry{SessionRef: "session", HostIDRef: "host"}, &out, false, func(context.Context, string) error {
+	err := gatewayAuthLogin(ctx, client, siwc.Store{Secrets: secret.New(t.TempDir())}, gatewaySIWCStatusEntry{SessionRef: "session", HostIDRef: "host"}, &out, false, false, func(context.Context, string) error {
 		t.Error("browser launched with --no-browser")
 		return nil
 	}, func(string, string) (net.Listener, error) { return listener, nil })
-	if err == nil || !strings.Contains(out.String(), issuer+"/authorize?") {
+	if err == nil || !strings.Contains(out.String(), issuer+"/authorize?") ||
+		strings.Count(out.String(), "Waiting for browser authorization...") != 1 || strings.Contains(out.String(), "\x1b") {
 		t.Fatal("expected URL and canceled login")
 	}
 }
@@ -485,7 +486,7 @@ func TestGatewayAuthMethodSelection(t *testing.T) {
 			if tc.selectionOnly {
 				spec, _ := provider.Lookup(tc.providerID)
 				var selected provider.AuthKind
-				selected, err = selectGatewayAuthMethod(spec, tc.method, tc.stdin, input, &out)
+				selected, err = selectGatewayAuthMethod(spec, tc.method, tc.stdin, input, &out, nil)
 				if err != nil || selected != tc.wantMethod {
 					t.Fatalf("expected %s, got %s (%v)", tc.wantMethod, selected, err)
 				}
