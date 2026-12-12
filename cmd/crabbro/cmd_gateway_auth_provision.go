@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
@@ -33,6 +34,15 @@ var gatewayAuthIsTerminal = func(input io.Reader) bool {
 var gatewayPlanID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID string, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer, login func(siwc.Store, gatewaySIWCStatusEntry) error) (err error) {
+	if target == "" {
+		if fromStdin || !gatewayAuthIsTerminal(input) {
+			return errors.New(gatewayAuthLoginFullUsage)
+		}
+		target, err = selectGatewayAuthProvider(method, input, out)
+		if err != nil {
+			return err
+		}
+	}
 	if !gatewayPlanID.MatchString(target) || (planID != "" && !gatewayPlanID.MatchString(planID)) {
 		return errors.New("invalid gateway plan or provider ID")
 	}
@@ -225,6 +235,60 @@ func gatewayLoginMethods(p provider.ProviderSpec) []provider.AuthKind {
 		return []provider.AuthKind{provider.APIKey}
 	}
 	return nil
+}
+
+func selectGatewayAuthProvider(method provider.AuthKind, input io.Reader, out io.Writer) (string, error) {
+	var choices []provider.ProviderSpec
+	for _, p := range provider.List() {
+		methods := gatewayLoginMethods(p)
+		if p.DefaultBaseURL != "" && len(p.DefaultEndpoints) > 0 && len(methods) > 0 &&
+			(method == "" || slices.Contains(methods, method)) {
+			choices = append(choices, p)
+		}
+	}
+	if len(choices) == 0 {
+		if method != "" {
+			return "", fmt.Errorf("no providers available for gateway auth login with --method %s", method)
+		}
+		return "", errors.New("no providers available for gateway auth login")
+	}
+
+	var prompt strings.Builder
+	fmt.Fprintln(&prompt, "Select a provider:")
+	for i, p := range choices {
+		methods := gatewayLoginMethods(p)
+		names := make([]string, len(methods))
+		for j, method := range methods {
+			names[j] = string(method)
+		}
+		fmt.Fprintf(&prompt, "  %d. %s (%s) [%s]\n", i+1, p.DisplayName, p.ID, strings.Join(names, ", "))
+	}
+	fmt.Fprint(&prompt, "Choice [number or provider ID]: ")
+	if _, err := io.WriteString(out, prompt.String()); err != nil {
+		return "", err
+	}
+
+	// Read only this line so the authentication method prompt can read the next one.
+	var line [128]byte
+	for i := range line {
+		_, err := io.ReadFull(input, line[i:i+1])
+		if err == io.EOF || (err == nil && line[i] == '\n') {
+			choice := strings.TrimSpace(string(line[:i]))
+			if number, err := strconv.Atoi(choice); err == nil && number >= 1 && number <= len(choices) {
+				return choices[number-1].ID, nil
+			}
+			for _, p := range choices {
+				if choice == p.ID {
+					return p.ID, nil
+				}
+			}
+			break
+		}
+		if err != nil {
+			return "", errors.New("read provider choice failed")
+		}
+	}
+	return "", errors.New("invalid provider choice; enter a listed number or provider ID")
 }
 
 func gatewayAuthDerivedPlanID(providerID string, method provider.AuthKind) string {

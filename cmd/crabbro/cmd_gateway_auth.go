@@ -25,7 +25,8 @@ import (
 var gatewayAuthRequest = doRequest
 
 const gatewayAuthUsage = "usage: crabbro gateway auth <providers|login|status|logout>"
-const gatewayAuthLoginUsage = "login <provider-or-plan> [--method <oauth|api-key>] [--plan <plan-id>] [--stdin] [--no-browser]"
+const gatewayAuthLoginUsage = "login [provider-or-plan] [--method <oauth|api-key>] [--plan <plan-id>] [--stdin] [--no-browser]"
+const gatewayAuthLoginFullUsage = "usage: crabbro gateway auth " + gatewayAuthLoginUsage
 const gatewayAuthSessionSaved = "Gateway authentication session saved."
 
 func gatewayAuth(cfg *clientConfig, args []string) error {
@@ -54,25 +55,25 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		}
 		if err := fs.Parse(loginArgs); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				fmt.Println("usage: crabbro gateway auth " + gatewayAuthLoginUsage)
+				fmt.Println(gatewayAuthLoginFullUsage)
 				return nil
 			}
 			return errors.New("invalid gateway auth login options")
 		}
-		if fs.NArg() != 1 || fs.Arg(0) == "" {
-			return errors.New("usage: crabbro gateway auth " + gatewayAuthLoginUsage)
+		if fs.NArg() > 1 || (fs.NArg() == 1 && fs.Arg(0) == "") {
+			return errors.New(gatewayAuthLoginFullUsage)
 		}
-		if *planID == "" {
-			emptyPlan := false
-			fs.Visit(func(f *flag.Flag) { emptyPlan = emptyPlan || f.Name == "plan" })
-			if emptyPlan {
-				return errors.New("invalid gateway plan ID")
-			}
+		var planSet, methodSet bool
+		fs.Visit(func(f *flag.Flag) {
+			planSet = planSet || f.Name == "plan"
+			methodSet = methodSet || f.Name == "method"
+		})
+		if planSet && *planID == "" {
+			return errors.New("invalid gateway plan ID")
 		}
 		authKind := provider.AuthKind(*method)
-		switch authKind {
-		case "", provider.APIKey, provider.OAuthSIWC:
-		default:
+		if authKind != provider.APIKey && authKind != provider.OAuthSIWC &&
+			(authKind != "" || (fs.NArg() == 0 && methodSet)) {
 			return errors.New("invalid authentication method; use --method oauth or --method api-key")
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

@@ -168,7 +168,12 @@ see [gateway-managed Advisor](docs/design/gateway.md#local-anthropic-advisor).
 
 `gemini-decisions` is available as a route/upstream protocol; it has no ingress endpoint.
 
-Run `crabbro gateway auth login openai` in a terminal to choose OAuth (Sign in with
+Run `crabbro gateway auth login [provider-or-plan]` in a terminal. Omit the
+argument to choose a provider by number or ID. If you supply `--method`, the
+picker lists only providers that support that method. Supply a provider or plan
+ID when running without a terminal or with `--stdin`.
+
+Run `crabbro gateway auth login openai` to choose OAuth (Sign in with
 ChatGPT) or an API key. Use `crabbro gateway auth login openai --method oauth` to
 select OAuth directly, or use `--method api-key --stdin` to read an API key from
 standard input. OAuth uses a browser for sign-in. Add `--no-browser` to open the

@@ -511,6 +511,57 @@ func TestGatewayAuthMethodSelection(t *testing.T) {
 	}
 }
 
+func TestGatewayAuthInteractiveProviderSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, wantError string
+		method                 provider.AuthKind
+	}{
+		{name: "provider ID then method", input: "openai\noauth\n"},
+		{name: "number with OAuth filter", input: "1\n", method: provider.OAuthSIWC},
+		{name: "unknown provider ID", input: "unknown-provider\n", wantError: "invalid provider choice"},
+		{name: "out of range number", input: "0\n", wantError: "invalid provider choice"},
+		{name: "provider excluded by OAuth filter", input: "anthropic\n", method: provider.OAuthSIWC, wantError: "invalid provider choice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateGatewayAuthProvision(t)
+			gatewayAuthIsTerminal = func(io.Reader) bool { return true }
+			var out bytes.Buffer
+			err := gatewayAuthProvision(context.Background(), &clientConfig{}, "", "", tc.method, false, strings.NewReader(tc.input), &out, fakeGatewayOAuthLogin)
+			if !strings.Contains(out.String(), "OpenAI (openai) [api-key, oauth]") ||
+				!strings.Contains(out.String(), "Choice [number or provider ID]:") {
+				t.Fatalf("missing provider prompt: %q", out.String())
+			}
+			if tc.method == provider.OAuthSIWC && (!strings.Contains(out.String(), "1. OpenAI") ||
+				strings.Contains(out.String(), "(anthropic)") || strings.Contains(out.String(), "Select an authentication method:")) {
+				t.Fatalf("unexpected OAuth prompt: %q", out.String())
+			}
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("expected %q, got %v", tc.wantError, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertGatewayAuthPlan(t, "openai-oauth", provider.OAuthSIWC)
+		})
+	}
+}
+
+func TestGatewayAuthLoginRequiresTargetWithoutInteractiveInput(t *testing.T) {
+	isolateGatewayAuthProvision(t)
+	if err := gatewayAuth(&clientConfig{}, []string{"login"}); err == nil || err.Error() != gatewayAuthLoginFullUsage {
+		t.Fatalf("expected login usage, got %v", err)
+	}
+	gatewayAuthIsTerminal = func(io.Reader) bool { return true }
+	for _, args := range [][]string{{"login", "--stdin"}, {"login", "openai", "anthropic"}} {
+		if err := gatewayAuth(&clientConfig{}, args); err == nil || err.Error() != gatewayAuthLoginFullUsage {
+			t.Fatalf("expected login usage for %v, got %v", args, err)
+		}
+	}
+}
+
 func TestGatewayAuthSameProviderPlans(t *testing.T) {
 	for _, tc := range []struct {
 		base, alternate provider.AuthKind
