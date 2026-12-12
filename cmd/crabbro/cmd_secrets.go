@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -75,11 +77,15 @@ func cmdSecrets(cfg *clientConfig, args []string) error {
 		if *fromEnv != "" {
 			val = os.Getenv(*fromEnv)
 		} else {
-			b, err := io.ReadAll(io.LimitReader(os.Stdin, 64*1024))
+			prompt := newTUIPrompt(context.Background(), os.Stdin, os.Stdout)
+			var err error
+			val, err = readSecretValue(os.Stdin, prompt)
+			if errors.Is(err, errTUICanceled) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
-			val = string(b)
 		}
 		val = strings.TrimSpace(val)
 		if val == "" {
@@ -95,4 +101,27 @@ func cmdSecrets(cfg *clientConfig, args []string) error {
 	default:
 		return fmt.Errorf("unknown secrets command: %s", args[0])
 	}
+}
+
+func readSecretValue(input io.Reader, prompt *tuiPrompt) (string, error) {
+	if prompt == nil {
+		data, err := io.ReadAll(io.LimitReader(input, 64*1024))
+		return string(data), err
+	}
+	if _, err := fmt.Fprintln(prompt.out, "┌  Crabbro Secrets"); err != nil {
+		return "", err
+	}
+	value, err := prompt.passwordWithLabel("Enter secret value", "Secret value")
+	switch {
+	case errors.Is(err, errTUICanceled):
+		_, writeErr := fmt.Fprintln(prompt.out, "└  Secret entry canceled.")
+		if writeErr != nil {
+			return "", writeErr
+		}
+	case err != nil:
+		fmt.Fprintln(prompt.out, "└  ✗ Secret entry failed.")
+	default:
+		_, err = fmt.Fprintln(prompt.out, "└  ✓ Secret value entered.")
+	}
+	return value, err
 }

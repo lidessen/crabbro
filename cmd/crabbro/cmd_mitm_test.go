@@ -1229,45 +1229,27 @@ func TestDefaultCertPath(t *testing.T) {
 // confirm
 // ---------------------------------------------------------------------------
 
-func TestConfirm_Yes(t *testing.T) {
-	// Simulate user typing "y".
-	r, w, _ := os.Pipe()
-	w.WriteString("y\n")
-	w.Close()
-
-	oldStdin := os.Stdin
-	os.Stdin = r
-	defer func() { os.Stdin = oldStdin }()
-
-	if !confirm("Proceed?") {
-		t.Error("expected confirm true for 'y'")
+func TestConfirmWithPipedInput(t *testing.T) {
+	input, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestConfirm_No(t *testing.T) {
-	r, w, _ := os.Pipe()
-	w.WriteString("n\n")
-	w.Close()
-
-	oldStdin := os.Stdin
-	os.Stdin = r
-	defer func() { os.Stdin = oldStdin }()
-
-	if confirm("Proceed?") {
-		t.Error("expected confirm false for 'n'")
+	defer input.Close()
+	defer writer.Close()
+	if _, err := writer.WriteString("y\nn\n\n"); err != nil {
+		t.Fatal(err)
 	}
-}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-func TestConfirm_Empty(t *testing.T) {
-	r, w, _ := os.Pipe()
-	w.WriteString("\n")
-	w.Close()
+	originalStdin := os.Stdin
+	os.Stdin = input
+	defer func() { os.Stdin = originalStdin }()
 
-	oldStdin := os.Stdin
-	os.Stdin = r
-	defer func() { os.Stdin = oldStdin }()
-
-	if confirm("Proceed?") {
-		t.Error("expected confirm false for empty input")
+	for i, want := range []bool{true, false, false, false} {
+		if got := confirm("Proceed?"); got != want {
+			t.Errorf("confirmation %d = %t, want %t", i+1, got, want)
+		}
 	}
 }

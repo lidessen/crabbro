@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -75,15 +74,9 @@ func caCertDir() string {
 	return filepath.Join(home, ".crabbro", "certs")
 }
 
-// confirm prompts the user for confirmation (Y/n). Returns true if confirmed.
+// confirm asks for confirmation with No selected by default.
 func confirm(prompt string) bool {
-	fmt.Print(prompt + " [y/N] ")
-	scanner := bufio.NewScanner(os.Stdin)
-	if !scanner.Scan() {
-		return false
-	}
-	answer := strings.ToLower(strings.TrimSpace(scanner.Text()))
-	return answer == "y" || answer == "yes"
+	return tuiConfirm(context.Background(), os.Stdin, os.Stdout, prompt, false)
 }
 
 // osInstallCertCommand returns the OS-specific command to install a root CA.

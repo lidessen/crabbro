@@ -221,3 +221,76 @@ func TestTUINonTTY(t *testing.T) {
 		t.Fatal("expected one plain waiting line")
 	}
 }
+
+func TestTUIConfirm(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, summary string
+		defaultYes, want     bool
+	}{
+		{"default no", "\r", "No", false, false},
+		{"default yes", "\r", "Yes", true, true},
+		{"left", "\x1b[D\r", "Yes", false, true},
+		{"right", "\x1b[C\r", "No", true, false},
+		{"h", "h\r", "Yes", false, true},
+		{"l", "l\r", "No", true, false},
+		{"y", "y\r", "Yes", false, true},
+		{"n", "n\r", "No", true, false},
+		{"tab", "\t\r", "Yes", false, true},
+		{"escape", "\x1b", "", true, false},
+		{"interrupt", "\x03", "", true, false},
+		{"EOF", "", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			restored := false
+			prompt := tuiPrompt{out: &out, color: true, start: func() (tuiRead, func() error, error) {
+				return tuiTestReader(tc.input), func() error { restored = true; return nil }, nil
+			}}
+			if got := prompt.Confirm("Proceed?", tc.defaultYes); got != tc.want {
+				t.Errorf("confirmation = %t, want %t", got, tc.want)
+			}
+			output := out.String()
+			if !restored || !strings.Contains(output, tuiShowCursor) {
+				t.Error("terminal was not restored")
+			}
+			if !strings.Contains(output, "◆  Proceed?") || !strings.Contains(output, "\x1b[36m❯ ") {
+				t.Error("missing title or highlighted choice")
+			}
+			if tc.summary == "" {
+				if strings.Contains(output, "◇") {
+					t.Error("unexpected collapsed choice")
+				}
+			} else if !strings.HasSuffix(output, "◇  Proceed?  "+tc.summary+"\n") {
+				t.Errorf("missing collapsed %s choice", tc.summary)
+			}
+		})
+	}
+}
+
+func TestTUIConfirmNonTTY(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  bool
+	}{
+		{" YES \r\n", true},
+		{"n\n", false},
+		{"\n", false},
+		{"", false},
+		{"y", false},
+		{"\x03\n", false},
+		{"\x1b\n", false},
+	} {
+		var out bytes.Buffer
+		if got := tuiConfirm(context.Background(), strings.NewReader(tc.input), &out, "Proceed?", false); got != tc.want {
+			t.Errorf("input %q returned %t, want %t", tc.input, got, tc.want)
+		}
+		if out.String() != "Proceed? [y/N] " {
+			t.Errorf("unexpected fallback output %q", out.String())
+		}
+	}
+	input := strings.NewReader("n\ny\n")
+	if tuiConfirm(context.Background(), input, io.Discard, "First?", false) ||
+		!tuiConfirm(context.Background(), input, io.Discard, "Second?", false) {
+		t.Error("sequential confirmations did not consume one line each")
+	}
+}

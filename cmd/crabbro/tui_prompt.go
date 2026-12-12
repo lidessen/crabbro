@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	errTUICanceled    = errors.New("gateway authentication canceled")
+	errTUICanceled    = errors.New("terminal prompt canceled")
 	errTUIKeyTimeout  = errors.New("terminal key timed out")
 	errTUIUnavailable = errors.New("inline terminal prompts unavailable")
 )
@@ -34,6 +34,9 @@ const (
 	tuiText
 	tuiUp
 	tuiDown
+	tuiLeft
+	tuiRight
+	tuiTab
 	tuiHome
 	tuiEnd
 	tuiEnter
@@ -82,6 +85,8 @@ func (k *tuiKeyboard) next() (tuiKey, string, error) {
 		switch b {
 		case '\r', '\n':
 			return tuiEnter, "", nil
+		case '\t':
+			return tuiTab, "", nil
 		case 3:
 			return tuiCancel, "", nil
 		case 8, 127:
@@ -145,6 +150,10 @@ func (k *tuiKeyboard) escape() (tuiKey, error) {
 		return tuiUp, nil
 	case "B":
 		return tuiDown, nil
+	case "C":
+		return tuiRight, nil
+	case "D":
+		return tuiLeft, nil
 	case "H", "1~", "7~":
 		return tuiHome, nil
 	case "F", "4~", "8~":
@@ -214,6 +223,107 @@ func (p *tuiPrompt) run(interact func(*tuiKeyboard, *tuiFrame) (string, error)) 
 		return "", err
 	}
 	return interact(&tuiKeyboard{read: read}, frame)
+}
+
+func tuiConfirm(ctx context.Context, input io.Reader, out io.Writer, title string, defaultYes bool) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if prompt := newTUIPrompt(ctx, input, out); prompt != nil {
+		return prompt.Confirm(title, defaultYes)
+	}
+
+	hint := " [y/N] "
+	if defaultYes {
+		hint = " [Y/n] "
+	}
+	if _, err := fmt.Fprint(out, title+hint); err != nil {
+		return false
+	}
+
+	// Read only this line so subsequent confirmations can use the same input.
+	var answer []byte
+	var next [1]byte
+	for len(answer) < 64*1024 {
+		if _, err := io.ReadFull(input, next[:]); err != nil {
+			return false
+		}
+		switch next[0] {
+		case 3, 27:
+			return false
+		case '\n':
+			switch strings.ToLower(strings.TrimSpace(string(answer))) {
+			case "y", "yes":
+				return true
+			case "":
+				return defaultYes
+			default:
+				return false
+			}
+		}
+		answer = append(answer, next[0])
+	}
+	return false
+}
+
+func (p *tuiPrompt) Confirm(title string, defaultYes bool) bool {
+	yes := defaultYes
+	choice := func() string {
+		if yes {
+			return "Yes"
+		}
+		return "No"
+	}
+	_, err := p.run(func(keys *tuiKeyboard, frame *tuiFrame) (string, error) {
+		for {
+			width, _ := tuiSize(p.out)
+			options := "│  ❯ Yes    No"
+			if !yes {
+				options = "│    Yes  ❯ No"
+			}
+			options = tuiFit(options, width)
+			if p.color {
+				options = strings.Replace(options, "❯ "+choice(), "\x1b[36m❯ "+choice()+"\x1b[0m", 1)
+			}
+			if err := frame.draw([]string{
+				tuiFit("◆  "+title, width),
+				options,
+				tuiFit("│  ←/→ or tab to move · enter confirm · esc cancel", width),
+			}); err != nil {
+				return "", err
+			}
+			for {
+				key, value, err := keys.next()
+				if err != nil {
+					return "", err
+				}
+				if keys.pasting {
+					continue
+				}
+				switch key {
+				case tuiCancel:
+					return "", errTUICanceled
+				case tuiEnter:
+					return "", nil
+				case tuiLeft:
+					yes = true
+				case tuiRight:
+					yes = false
+				case tuiTab:
+					yes = !yes
+				case tuiText:
+					switch value {
+					case "h", "y", "Y":
+						yes = true
+					case "l", "n", "N":
+						yes = false
+					}
+				}
+				break
+			}
+		}
+	})
+	return err == nil && p.collapse(title, choice()) == nil && yes
 }
 
 type tuiOption struct {
@@ -330,6 +440,10 @@ func (p *tuiPrompt) drawSelect(frame *tuiFrame, title, filter string, matches []
 }
 
 func (p *tuiPrompt) password() (string, error) {
+	return p.passwordWithLabel("API key", "API key")
+}
+
+func (p *tuiPrompt) passwordWithLabel(title, label string) (string, error) {
 	var data []byte
 	overflow := false
 	value, err := p.run(func(keys *tuiKeyboard, frame *tuiFrame) (string, error) {
@@ -340,7 +454,7 @@ func (p *tuiPrompt) password() (string, error) {
 				limit = max(0, (width-5)/2)
 			}
 			mask := strings.Repeat("•", min(utf8.RuneCount(data), limit))
-			if err := frame.draw([]string{tuiFit("◆  API key", width), tuiFit("│  "+mask, width), tuiFit("│  enter confirm · esc cancel", width)}); err != nil {
+			if err := frame.draw([]string{tuiFit("◆  "+title, width), tuiFit("│  "+mask, width), tuiFit("│  enter confirm · esc cancel", width)}); err != nil {
 				return "", err
 			}
 			for {
@@ -353,7 +467,7 @@ func (p *tuiPrompt) password() (string, error) {
 					return "", errTUICanceled
 				case tuiEnter:
 					if overflow {
-						return "", errors.New("invalid API key input")
+						return "", fmt.Errorf("invalid %s input", label)
 					}
 					return strings.TrimSpace(string(data)), nil
 				case tuiBackspace:
@@ -380,9 +494,9 @@ func (p *tuiPrompt) password() (string, error) {
 		return "", err
 	}
 	if value == "" {
-		return "", errors.New("invalid API key input")
+		return "", fmt.Errorf("invalid %s input", label)
 	}
-	return value, p.collapse("API key", "••••••••")
+	return value, p.collapse(label, "••••••••")
 }
 
 func (p *tuiPrompt) collapse(label, value string) error {

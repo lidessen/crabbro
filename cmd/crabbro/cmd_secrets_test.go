@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -92,5 +94,43 @@ func TestSecretsSetRejectsInvalidArguments(t *testing.T) {
 				t.Fatalf("got error %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestReadSecretValueMasked(t *testing.T) {
+	const input = "synthetic-value"
+	for _, key := range []string{"\r", "\x1b", "\x03"} {
+		var out bytes.Buffer
+		prompt := tuiPrompt{out: &out, start: func() (tuiRead, func() error, error) {
+			return tuiTestReader(input + key), func() error { return nil }, nil
+		}}
+		value, err := readSecretValue(nil, &prompt)
+		output := out.String()
+		if strings.Contains(output, "synthetic") || strings.Contains(output, "-value") {
+			t.Fatal("secret input appeared in prompt output")
+		}
+		if !strings.Contains(output, "┌  Crabbro Secrets\n") || !strings.Contains(output, "◆  Enter secret value") ||
+			!strings.Contains(output, "│  •") {
+			t.Fatal("missing masked entry or header")
+		}
+		if key == "\r" {
+			if err != nil || value != input {
+				t.Fatal("Enter did not submit masked input")
+			}
+			if !strings.HasSuffix(output, "◇  Secret value  ••••••••\n└  ✓ Secret value entered.\n") {
+				t.Fatal("missing masked summary or footer")
+			}
+		} else if value != "" || !errors.Is(err, errTUICanceled) ||
+			!strings.HasSuffix(output, tuiShowCursor+"└  Secret entry canceled.\n") {
+			t.Fatal("secret entry did not cancel cleanly")
+		}
+	}
+}
+
+func TestReadSecretValuePiped(t *testing.T) {
+	input := "  " + strings.Repeat("x", 64*1024) + "\n"
+	got, err := readSecretValue(strings.NewReader(input), nil)
+	if err != nil || got != input[:64*1024] {
+		t.Fatal("piped input did not preserve the first 64 KiB")
 	}
 }
