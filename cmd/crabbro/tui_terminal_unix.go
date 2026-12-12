@@ -7,11 +7,16 @@ import (
 	"errors"
 	"io"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/mattn/go-isatty"
 	"golang.org/x/sys/unix"
 )
+
+func tuiPromptSignals() []os.Signal {
+	return []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+}
 
 func tuiIsTerminal(value any) bool {
 	file, ok := value.(*os.File)

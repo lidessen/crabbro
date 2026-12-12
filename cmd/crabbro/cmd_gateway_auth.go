@@ -72,16 +72,22 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 			return errors.New("invalid gateway plan ID")
 		}
 		authKind := provider.AuthKind(*method)
-		if authKind != provider.APIKey && authKind != provider.OAuthSIWC &&
-			(authKind != "" || (fs.NArg() == 0 && methodSet)) {
-			return errors.New("invalid authentication method; use --method oauth or --method api-key")
+		if authKind != "" || (fs.NArg() == 0 && methodSet) {
+			if err := validateGatewayAuthMethod(authKind); err != nil {
+				return err
+			}
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		interactive := !*stdin && tuiIsTerminal(os.Stdin) && tuiIsTerminal(os.Stdout)
+		signals := []os.Signal{os.Interrupt}
+		if interactive {
+			signals = tuiPromptSignals()
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), signals...)
 		defer stop()
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		return gatewayAuthProvision(ctx, cfg, fs.Arg(0), *planID, authKind, *stdin, os.Stdin, os.Stdout, func(store siwc.Store, refs gatewaySIWCStatusEntry) error {
-			return gatewayAuthLogin(ctx, siwc.Client{}, store, refs, os.Stdout, !*stdin && tuiIsTerminal(os.Stdin) && tuiIsTerminal(os.Stdout), !*noBrowser, openGatewayAuthBrowser, net.Listen)
+			return gatewayAuthLogin(ctx, siwc.Client{}, store, refs, os.Stdout, interactive, !*noBrowser, openGatewayAuthBrowser, net.Listen)
 		})
 	case "logout":
 		if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {

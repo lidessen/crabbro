@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+func tuiPromptSignals() []os.Signal { return []os.Signal{os.Interrupt} }
+
 func tuiIsTerminal(any) bool { return false }
 
 func tuiRawMode(*os.File) (func() error, error) { return nil, errTUIUnavailable }

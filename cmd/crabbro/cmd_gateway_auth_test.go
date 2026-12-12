@@ -469,7 +469,9 @@ func TestGatewayAuthMethodSelection(t *testing.T) {
 		method, wantMethod                           provider.AuthKind
 		terminal, stdin, selectionOnly               bool
 	}{
-		{name: "interactive OAuth", providerID: "openai", input: "oauth\n", terminal: true, wantPlan: "openai-oauth", wantMethod: provider.OAuthSIWC},
+		{name: "interactive OAuth by name", providerID: "openai", input: "oauth\n", terminal: true, wantPlan: "openai-oauth", wantMethod: provider.OAuthSIWC},
+		{name: "interactive OAuth by number", providerID: "openai", input: "1\n", terminal: true, selectionOnly: true, wantMethod: provider.OAuthSIWC},
+		{name: "invalid explicit method", providerID: "openai", method: "bogus", selectionOnly: true, wantError: `invalid --method "bogus"; valid options are oauth, api-key`},
 		{name: "interactive API key", providerID: "openai", input: "2\n", terminal: true, selectionOnly: true, wantMethod: provider.APIKey},
 		{name: "invalid choice", providerID: "openai", input: "3\n", terminal: true, wantError: "invalid authentication method choice"},
 		{name: "noninteractive ambiguity", providerID: "openai", wantError: "choose an authentication method with --method: oauth, api-key"},
@@ -487,7 +489,7 @@ func TestGatewayAuthMethodSelection(t *testing.T) {
 				spec, _ := provider.Lookup(tc.providerID)
 				var selected provider.AuthKind
 				selected, err = selectGatewayAuthMethod(spec, tc.method, tc.stdin, input, &out, nil)
-				if err != nil || selected != tc.wantMethod {
+				if tc.wantError == "" && (err != nil || selected != tc.wantMethod) {
 					t.Fatalf("expected %s, got %s (%v)", tc.wantMethod, selected, err)
 				}
 			} else {
@@ -683,13 +685,14 @@ func TestGatewayAuthRemoteLegacyPlan(t *testing.T) {
 	}
 }
 
-func TestGatewayAuthPublicOAuthMethod(t *testing.T) {
+func TestGatewayAuthPublicMethod(t *testing.T) {
 	for _, tc := range []struct {
 		target, method, wantError string
 	}{
 		{"openai", "oauth", "--stdin requires api-key authentication"},
 		{"anthropic", "oauth", "no matching login method is supported by provider"},
-		{"openai", "oauth-siwc", "invalid authentication method; use --method oauth or --method api-key"},
+		{"openai", "bogus", `invalid --method "bogus"; valid options are oauth, api-key`},
+		{"openai", "oauth-siwc", `invalid --method "oauth-siwc"; valid options are oauth, api-key`},
 	} {
 		t.Run(tc.target+"/"+tc.method, func(t *testing.T) {
 			isolateGatewayAuthProvision(t)

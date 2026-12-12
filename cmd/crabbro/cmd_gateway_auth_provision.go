@@ -345,9 +345,19 @@ func gatewayAuthDerivedPlanID(providerID string, method provider.AuthKind) strin
 	return providerID + "-" + string(method)
 }
 
+func validateGatewayAuthMethod(method provider.AuthKind) error {
+	if method == provider.OAuthSIWC || method == provider.APIKey {
+		return nil
+	}
+	return fmt.Errorf("invalid --method %q; valid options are %s, %s", method, provider.OAuthSIWC, provider.APIKey)
+}
+
 func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer, prompt *tuiPrompt) (provider.AuthKind, error) {
 	choices := gatewayLoginMethods(p)
 	if method != "" {
+		if err := validateGatewayAuthMethod(method); err != nil {
+			return "", err
+		}
 		if !slices.Contains(choices, method) {
 			return "", errors.New("no matching login method is supported by provider")
 		}
