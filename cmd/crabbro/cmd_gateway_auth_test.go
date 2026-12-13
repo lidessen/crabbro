@@ -552,6 +552,26 @@ func TestGatewayAuthInteractiveProviderSelection(t *testing.T) {
 	}
 }
 
+func TestGatewayAuthInteractiveMethodSelectionWithExistingBasePlan(t *testing.T) {
+	isolateGatewayAuthProvision(t)
+	gatewayAuthIsTerminal = func(io.Reader) bool { return true }
+	if err := gatewayAuthProvision(context.Background(), &clientConfig{}, "openai", "", provider.APIKey, true, strings.NewReader("existing-key"), io.Discard, fakeGatewayOAuthLogin); err != nil {
+		t.Fatal(err)
+	}
+	assertGatewayAuthPlan(t, "openai", provider.APIKey)
+
+	var out bytes.Buffer
+	err := gatewayAuthProvision(context.Background(), &clientConfig{}, "", "", "", false, strings.NewReader("openai\noauth\n"), &out, fakeGatewayOAuthLogin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Select an authentication method:") {
+		t.Fatalf("expected auth method prompt even when base plan exists, got %q", out.String())
+	}
+	assertGatewayAuthPlan(t, "openai", provider.APIKey)
+	assertGatewayAuthPlan(t, "openai-oauth", provider.OAuthSIWC)
+}
+
 func TestGatewayAuthLoginRequiresTargetWithoutInteractiveInput(t *testing.T) {
 	isolateGatewayAuthProvision(t)
 	if err := gatewayAuth(&clientConfig{}, []string{"login"}); err == nil || err.Error() != gatewayAuthLoginFullUsage {

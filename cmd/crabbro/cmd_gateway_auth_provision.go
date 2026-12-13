@@ -83,6 +83,12 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 	p, isProvider := provider.Lookup(target)
 	explicitPlan := planID != ""
 	if !explicitPlan {
+		if isProvider && method == "" && !fromStdin && len(gatewayLoginMethods(p)) > 1 && gatewayAuthIsTerminal(input) {
+			method, err = selectGatewayAuthMethod(p, method, fromStdin, input, out, prompt)
+			if err != nil {
+				return err
+			}
+		}
 		local, found, err := readGatewayAuthPlan(target)
 		if err != nil {
 			return err
