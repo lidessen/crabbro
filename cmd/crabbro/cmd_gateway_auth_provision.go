@@ -83,54 +83,40 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 	p, isProvider := provider.Lookup(target)
 	explicitPlan := planID != ""
 	if !explicitPlan {
-		if isProvider && method == "" && !fromStdin && len(gatewayLoginMethods(p)) > 1 && gatewayAuthIsTerminal(input) {
+		if isProvider {
 			method, err = selectGatewayAuthMethod(p, method, fromStdin, input, out, prompt)
 			if err != nil {
 				return err
 			}
-		}
-		local, found, err := readGatewayAuthPlan(target)
-		if err != nil {
-			return err
-		}
-		if found && (method == "" || !isProvider || gatewayAuthPlanMatches(local, p.ID, method)) {
-			return loginLocal(local, method)
-		}
-		planID = target
-		if found {
-			planID = gatewayAuthDerivedPlanID(target, method)
+			planID, err = nextAvailableGatewayPlanID(p.ID, method, gatewayAuthStore().Secrets.Dir)
+			if err != nil {
+				return err
+			}
 		} else {
+			local, found, err := readGatewayAuthPlan(target)
+			if err != nil {
+				return err
+			}
+			if found {
+				return loginLocal(local, method)
+			}
 			refs, remoteErr := gatewayAuthPlan(cfg, target)
-			switch {
-			case remoteErr == nil:
-				if method == "" || method == provider.OAuthSIWC {
-					if fromStdin {
-						return errors.New("--stdin requires api-key authentication")
-					}
-					if err := loginExisting(refs); err != nil {
-						return err
-					}
-					if prompt != nil {
-						return gatewayAuthSummary(out, refs.PlanID, "openai", provider.OAuthSIWC, "Managed by gateway daemon", false)
-					}
-					return nil
-				}
-				if !isProvider {
-					return errors.New("existing plan uses oauth authentication")
-				}
-				planID = gatewayAuthDerivedPlanID(target, method)
-			case isProvider && method != "" && errors.Is(remoteErr, errGatewayPlanNotSIWC):
-				planID = gatewayAuthDerivedPlanID(target, method)
-			case !isProvider || !errors.Is(remoteErr, errGatewayPlanNotFound):
+			if remoteErr != nil {
 				return remoteErr
 			}
-		}
-		method, err = selectGatewayAuthMethod(p, method, fromStdin, input, out, prompt)
-		if err != nil {
-			return err
-		}
-		if method == provider.OAuthSIWC {
-			planID = gatewayAuthDerivedPlanID(target, method)
+			if method != "" && method != provider.OAuthSIWC {
+				return errors.New("existing plan uses oauth authentication")
+			}
+			if fromStdin {
+				return errors.New("--stdin requires api-key authentication")
+			}
+			if err := loginExisting(refs); err != nil {
+				return err
+			}
+			if prompt != nil {
+				return gatewayAuthSummary(out, refs.PlanID, "openai", provider.OAuthSIWC, "Managed by gateway daemon", false)
+			}
+			return nil
 		}
 	} else if !isProvider {
 		return errors.New("provider not found")
@@ -349,6 +335,41 @@ func selectGatewayAuthProvider(method provider.AuthKind, input io.Reader, out io
 
 func gatewayAuthDerivedPlanID(providerID string, method provider.AuthKind) string {
 	return providerID + "-" + string(method)
+}
+
+func nextAvailableGatewayPlanID(providerID string, method provider.AuthKind, secretDir string) (string, error) {
+	base := providerID
+	if method == provider.OAuthSIWC {
+		base = gatewayAuthDerivedPlanID(providerID, method)
+	}
+	for i := 1; i <= 999; i++ {
+		candidate := base
+		if i > 1 {
+			candidate = fmt.Sprintf("%s-%d", base, i)
+		}
+		if _, err := os.Lstat(gatewayAuthPlanPath(candidate)); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", errors.New("check existing gateway plan failed")
+		}
+		refs := []string{candidate + "_api_key"}
+		if method == provider.OAuthSIWC {
+			refs = []string{candidate + "_siwc_session", candidate + "_siwc_host"}
+		}
+		occupied := false
+		for _, ref := range refs {
+			if _, err := os.Lstat(filepath.Join(secretDir, ref)); err == nil {
+				occupied = true
+				break
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", errors.New("check gateway secret reference failed")
+			}
+		}
+		if !occupied {
+			return candidate, nil
+		}
+	}
+	return "", errors.New("too many plans for this provider; specify a custom --plan")
 }
 
 func validateGatewayAuthMethod(method provider.AuthKind) error {

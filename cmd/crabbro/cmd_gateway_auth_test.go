@@ -586,50 +586,70 @@ func TestGatewayAuthLoginRequiresTargetWithoutInteractiveInput(t *testing.T) {
 }
 
 func TestGatewayAuthSameProviderPlans(t *testing.T) {
-	for _, tc := range []struct {
-		base, alternate provider.AuthKind
-		derived         string
+	isolateGatewayAuthProvision(t)
+	login := func(target, planID string, method provider.AuthKind, key string) error {
+		return gatewayAuthProvision(context.Background(), &clientConfig{}, target, planID, method, key != "", strings.NewReader(key), io.Discard, fakeGatewayOAuthLogin)
+	}
+
+	// Additive provider logins generate sequential non-conflicting plan IDs.
+	for _, call := range []struct {
+		target, planID string
+		method         provider.AuthKind
+		key            string
 	}{
-		{provider.OAuthSIWC, provider.APIKey, "openai-api-key"},
-		{provider.APIKey, provider.OAuthSIWC, "openai-oauth"},
+		{"openai", "", provider.APIKey, "openai-key-1"},
+		{"openai", "", provider.APIKey, "openai-key-2"},
+		{"openai", "", provider.OAuthSIWC, ""},
+		{"openai", "", provider.OAuthSIWC, ""},
+		{"google", "", provider.APIKey, "google-key-1"},
+		{"google", "", provider.APIKey, "google-key-2"},
+		{"google", "", provider.APIKey, "google-key-3"},
+		{"openai", "independent", provider.OAuthSIWC, ""},
 	} {
-		t.Run(tc.derived, func(t *testing.T) {
-			isolateGatewayAuthProvision(t)
-			login := func(target, planID string, method provider.AuthKind, stdin bool) error {
-				return gatewayAuthProvision(context.Background(), &clientConfig{}, target, planID, method, stdin, strings.NewReader("test-value"), io.Discard, fakeGatewayOAuthLogin)
-			}
-			for _, call := range []struct {
-				target, planID string
-				method         provider.AuthKind
-				stdin          bool
-			}{
-				{"openai", "openai", tc.base, tc.base == provider.APIKey},
-				{"openai", "", tc.alternate, tc.alternate == provider.APIKey},
-				{"openai", "", tc.alternate, tc.alternate == provider.APIKey},
-				{"openai", "", "", tc.base == provider.APIKey},
-				{tc.derived, "", "", tc.alternate == provider.APIKey},
-				{"openai", "independent", tc.alternate, tc.alternate == provider.APIKey},
-				{"openai", "independent", "", tc.alternate == provider.APIKey},
-			} {
-				if err := login(call.target, call.planID, call.method, call.stdin); err != nil {
-					t.Fatalf("login %s --plan %s --method %s: %v", call.target, call.planID, call.method, err)
-				}
-			}
-			assertGatewayAuthPlan(t, "openai", tc.base)
-			assertGatewayAuthPlan(t, tc.derived, tc.alternate)
-			assertGatewayAuthPlan(t, "independent", tc.alternate)
-			for _, id := range []string{"openai", "independent"} {
-				conflictingMethod := tc.base
-				if id == "openai" {
-					conflictingMethod = tc.alternate
-				}
-				if err := login("openai", id, conflictingMethod, conflictingMethod == provider.APIKey); err == nil || !strings.Contains(err.Error(), "different provider or authentication") {
-					t.Fatalf("expected explicit conflict for %s, got %v", id, err)
-				}
-			}
-			assertGatewayAuthPlan(t, "openai", tc.base)
-			assertGatewayAuthPlan(t, "independent", tc.alternate)
-		})
+		if err := login(call.target, call.planID, call.method, call.key); err != nil {
+			t.Fatalf("login %s --plan %s --method %s: %v", call.target, call.planID, call.method, err)
+		}
+	}
+
+	assertGatewayAuthPlan(t, "openai", provider.APIKey)
+	assertGatewayAuthPlan(t, "openai-2", provider.APIKey)
+	assertGatewayAuthPlan(t, "openai-oauth", provider.OAuthSIWC)
+	assertGatewayAuthPlan(t, "openai-oauth-2", provider.OAuthSIWC)
+	assertGatewayAuthPlan(t, "google", provider.APIKey)
+	assertGatewayAuthPlan(t, "google-2", provider.APIKey)
+	assertGatewayAuthPlan(t, "google-3", provider.APIKey)
+	assertGatewayAuthPlan(t, "independent", provider.OAuthSIWC)
+
+	if got, err := gatewayAuthStore().Secrets.Get("openai_api_key"); err != nil || got != "openai-key-1" {
+		t.Fatalf("expected original openai key preserved, got %q (%v)", got, err)
+	}
+
+	// Explicit plan targets or --plan refresh the matching existing plan.
+	if err := login("openai", "openai", provider.APIKey, "openai-key-1-rotated"); err != nil {
+		t.Fatal(err)
+	}
+	if err := login("openai-oauth", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := login("independent", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := gatewayAuthStore().Secrets.Get("openai_api_key"); err != nil || got != "openai-key-1-rotated" {
+		t.Fatalf("expected rotated openai key, got %q (%v)", got, err)
+	}
+
+	// Explicit --plan rejects conflicting provider or authentication method.
+	for _, tc := range []struct {
+		target, planID string
+		method         provider.AuthKind
+		key            string
+	}{
+		{"openai", "openai", provider.OAuthSIWC, ""},
+		{"openai", "independent", provider.APIKey, "conflict"},
+	} {
+		if err := login(tc.target, tc.planID, tc.method, tc.key); err == nil || !strings.Contains(err.Error(), "different provider or authentication") {
+			t.Fatalf("expected explicit conflict for %s, got %v", tc.planID, err)
+		}
 	}
 }
 
@@ -641,16 +661,21 @@ func TestGatewayAuthDerivedPlanConflict(t *testing.T) {
 	if err := login("openai", "openai", provider.OAuthSIWC, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := login("anthropic", "openai-api-key", provider.APIKey, "original"); err != nil {
+	if err := login("anthropic", "openai-2", provider.APIKey, "original"); err != nil {
 		t.Fatal(err)
 	}
-	if err := login("openai", "", provider.APIKey, "replacement"); err == nil || !strings.Contains(err.Error(), "different provider or authentication") {
-		t.Fatalf("expected derived plan conflict, got %v", err)
+	// Additive login skips occupied openai and openai-2 without modifying them.
+	if err := login("openai", "", provider.APIKey, "new-openai-key"); err != nil {
+		t.Fatal(err)
 	}
-	plan := assertGatewayAuthPlan(t, "openai-api-key", provider.APIKey)
+	assertGatewayAuthPlan(t, "openai-3", provider.APIKey)
+	plan := assertGatewayAuthPlan(t, "openai-2", provider.APIKey)
 	key, err := gatewayAuthStore().Secrets.Get(plan.Credential)
 	if plan.Provider != "anthropic" || err != nil || key != "original" {
-		t.Fatal("derived plan conflict changed the plan or credential")
+		t.Fatal("additive login changed existing plan or credential")
+	}
+	if err := login("openai", "openai-2", provider.APIKey, "replacement"); err == nil || !strings.Contains(err.Error(), "different provider or authentication") {
+		t.Fatalf("expected explicit plan conflict, got %v", err)
 	}
 }
 
@@ -728,16 +753,23 @@ func TestGatewayAuthDefaultOAuthPlanConflict(t *testing.T) {
 	isolateGatewayAuthProvision(t)
 	ctx := context.Background()
 	cfg := &clientConfig{}
-	login := func(siwc.Store, gatewaySIWCStatusEntry) error {
-		t.Fatal("OAuth ran despite a conflicting plan")
-		return nil
+	oauthRan := false
+	login := func(store siwc.Store, refs gatewaySIWCStatusEntry) error {
+		oauthRan = true
+		return fakeGatewayOAuthLogin(store, refs)
 	}
 	const id = "openai-oauth"
 	if err := gatewayAuthProvision(ctx, cfg, "openai", id, provider.APIKey, true, strings.NewReader("original"), io.Discard, login); err != nil {
 		t.Fatal(err)
 	}
-	if err := gatewayAuthProvision(ctx, cfg, "openai", "", provider.OAuthSIWC, false, nil, io.Discard, login); err == nil || !strings.Contains(err.Error(), "different provider or authentication") {
-		t.Fatalf("expected default OAuth plan conflict, got %v", err)
+	// Additive OAuth login skips the occupied openai-oauth plan and creates openai-oauth-2.
+	if err := gatewayAuthProvision(ctx, cfg, "openai", "", provider.OAuthSIWC, false, nil, io.Discard, login); err != nil || !oauthRan {
+		t.Fatalf("expected additive OAuth plan openai-oauth-2, got %v", err)
+	}
+	assertGatewayAuthPlan(t, "openai-oauth-2", provider.OAuthSIWC)
+	// Explicit --plan openai-oauth still rejects conflicting auth method without altering the secret.
+	if err := gatewayAuthProvision(ctx, cfg, "openai", id, provider.OAuthSIWC, false, nil, io.Discard, login); err == nil || !strings.Contains(err.Error(), "different provider or authentication") {
+		t.Fatalf("expected explicit OAuth plan conflict, got %v", err)
 	}
 	plan := assertGatewayAuthPlan(t, id, provider.APIKey)
 	key, err := gatewayAuthStore().Secrets.Get(plan.Credential)
