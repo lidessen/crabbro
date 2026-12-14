@@ -149,7 +149,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 		if upReq.Header.Get("User-Agent") == "" {
 			upReq.Header.Set("User-Agent", "crabbro-gateway/1.0")
 		}
-		upBody, err = transform.Request(upReq, upBody, cand.Endpoint.AuthHeader, planRequestTransform(cand.Plan), cand.Endpoint.RequestTransform, cand.ModelSpec.RequestTransform)
+		upBody, err = transformUpstreamRequest(upReq, upBody, cand)
 		if err != nil {
 			timer.Stop()
 			cancelReq()

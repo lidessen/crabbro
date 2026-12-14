@@ -573,6 +573,8 @@ models:
       promptCache: true
 ```
 
+For each generation attempt, the gateway caps an existing output budget at the selected model’s `maxOutputTokens` after translation and request transforms. Without that setting, the gateway uses 131072 as a fallback. Set the actual model limit for endpoints with a smaller or larger maximum. Omitted budgets stay omitted unless translation requires a default, as with Anthropic Messages.
+
 #### TypeSafe Jev Plan (`~/.crabbro/gateway/plans/typesafe-jev.yaml`)
 
 ```yaml
