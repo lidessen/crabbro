@@ -636,6 +636,17 @@ func TestStreamGenerationSpeedExcludesWaitAndRetry(t *testing.T) {
 	if got.Totals.OutputTokens != 100 || got.Totals.Retries != 1 || got.Totals.AvgTTFTMs < 330 {
 		t.Fatalf("totals = %+v", got.Totals)
 	}
+	// Health receives the same completed attempt as the ledger.
+	health := exec.health()
+	at := time.Now()
+	success := health.ModelSnapshot("plan-1", "claude-1", at)
+	failure := health.ModelSnapshot("plan-0", "claude-0", at)
+	if success.TTFTEWMA < 330 || success.OutputTokPerSecEWMA < 0.95*got.Totals.AvgTokensPerSec || success.OutputTokPerSecEWMA > 1.05*got.Totals.AvgTokensPerSec || success.ErrorEWMA != 0 {
+		t.Fatalf("stream health = %+v, totals = %+v", success, got.Totals)
+	}
+	if failure.ErrorEWMA <= 0 || failure.OutputTokPerSecEWMA != 0 || failure.TTFTEWMA != 0 {
+		t.Fatalf("failed attempt health = %+v", failure)
+	}
 	// Recover the measured generation time from the rate; it must exclude both
 	// the initial failed attempt and the successful attempt's first-token wait.
 	genMs := 100000 / got.Totals.AvgTokensPerSec

@@ -81,7 +81,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 				IngressProtocol: config.ProtocolTypeSafeJev,
 				RequestedModel:  model,
 				TurnPhase:       sig.TurnPhase,
-				RouteDecision:   sel.Decision,
+				RouteDecision:   sel.Decision.Wire(),
 			},
 		})
 		if e.CaptureMode == CapturePreview && rec != nil {

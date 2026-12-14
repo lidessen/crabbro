@@ -13,6 +13,10 @@ import (
 )
 
 const (
+	UrgencyForeground = "foreground"
+	UrgencyBackground = "background"
+	UrgencyHeader     = "X-Crabbro-Urgency"
+
 	PhaseDecisionCall = "DecisionCall"
 	PhaseAuxSubcall   = "AuxSubcall"
 	PhaseToolLoop     = "ToolLoop"
@@ -22,6 +26,7 @@ const (
 
 // Signals contains zero-latency deterministic attributes extracted from an incoming request.
 type Signals struct {
+	Urgency              string
 	Operation            string
 	Profile              string
 	RouteOverride        string
@@ -49,6 +54,19 @@ type Signals struct {
 	NeedAdvisorOutputLimit bool
 }
 
+// withUrgency preserves literal plan/model addresses and reserves the suffix
+// only for virtual models.
+func (sig Signals) withUrgency() Signals {
+	if sig.Urgency != UrgencyBackground {
+		sig.Urgency = UrgencyForeground
+	}
+	if base, ok := strings.CutSuffix(sig.RequestedModel, ":background"); ok && base != "" && !strings.Contains(base, "/") {
+		sig.RequestedModel = base
+		sig.Urgency = UrgencyBackground
+	}
+	return sig
+}
+
 // ExtractSignals inspects headers and JSON payload bytes without calling any external model.
 func ExtractSignals(profile, proto, family, requestedModel, sessionHint string, body []byte) Signals {
 	sig := Signals{
@@ -59,6 +77,7 @@ func ExtractSignals(profile, proto, family, requestedModel, sessionHint string, 
 		RequestedTier:        inferTierFromModel(requestedModel),
 		EstimatedInputTokens: max(1, int(float64(len(body))/3.5)),
 	}
+	sig = sig.withUrgency()
 	if family == config.FamilyDecision || proto == config.ProtocolTypeSafeJev {
 		sig.TurnPhase = PhaseDecisionCall
 		sig.NeedStructuredOutput = true

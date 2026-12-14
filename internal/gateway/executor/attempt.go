@@ -161,6 +161,7 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	}
 	upReq.Header = r.Header.Clone()
 	stripProxyHopHeaders(upReq.Header)
+	upReq.Header.Del(router.UrgencyHeader)
 	if needBridge {
 		stripSourceProtocolHeaders(upReq.Header, ingress.Protocol, cand.EndpointProto)
 	}

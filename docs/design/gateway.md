@@ -336,6 +336,16 @@ Score(c) =
   - HealthPenalty(c.plan, c.model)
 ```
 
+#### Urgency and live model speed
+
+Requests default to `foreground`. Use `worker:background`, `advisor:background`, or `X-Crabbro-Urgency: background` for latency-insensitive work. The router strips the suffix from virtual names before matching and keeps literal `plan/model` addresses intact. Both urgency levels share the base route, tier, capability checks and cooldowns.
+
+Each plan and model has separate EWMAs for errors, positive TTFT in milliseconds, and output tokens per second. Only successful generations with at least 32 output tokens and positive generation time contribute throughput. The generation interval excludes retries and the first-token wait. Idle estimates decay toward 40 tok/s, 1000 ms and zero errors with a five-minute half-life. Their influence on ranking also fades. Plan health and cooldowns remain available separately.
+
+Foreground scoring penalizes throughput below 80% of the fastest eligible peer and TTFT above both one second and 1.5 times the lowest eligible TTFT. Background scoring gives slower targets up to 0.25 extra points and increases the influence of quota surplus or deficit by 15%. Unknown speeds are neutral. Strict failover keeps its existing ordering.
+
+The router's decision includes `urgency` and a `speed` entry per eligible target with `tokPerSec`, `ttftMs` and the signed score adjustment. The shared capture and preview API exposes the net adjustment through `scores.health` only.
+
 #### 4.1 `CacheGravity(c)` — continuous TTL-aware prefix gravity
 
 Let `ttl = firstNonZero(route.policy.cacheTtlOverride, model.cacheTtl, plan.cache.ttl, 5m)` and `age = now - sessionState.lastAt`.

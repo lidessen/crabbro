@@ -26,7 +26,7 @@ func (e *Executor) health() *router.HealthStore {
 func (e *Executor) applyFailure(cand router.Candidate, fc FailureClass, latencyMs int64, routeID, sessionKey string, status int, accountedAttempts *int) {
 	now := time.Now().UTC()
 	if e.health() != nil {
-		e.health().RecordOutcome(cand.Plan.ID, true, latencyMs)
+		e.health().RecordAttempt(cand.Plan.ID, cand.Target.Model, router.AttemptMetrics{Failed: true, LatencyMs: latencyMs}, now)
 		switch fc.CooldownScope {
 		case "key":
 			e.health().EnterKeyCooldownWithReason(cand.Plan.ID, cand.CredentialRef, fc.Summary, fc.CooldownDur, now)
@@ -66,7 +66,11 @@ func (e *Executor) applyFailure(cand router.Candidate, fc FailureClass, latencyM
 func (e *Executor) recordSuccess(sel *router.Selection, cand router.Candidate, usage shared.TokenUsage, ttftMs, totalMs, genMs int64, accountedAttempts *int) {
 	now := time.Now().UTC()
 	if e.health() != nil {
-		e.health().RecordOutcome(cand.Plan.ID, false, totalMs)
+		metrics := router.AttemptMetrics{LatencyMs: totalMs}
+		if sel.Signals.Operation != "count_tokens" {
+			metrics.TTFTMs, metrics.GenMs, metrics.OutputTokens = ttftMs, genMs, usage.OutputTokens
+		}
+		e.health().RecordAttempt(cand.Plan.ID, cand.Target.Model, metrics, now)
 		e.health().ResetKeyBackoff(cand.Plan.ID, cand.CredentialRef)
 	}
 	if e.Ledger != nil {

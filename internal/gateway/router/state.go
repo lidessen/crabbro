@@ -4,6 +4,7 @@ package router
 
 import (
 	"container/list"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -189,7 +190,74 @@ type PlanHealthSnapshot struct {
 	LatencyEWMAMs float64
 }
 
+// ModelHealthSnapshot holds independent estimates for one plan and model.
+// Zero speed or TTFT denotes an unobserved metric.
+type ModelHealthSnapshot struct {
+	OutputTokPerSecEWMA             float64
+	TTFTEWMA                        float64 // milliseconds
+	ErrorEWMA                       float64
+	speedConfidence, ttftConfidence float64
+}
+
+type modelState struct {
+	speed, ttft, errors metricEWMA
+}
+
+type metricEWMA struct {
+	value float64
+	at    time.Time
+}
+
+const (
+	modelHalfLife    = 5 * time.Minute
+	healthAlpha      = 0.2
+	neutralTokPerSec = 40
+	neutralTTFTMs    = 1000
+)
+
+func (m metricEWMA) estimate(now time.Time, neutral float64) (float64, float64) {
+	if m.at.IsZero() {
+		return 0, 0
+	}
+	confidence := math.Exp2(-float64(max(0, now.Sub(m.at))) / float64(modelHalfLife))
+	return neutral + (m.value-neutral)*confidence, confidence
+}
+
+func (m *metricEWMA) observe(now time.Time, sample float64, isError bool) {
+	// After a long gap a fresh sample should replace stale history.
+	_, confidence := m.estimate(now, 0)
+	historyWeight := (1 - healthAlpha) * confidence
+	if isError {
+		m.value = historyWeight*m.value + healthAlpha*sample
+	} else {
+		m.value = historyWeight*m.value + (1-historyWeight)*sample
+	}
+	if now.After(m.at) {
+		m.at = now
+	}
+}
+
+// ModelSnapshot decays idle measurements without mutating state on preview.
+func (h *HealthStore) ModelSnapshot(planID, model string, now time.Time) ModelHealthSnapshot {
+	if h == nil {
+		return ModelHealthSnapshot{}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := h.plans[planID]
+	if st == nil {
+		return ModelHealthSnapshot{}
+	}
+	m := st.models[model]
+	var snap ModelHealthSnapshot
+	snap.OutputTokPerSecEWMA, snap.speedConfidence = m.speed.estimate(now, neutralTokPerSec)
+	snap.TTFTEWMA, snap.ttftConfidence = m.ttft.estimate(now, neutralTTFTMs)
+	snap.ErrorEWMA, _ = m.errors.estimate(now, 0)
+	return snap
+}
+
 type planState struct {
+	models         map[string]modelState
 	cooldownUntil  time.Time
 	cooldownScope  string
 	lastError      string
@@ -461,6 +529,7 @@ func (h *HealthStore) ResetCooldown(planID string) {
 		st.cooldownStep = 0
 		st.errorEWMA = 0
 		st.latencyEWMA = 0
+		st.models = nil
 		st.modelCool = map[string]time.Time{}
 		st.keyCool = map[string]time.Time{}
 		st.keyStep = map[string]int{}
@@ -515,25 +584,48 @@ func (h *HealthStore) InFlight(planID string) int {
 
 // RecordOutcome updates EWMA error rate and latency for planID.
 func (h *HealthStore) RecordOutcome(planID string, failed bool, latencyMs int64) {
+	h.RecordAttempt(planID, "", AttemptMetrics{Failed: failed, LatencyMs: latencyMs}, time.Now())
+}
+
+type AttemptMetrics struct {
+	Failed                                 bool
+	LatencyMs, TTFTMs, GenMs, OutputTokens int64
+}
+
+// RecordAttempt updates aggregate plan health and model telemetry atomically.
+func (h *HealthStore) RecordAttempt(planID, model string, a AttemptMetrics, now time.Time) {
 	if h == nil || planID == "" {
 		return
 	}
-	const alpha = 0.2
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st := h.ensureLocked(planID)
 	errSample := 0.0
-	if failed {
+	if a.Failed {
 		errSample = 1.0
 	} else {
 		st.cooldownStep = 0
 	}
-	st.errorEWMA = alpha*errSample + (1-alpha)*st.errorEWMA
-	if latencyMs > 0 {
+	if model != "" {
+		if st.models == nil {
+			st.models = make(map[string]modelState)
+		}
+		m := st.models[model]
+		m.errors.observe(now, errSample, true)
+		if !a.Failed && a.TTFTMs > 0 {
+			m.ttft.observe(now, float64(a.TTFTMs), false)
+		}
+		if !a.Failed && a.OutputTokens >= 32 && a.GenMs > 0 {
+			m.speed.observe(now, float64(a.OutputTokens)*1000/float64(a.GenMs), false)
+		}
+		st.models[model] = m
+	}
+	st.errorEWMA = healthAlpha*errSample + (1-healthAlpha)*st.errorEWMA
+	if latencyMs := a.LatencyMs; latencyMs > 0 {
 		if st.latencyEWMA == 0 {
 			st.latencyEWMA = float64(latencyMs)
 		} else {
-			st.latencyEWMA = alpha*float64(latencyMs) + (1-alpha)*st.latencyEWMA
+			st.latencyEWMA = healthAlpha*float64(latencyMs) + (1-healthAlpha)*st.latencyEWMA
 		}
 	}
 }

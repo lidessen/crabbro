@@ -90,6 +90,9 @@ func New(rtr *router.Router, secrets *secret.Store, ldg *ledger.Store, sink capt
 func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *config.Snapshot, ingress codec.IngressInfo, rawBody []byte) {
 	started := time.Now()
 	sig := router.ExtractSignals(ingress.Profile, ingress.Protocol, ingress.Family, ingress.RequestedModel, ingress.SessionHint, rawBody)
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get(router.UrgencyHeader)), router.UrgencyBackground) {
+		sig.Urgency = router.UrgencyBackground
+	}
 	sig.RouteOverride = ingress.RouteOverride
 	sig.Operation = ingress.Action
 	sig.NeedAdvisorOutputLimit = ingress.AdvisorMaxTokens != nil && *ingress.AdvisorMaxTokens == 0
@@ -121,7 +124,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		var dec *shared.RouteDecision
 		var routeID string
 		if sel != nil {
-			dec = sel.Decision
+			dec = sel.Decision.Wire()
 			if sel.Route != nil {
 				routeID = sel.Route.ID
 			}
@@ -152,7 +155,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		rec.Gateway.TurnPhase = sig.TurnPhase
 		rec.Gateway.SessionKey = secret.ScrubText(sig.SessionKey, siwcValues(snap, e.Secrets)...)
 		rec.Gateway.CacheGravity = sel.CacheGravityMax
-		rec.Gateway.RouteDecision = sel.Decision
+		rec.Gateway.RouteDecision = sel.Decision.Wire()
 	}
 
 	maxAttempts := sel.Route.Policy.EffectiveMaxAttempts()

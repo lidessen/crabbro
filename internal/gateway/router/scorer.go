@@ -43,18 +43,20 @@ type DecisionCaller func(ctx context.Context, routeID string, req *ir.DecisionRe
 
 // Candidate represents one ranked target produced by Router.Select.
 type Candidate struct {
-	CredentialRef  string
-	Target         config.Target
-	Plan           *config.Plan
-	Endpoint       *config.EndpointSpec
-	EndpointProto  string
-	ModelSpec      *config.ModelSpec
-	NativeProtocol bool
-	DecisionMode   string // native | emulated (when family == decision)
-	Calibrated     bool
-	Scores         shared.CandidateScores
-	Eligible       bool
-	RejectReason   string
+	CredentialRef   string
+	Target          config.Target
+	Plan            *config.Plan
+	Endpoint        *config.EndpointSpec
+	EndpointProto   string
+	ModelSpec       *config.ModelSpec
+	NativeProtocol  bool
+	DecisionMode    string // native | emulated (when family == decision)
+	Calibrated      bool
+	ModelHealth     ModelHealthSnapshot
+	SpeedAdjustment float64
+	Scores          shared.CandidateScores
+	Eligible        bool
+	RejectReason    string
 }
 
 // CodecTarget provides the minimal translation descriptor for a routed candidate.
@@ -88,7 +90,7 @@ type Selection struct {
 	CacheGravityMax  float64
 	Candidates       []Candidate // eligible candidates sorted descending by Score
 	AllEvaluated     []Candidate // includes rejected candidates for trace/preview
-	Decision         *shared.RouteDecision
+	Decision         *RouteDecision
 }
 
 // Router implements the 4-stage Cache × Quota × Quality route selector.
@@ -138,6 +140,7 @@ var ErrCountTokensUnsupported = errors.New("no target with an Anthropic count_to
 
 // ResolveRoute resolves overrides, explicit matches, direct addresses, and fallback routes.
 func (r *Router) ResolveRoute(snap *config.Snapshot, sig Signals) (*config.Route, string, error) {
+	sig = sig.withUrgency()
 	if sig.RouteOverride != "" {
 		if snap != nil {
 			for _, rt := range snap.Routes {
@@ -310,6 +313,7 @@ func targetKey(t config.Target) string {
 // Select runs the 4-stage routing pipeline and returns an ordered failover candidate list.
 func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals) (*Selection, error) {
 	now := r.now()
+	sig = sig.withUrgency()
 	rt, resolution, err := r.ResolveRoute(snap, sig)
 	if err != nil {
 		return nil, err
@@ -507,7 +511,7 @@ func (r *Router) Preview(ctx context.Context, snap *config.Snapshot, req shared.
 				resp.RouteID = sel.Route.ID
 				resp.Family = sel.Route.EffectiveFamily()
 			}
-			resp.Decision = sel.Decision
+			resp.Decision = sel.Decision.Wire()
 		}
 		return resp
 	}
@@ -517,7 +521,7 @@ func (r *Router) Preview(ctx context.Context, snap *config.Snapshot, req shared.
 		RouteID:  sel.Route.ID,
 		Family:   sel.Route.EffectiveFamily(),
 		Chosen:   chosen,
-		Decision: sel.Decision,
+		Decision: sel.Decision.Wire(),
 	}
 }
 
@@ -796,9 +800,13 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		priBias := -0.001 * float64(tgt.Priority)
 		weightBias := targetWeightBias(tgt.Weight) * math.Min(1, math.Max(0, weights.quality))
 		healthPen := 0.0
-		if r.Health != nil && rt.Policy.EffectivePreset() != config.PresetStrictFailover {
-			hs := r.Health.Snapshot(plan.ID, now)
-			healthPen = hs.ErrorEWMA*2.0 + math.Min(0.5, hs.LatencyEWMAMs/20000.0)
+		cand.ModelHealth = r.Health.ModelSnapshot(plan.ID, tgt.Model, now)
+		if rt.Policy.EffectivePreset() != config.PresetStrictFailover {
+			healthPen = 2 * cand.ModelHealth.ErrorEWMA
+			if sig.Urgency == UrgencyBackground {
+				// Give surplus quota a little more influence without overriding a zero weight.
+				quotaScore *= 1.15
+			}
 		}
 
 		scores := shared.CandidateScores{
@@ -817,7 +825,50 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		cand.Eligible = true
 		out = append(out, cand)
 	}
+	if rt.Policy.EffectivePreset() != config.PresetStrictFailover && sig.Operation != "count_tokens" {
+		applySpeedScores(out, sig.Urgency)
+	}
 	return out
+}
+
+// Compare only eligible peers. Unknown measurements are neutral. Fade both
+// the reference and the candidate so old samples cannot steer a live pool.
+func applySpeedScores(candidates []Candidate, urgency string) {
+	var fastest, lowestTTFT float64
+	for _, c := range candidates {
+		if !c.Eligible {
+			continue
+		}
+		h := c.ModelHealth
+		fastest = max(fastest, h.OutputTokPerSecEWMA*h.speedConfidence)
+		if h.ttftConfidence > 0 {
+			ms := h.TTFTEWMA / h.ttftConfidence
+			if lowestTTFT == 0 || ms < lowestTTFT {
+				lowestTTFT = ms
+			}
+		}
+	}
+	for i := range candidates {
+		c := &candidates[i]
+		if !c.Eligible {
+			continue
+		}
+		h := c.ModelHealth
+		// Ignore small differences and sub-second startup jitter.
+		var rateGap, delayGap float64
+		if fastest > 0 && h.OutputTokPerSecEWMA > 0 {
+			rateGap = clamp01(1-h.OutputTokPerSecEWMA/(0.8*fastest)) * h.speedConfidence
+		}
+		if h.TTFTEWMA > 0 && lowestTTFT > 0 {
+			delayGap = clamp01(1-max(1000, 1.5*lowestTTFT)/h.TTFTEWMA) * h.ttftConfidence
+		}
+		c.SpeedAdjustment = -(1.5*rateGap + delayGap)
+		if urgency == UrgencyBackground {
+			c.SpeedAdjustment = 0.25 * max(rateGap, delayGap)
+		}
+		c.Scores.Health -= c.SpeedAdjustment
+		c.Scores.Total += c.SpeedAdjustment
+	}
 }
 
 func (sig Signals) inputTokensForModel(model string) int {

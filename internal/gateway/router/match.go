@@ -208,12 +208,45 @@ func effectiveWeights(p config.RoutePolicy) objectiveWeights {
 	return w
 }
 
-func buildRouteDecision(rt *config.Route, resolution string, sig Signals, demandTier string, semanticUsed bool, warmAgeSec int64, maxGravity float64, cands []Candidate) *shared.RouteDecision {
+// RouteDecision extends the shared trace with per-target routing observations.
+type RouteDecision struct {
+	shared.RouteDecision
+	Urgency string          `json:"urgency"`
+	Speed   []SpeedDecision `json:"speed,omitempty"`
+}
+
+type SpeedDecision struct {
+	Plan       string  `json:"plan"`
+	Model      string  `json:"model"`
+	TokPerSec  float64 `json:"tokPerSec"`
+	TTFTMs     float64 `json:"ttftMs"`
+	Adjustment float64 `json:"adjustment"`
+}
+
+// Wire returns the fields supported by the shared capture and preview API.
+func (d *RouteDecision) Wire() *shared.RouteDecision {
+	if d == nil {
+		return nil
+	}
+	return &d.RouteDecision
+}
+
+func buildRouteDecision(rt *config.Route, resolution string, sig Signals, demandTier string, semanticUsed bool, warmAgeSec int64, maxGravity float64, cands []Candidate) *RouteDecision {
+	speed := make([]SpeedDecision, 0, len(cands))
 	items := make([]shared.CandidateDecision, 0, len(cands))
 	for _, c := range cands {
 		planID := c.Target.Plan
 		if c.Plan != nil {
 			planID = c.Plan.ID
+		}
+		if c.Eligible {
+			speed = append(speed, SpeedDecision{
+				Plan:       planID,
+				Model:      c.Target.Model,
+				TokPerSec:  c.ModelHealth.OutputTokPerSecEWMA,
+				TTFTMs:     c.ModelHealth.TTFTEWMA,
+				Adjustment: c.SpeedAdjustment,
+			})
 		}
 		items = append(items, shared.CandidateDecision{
 			Plan:           planID,
@@ -225,16 +258,20 @@ func buildRouteDecision(rt *config.Route, resolution string, sig Signals, demand
 			Scores:         c.Scores,
 		})
 	}
-	return &shared.RouteDecision{
-		RouteID:          rt.ID,
-		Resolution:       resolution,
-		TurnPhase:        sig.TurnPhase,
-		SessionKey:       sig.SessionKey,
-		DemandTier:       demandTier,
-		SemanticTierUsed: semanticUsed,
-		CacheWarmAgeSec:  warmAgeSec,
-		CacheGravityMax:  maxGravity,
-		Candidates:       items,
+	return &RouteDecision{
+		Urgency: sig.Urgency,
+		Speed:   speed,
+		RouteDecision: shared.RouteDecision{
+			RouteID:          rt.ID,
+			Resolution:       resolution,
+			TurnPhase:        sig.TurnPhase,
+			SessionKey:       sig.SessionKey,
+			DemandTier:       demandTier,
+			SemanticTierUsed: semanticUsed,
+			CacheWarmAgeSec:  warmAgeSec,
+			CacheGravityMax:  maxGravity,
+			Candidates:       items,
+		},
 	}
 }
 

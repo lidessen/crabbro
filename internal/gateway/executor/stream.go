@@ -117,7 +117,7 @@ func (e *Executor) commitStream(
 			failureStage = "downstream_stream"
 		default:
 			if health := e.health(); health != nil {
-				health.RecordOutcome(cand.Plan.ID, true, totalDur)
+				health.RecordAttempt(cand.Plan.ID, cand.Target.Model, router.AttemptMetrics{Failed: true, LatencyMs: totalDur}, finished.UTC())
 				health.EnterPlanCooldown(cand.Plan.ID, "plan", "mid-stream drop", 10*time.Second, finished.UTC())
 				attempts[len(attempts)-1].CooldownApplied = "plan:10s"
 			}
