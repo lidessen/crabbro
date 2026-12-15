@@ -185,19 +185,36 @@ func remainingUsableRatio(q *quota.RemoteQuota) float64 {
 	if !ok {
 		return 1
 	}
-	return clamp01(1 - used/100)
+	return clamp01((100 - used) / 100)
 }
 
 func windowRemainingRatio(w quota.QuotaWindow) float64 {
 	switch {
 	case w.UsagePct != nil:
-		return clamp01(1 - *w.UsagePct/100)
+		return clamp01((100 - *w.UsagePct) / 100)
 	case w.Trend != nil && w.Trend.RemainingPct != nil:
 		return clamp01(*w.Trend.RemainingPct / 100)
 	case w.Trend != nil && w.Trend.ProjectedEndPct != nil:
-		return clamp01(1 - *w.Trend.ProjectedEndPct/100)
+		return clamp01((100 - *w.Trend.ProjectedEndPct) / 100)
 	default:
 		return 1
+	}
+}
+
+// windowKnownRemaining returns a provider window's remaining-capacity ratio
+// only when the provider reported explicit usage or remaining/projection data.
+// The default in windowRemainingRatio (1.0) is a legacy tie-breaker, not a
+// known headroom estimate.
+func windowKnownRemaining(w quota.QuotaWindow) (float64, bool) {
+	switch {
+	case w.UsagePct != nil:
+		return clamp01((100 - *w.UsagePct) / 100), true
+	case w.Trend != nil && w.Trend.RemainingPct != nil:
+		return clamp01(*w.Trend.RemainingPct / 100), true
+	case w.Trend != nil && w.Trend.ProjectedEndPct != nil:
+		return clamp01((100 - *w.Trend.ProjectedEndPct) / 100), true
+	default:
+		return 0, false
 	}
 }
 
@@ -227,13 +244,13 @@ func (r *Router) ComputeWindowUsage(plan *config.Plan, now time.Time) []shared.G
 		source := "ledger"
 		remRatio := 1.0
 		if w.MaxTokens > 0 {
-			rem := clamp01(1.0 - float64(usedToks)/float64(w.MaxTokens))
+			rem := clamp01(float64(w.MaxTokens-usedToks) / float64(w.MaxTokens))
 			if rem < remRatio {
 				remRatio = rem
 			}
 		}
 		if w.MaxRequests > 0 {
-			rem := clamp01(1.0 - float64(usedReqs)/float64(w.MaxRequests))
+			rem := clamp01(float64(w.MaxRequests-usedReqs) / float64(w.MaxRequests))
 			if rem < remRatio {
 				remRatio = rem
 			}

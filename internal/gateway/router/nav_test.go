@@ -455,7 +455,7 @@ func TestNavToolLoopContinuityIndependentOfPromptCache(t *testing.T) {
 	r.Sessions.Update(SessionCacheEntry{
 		SessionKey: "tool-nocache", LastPlan: "kimi-coding", LastModel: "kimi-k2.5",
 		LastProtocol: config.ProtocolAnthropic, LastSuccessAt: now.Add(-30 * time.Second),
-		WarmPrefixTokens: 0,
+		WarmPrefixTokens: 12000,
 	})
 	toolSig := ExtractSignals("", config.ProtocolAnthropic, config.FamilyGenerative, "coding-main", "tool-nocache", toolLoopBody())
 	if toolSig.TurnPhase != PhaseToolLoop {
@@ -592,5 +592,99 @@ func TestNavWindowResetAtGrantsExpiringRebate(t *testing.T) {
 	full := 100.0
 	if p, s := remoteQuotaPace(&quota.RemoteQuota{Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &full, ResetAt: &soon}}}, now); s != 0 {
 		t.Fatalf("exhausted window must not earn expiry rebate: pressure=%v spare=%v", p, s)
+	}
+}
+
+// A window with ResetAt set but no reported usage/remaining/projection data
+// has unknown headroom: it must not earn an expiry rebate from the legacy 1.0
+// fallback.
+func TestNavUnknownQuotaHeadroomGetsNoExpiryRebate(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	soon := now.Add(time.Hour)
+	unknown := &quota.RemoteQuota{Windows: []quota.QuotaWindow{{Name: "Weekly", ResetAt: &soon}}}
+	if p, s := remoteQuotaPace(unknown, now); p != 0 || s != 0 {
+		t.Fatalf("unknown-headroom window earned rebate: pressure=%v spare=%v", p, s)
+	}
+	// Contrast: the same ResetAt with explicit usage does earn a rebate.
+	used := 20.0
+	known := &quota.RemoteQuota{Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used, ResetAt: &soon}}}
+	if p, s := remoteQuotaPace(known, now); p != 0 || s <= 0 {
+		t.Fatalf("known-headroom window should earn rebate: pressure=%v spare=%v", p, s)
+	}
+	// RemainingPct also counts as known headroom.
+	remaining := 60.0
+	byRemaining := &quota.RemoteQuota{Windows: []quota.QuotaWindow{{Name: "Weekly", ResetAt: &soon, Trend: &api.WindowTrend{RemainingPct: &remaining}}}}
+	if p, s := remoteQuotaPace(byRemaining, now); p != 0 || s <= 0 {
+		t.Fatalf("RemainingPct window should earn rebate: pressure=%v spare=%v", p, s)
+	}
+}
+
+// Exactly 90% usage (= 10% remaining) satisfies the documented >= 10% expiry
+// threshold despite binary floating-point rounding.
+func TestNavExpiryThresholdAtExactTenPercentRemaining(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	soon := now.Add(time.Hour)
+	used := 90.0
+	if got := windowRemainingRatio(quota.QuotaWindow{UsagePct: &used}); got+navRemainingEpsilon < navExpiryMinRemaining {
+		t.Fatalf("90%% usage must count as 10%% remaining, got %v", got)
+	}
+	if known, ok := windowKnownRemaining(quota.QuotaWindow{UsagePct: &used}); !ok || known+navRemainingEpsilon < navExpiryMinRemaining {
+		t.Fatalf("90%% usage known remaining = %v (ok=%v)", known, ok)
+	}
+	if p, s := remoteQuotaPace(&quota.RemoteQuota{Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used, ResetAt: &soon}}}, now); s <= 0 {
+		t.Fatalf("exactly 10%% remaining must earn expiry rebate: pressure=%v spare=%v", p, s)
+	}
+	// Just below the threshold (91% used = 9% remaining) gets no rebate.
+	almost := 91.0
+	if p, s := remoteQuotaPace(&quota.RemoteQuota{Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &almost, ResetAt: &soon}}}, now); s != 0 {
+		t.Fatalf("9%% remaining must not earn expiry rebate: pressure=%v spare=%v", p, s)
+	}
+}
+
+// Declared ledger windows also earn an expiring rebate when their schedule
+// resets inside the horizon with remaining headroom.
+func TestNavLedgerWindowResetAtExpiryRebate(t *testing.T) {
+	r, snap, _, _ := setupRouterFixture(t)
+	// 10:30 UTC inside a 1h hourly window: 30 minutes to reset (factor 0.979).
+	now := time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC)
+	r.Now = func() time.Time { return now }
+	rt := snap.Routes[0]
+	rt.Targets = []config.Target{
+		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 0},
+		{Plan: "expiring-frontier", Model: "opus-max", Priority: 0},
+	}
+	// Both plans have full headroom; only the hourly window resets soon.
+	if w := r.ComputeWindowUsage(snap.Plans["expiring-frontier"], now); len(w) != 1 || w[0].ResetAt == "" || w[0].RemainingRatio < 0.99 {
+		t.Fatalf("fixture window = %+v", w)
+	}
+	pressure, spare := r.navQuotaPace(snap.Plans["expiring-frontier"], "k_expiring", now)
+	if pressure != 0 || spare <= 0.5 {
+		t.Fatalf("hourly window resetting in 30m should yield a strong rebate: pressure=%v spare=%v", pressure, spare)
+	}
+	// The rolling 5h window's ledger path has no ResetAt scheduled, so with no
+	// provider data the plan gets no expiry rebate.
+	if p, s := r.navQuotaPace(snap.Plans["kimi-coding"], "k1", now); p != 0 || s != 0 {
+		t.Fatalf("rolling window without ResetAt must not earn expiry rebate: pressure=%v spare=%v", p, s)
+	}
+	// Price both lanes on equal footing (same tier, same cold ETA, same queue)
+	// so the ledger window ResetAt rebate alone decides the ranking.
+	snap.Plans["kimi-coding"].Models["kimi-k2.5"].Tier = config.TierFrontier
+	sig := Signals{
+		Profile: "", Protocol: config.ProtocolAnthropic, Family: config.FamilyGenerative,
+		RequestedModel: "coding-main", TurnPhase: PhaseColdStart,
+		EstimatedInputTokens: 100, RequestedTier: config.TierFrontier,
+	}
+	sel, err := r.Select(context.Background(), snap, sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sel.Candidates[0].Plan.ID != "expiring-frontier" {
+		t.Fatalf("expiring ledger window should win: %+v", sel.Decision.Candidates)
+	}
+	if n := navCandidate(sel, "expiring-frontier", "opus-max").Nav; n == nil || n.QuotaTollSec >= 0 {
+		t.Fatalf("ledger window expiry should yield a rebate toll: %+v", n)
+	}
+	if n := navCandidate(sel, "kimi-coding", "kimi-k2.5").Nav; n == nil || n.QuotaTollSec != 0 {
+		t.Fatalf("rolling window without ResetAt should have zero toll: %+v", n)
 	}
 }

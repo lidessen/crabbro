@@ -95,7 +95,10 @@ const (
 	// navExpiryMinRemaining is the usable remaining ratio a window needs to
 	// earn an expiry rebate for resetting inside navExpiryHorizon.
 	navExpiryMinRemaining = 0.10
-	navExpiryHorizon      = 24 * time.Hour
+	// navRemainingEpsilon absorbs IEEE-754 rounding at exact percentage
+	// boundaries (e.g. 90% used must count as exactly 10% remaining).
+	navRemainingEpsilon = 1e-9
+	navExpiryHorizon    = 24 * time.Hour
 )
 
 // navCost is the in-memory accumulator for one candidate; wire() renders the
@@ -251,7 +254,7 @@ func (r *Router) navQuotaPace(plan *config.Plan, ref string, now time.Time) (pre
 				pressure = p
 			}
 		}
-		if w.ResetAt != "" && w.RemainingRatio >= navExpiryMinRemaining {
+		if w.ResetAt != "" && w.RemainingRatio+navRemainingEpsilon >= navExpiryMinRemaining {
 			if resetAt, err := time.Parse(time.RFC3339, w.ResetAt); err == nil {
 				if factor := expiryTimeFactor(resetAt, now, navExpiryHorizon); factor > 0 {
 					spare = max(spare, factor*w.RemainingRatio)
@@ -302,16 +305,16 @@ func remoteQuotaPace(q *quota.RemoteQuota, now time.Time) (pressure, spare float
 				spare = max(spare, strength)
 			}
 		}
-		remaining := windowRemainingRatio(w)
 		if w.UsagePct != nil {
 			u := clampRange(*w.UsagePct, 0, 100)
 			if u >= navHotUsagePct {
 				pressure = max(pressure, clamp01((u-90)/10))
 			}
 		}
-		// A window's own ResetAt grants an expiring rebate: burning headroom
-		// that resets within the horizon beats leaving quota to expire.
-		if w.ResetAt != nil && remaining >= navExpiryMinRemaining {
+		// A window's own ResetAt grants an expiring rebate only when the
+		// provider actually reported headroom: unknown capacity must not earn
+		// a full rebate from the legacy 1.0 default.
+		if remaining, known := windowKnownRemaining(w); known && w.ResetAt != nil && remaining+navRemainingEpsilon >= navExpiryMinRemaining {
 			if factor := expiryTimeFactor(*w.ResetAt, now, navExpiryHorizon); factor > 0 {
 				spare = max(spare, factor*remaining)
 			}
