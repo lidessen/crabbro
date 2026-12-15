@@ -43,31 +43,35 @@ func (s *Server) handleHistoryPrune(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) collectRequests() []*shared.Request {
-	seen := map[shared.RequestID]*shared.Request{}
-	var order []shared.RequestID
+	var rows []*shared.Request
 	if s.History != nil {
-		if rows, err := s.History.List(0); err == nil {
-			for _, row := range rows {
-				seen[row.ID] = row
-				order = append(order, row.ID)
-			}
+		rows, _ = s.History.ListMetadata()
+	}
+	if s.RingBuffer == nil {
+		return rows
+	}
+	live := s.RingBuffer.List(0)
+	if len(rows) == 0 {
+		return live
+	}
+	// Prefer live versions without changing the position of persisted IDs.
+	pending := make(map[shared.RequestID]*shared.Request, len(live))
+	for _, r := range live {
+		pending[r.ID] = r
+	}
+	for i, r := range rows {
+		if current := pending[r.ID]; current != nil {
+			rows[i] = current
+			delete(pending, r.ID)
 		}
 	}
-	if s.RingBuffer != nil {
-		for _, row := range s.RingBuffer.List(0) {
-			if _, ok := seen[row.ID]; ok {
-				seen[row.ID] = row
-				continue
-			}
-			seen[row.ID] = row
-			order = append(order, row.ID)
+	for _, r := range live {
+		if pending[r.ID] != nil {
+			rows = append(rows, pending[r.ID])
+			delete(pending, r.ID)
 		}
 	}
-	out := make([]*shared.Request, 0, len(order))
-	for _, id := range order {
-		out = append(out, seen[id])
-	}
-	return out
+	return rows
 }
 
 func (s *Server) lookupRequest(id shared.RequestID) *shared.Request {

@@ -72,6 +72,11 @@ func run() error {
 	flag.Parse()
 
 	homeDir := filepath.Dir(expandDaemonPath(*udsPath))
+	closeLog, err := setupDaemonLog(homeDir, os.Stderr)
+	if err != nil {
+		return err
+	}
+	defer closeLog()
 	mitmStartup, err := resolveMITMStartup(flag.CommandLine, homeDir, *mitmEnabled, *mitmAllow, *mitmDeny)
 	if err != nil {
 		return err

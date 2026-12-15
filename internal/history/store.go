@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/shared"
@@ -16,7 +18,12 @@ import (
 
 // Store is a SQLite history of captured exchanges.
 type Store struct {
-	db        *sql.DB
+	db *sql.DB
+	// The daemon is the sole history writer. Serialize mutations with list
+	// snapshots so readers never see an ID without its metadata.
+	mu        sync.Mutex
+	metadata  map[shared.RequestID]*shared.Request
+	ordered   []*shared.Request
 	Path      string
 	Retention time.Duration
 	MaxRows   int
@@ -50,7 +57,15 @@ func Open(path string, retention time.Duration, maxRows int) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	_, _ = s.Prune()
+	if _, err := s.Prune(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	s.metadata = make(map[shared.RequestID]*shared.Request)
+	if err := s.loadMetadata(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -63,7 +78,8 @@ CREATE TABLE IF NOT EXISTS requests (
   request_body BLOB,
   response_body BLOB
 );
-CREATE INDEX IF NOT EXISTS idx_requests_started ON requests(started_at);
+CREATE INDEX IF NOT EXISTS idx_requests_started_id ON requests(started_at, id);
+DROP INDEX IF EXISTS idx_requests_started;
 `)
 	return err
 }
@@ -89,6 +105,21 @@ func (s *Store) Save(req *shared.Request, reqBody, respBody []byte) error {
 	if err != nil {
 		return err
 	}
+	// Keep a snapshot independent of the mutable ring buffer. WebSocket
+	// traces may contain nested maps, so clone those via the saved payload.
+	metadata := listMetadata(req)
+	metadata.Tags = slices.Clone(req.Tags)
+	metadata.HiddenReason = slices.Clone(req.HiddenReason)
+	metadata.OffloadAttempts = slices.Clone(req.OffloadAttempts)
+	if len(req.WebSocketMessages) > 0 {
+		var saved storedRequest
+		if err := json.Unmarshal(blob, &saved); err != nil {
+			return err
+		}
+		metadata.WebSocketMessages = saved.Request.WebSocketMessages
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	started := req.StartedAt.UTC().Format(time.RFC3339Nano)
 	_, err = s.db.Exec(`
 INSERT INTO requests (id, started_at, payload, request_body, response_body)
@@ -102,8 +133,10 @@ ON CONFLICT(id) DO UPDATE SET
 	if err != nil {
 		return err
 	}
-	_, _ = s.Prune()
-	return nil
+	s.metadata[req.ID] = metadata
+	s.ordered = nil
+	_, err = s.prune()
+	return err
 }
 
 // Get loads one exchange and its bodies.
@@ -133,6 +166,34 @@ func (s *Store) Bodies(id shared.RequestID) ([]byte, []byte, error) {
 
 // List returns up to limit exchanges, oldest first. limit <= 0 means all.
 func (s *Store) List(limit int) ([]*shared.Request, error) {
+	var out []*shared.Request
+	err := s.walk(limit, func(r *shared.Request) { out = append(out, r) })
+	return out, err
+}
+
+func (s *Store) loadMetadata() error {
+	return s.walk(0, func(r *shared.Request) { s.metadata[r.ID] = listMetadata(r) })
+}
+
+// Retain only filter and summary fields, including the bounded WebSocket
+// previews required by RequestSummary. Never retain headers or gateway traces.
+func listMetadata(r *shared.Request) *shared.Request {
+	m := &shared.Request{
+		ID: r.ID, StartedAt: r.StartedAt, Method: r.Method, URL: r.URL, Host: r.Host, Path: r.Path,
+		Status: r.Status, DurationMs: r.DurationMs, Kind: r.Kind, SessionID: r.SessionID,
+		Tags: r.Tags, Hidden: r.Hidden, HiddenReason: r.HiddenReason, OffloadAttempts: r.OffloadAttempts,
+		WebSocketMessages: r.WebSocketMessages, WebSocketMessagesTruncated: r.WebSocketMessagesTruncated,
+	}
+	if a := r.Attribution; a != nil {
+		m.Attribution = &shared.Attribution{ResourceType: a.ResourceType, InitiatorURL: a.InitiatorURL, SourceID: a.SourceID}
+	}
+	if g := r.Gateway; g != nil {
+		m.Gateway = &shared.GatewayTrace{ChosenPlan: g.ChosenPlan, ChosenModel: g.ChosenModel, RouteID: g.RouteID}
+	}
+	return m
+}
+
+func (s *Store) walk(limit int, visit func(*shared.Request)) error {
 	q := `SELECT payload FROM requests ORDER BY started_at ASC`
 	var rows *sql.Rows
 	var err error
@@ -142,23 +203,53 @@ func (s *Store) List(limit int) ([]*shared.Request, error) {
 		rows, err = s.db.Query(q)
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	var out []*shared.Request
+
 	for rows.Next() {
 		var payload string
 		if err := rows.Scan(&payload); err != nil {
-			return nil, err
+			return err
 		}
 		var stored storedRequest
 		if err := json.Unmarshal([]byte(payload), &stored); err != nil {
 			continue
 		}
-		cp := stored.Request
-		out = append(out, &cp)
+		visit(&stored.Request)
 	}
-	return out, rows.Err()
+	return rows.Err()
+}
+
+const listIDs = `SELECT id FROM requests ORDER BY started_at, id`
+
+// ListMetadata returns a caller-owned slice of read-only records. The covering
+// index supplies ordering after a mutation. Repeated polls need no SQLite I/O.
+func (s *Store) ListMetadata() ([]*shared.Request, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ordered == nil {
+		rows, err := s.db.Query(listIDs)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		ordered := make([]*shared.Request, 0, len(s.metadata))
+		for rows.Next() {
+			var id shared.RequestID
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			if r := s.metadata[id]; r != nil {
+				ordered = append(ordered, r)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		s.ordered = ordered
+	}
+	return slices.Clone(s.ordered), nil
 }
 
 // Count returns the number of stored exchanges.
@@ -170,21 +261,40 @@ func (s *Store) Count() int {
 
 // Prune drops rows older than the retention window and rows beyond MaxRows.
 func (s *Store) Prune() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.prune()
+}
+
+func (s *Store) prune() (int, error) {
 	cutoff := time.Now().Add(-s.Retention).UTC().Format(time.RFC3339Nano)
-	res, err := s.db.Exec(`DELETE FROM requests WHERE started_at < ?`, cutoff)
+	n, err := s.remove(`DELETE FROM requests WHERE started_at < ? RETURNING id`, cutoff)
+	if err != nil {
+		return n, err
+	}
+	extra, err := s.remove(`DELETE FROM requests WHERE id IN (
+        SELECT id FROM requests ORDER BY started_at DESC, id DESC LIMIT -1 OFFSET ?
+    ) RETURNING id`, s.MaxRows)
+	return n + extra, err
+}
+
+func (s *Store) remove(query string, arg any) (int, error) {
+	rows, err := s.db.Query(query, arg)
 	if err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
-	res, err = s.db.Exec(`
-DELETE FROM requests WHERE id NOT IN (
-  SELECT id FROM requests ORDER BY started_at DESC LIMIT ?
-)`, s.MaxRows)
-	if err != nil {
-		return int(n), err
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var id shared.RequestID
+		if err := rows.Scan(&id); err != nil {
+			return n, err
+		}
+		delete(s.metadata, id)
+		s.ordered = nil
+		n++
 	}
-	n2, _ := res.RowsAffected()
-	return int(n + n2), nil
+	return n, rows.Err()
 }
 
 // Status reports configuration and the current row count.

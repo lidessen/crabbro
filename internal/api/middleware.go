@@ -56,14 +56,26 @@ func (sw *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return nil, nil, fmt.Errorf("hijacking not supported")
 }
 
-// loggingMiddleware logs each HTTP request with method, path, status code,
-// and duration. It uses the statusWriter to capture the response status.
+func logAccess(method, path string, status int, elapsed time.Duration) bool {
+	if method != http.MethodGet || status != http.StatusOK || elapsed >= 250*time.Millisecond {
+		return true
+	}
+	switch path {
+	case "/v1/status", "/v1/scope", "/v1/requests", "/v1/sessions/current", "/v1/rules", "/v1/mitm/status",
+		"/v1/gateway/status", "/v1/gateway/plans", "/v1/gateway/routes", "/v1/gateway/usage":
+		return false
+	}
+	return true
+}
+
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w}
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		log.Printf("api: %s %s %d %s", r.Method, r.URL.Path, sw.status, time.Since(start))
+		if elapsed := time.Since(start); logAccess(r.Method, r.URL.Path, sw.status, elapsed) {
+			log.Printf("api: %s %s %d %s", r.Method, r.URL.Path, sw.status, elapsed)
+		}
 	})
 }
 
@@ -83,7 +95,7 @@ func recoveryMiddleware(next http.Handler) http.Handler {
 }
 
 // wrapMiddleware chains the middleware in order: recovery (outermost) → logging → handler.
-// Panics are caught and logged; every request is logged with status and duration.
+// Fast successful polling requests are omitted from the access log.
 func wrapMiddleware(handler http.Handler) http.Handler {
 	return recoveryMiddleware(loggingMiddleware(handler))
 }

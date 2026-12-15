@@ -2,6 +2,7 @@ package history
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,5 +89,64 @@ func TestSaveReopenAndPrune(t *testing.T) {
 	}
 	if s.Count() != 1 {
 		t.Fatalf("count after max-rows prune = %d", s.Count())
+	}
+}
+
+func TestListMetadata(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.db")
+	s, err := Open(path, time.Hour, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	r := &shared.Request{ID: "req_a", StartedAt: now, Method: "GET", URL: "http://example.test/", SessionID: "recording",
+		RequestHeaders: shared.Headers{"X-Test": strings.Repeat("x", 65536)}, Tags: []string{"first"},
+		Gateway: &shared.GatewayTrace{ChosenModel: "model", Profile: "detail"}}
+	body := make([]byte, 1<<20)
+	if err := s.Save(r, body, body); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path, time.Hour, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var id, parent, unused int
+	var plan string
+	if err := s.db.QueryRow("EXPLAIN QUERY PLAN "+listIDs).Scan(&id, &parent, &unused, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "COVERING INDEX idx_requests_started_id") {
+		t.Fatalf("list reads table data: %s", plan)
+	}
+	rows, err := s.ListMetadata()
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("list: %v %d", err, len(rows))
+	}
+	m := rows[0]
+	if m.RequestHeaders != nil || m.Gateway.Profile != "" || m.Gateway.ChosenModel != "model" || m.SessionID != "recording" {
+		t.Fatal("wrong projection")
+	}
+	rows[0] = nil
+	r.Status = 201
+	if err := s.Save(r, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.Tags[0] = "changed"
+	rows, err = s.ListMetadata()
+	if err != nil || len(rows) != 1 || rows[0].Status != 201 || rows[0].Tags[0] != "first" || m.Status != 0 {
+		t.Fatal("stale or aliased snapshot")
+	}
+	for _, id := range []shared.RequestID{"req_c", "req_b"} {
+		if err := s.Save(&shared.Request{ID: id, StartedAt: now.Add(time.Second)}, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err = s.ListMetadata()
+	if err != nil || len(rows) != 2 || rows[0].ID != "req_b" || rows[1].ID != "req_c" || len(s.metadata) != 2 {
+		t.Fatal("incorrect order or retention")
 	}
 }
