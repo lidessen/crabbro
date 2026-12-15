@@ -248,13 +248,16 @@ func (r *Router) navQuotaPace(plan *config.Plan, ref string, now time.Time) (pre
 			pressure, spare = remoteQuotaPace(q, now)
 		}
 	}
-	for _, w := range r.ComputeWindowUsage(plan, now) {
+	for _, w := range r.computeWindowUsage(plan, now) {
 		if w.RemainingRatio <= 0.5 && w.Surplus < 0 {
 			if p := clamp01(-w.Surplus); p > pressure {
 				pressure = p
 			}
 		}
-		if w.ResetAt != "" && w.RemainingRatio+navRemainingEpsilon >= navExpiryMinRemaining {
+		// Only windows with known headroom earn an expiry rebate: a failed or
+		// unavailable ledger query falls back to RemainingRatio 1.0 for display
+		// but must not grant quota that is not proven available.
+		if w.knownHeadroom && w.ResetAt != "" && w.RemainingRatio+navRemainingEpsilon >= navExpiryMinRemaining {
 			if resetAt, err := time.Parse(time.RFC3339, w.ResetAt); err == nil {
 				if factor := expiryTimeFactor(resetAt, now, navExpiryHorizon); factor > 0 {
 					spare = max(spare, factor*w.RemainingRatio)

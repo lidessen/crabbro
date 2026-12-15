@@ -218,9 +218,29 @@ func windowKnownRemaining(w quota.QuotaWindow) (float64, bool) {
 	}
 }
 
+// windowUsage carries a GatewayWindowUsage plus internal headroom provenance.
+// The display RemainingRatio falls back to 1.0 for windows whose usage cannot
+// be read, but expiry rebates must only use knownHeadroom.
+type windowUsage struct {
+	shared.GatewayWindowUsage
+	knownHeadroom bool
+}
+
 // ComputeWindowUsage calculates current remainingRatio, timeLeftRatio, and surplus
 // across all declared quota windows (and Tier-1 header observations) for plan.
 func (r *Router) ComputeWindowUsage(plan *config.Plan, now time.Time) []shared.GatewayWindowUsage {
+	entries := r.computeWindowUsage(plan, now)
+	if entries == nil {
+		return nil
+	}
+	out := make([]shared.GatewayWindowUsage, len(entries))
+	for i := range entries {
+		out[i] = entries[i].GatewayWindowUsage
+	}
+	return out
+}
+
+func (r *Router) computeWindowUsage(plan *config.Plan, now time.Time) []windowUsage {
 	if plan == nil {
 		return nil
 	}
@@ -230,7 +250,7 @@ func (r *Router) ComputeWindowUsage(plan *config.Plan, now time.Time) []shared.G
 		hdr, hasHdr = r.Ledger.Calibrator.HeaderQuota(plan.ID, now)
 	}
 
-	out := make([]shared.GatewayWindowUsage, 0, len(plan.Limits.Windows)+1)
+	out := make([]windowUsage, 0, len(plan.Limits.Windows)+1)
 	for _, w := range plan.Limits.Windows {
 		dur := w.DurationVal()
 		if dur <= 0 {
@@ -238,8 +258,13 @@ func (r *Router) ComputeWindowUsage(plan *config.Plan, now time.Time) []shared.G
 		}
 		since, resetAt, timeLeftRatio := windowBounds(w, dur, now)
 		var usedReqs, usedToks int64
+		known := false
 		if r.Ledger != nil {
-			usedReqs, usedToks, _ = r.Ledger.WindowTotals(plan.ID, since)
+			var err error
+			usedReqs, usedToks, err = r.Ledger.WindowTotals(plan.ID, since)
+			if err == nil {
+				known = w.MaxTokens > 0 || w.MaxRequests > 0
+			}
 		}
 		source := "ledger"
 		remRatio := 1.0
@@ -270,6 +295,7 @@ func (r *Router) ComputeWindowUsage(plan *config.Plan, now time.Time) []shared.G
 					remRatio = hRem
 					source = "header"
 				}
+				known = true
 				if !hdr.TokensResetAt.IsZero() && hdr.TokensResetAt.After(now) {
 					resetAt = hdr.TokensResetAt
 					timeLeftRatio = clampRange(float64(resetAt.Sub(now))/float64(dur), 0.01, 1.0)
@@ -281,19 +307,22 @@ func (r *Router) ComputeWindowUsage(plan *config.Plan, now time.Time) []shared.G
 		if !resetAt.IsZero() {
 			resStr = resetAt.UTC().Format(time.RFC3339)
 		}
-		out = append(out, shared.GatewayWindowUsage{
-			Name:           w.Name,
-			Duration:       w.Duration,
-			Mode:           w.EffectiveMode(),
-			UsedTokens:     usedToks,
-			MaxTokens:      w.MaxTokens,
-			UsedRequests:   usedReqs,
-			MaxRequests:    w.MaxRequests,
-			RemainingRatio: remRatio,
-			TimeLeftRatio:  timeLeftRatio,
-			Surplus:        remRatio - timeLeftRatio,
-			ResetAt:        resStr,
-			Source:         source,
+		out = append(out, windowUsage{
+			GatewayWindowUsage: shared.GatewayWindowUsage{
+				Name:           w.Name,
+				Duration:       w.Duration,
+				Mode:           w.EffectiveMode(),
+				UsedTokens:     usedToks,
+				MaxTokens:      w.MaxTokens,
+				UsedRequests:   usedReqs,
+				MaxRequests:    w.MaxRequests,
+				RemainingRatio: remRatio,
+				TimeLeftRatio:  timeLeftRatio,
+				Surplus:        remRatio - timeLeftRatio,
+				ResetAt:        resStr,
+				Source:         source,
+			},
+			knownHeadroom: known,
 		})
 	}
 
@@ -315,15 +344,18 @@ func (r *Router) ComputeWindowUsage(plan *config.Plan, now time.Time) []shared.G
 		if !resetAt.IsZero() {
 			resStr = resetAt.UTC().Format(time.RFC3339)
 		}
-		out = append(out, shared.GatewayWindowUsage{
-			Name:           "upstream-ratelimit",
-			Duration:       "1m",
-			Mode:           "soft",
-			RemainingRatio: remRatio,
-			TimeLeftRatio:  timeLeftRatio,
-			Surplus:        remRatio - timeLeftRatio,
-			ResetAt:        resStr,
-			Source:         "header",
+		out = append(out, windowUsage{
+			GatewayWindowUsage: shared.GatewayWindowUsage{
+				Name:           "upstream-ratelimit",
+				Duration:       "1m",
+				Mode:           "soft",
+				RemainingRatio: remRatio,
+				TimeLeftRatio:  timeLeftRatio,
+				Surplus:        remRatio - timeLeftRatio,
+				ResetAt:        resStr,
+				Source:         "header",
+			},
+			knownHeadroom: true,
 		})
 	}
 	return out

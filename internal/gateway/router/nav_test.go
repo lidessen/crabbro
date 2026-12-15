@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/ledger"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
 	"github.com/lidessen/crabbro/pkg/api"
 )
@@ -686,5 +687,53 @@ func TestNavLedgerWindowResetAtExpiryRebate(t *testing.T) {
 	}
 	if n := navCandidate(sel, "kimi-coding", "kimi-k2.5").Nav; n == nil || n.QuotaTollSec != 0 {
 		t.Fatalf("rolling window without ResetAt should have zero toll: %+v", n)
+	}
+}
+
+// A ledger WindowTotals failure leaves the window's headroom unknown: it must
+// not earn an expiry rebate from the fallback 1.0 display ratio.
+func TestNavLedgerWindowTotalsErrorGrantsNoExpiryRebate(t *testing.T) {
+	r, snap, ldg, _ := setupRouterFixture(t)
+	now := time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC)
+	r.Now = func() time.Time { return now }
+	plan := snap.Plans["expiring-frontier"]
+	// Sanity: with a healthy ledger the hourly window earns a rebate.
+	if p, s := r.navQuotaPace(plan, "k_expiring", now); p != 0 || s <= 0.5 {
+		t.Fatalf("healthy ledger should earn rebate: pressure=%v spare=%v", p, s)
+	}
+	// Close the ledger so WindowTotals fails for every declared window.
+	if err := ldg.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if p, s := r.navQuotaPace(plan, "k_expiring", now); p != 0 || s != 0 {
+		t.Fatalf("failed ledger query must not grant an expiry rebate: pressure=%v spare=%v", p, s)
+	}
+}
+
+// A declared ledger window at exactly 90% used (10% remaining) meets the
+// documented >= 10% threshold and earns an expiring rebate.
+func TestNavLedgerWindowExactTenPercentBoundary(t *testing.T) {
+	r, snap, ldg, _ := setupRouterFixture(t)
+	now := time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC)
+	r.Now = func() time.Time { return now }
+	plan := snap.Plans["expiring-frontier"] // hourly 1h window, MaxTokens 100000
+	if err := ldg.Record(ledger.UsageEntry{Timestamp: now, PlanID: plan.ID, Model: "opus-max", Status: 200, TotalTokens: 90000}); err != nil {
+		t.Fatal(err)
+	}
+	entries := r.computeWindowUsage(plan, now)
+	if len(entries) != 1 || !entries[0].knownHeadroom || abs(entries[0].RemainingRatio-0.1) > 1e-9 {
+		t.Fatalf("expected 10%% remaining known window, got %+v", entries)
+	}
+	// 10% remaining with 30 minutes left in the hourly window gives a rebate
+	// of 0.1 * (1 - 30m/24h) ~= 0.098; the tight deficit also adds hot pressure.
+	if _, s := r.navQuotaPace(plan, "k_expiring", now); s <= 0.05 {
+		t.Fatalf("exactly 10%% remaining ledger window must earn a rebate: spare=%v", s)
+	}
+	// Just below the threshold (91% used) earns no rebate.
+	if err := ldg.Record(ledger.UsageEntry{Timestamp: now, PlanID: plan.ID, Model: "opus-max", Status: 200, TotalTokens: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, s := r.navQuotaPace(plan, "k_expiring", now); s != 0 {
+		t.Fatalf("91%% used ledger window must not earn a rebate: spare=%v", s)
 	}
 }
