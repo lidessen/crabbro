@@ -55,6 +55,7 @@ type Candidate struct {
 	ModelHealth     ModelHealthSnapshot
 	SpeedAdjustment float64
 	Scores          shared.CandidateScores
+	Nav             *shared.NavCostBreakdown
 	Eligible        bool
 	RejectReason    string
 }
@@ -400,10 +401,14 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 		}, selectionErr
 	}
 
-	// Stage 4: Sort descending by unified Total score, then target priority, then plan/model.
-	// strict-failover still ranks by Total score so warm-cache gravity wins on
-	// ToolLoop/NewUserTurn; its zero quality/quota weights leave the small
-	// target-priority bias in charge of cold, cacheless requests. The synthetic
+	// Stage 4: Sort into the ordered failover candidate list. Balanced routes
+	// rank ascending by the navigation cost model's TotalCostSec (equivalent
+	// seconds, lower is better); every other preset keeps the legacy unified
+	// Total score. strict-failover still ranks by Total score so warm-cache
+	// gravity wins on ToolLoop/NewUserTurn; its zero quality/quota weights
+	// leave the small target-priority bias in charge of cold, cacheless
+	// requests. count_tokens keeps the legacy ranking too: the exemption is
+	// purely about picking a counting-capable endpoint. The synthetic
 	// direct-fallback route is the only priority-first exception: an explicit
 	// <plan>/<model> address must attempt its direct target before appended
 	// fallback_route targets even when a warm session favors a fallback.
@@ -411,9 +416,14 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 		len(rt.Targets) > 1 &&
 		rt.Policy.EffectivePreset() == config.PresetStrictFailover &&
 		!rt.Policy.PreferNative()
+	navRank := sig.Operation != "count_tokens" && rt.Policy.EffectivePreset() == config.PresetBalanced
 	sort.SliceStable(eligible, func(i, j int) bool {
 		if directFallback && eligible[i].Target.Priority != eligible[j].Target.Priority {
 			return eligible[i].Target.Priority < eligible[j].Target.Priority
+		}
+		if navRank && eligible[i].Nav != nil && eligible[j].Nav != nil &&
+			math.Abs(eligible[i].Nav.TotalCostSec-eligible[j].Nav.TotalCostSec) > 1e-9 {
+			return eligible[i].Nav.TotalCostSec < eligible[j].Nav.TotalCostSec
 		}
 		if math.Abs(eligible[i].Scores.Total-eligible[j].Scores.Total) > 1e-9 {
 			return eligible[i].Scores.Total > eligible[j].Scores.Total
@@ -834,6 +844,9 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 	if rt.Policy.EffectivePreset() != config.PresetStrictFailover && sig.Operation != "count_tokens" {
 		applySpeedScores(out, sig.Urgency)
 	}
+	// Navigation cost breakdowns ride along on every eligible candidate for
+	// explainability; balanced routes additionally rank by TotalCostSec.
+	r.computeNavCosts(out, rt, sig, demandTier, warm, hasWarm, now)
 	return out
 }
 

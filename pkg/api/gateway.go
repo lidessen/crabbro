@@ -16,6 +16,44 @@ func (u TokenUsage) Total() int64 {
 	return u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheWriteTokens + u.ReasoningTokens
 }
 
+// Congestion levels reported by the navigation cost model. `blocked` marks a
+// lane that is cooling, demoted, or otherwise rejected; the other three
+// describe live load on routable lanes.
+const (
+	NavCongestionClear     = "clear"
+	NavCongestionModerate  = "moderate"
+	NavCongestionCongested = "congested"
+	NavCongestionBlocked   = "blocked"
+)
+
+// Navigation profiles. `fastest` serves interactive foreground traffic;
+// `economy` serves `:background` work and soaks slower, underutilized, or
+// expiring-quota lanes while keeping fast lanes clear.
+const (
+	NavProfileFastest = "fastest"
+	NavProfileEconomy = "economy"
+)
+
+// NavCostBreakdown expresses one candidate's routing cost as equivalent
+// travel time in seconds (lower is better), the way a GPS router prices a
+// road: free-flow ETA plus queueing, tolls, incidents, and lane-change
+// savings. Negative components are savings (quota rebate, warm-cache lane
+// keeping). TotalCostSec is the sum of all components.
+type NavCostBreakdown struct {
+	Profile          string  `json:"profile"`
+	Congestion       string  `json:"congestion"`
+	BaseETASec       float64 `json:"baseEtaSec"`
+	QueueSec         float64 `json:"queueSec"`
+	QuotaTollSec     float64 `json:"quotaTollSec"`
+	IncidentSec      float64 `json:"incidentSec"`
+	CrossProtocolSec float64 `json:"crossProtocolSec"`
+	PriorityBiasSec  float64 `json:"priorityBiasSec"`
+	CacheSavingSec   float64 `json:"cacheSavingSec"`
+	TierGuardSec     float64 `json:"tierGuardSec"`
+	ReservationSec   float64 `json:"reservationSec"`
+	TotalCostSec     float64 `json:"totalCostSec"`
+}
+
 // CandidateScores records the multi-objective utility breakdown for one target.
 type CandidateScores struct {
 	Quality    float64 `json:"quality"`
@@ -31,13 +69,14 @@ type CandidateScores struct {
 
 // CandidateDecision describes one candidate evaluated by the gateway router.
 type CandidateDecision struct {
-	Plan           string          `json:"plan"`
-	Model          string          `json:"model"`
-	Protocol       string          `json:"protocol"`
-	NativeProtocol bool            `json:"nativeProtocol"`
-	Eligible       bool            `json:"eligible"`
-	RejectReason   string          `json:"rejectReason,omitempty"`
-	Scores         CandidateScores `json:"scores"`
+	Plan           string            `json:"plan"`
+	Model          string            `json:"model"`
+	Protocol       string            `json:"protocol"`
+	NativeProtocol bool              `json:"nativeProtocol"`
+	Eligible       bool              `json:"eligible"`
+	RejectReason   string            `json:"rejectReason,omitempty"`
+	Scores         CandidateScores   `json:"scores"`
+	Nav            *NavCostBreakdown `json:"navCost,omitempty"`
 }
 
 // RouteDecision captures the explainable routing outcome for a gateway exchange.
@@ -258,6 +297,23 @@ type GatewayPlanStatus struct {
 	ErrorEWMA           float64              `json:"errorEwma,omitempty"`
 	LatencyEWMAMs       float64              `json:"latencyEwmaMs,omitempty"`
 	Windows             []GatewayWindowUsage `json:"windows,omitempty"`
+	Nav                 []GatewayPlanNavLane `json:"nav,omitempty"`
+}
+
+// GatewayPlanNavLane is the live navigation-cost estimate of one model lane on
+// a plan, expressed in equivalent seconds under the fastest profile. It is
+// session- and route-independent: a lane's free-flow ETA plus its current
+// queue, quota toll, and incident cost.
+type GatewayPlanNavLane struct {
+	Model           string  `json:"model"`
+	Congestion      string  `json:"congestion"`
+	InFlight        int     `json:"inFlight,omitempty"`
+	LaneConcurrency int     `json:"laneConcurrency,omitempty"`
+	BaseETASec      float64 `json:"baseEtaSec"`
+	QueueSec        float64 `json:"queueSec,omitempty"`
+	QuotaTollSec    float64 `json:"quotaTollSec,omitempty"`
+	IncidentSec     float64 `json:"incidentSec,omitempty"`
+	TotalCostSec    float64 `json:"totalCostSec"`
 }
 
 // GatewayPlanListResponse is returned by GET /v1/gateway/plans.

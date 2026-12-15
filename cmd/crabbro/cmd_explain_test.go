@@ -68,14 +68,51 @@ func TestGatewayWhyFormatting(t *testing.T) {
 	until := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	trace := &api.GatewayTrace{
 		Profile: "work", RouteID: "route", ChosenPlan: "second", ChosenModel: "model-b",
-		RouteDecision: &api.RouteDecision{Resolution: "scored", Candidates: []api.CandidateDecision{{Plan: "first", Model: "model-a", Eligible: true, Scores: api.CandidateScores{Quality: .8, Cache: .7, Quota: .6, Total: .5}}}},
+		RouteDecision: &api.RouteDecision{Resolution: "scored", Candidates: []api.CandidateDecision{{Plan: "first", Model: "model-a", Eligible: true, Scores: api.CandidateScores{Quality: .8, Cache: .7, Quota: .6, Total: .5}, Nav: &api.NavCostBreakdown{Profile: api.NavProfileFastest, Congestion: api.NavCongestionClear, BaseETASec: 6.2, QueueSec: 1.5, QuotaTollSec: 2, IncidentSec: 0, CacheSavingSec: 0, TotalCostSec: 9.7}}}},
 		Attempts:      []api.GatewayAttempt{{Plan: "first", Model: "model-a", Status: 200, ErrorKind: "rate_limit", ErrorMessage: "stream quota exceeded", CooldownApplied: "fiveHour"}, {Plan: "second", Model: "model-b", Status: 200}},
 	}
 	var out bytes.Buffer
 	printGatewayWhy(&out, trace, []api.GatewayPlanStatus{{ID: "first", CooldownUntil: &until, CooldownScope: "fiveHour", RemoteQuota: &api.RemoteQuotaJSON{ResetsRemaining: 2}}, {ID: "second", Healthy: true}}, nil)
-	for _, want := range []string{"profile=work route=route chosen=second/model-b", "quality=0.800 cache=0.700 quota=0.600", "reason=stream quota exceeded cooldown_applied=fiveHour", "peek-failover: origin not recorded", "current cooldown/coupon state", "cooldown_until=2026-11-25T12:00:00Z scope=fiveHour coupons=2", "plan=second healthy=true", "coupons=unknown"} {
+	for _, want := range []string{"profile=work route=route chosen=second/model-b", "quality=0.800 cache=0.700 quota=0.600", "reason=stream quota exceeded cooldown_applied=fiveHour", "peek-failover: origin not recorded", "current cooldown/coupon state", "cooldown_until=2026-11-25T12:00:00Z scope=fiveHour coupons=2", "plan=second healthy=true", "coupons=unknown",
+		"nav profile=fastest congestion=clear", "eta=6.2s queue=1.5s", "quota_toll=2.0s", "total_cost=9.7s"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output %q missing %q", out.String(), want)
+		}
+	}
+}
+
+func TestGatewayPlansPrettyIncludesNavLanes(t *testing.T) {
+	server, cfg := newTestServer(map[string]http.HandlerFunc{
+		"/v1/gateway/plans": func(w http.ResponseWriter, r *http.Request) {
+			writeStatus(w, api.GatewayPlanListResponse{Plans: []api.GatewayPlanStatus{{
+				ID: "zcode", Enabled: true, Healthy: true, HasSecret: true,
+				Nav: []api.GatewayPlanNavLane{{
+					Model: "glm-4.7", Congestion: api.NavCongestionModerate,
+					BaseETASec: 5.4, QueueSec: 3, QuotaTollSec: 0, IncidentSec: 0, TotalCostSec: 8.4,
+				}},
+			}}})
+		},
+	})
+	defer server.Close()
+	pretty := captureStdout(func() {
+		if err := cmdGateway(cfg, []string{"plans", "--pretty"}); err != nil {
+			t.Errorf("plans --pretty: %v", err)
+		}
+	})
+	for _, want := range []string{"nav glm-4.7", "congestion=moderate", "eta=5.4s queue=3.0s", "total=8.4s"} {
+		if !strings.Contains(pretty, want) {
+			t.Errorf("pretty output %q missing %q", pretty, want)
+		}
+	}
+	// JSON output carries the optional `nav` block without losing existing fields.
+	raw := captureStdout(func() {
+		if err := cmdGateway(cfg, []string{"plans"}); err != nil {
+			t.Errorf("plans: %v", err)
+		}
+	})
+	for _, want := range []string{`"nav"`, `"congestion":"moderate"`, `"totalCostSec":8.4`} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("JSON output %q missing %q", raw, want)
 		}
 	}
 }

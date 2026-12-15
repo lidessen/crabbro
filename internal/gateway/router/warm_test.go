@@ -81,7 +81,10 @@ func TestForegroundPaceAndAffinity(t *testing.T) {
 	check("coding-main", "", second.Plan)
 	r.Sessions.Update(SessionCacheEntry{SessionKey: "warm", LastPlan: first.Plan, LastModel: first.Model, LastSuccessAt: now, WarmPrefixTokens: 10000})
 	check("coding-main", "warm", first.Plan)
-	check("coding-main:background", "", first.Plan)
+	// Economy (:background) traffic soaks the underutilized lane and keeps
+	// the measured-fast lane clear for interactive foreground work, even
+	// though the hot-quota lane holds the better target priority.
+	check("coding-main:background", "", second.Plan)
 	snap.Routes[0].Policy.Preset = config.PresetStrictFailover
 	check("coding-main", "", first.Plan)
 }

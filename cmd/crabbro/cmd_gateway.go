@@ -147,6 +147,10 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 						w.Name, w.Duration, w.Mode, w.UsedTokens, w.MaxTokens, w.UsedRequests, w.MaxRequests,
 						w.RemainingRatio*100, w.Surplus, w.Source)
 				}
+				for _, n := range p.Nav {
+					fmt.Printf("  nav %-20s congestion=%-9s eta=%.1fs queue=%.1fs toll=%.1fs incident=%.1fs total=%.1fs\n",
+						n.Model, n.Congestion, n.BaseETASec, n.QueueSec, n.QuotaTollSec, n.IncidentSec, n.TotalCostSec)
+				}
 			}
 		})
 	case "routes":
@@ -383,6 +387,10 @@ func printGatewayWhy(w io.Writer, trace *shared.GatewayTrace, plans []shared.Gat
 		fmt.Fprintf(w, "resolution=%s\n", trace.RouteDecision.Resolution)
 		for _, c := range trace.RouteDecision.Candidates {
 			fmt.Fprintf(w, "  candidate=%s/%s eligible=%t quality=%.3f cache=%.3f quota=%.3f total=%.3f continuity=%.3f reason=%s\n", c.Plan, c.Model, c.Eligible, c.Scores.Quality, c.Scores.Cache, c.Scores.Quota, c.Scores.Total, c.Scores.Continuity, c.RejectReason)
+			if n := c.Nav; n != nil {
+				fmt.Fprintf(w, "    nav profile=%s congestion=%s eta=%.1fs queue=%.1fs quota_toll=%.1fs incident=%.1fs cache=%.1fs tier_guard=%.1fs total_cost=%.1fs\n",
+					n.Profile, n.Congestion, n.BaseETASec, n.QueueSec, n.QuotaTollSec, n.IncidentSec, n.CacheSavingSec, n.TierGuardSec, n.TotalCostSec)
+			}
 		}
 	}
 	if len(trace.Attempts) == 0 {

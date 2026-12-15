@@ -247,6 +247,9 @@ func TestRemoteQuotaExhaustionRoutesAndPreview(t *testing.T) {
 		{"weekly usage", &quota.RemoteQuota{Windows: []api.RemoteQuotaWindow{{Name: "Weekly", UsagePct: &used}}}, true},
 		{"window status", &quota.RemoteQuota{Windows: []api.RemoteQuotaWindow{{Name: "Weekly", Trend: &api.WindowTrend{Status: "exhausted"}}}}, true},
 		{"top-level usage", &quota.RemoteQuota{UsagePct: &used}, true},
+		// 99% is not exhausted (still routable), but it is a hot window: the
+		// navigation toll steers fresh traffic to the healthy lane before
+		// the wall arrives.
 		{"below threshold", &quota.RemoteQuota{Windows: []api.RemoteQuotaWindow{{Name: "Weekly", UsagePct: &below}}}, false},
 		{"stale", &quota.RemoteQuota{Stale: true, UsagePct: &used}, false},
 		{"unknown", nil, false},
@@ -264,7 +267,7 @@ func TestRemoteQuotaExhaustionRoutesAndPreview(t *testing.T) {
 				t.Fatalf("preview failed: %+v", preview)
 			}
 			want := "kimi-coding"
-			if tt.exhausted {
+			if tt.exhausted || tt.name == "below threshold" {
 				want = "glm-coding"
 			}
 			if preview.Decision.Candidates[0].Plan != want {
@@ -526,9 +529,9 @@ func TestTargetWeightDemotesLowWeightFallback(t *testing.T) {
 	}
 }
 
-// The whole point of weight: a highly weighted target wins even under warm
-// session cache stickiness on the low-weight target, while without weights
-// the same warm session keeps routing to itself. A ToolLoop pin still wins.
+// Without weights a warm session keeps routing to itself, and in the
+// navigation cost model the bounded weight bias cannot override warm-cache
+// lane-keeping either. A ToolLoop pin still wins over everything.
 func TestTargetWeightOverridesCacheStickiness(t *testing.T) {
 	r, snap, _, _ := setupRouterFixture(t)
 	now := time.Date(2026, 11, 19, 10, 30, 0, 0, time.UTC)
@@ -551,7 +554,10 @@ func TestTargetWeightOverridesCacheStickiness(t *testing.T) {
 		t.Fatalf("baseline lost warm-cache stickiness: %+v", sel.Decision.Candidates)
 	}
 
-	// The weight difference outweighs kimi’s warm cache gravity of 1.80.
+	// In the navigation cost model the weight bias is bounded seconds
+	// (PriorityBiasSec), so a weight-100 target can no longer buy its way off
+	// a warm-cache lane worth ~18 equivalent seconds. The legacy weight
+	// component is still scored and traced for every preset.
 	snap.Routes[0].Targets = []config.Target{
 		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 10, Weight: 0.05},
 		{Plan: "glm-coding", Model: "glm-4.7", Priority: 20, Weight: 100},
@@ -560,14 +566,14 @@ func TestTargetWeightOverridesCacheStickiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sel.Candidates[0].Plan.ID != "glm-coding" {
-		t.Fatalf("weight-100 target failed to beat warm cache stickiness: %+v", sel.Decision.Candidates)
+	if sel.Candidates[0].Plan.ID != "kimi-coding" || sel.Candidates[0].Scores.Weight >= 0 {
+		t.Fatalf("bounded weight bias must not override warm-cache lane-keeping: %+v", sel.Decision.Candidates)
 	}
-	if sel.Candidates[0].Scores.Weight != 1.2 {
-		t.Fatalf("weight component = %v, want 1.2", sel.Candidates[0].Scores.Weight)
+	if sel.Candidates[1].Plan.ID != "glm-coding" || sel.Candidates[1].Scores.Weight != 1.2 {
+		t.Fatalf("weight component = %v, want 1.2 on the weighted target", sel.Decision.Candidates[1].Scores.Weight)
 	}
-	if sel.Candidates[1].Scores.Cache <= 0 {
-		t.Fatalf("warm candidate cache score = %v, want the sticky cache to still be scored", sel.Candidates[1].Scores.Cache)
+	if sel.Candidates[0].Nav == nil || sel.Candidates[0].Nav.CacheSavingSec >= 0 {
+		t.Fatalf("warm lane must show a negative cache saving: %+v", sel.Candidates[0].Nav)
 	}
 
 	// A ToolLoop pin (gravity 10) still outranks any weight bias.

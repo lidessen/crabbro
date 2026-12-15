@@ -67,6 +67,8 @@ type (
 	TokenUsage                = api.TokenUsage
 	CandidateScores           = api.CandidateScores
 	CandidateDecision         = api.CandidateDecision
+	NavCostBreakdown          = api.NavCostBreakdown
+	GatewayPlanNavLane        = api.GatewayPlanNavLane
 	RouteDecision             = api.RouteDecision
 	GatewayAttempt            = api.GatewayAttempt
 	GatewayTrace              = api.GatewayTrace
@@ -95,6 +97,13 @@ const (
 	ErrCodeInternal      = api.ErrCodeInternal
 	ErrCodeRuleEvalError = api.ErrCodeRuleEvalError
 	ErrCodeUnauthorized  = api.ErrCodeUnauthorized
+
+	NavProfileFastest      = api.NavProfileFastest
+	NavProfileEconomy      = api.NavProfileEconomy
+	NavCongestionClear     = api.NavCongestionClear
+	NavCongestionModerate  = api.NavCongestionModerate
+	NavCongestionCongested = api.NavCongestionCongested
+	NavCongestionBlocked   = api.NavCongestionBlocked
 
 	EventRequestStarted           = api.EventRequestStarted
 	EventRequestHeaders           = api.EventRequestHeaders

@@ -256,6 +256,7 @@ func buildRouteDecision(rt *config.Route, resolution string, sig Signals, demand
 			Eligible:       c.Eligible,
 			RejectReason:   c.RejectReason,
 			Scores:         c.Scores,
+			Nav:            c.Nav,
 		})
 	}
 	return &RouteDecision{

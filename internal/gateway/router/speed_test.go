@@ -118,7 +118,15 @@ func TestUrgencyRanksEligiblePeers(t *testing.T) {
 			now = now.Add(time.Hour)
 			r.Health.RecordAttempt(p.ID, "fast", fast, now)
 			rt.Targets[0].Priority, rt.Targets[1].Priority = 0, 10
-			check("worker", UrgencyForeground, "slow")
+			// A stale sample fades toward neutral: slow's old 10 tok/s no
+			// longer penalizes it, but 12 half-lives out its confidence is
+			// negligible (~1.3s, half of the neutral 13.5s ETA), so the
+			// freshly measured fast lane (100 tok/s) still beats it and the
+			// bounded priority bias cannot flip the measured ETA gap.
+			fresh := check("worker", UrgencyForeground, "fast")
+			if n := fresh.Decision.Candidates[1].Nav; n == nil || n.BaseETASec < navNeutralTTFTSec+navEstOutputTokens/neutralTokPerSec-0.5 {
+				t.Fatalf("stale lane must fade toward the neutral ETA, got %+v", n)
+			}
 			r.Health.RecordAttempt(p.ID, "slow", slow, now)
 			r.Health.EnterModelCooldown(p.ID, "fast", "", time.Minute, now)
 			if got := check("worker", UrgencyForeground, "slow"); got.Decision.Speed[0].Adjustment != 0 {

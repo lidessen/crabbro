@@ -1,0 +1,435 @@
+package router
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/quota"
+	"github.com/lidessen/crabbro/pkg/api"
+)
+
+// navPool builds a balanced route with two Anthropic lanes on plans whose
+// concurrency is set explicitly, so tests can drive inFlight deterministically.
+func navPool(t *testing.T, concA, concB int) (*Router, *config.Snapshot, time.Time) {
+	t.Helper()
+	r, snap, _, _ := setupRouterFixture(t)
+	snap.Plans["kimi-coding"].Limits.Concurrency = concA
+	snap.Plans["glm-coding"].Limits.Concurrency = concB
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	r.Now = func() time.Time { return now }
+	return r, snap, now
+}
+
+func navSelect(t *testing.T, r *Router, snap *config.Snapshot, model, session string) *Selection {
+	t.Helper()
+	sig := ExtractSignals("", config.ProtocolAnthropic, config.FamilyGenerative, model, session,
+		[]byte(`{"model":"coding-main","messages":[{"role":"user","content":"hello"}]}`))
+	// A named session without a warm cache entry is still a fresh ColdStart.
+	sig.TurnPhase = PhaseColdStart
+	sel, err := r.Select(context.Background(), snap, sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sel
+}
+
+func navCandidate(sel *Selection, plan, model string) Candidate {
+	for _, c := range sel.Candidates {
+		if c.Plan != nil && c.Plan.ID == plan && c.Target.Model == model {
+			return c
+		}
+	}
+	return Candidate{}
+}
+
+// A fresh session picks the fast-TTFT underutilized lane over the slower
+// hot-quota lane, even when the hot lane holds the better target priority.
+func TestNavFastTTFTBeatsHotQuotaLane(t *testing.T) {
+	r, snap, now := navPool(t, 8, 8)
+	// zcode-like: 1.2s TTFT, 119 tok/s, 7% used. opencode-go-like: 3.3s, 111 tok/s, hot.
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{TTFTMs: 1200, GenMs: 1000, OutputTokens: 119}, now)
+	r.Health.RecordAttempt("glm-coding", "glm-4.7", AttemptMetrics{TTFTMs: 3300, GenMs: 1000, OutputTokens: 111}, now)
+	spare := 7.0
+	hotPct := 97.0
+	r.Quotas = quotaFixture{
+		"kimi-coding": {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &spare, Trend: &api.WindowTrend{Status: "underutilized"}}}},
+		"glm-coding":  {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &hotPct, Trend: &api.WindowTrend{Status: "hot"}}}},
+	}
+	// glm-coding has the better static priority; the measured gap must win.
+	snap.Routes[0].Targets = []config.Target{
+		{Plan: "glm-coding", Model: "glm-4.7", Priority: 0},
+		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 50},
+	}
+	sel := navSelect(t, r, snap, "coding-main", "")
+	fast := navCandidate(sel, "kimi-coding", "kimi-k2.5")
+	slow := navCandidate(sel, "glm-coding", "glm-4.7")
+	if fast.Nav == nil || slow.Nav == nil {
+		t.Fatal("missing navigation breakdown")
+	}
+	if sel.Candidates[0].Plan.ID != "kimi-coding" {
+		t.Fatalf("fresh traffic should pick the fast underutilized lane, got %s (%+v vs %+v)", sel.Candidates[0].Plan.ID, fast.Nav, slow.Nav)
+	}
+	if fast.Nav.Congestion != api.NavCongestionClear || slow.Nav.Congestion != api.NavCongestionClear {
+		t.Fatalf("both idle lanes should be clear: %s / %s", fast.Nav.Congestion, slow.Nav.Congestion)
+	}
+	if fast.Nav.BaseETASec >= slow.Nav.BaseETASec {
+		t.Fatalf("fast lane ETA %.2fs should beat slow lane %.2fs", fast.Nav.BaseETASec, slow.Nav.BaseETASec)
+	}
+	if fast.Nav.QuotaTollSec >= 0 || slow.Nav.QuotaTollSec <= 0 {
+		t.Fatalf("quota tolls = %+.2f / %+.2f, want rebate on spare and toll on hot", fast.Nav.QuotaTollSec, slow.Nav.QuotaTollSec)
+	}
+	if fast.Nav.TotalCostSec >= slow.Nav.TotalCostSec {
+		t.Fatalf("total cost %.2fs should be lower than %.2fs", fast.Nav.TotalCostSec, slow.Nav.TotalCostSec)
+	}
+	if got := sumNav(fast.Nav); abs(got-fast.Nav.TotalCostSec) > 0.05 {
+		t.Fatalf("TotalCostSec %.2f != sum of components %.2f", fast.Nav.TotalCostSec, got)
+	}
+}
+
+func abs(v float64) float64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func sumNav(n *api.NavCostBreakdown) float64 {
+	return n.BaseETASec + n.QueueSec + n.QuotaTollSec + n.IncidentSec +
+		n.CrossProtocolSec + n.PriorityBiasSec + n.CacheSavingSec +
+		n.TierGuardSec + n.ReservationSec
+}
+
+// Anti-herding: as in-flight count rises on the fastest lane, concurrent
+// sessions fan out to the sibling instead of piling onto one target.
+func TestNavAntiHerdingFansOutConcurrentBurst(t *testing.T) {
+	r, snap, now := navPool(t, 2, 4)
+	// kimi is slightly faster; glm is slower but has more headroom.
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{TTFTMs: 1000, GenMs: 1000, OutputTokens: 120}, now)
+	r.Health.RecordAttempt("glm-coding", "glm-4.7", AttemptMetrics{TTFTMs: 1300, GenMs: 1000, OutputTokens: 100}, now)
+	snap.Routes[0].Targets = []config.Target{
+		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 0},
+		{Plan: "glm-coding", Model: "glm-4.7", Priority: 10},
+	}
+
+	fresh := navSelect(t, r, snap, "coding-main", "")
+	if fresh.Candidates[0].Plan.ID != "kimi-coding" {
+		t.Fatalf("idle pool should pick the faster lane, got %s", fresh.Candidates[0].Plan.ID)
+	}
+
+	// One in-flight request on kimi (conc 2 -> load 0.5) should be enough to
+	// route the next concurrent session to glm.
+	r.Health.AcquireInFlight("kimi-coding")
+	t.Cleanup(func() { r.Health.ReleaseInFlight("kimi-coding") })
+	busy := navSelect(t, r, snap, "coding-main", "")
+	if busy.Candidates[0].Plan.ID != "glm-coding" {
+		t.Fatalf("burst should fan out to the sibling lane, got %s (%+v, %+v)",
+			busy.Candidates[0].Plan.ID, navCandidate(busy, "kimi-coding", "kimi-k2.5").Nav, navCandidate(busy, "glm-coding", "glm-4.7").Nav)
+	}
+	sibling := navCandidate(busy, "glm-coding", "glm-4.7")
+	if sibling.Nav == nil || sibling.Nav.QueueSec != 0 {
+		t.Fatalf("idle sibling must have no queue cost: %+v", sibling.Nav)
+	}
+	busyLane := navCandidate(busy, "kimi-coding", "kimi-k2.5")
+	if busyLane.Nav == nil || busyLane.Nav.QueueSec <= 0 || busyLane.Nav.Congestion == api.NavCongestionClear {
+		t.Fatalf("loaded lane must report queue cost and congestion: %+v", busyLane.Nav)
+	}
+
+	// The queue penalty is convex: doubling load more than doubles the cost.
+	if navQueueSec(1.0) <= 2*navQueueSec(0.5) {
+		t.Fatalf("queue cost must be super-linear: %.2f at load 1 vs %.2f at 0.5", navQueueSec(1.0), navQueueSec(0.5))
+	}
+}
+
+// Lane-keeping: a warm-cache session stays on its lane while it is lightly
+// congested, then reroutes when severe congestion or an incident hits.
+func TestNavWarmLaneKeepingVersusReroute(t *testing.T) {
+	r, snap, now := navPool(t, 4, 4)
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{TTFTMs: 900, GenMs: 1000, OutputTokens: 130}, now)
+	r.Health.RecordAttempt("glm-coding", "glm-4.7", AttemptMetrics{TTFTMs: 1100, GenMs: 1000, OutputTokens: 120}, now)
+	body := []byte(`{"model":"coding-main","messages":[{"role":"user","content":"first"},{"role":"assistant","content":"ok"},{"role":"user","content":"next"}]}`)
+	sig := ExtractSignals("", config.ProtocolAnthropic, config.FamilyGenerative, "coding-main", "warm", body)
+	sig.TurnPhase = PhaseNewUserTurn
+	r.Sessions.Update(SessionCacheEntry{
+		SessionKey: "warm", LastPlan: "kimi-coding", LastModel: "kimi-k2.5",
+		LastProtocol: config.ProtocolAnthropic, WarmPrefixTokens: 40000, LastSuccessAt: now.Add(-30 * time.Second),
+	})
+	pick := func() *Selection {
+		t.Helper()
+		sel, err := r.Select(context.Background(), snap, sig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sel
+	}
+
+	// Light congestion: one in-flight on the warm lane (conc 4 -> load 0.25).
+	r.Health.AcquireInFlight("kimi-coding")
+	kept := pick()
+	if kept.Candidates[0].Plan.ID != "kimi-coding" {
+		t.Fatalf("warm session should stay in its lane under light load: %+v", kept.Decision.Candidates)
+	}
+	warm := navCandidate(kept, "kimi-coding", "kimi-k2.5")
+	if warm.Nav == nil || warm.Nav.CacheSavingSec >= 0 || warm.Nav.QueueSec <= 0 {
+		t.Fatalf("warm lane must carry a cache saving and the light queue cost: %+v", warm.Nav)
+	}
+	// Severe congestion: fill the lane (conc 4, 4 in-flight -> load 1.0 -> 12s queue).
+	for r.Health.InFlight("kimi-coding") < 4 {
+		r.Health.AcquireInFlight("kimi-coding")
+	}
+	moved := pick()
+	if moved.Candidates[0].Plan.ID != "glm-coding" {
+		t.Fatalf("severe congestion must reroute the warm session: %+v", moved.Decision.Candidates)
+	}
+	// Drain back and strike the warm lane with an incident: errors and the
+	// temporary demotion outweigh the cache saving.
+	for r.Health.InFlight("kimi-coding") > 0 {
+		r.Health.ReleaseInFlight("kimi-coding")
+	}
+	for range 3 {
+		r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{Failed: true}, now)
+	}
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{Failed: false, BadRequest: true}, now)
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{Failed: false, BadRequest: true}, now)
+	incident := pick()
+	if incident.Candidates[0].Plan.ID != "glm-coding" {
+		t.Fatalf("incident must reroute the warm session: %+v", incident.Decision.Candidates)
+	}
+	hit := navCandidate(incident, "kimi-coding", "kimi-k2.5")
+	if hit.Nav == nil || hit.Nav.IncidentSec <= 0 || hit.Nav.Congestion != api.NavCongestionCongested {
+		t.Fatalf("incident lane must carry incident cost and state: %+v", hit.Nav)
+	}
+}
+
+// Economy (:background) lowers ETA pressure, reacts harder to spare/expiring
+// quota, and reserves fast lanes by discounting slower lanes.
+func TestNavEconomyProfileSoaksSlowSpareLanes(t *testing.T) {
+	r, snap, now := navPool(t, 8, 8)
+	// Fast interactive lane, clean and hot; slow lane with spare expiring quota.
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{TTFTMs: 800, GenMs: 1000, OutputTokens: 140}, now)
+	r.Health.RecordAttempt("glm-coding", "glm-4.7", AttemptMetrics{TTFTMs: 3500, GenMs: 1000, OutputTokens: 90}, now)
+	hotPct := 97.0
+	sparePct := 10.0
+	resetIn := now.Add(4 * time.Hour)
+	r.Quotas = quotaFixture{
+		"kimi-coding": {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &hotPct, Trend: &api.WindowTrend{Status: "hot"}}}},
+		"glm-coding": {Windows: []quota.QuotaWindow{{
+			Name: "Weekly", UsagePct: &sparePct, ResetAt: &resetIn,
+			Trend: &api.WindowTrend{Status: "underutilized"},
+		}}},
+	}
+
+	fg := navSelect(t, r, snap, "coding-main", "")
+	if fg.Candidates[0].Plan.ID != "kimi-coding" {
+		t.Fatalf("foreground should take the fast lane, got %s", fg.Candidates[0].Plan.ID)
+	}
+	if fg.Decision.Candidates[0].Nav.Profile != api.NavProfileFastest {
+		t.Fatalf("foreground profile = %s", fg.Decision.Candidates[0].Nav.Profile)
+	}
+
+	bg := navSelect(t, r, snap, "coding-main:background", "")
+	if bg.Decision.Urgency != UrgencyBackground {
+		t.Fatalf("urgency = %s, want background", bg.Decision.Urgency)
+	}
+	if bg.Candidates[0].Plan.ID != "glm-coding" {
+		t.Fatalf("economy should soak the slow spare lane, got %s (%+v vs %+v)",
+			bg.Candidates[0].Plan.ID,
+			navCandidate(bg, "kimi-coding", "kimi-k2.5").Nav,
+			navCandidate(bg, "glm-coding", "glm-4.7").Nav)
+	}
+	slow := navCandidate(bg, "glm-coding", "glm-4.7")
+	if slow.Nav == nil || slow.Nav.Profile != api.NavProfileEconomy {
+		t.Fatalf("background profile = %+v", slow.Nav)
+	}
+	if slow.Nav.ReservationSec >= 0 {
+		t.Fatalf("slow lane must get a fast-lane reservation discount: %+v", slow.Nav)
+	}
+	// The rebate is larger under economy than the same quota would yield foreground.
+	fgSlow := navCandidate(fg, "glm-coding", "glm-4.7")
+	if slow.Nav.QuotaTollSec >= fgSlow.Nav.QuotaTollSec {
+		t.Fatalf("economy rebate %.2f should exceed foreground %.2f", slow.Nav.QuotaTollSec, fgSlow.Nav.QuotaTollSec)
+	}
+	// ETA pressure compresses: compare the raw ETA gap's contribution.
+	if slow.Nav.BaseETASec <= navCandidate(bg, "kimi-coding", "kimi-k2.5").Nav.BaseETASec {
+		t.Fatalf("expected slow lane to have the larger raw ETA: %+v", slow.Nav)
+	}
+}
+
+// strict-failover keeps explicit target priority ordering unless the priority
+// lane is cooling or demoted; count_tokens keeps the legacy ranking too.
+func TestNavStrictFailoverPreservesPriority(t *testing.T) {
+	r, snap, now := navPool(t, 8, 8)
+	// Make the worse-priority lane dramatically faster, cheaper, and empty:
+	// strict-failover must still try the first target.
+	r.Health.RecordAttempt("glm-coding", "glm-4.7", AttemptMetrics{TTFTMs: 100, GenMs: 1000, OutputTokens: 400}, now)
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{TTFTMs: 6000, GenMs: 1000, OutputTokens: 20}, now)
+	snap.Routes[0].Targets = []config.Target{
+		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 10},
+		{Plan: "glm-coding", Model: "glm-4.7", Priority: 20},
+	}
+	snap.Routes[0].Policy.Preset = config.PresetStrictFailover
+
+	sel := navSelect(t, r, snap, "coding-main", "")
+	if sel.Candidates[0].Plan.ID != "kimi-coding" {
+		t.Fatalf("strict-failover must keep priority order, got %s", sel.Candidates[0].Plan.ID)
+	}
+	for _, c := range sel.Candidates {
+		if c.Nav == nil {
+			t.Fatalf("nav breakdown must still be reported under strict-failover: %+v", c)
+		}
+	}
+	// Cooling removes the priority lane from the eligible set.
+	r.Health.EnterPlanCooldown("kimi-coding", "plan", "rate limited (429)", time.Minute, now)
+	cooled := navSelect(t, r, snap, "coding-main", "")
+	if cooled.Candidates[0].Plan.ID != "glm-coding" {
+		t.Fatalf("cooling priority lane must fail over, got %s", cooled.Candidates[0].Plan.ID)
+	}
+	blocked := cooled.AllEvaluated[len(cooled.AllEvaluated)-1]
+	if blocked.Plan == nil || blocked.Plan.ID != "kimi-coding" || blocked.Nav != nil {
+		t.Fatalf("cooling lane should be rejected, not ranked: %+v", blocked)
+	}
+	// Two consecutive bad requests demote the priority lane temporarily, so
+	// strict-failover fails over past it while it recovers; the demotion is
+	// priced and visible rather than hidden.
+	r.Health.ResetCooldown("kimi-coding")
+	for range 2 {
+		r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{BadRequest: true}, now)
+	}
+	demoted := navSelect(t, r, snap, "coding-main", "")
+	if demoted.Candidates[0].Plan.ID != "glm-coding" {
+		t.Fatalf("demoted priority lane must fail over until it recovers: %+v", demoted.Decision.Candidates)
+	}
+	var demotedLane Candidate
+	for _, c := range demoted.Candidates {
+		if c.Plan.ID == "kimi-coding" {
+			demotedLane = c
+		}
+	}
+	if demotedLane.Nav == nil || demotedLane.Nav.IncidentSec <= 0 || demotedLane.Nav.Congestion != api.NavCongestionCongested {
+		t.Fatalf("demotion must be priced and visible: %+v", demotedLane.Nav)
+	}
+}
+
+// NavCost breakdown and congestion classes appear in route explain and plan
+// snapshots, and count_tokens keeps the legacy ranking without a nav block.
+func TestNavExplainAndPlanSnapshotSurfaces(t *testing.T) {
+	r, snap, now := navPool(t, 4, 4)
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{TTFTMs: 1000, GenMs: 1000, OutputTokens: 100}, now)
+	r.Quotas = quotaFixture{
+		"glm-coding": {UsagePct: func() *float64 { v := 100.0; return &v }()},
+	}
+	sel := navSelect(t, r, snap, "coding-main", "")
+	if len(sel.Candidates) != 1 {
+		t.Fatalf("exhausted lane should be rejected: %+v", sel.Decision.Candidates)
+	}
+	raw, err := json.Marshal(sel.Decision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{
+		`"navCost":`, `"profile":"fastest"`, `"congestion":"clear"`,
+		`"baseEtaSec":`, `"queueSec":`, `"quotaTollSec":`, `"incidentSec":`,
+		`"cacheSavingSec":`, `"totalCostSec":`,
+	} {
+		if !strings.Contains(string(raw), field) {
+			t.Errorf("route decision JSON missing %s: %s", field, raw)
+		}
+	}
+	// A rejected (blocked) candidate carries no nav breakdown: it was never ranked.
+	for _, c := range sel.Decision.Candidates {
+		if !c.Eligible && c.Plan == "glm-coding" && c.Nav != nil {
+			t.Errorf("rejected candidate should not carry navCost: %+v", c.Nav)
+		}
+	}
+
+	// Plan snapshot lanes: one clear lane, one blocked (key disabled) lane.
+	r.Health.SetKeyDisabled("glm-coding", "k2", true)
+	snap.Plans["glm-coding"].Models["glm-4.7"].Capabilities.Tools = true
+	lanes := r.NavLaneStatuses(snap.Plans["kimi-coding"], true, now)
+	if len(lanes) != 1 || lanes[0].Model != "kimi-k2.5" || lanes[0].Congestion != api.NavCongestionClear ||
+		lanes[0].TotalCostSec != round2(lanes[0].BaseETASec+lanes[0].QueueSec+lanes[0].QuotaTollSec+lanes[0].IncidentSec) {
+		t.Fatalf("plan lanes = %+v", lanes)
+	}
+	blockedLanes := r.NavLaneStatuses(snap.Plans["glm-coding"], true, now)
+	if len(blockedLanes) != 1 || blockedLanes[0].Congestion != api.NavCongestionBlocked {
+		t.Fatalf("disabled key lane should be blocked: %+v", blockedLanes)
+	}
+	// Queue pressure raises the lane snapshot into moderate/congested and adds cost.
+	r.Health.ReleaseInFlight("kimi-coding")
+	for range 3 {
+		r.Health.AcquireInFlight("kimi-coding")
+	}
+	busy := r.NavLaneStatuses(snap.Plans["kimi-coding"], true, now)
+	if len(busy) != 1 || busy[0].InFlight != 3 || busy[0].QueueSec <= 0 || busy[0].Congestion == api.NavCongestionClear {
+		t.Fatalf("busy lane snapshot = %+v", busy)
+	}
+	for range 3 {
+		r.Health.ReleaseInFlight("kimi-coding")
+	}
+
+	// count_tokens is exempt from the nav ranking (legacy ranking, no nav block).
+	r.Quotas = nil
+	r.Health.SetKeyDisabled("glm-coding", "k2", false)
+	snap.Routes[0].Match.Operations = []string{"count_tokens"}
+	snap.Plans["glm-coding"].Models["glm-4.7"].Capabilities.CountTokens = boolPtr(true)
+	snap.Plans["kimi-coding"].Models["kimi-k2.5"].Capabilities.CountTokens = boolPtr(true)
+	ctSig := Signals{
+		Operation: "count_tokens", Profile: "", Protocol: config.ProtocolAnthropic, Family: config.FamilyGenerative,
+		RequestedModel: "coding-main", TurnPhase: PhaseColdStart, EstimatedInputTokens: 100,
+	}
+	ct, err := r.Select(context.Background(), snap, ctSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ct.Candidates) != 2 || ct.Candidates[0].Nav != nil || ct.Candidates[1].Nav != nil {
+		t.Fatalf("count_tokens should skip nav cost: %+v", ct.Candidates)
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+// Congestion classification covers all four levels.
+func TestNavCongestionLevels(t *testing.T) {
+	cases := []struct {
+		name             string
+		blocked, demoted bool
+		load, err        float64
+		want             string
+	}{
+		{"idle", false, false, 0, 0, api.NavCongestionClear},
+		{"moderate load", false, false, 0.5, 0, api.NavCongestionModerate},
+		{"moderate errors", false, false, 0, 0.2, api.NavCongestionModerate},
+		{"congested load", false, false, 0.9, 0, api.NavCongestionCongested},
+		{"congested errors", false, false, 0, 0.5, api.NavCongestionCongested},
+		{"demoted", false, true, 0, 0, api.NavCongestionCongested},
+		{"blocked", true, false, 0, 0, api.NavCongestionBlocked},
+	}
+	for _, tc := range cases {
+		if got := navCongestion(tc.blocked, tc.demoted, tc.load, tc.err); got != tc.want {
+			t.Errorf("%s: got %s want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Cold lanes price at the documented neutral defaults; unknown quota is neutral.
+func TestNavNeutralDefaults(t *testing.T) {
+	eta := navBaseETASec(ModelHealthSnapshot{})
+	want := navNeutralTTFTSec + float64(navEstOutputTokens)/float64(neutralTokPerSec)
+	if abs(eta-want) > 1e-9 {
+		t.Fatalf("neutral ETA = %v, want %v", eta, want)
+	}
+	if pressure, spare := remoteQuotaPace(nil, time.Now()); pressure != 0 || spare != 0 {
+		t.Fatalf("nil quota must be neutral: %v/%v", pressure, spare)
+	}
+	if q := navQueueSec(0); q != 0 {
+		t.Fatalf("idle queue = %v", q)
+	}
+	// Priority bias is bounded well below real congestion differences.
+	loud := navPrioritySec(config.Target{Priority: 1000, Weight: 0.001})
+	if loud > navPriorityCapSec*2+1e-9 || loud < -(navPriorityCapSec*2)-1e-9 {
+		t.Fatalf("priority bias %v exceeded its bound", loud)
+	}
+}

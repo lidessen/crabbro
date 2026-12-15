@@ -4,7 +4,7 @@ Status: Implemented
 Date: 2026-11-19  
 Scope: Prerequisite shared-core refactoring and an independent local LLM & Decision gateway subsystem inside `crabbrod` that aggregates API-key coding plans across `openai-chat`, `openai-responses`, `anthropic`, `gemini`, `typesafe-jev`, and `openai-decisions`.
 
-Cross-references: [NETWORK_PIPELINE_DESIGN.md](./NETWORK_PIPELINE_DESIGN.md), [rules.md](./rules.md), [plugins.md](./plugins.md), [ui-api.md](./ui-api.md), [gateway-plan.v1.json](../../schemas/gateway-plan.v1.json), [gateway-route.v1.json](../../schemas/gateway-route.v1.json).
+Cross-references: [NETWORK_PIPELINE_DESIGN.md](./NETWORK_PIPELINE_DESIGN.md), [rules.md](./rules.md), [plugins.md](./plugins.md), [ui-api.md](./ui-api.md), [navigation-router.md](./navigation-router.md), [gateway-plan.v1.json](../../schemas/gateway-plan.v1.json), [gateway-route.v1.json](../../schemas/gateway-route.v1.json).
 
 ---
 
@@ -323,6 +323,16 @@ Eliminate any target `(plan, endpoint, model)` where:
 
 ### Stage 4: Unified multi-objective utility scoring
 
+#### Navigation cost model (`balanced` default)
+
+`balanced` routes rank eligible candidates by the **GPS-style Navigation Cost Model** documented in [navigation-router.md](./navigation-router.md): every candidate lane is priced in equivalent seconds (`TotalCostSec = BaseETASec + QueueSec + QuotaTollSec + IncidentSec + CrossProtocolSec + PriorityBiasSec + CacheSavingSec + TierGuardSec + ReservationSec`, lower is better). It unifies TTFT and output `tok/s` (`BaseETASec`), live `inFlight` congestion with convex queueing (`QueueSec`, anti-herding), multi-window quota pace/expiry (`QuotaTollSec`), decaying incident penalties (`IncidentSec`), protocol bridging, a bounded static tie-breaker, and warm prompt-cache lane-keeping (`CacheSavingSec`). Two profiles map onto request urgency: `fastest` (foreground default) and `economy` (`:background` / `X-Crabbro-Urgency: background`, which compresses ETA weight, raises quota-rebate sensitivity, and reserves fast lanes for foreground traffic).
+
+Every eligible candidate on every preset carries a `NavCostBreakdown` in its `RouteDecision.Candidates[].navCost` (`profile`, `congestion` in `clear|moderate|congested|blocked`, `baseEtaSec`, `queueSec`, `quotaTollSec`, `incidentSec`, `cacheSavingSec`, `totalCostSec`, plus the remaining components), surfaced by `gateway why` and `gateway preview`. `gateway plans` reports a route-independent `nav` lane snapshot per plan model (`congestion`, `baseEtaSec`, `queueSec`, `quotaTollSec`, `incidentSec`, `totalCostSec`).
+
+`strict-failover`, `quality-first`, `burn-expiring`, and `count_tokens` keep the legacy unified utility scoring below; `strict-failover` preserves its explicit priority contract except when a lane is cooling (rejected) or temporarily demoted.
+
+#### Legacy unified utility score (non-`balanced` presets and `count_tokens`)
+
 Every surviving candidate `c = (plan, endpoint, model)` receives a normalized score in `[-10, +10]` (plus small `HealthPenalty`):
 
 ```text
@@ -395,7 +405,7 @@ Maps tiers `fast=1`, `strong=2`, `frontier=3` (using `model.codingScore` as fine
 
 | Preset | `w.quality` | `w.cache` | `w.quota` | `w.protocol` | Intended Use |
 |---|---|---|---|---|---|
-| `balanced` (default) | `1.5` | `2.0` | `1.2` | `0.3` | Protects warm cache, honors model tier, drains expiring quotas smoothly |
+| `balanced` (default) | `1.5` | `2.0` | `1.2` | `0.3` | Ranks by the navigation cost model (see [navigation-router.md](./navigation-router.md)); weights only shape the legacy `Scores` trace and tie-breaks |
 | `quality-first` | `2.5` | `1.8` | `0.6` | `0.2` | Keeps best coding model unless hard-throttled |
 | `burn-expiring` | `1.0` | `1.5` | `2.5` | `0.2` | Aggressively drains coding plans with high positive `surplus` on cold boundaries |
 | `strict-failover` | `0.0` | `1.0` | `0.0` | `0.1` | Deterministic target priority with tool-loop continuity and observed cache preference |

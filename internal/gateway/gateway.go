@@ -561,6 +561,7 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 			ErrorEWMA:     hs.ErrorEWMA,
 			LatencyEWMAMs: hs.LatencyEWMAMs,
 			Windows:       g.Router.ComputeWindowUsage(p, now),
+			Nav:           g.Router.NavLaneStatuses(p, hasSec, now),
 			RemoteQuota:   func() *quota.RemoteQuota { q, _ := g.Quotas.Get(id); return q }(),
 		})
 	}
