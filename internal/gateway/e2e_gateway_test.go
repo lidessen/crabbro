@@ -663,8 +663,8 @@ targets:
 		t.Fatalf("unexpected HTTP emulated DecisionResponse: %+v", parsed)
 	}
 	wantUsage := map[string]int64{
-		"input_tokens": 10, "output_tokens": 5, "cached_tokens": 3,
-		"cache_creation_input_tokens": 2, "total_tokens": 20,
+		"input_tokens": 5, "output_tokens": 5, "cached_tokens": 3,
+		"cache_creation_input_tokens": 2, "total_tokens": 15,
 	}
 	if !maps.Equal(parsed.Usage, wantUsage) {
 		t.Fatalf("HTTP /v1/systemone usage = %v, want exactly %v", parsed.Usage, wantUsage)

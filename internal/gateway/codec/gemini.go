@@ -672,7 +672,7 @@ func toGemStop(reason string, hasTools bool) string {
 }
 
 func encodeGemUsage(u shared.TokenUsage) map[string]any {
-	prompt := u.InputTokens + u.CacheReadTokens
+	prompt := inclusivePromptTokens(u)
 	out := map[string]any{
 		"promptTokenCount":     prompt,
 		"candidatesTokenCount": u.OutputTokens,

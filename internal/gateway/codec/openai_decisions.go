@@ -285,7 +285,17 @@ func EncodeOpenAIDecisionsResponse(r *ir.DecisionResponse) ([]byte, error) {
 	if r == nil {
 		return nil, fmt.Errorf("decision response is nil")
 	}
-	w := decisionWireResponse{Model: r.Model, Usage: map[string]any{"input_tokens": r.Usage.InputTokens, "output_tokens": r.Usage.OutputTokens, "total_tokens": r.Usage.Total(), "input_tokens_details": map[string]int64{"cached_tokens": r.Usage.CacheReadTokens, "cache_write_tokens": r.Usage.CacheWriteTokens}, "output_tokens_details": map[string]int64{"reasoning_tokens": r.Usage.ReasoningTokens}}}
+	u := r.Usage
+	w := decisionWireResponse{Model: r.Model, Usage: map[string]any{
+		"input_tokens":  inclusivePromptTokens(u),
+		"output_tokens": u.OutputTokens,
+		"total_tokens":  u.Total(),
+		"input_tokens_details": map[string]int64{
+			"cached_tokens":      u.CacheReadTokens,
+			"cache_write_tokens": u.CacheWriteTokens,
+		},
+		"output_tokens_details": map[string]int64{"reasoning_tokens": u.ReasoningTokens},
+	}}
 	keys := make([]string, 0, len(r.Answers))
 	for k := range r.Answers {
 		keys = append(keys, k)

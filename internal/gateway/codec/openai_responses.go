@@ -791,13 +791,18 @@ func (e *oaRespStreamEnc) Close() error {
 }
 
 func encodeOAResponsesUsage(u shared.TokenUsage) map[string]any {
+	prompt := inclusivePromptTokens(u)
 	out := map[string]any{
-		"input_tokens":  u.InputTokens,
+		"input_tokens":  prompt,
 		"output_tokens": u.OutputTokens,
-		"total_tokens":  u.InputTokens + u.OutputTokens,
+		"total_tokens":  prompt + u.OutputTokens,
 	}
-	if u.CacheReadTokens > 0 {
-		out["input_tokens_details"] = map[string]any{"cached_tokens": u.CacheReadTokens}
+	if u.CacheReadTokens > 0 || u.CacheWriteTokens > 0 {
+		details := map[string]int64{"cached_tokens": u.CacheReadTokens}
+		if u.CacheWriteTokens > 0 {
+			details["cache_write_tokens"] = u.CacheWriteTokens
+		}
+		out["input_tokens_details"] = details
 	}
 	if u.ReasoningTokens > 0 {
 		out["output_tokens_details"] = map[string]any{"reasoning_tokens": u.ReasoningTokens}

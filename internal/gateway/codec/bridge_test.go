@@ -533,3 +533,40 @@ func TestPromptCacheKeyPreservesExtraFields(t *testing.T) {
 		})
 	}
 }
+
+func TestBridgeCachedPromptRoundTrip(t *testing.T) {
+	br := NewBridge()
+	translate := func(from, to string, body []byte) []byte {
+		t.Helper()
+		ingress := IngressInfo{Protocol: to, Family: config.FamilyGenerative}
+		_, _, out, usage, err := br.TranslateResponse(testCand(from, "model"), ingress, nil, http.StatusOK, nil, body)
+		if err != nil {
+			t.Fatalf("%s to %s: %v", from, to, err)
+		}
+		if usage.Total() != 107 || usage.CacheReadTokens != 60 || usage.OutputTokens != 7 {
+			t.Fatalf("%s to %s: unexpected usage %+v", from, to, usage)
+		}
+		return out
+	}
+	anth := []byte(`{"model":"model","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":30,"cache_read_input_tokens":60,"cache_creation_input_tokens":10,"output_tokens":7}}`)
+	want := ExtractUsageJSON(config.ProtocolAnthropic, anth)
+	responses := translate(config.ProtocolAnthropic, config.ProtocolOpenAIResponses, anth)
+	if got := ExtractUsageJSON(config.ProtocolOpenAIResponses, responses); got != want {
+		t.Fatalf("Responses usage = %+v, want %+v", got, want)
+	}
+	back := translate(config.ProtocolOpenAIResponses, config.ProtocolAnthropic, responses)
+	if got := ExtractUsageJSON(config.ProtocolAnthropic, back); got != want {
+		t.Fatalf("Anthropic usage = %+v, want %+v", got, want)
+	}
+
+	// Chat and Gemini include writes in the prompt without a separate write counter.
+	want.InputTokens += want.CacheWriteTokens
+	want.CacheWriteTokens = 0
+	for _, proto := range []string{config.ProtocolOpenAIChat, config.ProtocolGemini} {
+		wire := translate(config.ProtocolOpenAIResponses, proto, responses)
+		back := translate(proto, config.ProtocolOpenAIResponses, wire)
+		if got := ExtractUsageJSON(config.ProtocolOpenAIResponses, back); got != want {
+			t.Errorf("via %s got %+v, want %+v", proto, got, want)
+		}
+	}
+}

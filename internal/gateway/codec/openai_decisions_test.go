@@ -33,15 +33,27 @@ func TestOpenAIDecisionsBridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Calibrated || *result.Answers["a"].Noul != 0.9 || result.Usage.CacheWriteTokens != 2 || result.Usage.CacheReadTokens != 3 || result.Usage.ReasoningTokens != 1 {
+	if !result.Calibrated || *result.Answers["a"].Noul != 0.9 || result.Usage.InputTokens != 49 || result.Usage.CacheWriteTokens != 2 || result.Usage.CacheReadTokens != 3 || result.Usage.ReasoningTokens != 1 {
 		t.Fatalf("response: %#v", result)
 	}
 	encoded, err := EncodeOpenAIDecisionsResponse(result)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var response struct {
+		Usage struct {
+			Input int64 `json:"input_tokens"`
+			Total int64 `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(encoded, &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Usage.Input != 54 || response.Usage.Total != result.Usage.Total() {
+		t.Fatalf("encoded usage: %+v", response.Usage)
+	}
 	roundTrip, err := DecodeOpenAIDecisionsResponse(encoded, req)
-	if err != nil || !reflect.DeepEqual(result.Answers, roundTrip.Answers) {
+	if err != nil || roundTrip.Usage != result.Usage || !reflect.DeepEqual(result.Answers, roundTrip.Answers) {
 		t.Fatalf("round trip: %#v %v", roundTrip, err)
 	}
 	for _, expected := range []string{`"probabilities":[{"value":"a","probability":0.8},{"value":"z","probability":0.2}]`, `"probabilities":[{"value":0,"label":"high","probability":0},{"value":1,"label":"low","probability":1}]`} {

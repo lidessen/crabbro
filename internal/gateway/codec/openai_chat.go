@@ -718,7 +718,7 @@ func toOAChatStop(r string, hasTools bool) string {
 }
 
 func encodeOAChatUsage(u shared.TokenUsage) map[string]any {
-	prompt := u.InputTokens + u.CacheReadTokens
+	prompt := inclusivePromptTokens(u)
 	out := map[string]any{
 		"prompt_tokens":     prompt,
 		"completion_tokens": u.OutputTokens,

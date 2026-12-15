@@ -123,3 +123,20 @@ func TestGeminiDecisionIngressOperation(t *testing.T) {
 		t.Fatalf("unexpected Gemini decision ingress: %+v, %v", info, err)
 	}
 }
+
+func TestGeminiDecisionInclusiveInput(t *testing.T) {
+	resp := &ir.DecisionResponse{}
+	resp.Usage.InputTokens = 30
+	resp.Usage.CacheReadTokens = 60
+	resp.Usage.CacheWriteTokens = 10
+	resp.Usage.OutputTokens = 7
+	body, err := EncodeGeminiDecisionResponse(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Gemini Decisions only exposes aggregate input and output counts.
+	got := ExtractUsageJSON(protocol.ProtocolGeminiDecisions, body)
+	if got.InputTokens != 100 || got.OutputTokens != 7 || got.Total() != resp.Usage.Total() {
+		t.Fatalf("unexpected Gemini Decisions usage %+v", got)
+	}
+}

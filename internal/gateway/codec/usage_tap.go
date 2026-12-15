@@ -297,6 +297,11 @@ func toString(v any) string {
 	return strings.Trim(string(b), `"`)
 }
 
+// The IR stores ordinary input, cache reads and cache writes separately.
+func inclusivePromptTokens(u shared.TokenUsage) int64 {
+	return u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+}
+
 type oaChatUsage struct {
 	PromptTokens         int64 `json:"prompt_tokens"`
 	CompletionTokens     int64 `json:"completion_tokens"`
@@ -341,14 +346,13 @@ type oaResponsesUsage struct {
 }
 
 func (u oaResponsesUsage) toTokenUsage() shared.TokenUsage {
-	out := shared.TokenUsage{
-		InputTokens:  u.InputTokens,
-		OutputTokens: u.OutputTokens,
+	out := shared.TokenUsage{OutputTokens: u.OutputTokens}
+	if details := u.InputTokensDetails; details != nil {
+		out.CacheReadTokens = max(0, details.CachedTokens)
+		out.CacheWriteTokens = max(0, details.CacheWriteTokens)
 	}
-	if u.InputTokensDetails != nil {
-		out.CacheReadTokens = u.InputTokensDetails.CachedTokens
-		out.CacheWriteTokens = u.InputTokensDetails.CacheWriteTokens
-	}
+	out.InputTokens = max(0, u.InputTokens-out.CacheReadTokens)
+	out.InputTokens = max(0, out.InputTokens-out.CacheWriteTokens)
 	if u.OutputTokensDetails != nil {
 		out.ReasoningTokens = u.OutputTokensDetails.ReasoningTokens
 	}
@@ -386,10 +390,11 @@ type gemUsage struct {
 }
 
 func (u gemUsage) toTokenUsage() shared.TokenUsage {
+	cached := max(0, u.CachedContentTokenCount)
 	return shared.TokenUsage{
-		InputTokens:     max(0, u.PromptTokenCount-u.CachedContentTokenCount),
+		InputTokens:     max(0, u.PromptTokenCount-cached),
 		OutputTokens:    u.CandidatesTokenCount,
-		CacheReadTokens: u.CachedContentTokenCount,
+		CacheReadTokens: cached,
 		ReasoningTokens: u.ThoughtsTokenCount,
 	}
 }

@@ -130,6 +130,9 @@ func TestPromptCacheAccounting(t *testing.T) {
 		{"Chat excess cache", config.ProtocolOpenAIChat,
 			`{"usage":{"prompt_tokens":3,"cached_tokens":5}}`,
 			0, 5, 5},
+		{"Gemini negative cache", config.ProtocolGemini,
+			`{"usageMetadata":{"promptTokenCount":10,"cachedContentTokenCount":-5}}`,
+			10, 0, 10},
 		{"Gemini excess cache", config.ProtocolGemini,
 			`{"usageMetadata":{"promptTokenCount":3,"cachedContentTokenCount":5}}`,
 			0, 5, 5},
@@ -156,11 +159,43 @@ func TestPromptCacheAccounting(t *testing.T) {
 }
 
 func TestEncodeInclusivePromptCounts(t *testing.T) {
-	u := shared.TokenUsage{InputTokens: 400, CacheReadTokens: 600, OutputTokens: 7}
+	u := shared.TokenUsage{InputTokens: 350, CacheReadTokens: 600, CacheWriteTokens: 50, OutputTokens: 7}
+	if got := encodeOAResponsesUsage(u); got["input_tokens"] != int64(1000) || got["total_tokens"] != int64(1007) {
+		t.Errorf("Responses usage = %v", got)
+	}
 	if got := encodeOAChatUsage(u); got["prompt_tokens"] != int64(1000) || got["total_tokens"] != int64(1007) {
 		t.Errorf("Chat usage = %v", got)
 	}
 	if got := encodeGemUsage(u); got["promptTokenCount"] != int64(1000) || got["totalTokenCount"] != int64(1007) {
 		t.Errorf("Gemini usage = %v", got)
+	}
+}
+
+func TestResponsesPromptCacheAccounting(t *testing.T) {
+	for _, proto := range []string{config.ProtocolOpenAIResponses, config.ProtocolOpenAIDecisions} {
+		for _, tt := range []struct {
+			name, details string
+			want          shared.TokenUsage
+		}{
+			{"read", `{"cached_tokens":6}`, shared.TokenUsage{InputTokens: 4, CacheReadTokens: 6, OutputTokens: 2}},
+			{"write", `{"cache_write_tokens":4}`, shared.TokenUsage{InputTokens: 6, CacheWriteTokens: 4, OutputTokens: 2}},
+			{"both", `{"cached_tokens":6,"cache_write_tokens":3}`, shared.TokenUsage{InputTokens: 1, CacheReadTokens: 6, CacheWriteTokens: 3, OutputTokens: 2}},
+			{"negative", `{"cached_tokens":-6,"cache_write_tokens":-3}`, shared.TokenUsage{InputTokens: 10, OutputTokens: 2}},
+			{"excess", `{"cached_tokens":8,"cache_write_tokens":5}`, shared.TokenUsage{CacheReadTokens: 8, CacheWriteTokens: 5, OutputTokens: 2}},
+		} {
+			t.Run(proto+"/"+tt.name, func(t *testing.T) {
+				body := `{"usage":{"input_tokens":10,"output_tokens":2,"input_tokens_details":` + tt.details + `}}`
+				if got := ExtractUsageJSON(proto, []byte(body)); got != tt.want {
+					t.Errorf("JSON usage = %+v, want %+v", got, tt.want)
+				}
+				tap := NewUsageTap(proto)
+				if _, err := tap.Write([]byte(`data: {"type":"response.completed","response":` + body + "}\n\n")); err != nil {
+					t.Fatal(err)
+				}
+				if got := tap.Usage(); got != tt.want {
+					t.Errorf("stream usage = %+v, want %+v", got, tt.want)
+				}
+			})
+		}
 	}
 }

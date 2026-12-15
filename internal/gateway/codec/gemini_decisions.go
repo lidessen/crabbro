@@ -194,7 +194,7 @@ func EncodeGeminiDecisionResponse(resp *ir.DecisionResponse) ([]byte, error) {
 	return json.Marshal(struct {
 		Answers map[string]ir.DecisionAnswer `json:"answers"`
 		Usage   geminiDecisionUsage          `json:"usage"`
-	}{resp.Answers, geminiDecisionUsage{Input: resp.Usage.InputTokens, Output: resp.Usage.OutputTokens}})
+	}{resp.Answers, geminiDecisionUsage{Input: inclusivePromptTokens(resp.Usage), Output: resp.Usage.OutputTokens}})
 }
 
 type geminiDecisionUsage struct {
