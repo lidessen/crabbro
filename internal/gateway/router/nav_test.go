@@ -433,3 +433,164 @@ func TestNavNeutralDefaults(t *testing.T) {
 		t.Fatalf("priority bias %v exceeded its bound", loud)
 	}
 }
+
+func toolLoopBody() []byte {
+	return []byte(`{"model":"coding-main","messages":[{"role":"user","content":"edit"},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}]}`)
+}
+
+// Tool-loop continuity does not depend on prompt-cache support: a provider
+// with prompt caching disabled still keeps mid-loop continuity, while a fresh
+// new turn with caching disabled gets no cache saving at all.
+func TestNavToolLoopContinuityIndependentOfPromptCache(t *testing.T) {
+	r, snap, now := navPool(t, 4, 4)
+	cacheOff := false
+	snap.Plans["kimi-coding"].Models["kimi-k2.5"].Capabilities.PromptCache = &cacheOff
+	// The warm lane is much slower so only continuity can keep it first.
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{TTFTMs: 3000, GenMs: 1000, OutputTokens: 60}, now)
+	r.Health.RecordAttempt("glm-coding", "glm-4.7", AttemptMetrics{TTFTMs: 500, GenMs: 1000, OutputTokens: 150}, now)
+	snap.Routes[0].Targets = []config.Target{
+		{Plan: "glm-coding", Model: "glm-4.7", Priority: 0},
+		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 20},
+	}
+	r.Sessions.Update(SessionCacheEntry{
+		SessionKey: "tool-nocache", LastPlan: "kimi-coding", LastModel: "kimi-k2.5",
+		LastProtocol: config.ProtocolAnthropic, LastSuccessAt: now.Add(-30 * time.Second),
+		WarmPrefixTokens: 0,
+	})
+	toolSig := ExtractSignals("", config.ProtocolAnthropic, config.FamilyGenerative, "coding-main", "tool-nocache", toolLoopBody())
+	if toolSig.TurnPhase != PhaseToolLoop {
+		t.Fatalf("phase = %s, want ToolLoop", toolSig.TurnPhase)
+	}
+	sel, err := r.Select(context.Background(), snap, toolSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sel.Candidates[0].Plan.ID != "kimi-coding" {
+		t.Fatalf("non-cached provider must retain ToolLoop continuity: %+v", sel.Decision.Candidates)
+	}
+	warm := navCandidate(sel, "kimi-coding", "kimi-k2.5")
+	if warm.Nav == nil || abs(warm.Nav.CacheSavingSec+navToolLoopPinSec) > 0.05 {
+		t.Fatalf("tool-loop pin should be the full %.0fs without cache gravity: %+v", navToolLoopPinSec, warm.Nav)
+	}
+
+	// Same lane on a fresh NewUserTurn with caching disabled: no cache saving
+	// exists, so the much faster sibling wins.
+	turnBody := []byte(`{"model":"coding-main","messages":[{"role":"user","content":"first"},{"role":"assistant","content":"ok"},{"role":"user","content":"next"}]}`)
+	turnSig := ExtractSignals("", config.ProtocolAnthropic, config.FamilyGenerative, "coding-main", "tool-nocache", turnBody)
+	if turnSig.TurnPhase != PhaseNewUserTurn {
+		t.Fatalf("phase = %s, want NewUserTurn", turnSig.TurnPhase)
+	}
+	turnSel, err := r.Select(context.Background(), snap, turnSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turnSel.Candidates[0].Plan.ID != "glm-coding" {
+		t.Fatalf("no-cache new turn should pick the faster lane: %+v", turnSel.Decision.Candidates)
+	}
+	if n := navCandidate(turnSel, "kimi-coding", "kimi-k2.5").Nav; n == nil || n.CacheSavingSec != 0 {
+		t.Fatalf("prompt-cache-disabled lane must not get cache saving: %+v", n)
+	}
+}
+
+// A demoted or severely failing tool-loop lane forfeits continuity/cache
+// savings and fails over to the healthy sibling under balanced routing.
+func TestNavToolLoopForfeitsContinuityOnDemotionAndSevereIncident(t *testing.T) {
+	setup := func(t *testing.T) (*Router, *config.Snapshot, Signals, time.Time) {
+		t.Helper()
+		r, snap, now := navPool(t, 4, 4)
+		// Warm lane is faster so a healthy tool loop stays there.
+		r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{TTFTMs: 900, GenMs: 1000, OutputTokens: 130}, now)
+		r.Health.RecordAttempt("glm-coding", "glm-4.7", AttemptMetrics{TTFTMs: 1400, GenMs: 1000, OutputTokens: 110}, now)
+		r.Sessions.Update(SessionCacheEntry{
+			SessionKey: "tool-fail", LastPlan: "kimi-coding", LastModel: "kimi-k2.5",
+			LastProtocol: config.ProtocolAnthropic, WarmPrefixTokens: 40000, LastSuccessAt: now.Add(-30 * time.Second),
+		})
+		sig := ExtractSignals("", config.ProtocolAnthropic, config.FamilyGenerative, "coding-main", "tool-fail", toolLoopBody())
+		if sig.TurnPhase != PhaseToolLoop {
+			t.Fatalf("phase = %s, want ToolLoop", sig.TurnPhase)
+		}
+		return r, snap, sig, now
+	}
+	pick := func(t *testing.T, r *Router, snap *config.Snapshot, sig Signals) *Selection {
+		t.Helper()
+		sel, err := r.Select(context.Background(), snap, sig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sel
+	}
+
+	// Healthy baseline: the warm lane keeps the tool loop.
+	r, snap, sig, _ := setup(t)
+	if sel := pick(t, r, snap, sig); sel.Candidates[0].Plan.ID != "kimi-coding" {
+		t.Fatalf("healthy tool loop should stay on its warm lane: %+v", sel.Decision.Candidates)
+	}
+
+	// Two consecutive bad requests demote the warm lane.
+	r, snap, sig, now := setup(t)
+	for range 2 {
+		r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{BadRequest: true}, now)
+	}
+	demoted := pick(t, r, snap, sig)
+	if demoted.Candidates[0].Plan.ID != "glm-coding" {
+		t.Fatalf("demoted tool-loop lane must fail over to the healthy sibling: %+v", demoted.Decision.Candidates)
+	}
+	if n := navCandidate(demoted, "kimi-coding", "kimi-k2.5").Nav; n == nil || n.CacheSavingSec != 0 || n.IncidentSec <= 0 {
+		t.Fatalf("demoted lane must forfeit continuity/cache savings and pay incident cost: %+v", n)
+	}
+
+	// Severe incident without demotion (error EWMA >= 0.40) also reroutes.
+	r, snap, sig, now = setup(t)
+	for range 3 {
+		r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{Failed: true}, now)
+	}
+	severe := pick(t, r, snap, sig)
+	if severe.Candidates[0].Plan.ID != "glm-coding" {
+		t.Fatalf("severely failing tool-loop lane must fail over: %+v", severe.Decision.Candidates)
+	}
+	if n := navCandidate(severe, "kimi-coding", "kimi-k2.5").Nav; n == nil || n.CacheSavingSec != 0 || n.IncidentSec <= 0 {
+		t.Fatalf("severe incident must forfeit continuity/cache savings: %+v", n)
+	}
+}
+
+// Individual quota windows resetting soon with spare headroom earn an expiring
+// rebate, so window ResetAt alone flips the ranking between equal lanes.
+func TestNavWindowResetAtGrantsExpiringRebate(t *testing.T) {
+	r, snap, now := navPool(t, 8, 8)
+	sparePct := 40.0
+	soon := now.Add(2 * time.Hour)
+	far := now.Add(30 * time.Hour)
+	snap.Routes[0].Targets = []config.Target{
+		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 0},
+		{Plan: "glm-coding", Model: "glm-4.7", Priority: 0},
+	}
+	// Equal usage; only the ResetAt differs. No underutilized trend is set, so
+	// the rebate must come from the per-window ResetAt check.
+	r.Quotas = quotaFixture{
+		"kimi-coding": {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &sparePct, ResetAt: &far}}},
+		"glm-coding":  {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &sparePct, ResetAt: &soon}}},
+	}
+	sel := navSelect(t, r, snap, "coding-main", "")
+	if sel.Candidates[0].Plan.ID != "glm-coding" {
+		t.Fatalf("soon-resetting window should win via expiring rebate: %+v", sel.Decision.Candidates)
+	}
+	glmNav := navCandidate(sel, "glm-coding", "glm-4.7").Nav
+	kimNav := navCandidate(sel, "kimi-coding", "kimi-k2.5").Nav
+	if glmNav == nil || kimNav == nil || glmNav.QuotaTollSec >= kimNav.QuotaTollSec {
+		t.Fatalf("soon ResetAt should yield a larger rebate: glm=%+v kimi=%+v", glmNav, kimNav)
+	}
+	// Swap the reset times: the ranking flips.
+	r.Quotas = quotaFixture{
+		"kimi-coding": {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &sparePct, ResetAt: &soon}}},
+		"glm-coding":  {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &sparePct, ResetAt: &far}}},
+	}
+	flipped := navSelect(t, r, snap, "coding-main", "")
+	if flipped.Candidates[0].Plan.ID != "kimi-coding" {
+		t.Fatalf("window ResetAt should flip the ranking: %+v", flipped.Decision.Candidates)
+	}
+	// Empty remaining capacity must not earn an expiry rebate.
+	full := 100.0
+	if p, s := remoteQuotaPace(&quota.RemoteQuota{Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &full, ResetAt: &soon}}}, now); s != 0 {
+		t.Fatalf("exhausted window must not earn expiry rebate: pressure=%v spare=%v", p, s)
+	}
+}

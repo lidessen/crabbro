@@ -124,8 +124,9 @@ func TestUrgencyRanksEligiblePeers(t *testing.T) {
 			// freshly measured fast lane (100 tok/s) still beats it and the
 			// bounded priority bias cannot flip the measured ETA gap.
 			fresh := check("worker", UrgencyForeground, "fast")
-			if n := fresh.Decision.Candidates[1].Nav; n == nil || n.BaseETASec < navNeutralTTFTSec+navEstOutputTokens/neutralTokPerSec-0.5 {
-				t.Fatalf("stale lane must fade toward the neutral ETA, got %+v", n)
+			neutralETA := navNeutralTTFTSec + float64(navEstOutputTokens)/float64(neutralTokPerSec)
+			if n := fresh.Decision.Candidates[1].Nav; n == nil || math.Abs(n.BaseETASec-neutralETA) > 0.05 {
+				t.Fatalf("stale lane must decay to the neutral ETA %.2fs, got %+v", neutralETA, n)
 			}
 			r.Health.RecordAttempt(p.ID, "slow", slow, now)
 			r.Health.EnterModelCooldown(p.ID, "fast", "", time.Minute, now)

@@ -74,6 +74,8 @@ const (
 	// prefix re-pays the prefill and forfeits subsequent cache hits.
 	navCacheLaneSec = 20.0
 	// navToolLoopPinSec hard-pins a ToolLoop to its lane (legacy continuity).
+	// It is independent of prompt caching: providers without cache support
+	// still retain mid-loop continuity.
 	navToolLoopPinSec = 60.0
 	// Tier guard keeps the legacy demand-tier contract expressible in
 	// seconds: an under-tier lane is priced as if it cost this much extra.
@@ -84,9 +86,16 @@ const (
 	navModerateLoad   = 0.40
 	navCongestedError = 0.40
 	navModerateError  = 0.15
+	// navSevereIncidentError is the error EWMA at/above which a lane is in a
+	// severe incident and forfeits warm-cache and tool-loop continuity savings
+	// so healthy sibling lanes take over mid-loop.
+	navSevereIncidentError = navCongestedError
 	// Quota pace thresholds shared with the legacy scorer.
-	navHotUsagePct   = 95.0
-	navExpiryHorizon = 24 * time.Hour
+	navHotUsagePct = 95.0
+	// navExpiryMinRemaining is the usable remaining ratio a window needs to
+	// earn an expiry rebate for resetting inside navExpiryHorizon.
+	navExpiryMinRemaining = 0.10
+	navExpiryHorizon      = 24 * time.Hour
 )
 
 // navCost is the in-memory accumulator for one candidate; wire() renders the
@@ -221,8 +230,9 @@ func navTierGuardSec(ms *config.ModelSpec, demandTier string) float64 {
 
 // navQuotaPace reduces one plan's quota signals into pressure (hot windows
 // about to exhaust) and spare (underutilized or expiring capacity), both in
-// [0,1]. Provider-reported trends win; the ledger's declared windows back
-// plans without quota sync.
+// [0,1]. Provider-reported trends win; per-window ResetAt drives expiry
+// rebates for windows resetting soon with usable headroom; the ledger's
+// declared windows back plans without quota sync.
 func (r *Router) navQuotaPace(plan *config.Plan, ref string, now time.Time) (pressure, spare float64) {
 	if r.Quotas != nil {
 		q, _ := r.Quotas.Get(plan.ID + "/" + ref)
@@ -241,13 +251,21 @@ func (r *Router) navQuotaPace(plan *config.Plan, ref string, now time.Time) (pre
 				pressure = p
 			}
 		}
+		if w.ResetAt != "" && w.RemainingRatio >= navExpiryMinRemaining {
+			if resetAt, err := time.Parse(time.RFC3339, w.ResetAt); err == nil {
+				if factor := expiryTimeFactor(resetAt, now, navExpiryHorizon); factor > 0 {
+					spare = max(spare, factor*w.RemainingRatio)
+				}
+			}
+		}
 	}
 	return pressure, spare
 }
 
 // remoteQuotaPace reads provider-reported windows: hot (status or >= 95%
-// usage/projection) builds pressure; underutilized windows, coupons, and
-// soon resets with usable capacity build spare.
+// usage/projection) builds pressure; underutilized windows, reset coupons,
+// and individual windows resetting inside navExpiryHorizon with usable
+// remaining capacity build spare.
 func remoteQuotaPace(q *quota.RemoteQuota, now time.Time) (pressure, spare float64) {
 	if q == nil || q.Stale || fiveHourExhausted(q) {
 		return 0, 0
@@ -284,10 +302,18 @@ func remoteQuotaPace(q *quota.RemoteQuota, now time.Time) (pressure, spare float
 				spare = max(spare, strength)
 			}
 		}
+		remaining := windowRemainingRatio(w)
 		if w.UsagePct != nil {
 			u := clampRange(*w.UsagePct, 0, 100)
 			if u >= navHotUsagePct {
 				pressure = max(pressure, clamp01((u-90)/10))
+			}
+		}
+		// A window's own ResetAt grants an expiring rebate: burning headroom
+		// that resets within the horizon beats leaving quota to expire.
+		if w.ResetAt != nil && remaining >= navExpiryMinRemaining {
+			if factor := expiryTimeFactor(*w.ResetAt, now, navExpiryHorizon); factor > 0 {
+				spare = max(spare, factor*remaining)
 			}
 		}
 	}
@@ -329,17 +355,24 @@ func (r *Router) computeNavCosts(cands []Candidate, rt *config.Route, sig Signal
 		}
 		n.priorityBiasSec = navPrioritySec(c.Target)
 		n.tierGuardSec = navTierGuardSec(c.ModelSpec, demandTier)
-		warmLane := hasWarm && msAllowsCache(c.ModelSpec) &&
+		warmLane := hasWarm &&
 			(warm.LastProtocol == "" || warm.LastProtocol == c.EndpointProto) &&
 			(warm.LastCredentialRef == "" || warm.LastCredentialRef == c.CredentialRef)
 		if warmLane {
 			ttl := effectiveCacheTTL(rt, c.Plan, c.ModelSpec)
-			gravity := computeCacheGravity(warm.LastPlan, warm.LastModel, c.Plan.ID, c.Target.Model, warm, sig, ttl, now)
-			n.cacheSavingSec = -navCacheLaneSec * gravity
-			// A ToolLoop must stay on its lane: mid-loop switching loses
-			// reasoning continuity, so the lane is pinned far below any
-			// ordinary congestion difference.
-			if sig.TurnPhase == PhaseToolLoop && warm.LastPlan == c.Plan.ID && warm.LastModel == c.Target.Model &&
+			// A lane in a severe incident or demoted forfeits its lane-keeping
+			// savings (just like the legacy scorer's demotion health penalty),
+			// so a failing session reroutes to a healthy sibling even from a
+			// ToolLoop; ordinary congestion still keeps the warm lane.
+			severe := c.ModelHealth.demoted || c.ModelHealth.ErrorEWMA >= navSevereIncidentError
+			if !severe && msAllowsCache(c.ModelSpec) {
+				gravity := computeCacheGravity(warm.LastPlan, warm.LastModel, c.Plan.ID, c.Target.Model, warm, sig, ttl, now)
+				n.cacheSavingSec = -navCacheLaneSec * gravity
+			}
+			// ToolLoop continuity is independent of prompt-cache capability:
+			// non-cached providers still keep mid-loop continuity unless the
+			// lane is demoted or in a severe incident.
+			if !severe && sig.TurnPhase == PhaseToolLoop && warm.LastPlan == c.Plan.ID && warm.LastModel == c.Target.Model &&
 				now.Sub(warm.LastSuccessAt) < ttl {
 				n.cacheSavingSec -= navToolLoopPinSec
 			}
