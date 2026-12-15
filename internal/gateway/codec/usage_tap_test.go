@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/shared"
 )
 
 func TestOpenAIChatCachedTokenFormats(t *testing.T) {
@@ -28,12 +29,12 @@ func TestOpenAIChatCachedTokenFormats(t *testing.T) {
 			if _, err := tap.Write([]byte("data: " + body + "\n\n")); err != nil {
 				t.Fatal(err)
 			}
-			for mode, usage := range map[string]int64{
-				"streaming":     tap.Usage().CacheReadTokens,
-				"non-streaming": ExtractUsageJSON(config.ProtocolOpenAIChat, []byte(body)).CacheReadTokens,
+			for mode, usage := range map[string]shared.TokenUsage{
+				"streaming":     tap.Usage(),
+				"non-streaming": ExtractUsageJSON(config.ProtocolOpenAIChat, []byte(body)),
 			} {
-				if usage != tt.want {
-					t.Errorf("%s cache read tokens = %d, want %d", mode, usage, tt.want)
+				if usage.CacheReadTokens != tt.want || usage.InputTokens != 50-tt.want {
+					t.Errorf("%s usage = %+v, want %d cached out of 50", mode, usage, tt.want)
 				}
 			}
 		})
@@ -112,5 +113,54 @@ func TestUsageTapFeedThroughChatDoneIgnoresOtherProtocols(t *testing.T) {
 	chunk := "data: [DONE]\n\n"
 	if n, done := tap.FeedThroughChatDone([]byte(chunk)); n != len(chunk) || done {
 		t.Fatalf("anthropic chunk: n=%d, want %d, done=%v", n, len(chunk), done)
+	}
+}
+
+func TestPromptCacheAccounting(t *testing.T) {
+	tests := []struct {
+		name, proto, body    string
+		input, cached, total int64
+	}{
+		{"Chat", config.ProtocolOpenAIChat,
+			`{"usage":{"prompt_tokens":11400,"prompt_tokens_details":{"cached_tokens":7616},"completion_tokens":7}}`,
+			3784, 7616, 11400 + 7},
+		{"Gemini", config.ProtocolGemini,
+			`{"usageMetadata":{"promptTokenCount":1000,"cachedContentTokenCount":600,"candidatesTokenCount":7}}`,
+			400, 600, 1000 + 7},
+		{"Chat excess cache", config.ProtocolOpenAIChat,
+			`{"usage":{"prompt_tokens":3,"cached_tokens":5}}`,
+			0, 5, 5},
+		{"Gemini excess cache", config.ProtocolGemini,
+			`{"usageMetadata":{"promptTokenCount":3,"cachedContentTokenCount":5}}`,
+			0, 5, 5},
+		{"Anthropic exclusive input", config.ProtocolAnthropic,
+			`{"usage":{"input_tokens":3,"cache_read_input_tokens":5,"output_tokens":7}}`,
+			3, 5, 15},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tap := NewUsageTap(tt.proto)
+			if _, err := tap.Write([]byte("data: " + tt.body + "\n\n")); err != nil {
+				t.Fatal(err)
+			}
+			for mode, got := range map[string]shared.TokenUsage{
+				"streaming":     tap.Usage(),
+				"non-streaming": ExtractUsageJSON(tt.proto, []byte(tt.body)),
+			} {
+				if got.InputTokens != tt.input || got.CacheReadTokens != tt.cached || got.Total() != tt.total {
+					t.Errorf("%s got %+v (total %d), want input %d, cached %d, total %d", mode, got, got.Total(), tt.input, tt.cached, tt.total)
+				}
+			}
+		})
+	}
+}
+
+func TestEncodeInclusivePromptCounts(t *testing.T) {
+	u := shared.TokenUsage{InputTokens: 400, CacheReadTokens: 600, OutputTokens: 7}
+	if got := encodeOAChatUsage(u); got["prompt_tokens"] != int64(1000) || got["total_tokens"] != int64(1007) {
+		t.Errorf("Chat usage = %v", got)
+	}
+	if got := encodeGemUsage(u); got["promptTokenCount"] != int64(1000) || got["totalTokenCount"] != int64(1007) {
+		t.Errorf("Gemini usage = %v", got)
 	}
 }

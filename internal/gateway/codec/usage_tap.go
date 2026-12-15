@@ -312,7 +312,6 @@ type oaChatUsage struct {
 
 func (u oaChatUsage) toTokenUsage() shared.TokenUsage {
 	out := shared.TokenUsage{
-		InputTokens:  u.PromptTokens,
 		OutputTokens: u.CompletionTokens,
 	}
 	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens > 0 {
@@ -322,6 +321,7 @@ func (u oaChatUsage) toTokenUsage() shared.TokenUsage {
 	} else if u.CachedTokens > 0 {
 		out.CacheReadTokens = u.CachedTokens
 	}
+	out.InputTokens = max(0, u.PromptTokens-out.CacheReadTokens)
 	if u.CompletionTokensDetails != nil {
 		out.ReasoningTokens = u.CompletionTokensDetails.ReasoningTokens
 	}
@@ -387,7 +387,7 @@ type gemUsage struct {
 
 func (u gemUsage) toTokenUsage() shared.TokenUsage {
 	return shared.TokenUsage{
-		InputTokens:     u.PromptTokenCount,
+		InputTokens:     max(0, u.PromptTokenCount-u.CachedContentTokenCount),
 		OutputTokens:    u.CandidatesTokenCount,
 		CacheReadTokens: u.CachedContentTokenCount,
 		ReasoningTokens: u.ThoughtsTokenCount,

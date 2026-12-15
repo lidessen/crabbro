@@ -134,7 +134,7 @@ func TestBridgeAnthropicStreamingClientToOpenAIChatUpstream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TranslateStream: %v", err)
 	}
-	if usage.InputTokens != 42 || usage.OutputTokens != 18 || usage.CacheReadTokens != 12 {
+	if usage.InputTokens != 30 || usage.OutputTokens != 18 || usage.CacheReadTokens != 12 {
 		t.Fatalf("unexpected usage: %+v", usage)
 	}
 	got := out.String()

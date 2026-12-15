@@ -310,7 +310,8 @@ targets:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if usage.Totals.Requests != 2 || usage.Totals.InputTokens != 250 || usage.Totals.OutputTokens != 35 || usage.Totals.CacheReadTokens != 80 {
+	if usage.Totals.Requests != 2 || usage.Totals.InputTokens != 170 || usage.Totals.OutputTokens != 35 || usage.Totals.CacheReadTokens != 80 ||
+		usage.Totals.CacheHitRatio != 80.0/250 {
 		t.Fatalf("usage.db did not accumulate translated streams independently of history: %+v", usage.Totals)
 	}
 
