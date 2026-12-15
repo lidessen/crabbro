@@ -4,6 +4,7 @@ package router
 
 import (
 	"container/list"
+	"context"
 	"math"
 	"regexp"
 	"sort"
@@ -11,6 +12,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/lidessen/crabbro/internal/gateway/ledger"
 )
 
 const (
@@ -197,10 +200,12 @@ type ModelHealthSnapshot struct {
 	TTFTEWMA                        float64 // milliseconds
 	ErrorEWMA                       float64
 	speedConfidence, ttftConfidence float64
+	demoted                         bool
 }
 
 type modelState struct {
-	speed, ttft, errors metricEWMA
+	speed, ttft, errors          metricEWMA
+	lastBadRequest, demotedUntil time.Time
 }
 
 type metricEWMA struct {
@@ -210,6 +215,7 @@ type metricEWMA struct {
 
 const (
 	modelHalfLife    = 5 * time.Minute
+	badRequestWindow = 5 * time.Minute
 	healthAlpha      = 0.2
 	neutralTokPerSec = 40
 	neutralTTFTMs    = 1000
@@ -250,6 +256,7 @@ func (h *HealthStore) ModelSnapshot(planID, model string, now time.Time) ModelHe
 	}
 	m := st.models[model]
 	var snap ModelHealthSnapshot
+	snap.demoted = now.Before(m.demotedUntil)
 	snap.OutputTokPerSecEWMA, snap.speedConfidence = m.speed.estimate(now, neutralTokPerSec)
 	snap.TTFTEWMA, snap.ttftConfidence = m.ttft.estimate(now, neutralTTFTMs)
 	snap.ErrorEWMA, _ = m.errors.estimate(now, 0)
@@ -285,6 +292,38 @@ type HealthStore struct {
 // NewHealthStore creates an empty HealthStore.
 func NewHealthStore() *HealthStore {
 	return &HealthStore{plans: map[string]*planState{}}
+}
+
+// NewWarmHealthStore replays completed attempts before the gateway accepts
+// traffic. A missing, busy or unreadable ledger leaves an empty health store.
+func NewWarmHealthStore(db *ledger.Store, now time.Time) *HealthStore {
+	h := NewHealthStore()
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Millisecond)
+	defer cancel()
+	entries, err := db.RecentAttempts(ctx, now.Add(-30*time.Minute), now, 512)
+	if err != nil {
+		return h
+	}
+	for _, e := range entries {
+		if e.Model == "" || e.Status == 499 || e.ErrorKind == "client_canceled" || e.ErrorKind == "downstream_stream" || (e.Status == 0 && e.ErrorKind == "") {
+			continue
+		}
+		a := AttemptMetrics{
+			Failed:       e.ErrorKind != "" || e.Status < 200 || e.Status >= 300,
+			BadRequest:   e.Status == 400 && e.ErrorKind == "client_bad_request",
+			LatencyMs:    e.DurationMs,
+			TTFTMs:       e.TTFTMs,
+			GenMs:        e.GenMs,
+			OutputTokens: e.OutputTokens,
+		}
+		// The ledger has no credential identity. Preserve only a soft model
+		// penalty for the remainder of a forbidden key's ten-minute cooldown.
+		if e.Status == 403 && e.ErrorKind == "auth_error" {
+			a.authUntil = e.Timestamp.Add(10 * time.Minute)
+		}
+		h.RecordAttempt(e.PlanID, e.Model, a, e.Timestamp)
+	}
+	return h
 }
 
 func (h *HealthStore) ensureLocked(planID string) *planState {
@@ -588,7 +627,8 @@ func (h *HealthStore) RecordOutcome(planID string, failed bool, latencyMs int64)
 }
 
 type AttemptMetrics struct {
-	Failed                                 bool
+	Failed, BadRequest                     bool
+	authUntil                              time.Time
 	LatencyMs, TTFTMs, GenMs, OutputTokens int64
 }
 
@@ -612,6 +652,19 @@ func (h *HealthStore) RecordAttempt(planID, model string, a AttemptMetrics, now 
 		}
 		m := st.models[model]
 		m.errors.observe(now, errSample, true)
+		if !a.Failed {
+			m.demotedUntil = time.Time{}
+		} else if a.authUntil.After(m.demotedUntil) {
+			m.demotedUntil = a.authUntil
+		}
+		if a.BadRequest {
+			if !m.lastBadRequest.IsZero() && now.Sub(m.lastBadRequest) <= badRequestWindow && now.Add(time.Minute).After(m.demotedUntil) {
+				m.demotedUntil = now.Add(time.Minute)
+			}
+			m.lastBadRequest = now
+		} else {
+			m.lastBadRequest = time.Time{}
+		}
 		if !a.Failed && a.TTFTMs > 0 {
 			m.ttft.observe(now, float64(a.TTFTMs), false)
 		}

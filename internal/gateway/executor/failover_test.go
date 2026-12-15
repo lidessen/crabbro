@@ -807,3 +807,56 @@ func TestStripSourceProtocolHeaders(t *testing.T) {
 		})
 	}
 }
+
+func TestStrictRejectionRecovery(t *testing.T) {
+	for _, status := range []int{400, 403} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			first := &testUpstream{server: &httptest.Server{URL: "https://primary.example"}}
+			second := &testUpstream{server: &httptest.Server{URL: "https://fallback.example"}}
+			exec, snap := newExecutorFixture(t, first, second)
+			db, err := ledger.Open(filepath.Join(t.TempDir(), "usage.db"), time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			exec.Ledger = db
+			r := exec.Router
+			sig := router.ExtractSignals("", config.ProtocolAnthropic, config.FamilyGenerative, "coding-main", "", nil)
+			check := func(want string) router.Candidate {
+				t.Helper()
+				sel, err := r.Select(t.Context(), snap, sig)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if sel.Candidates[0].Plan.ID != want {
+					t.Fatalf("want %s, got %+v", want, sel.Decision.Candidates)
+				}
+				return sel.Candidates[0]
+			}
+			primary := check("plan-0")
+			fail := func() {
+				fc := ClassifyHTTPFailure(status, nil, nil, primary.Plan.ID, r.Health, primary.CredentialRef)
+				exec.applyFailure(primary, fc, 10, "coding", "", status, nil)
+			}
+			fail()
+			recovery := 10 * time.Minute
+			if status == 400 {
+				check("plan-0")
+				r.Health.RecordAttempt(primary.Plan.ID, primary.Target.Model, router.AttemptMetrics{}, time.Now())
+				fail()
+				check("plan-0")
+				fail()
+				recovery = time.Minute
+			}
+			check("plan-1")
+			now := time.Now()
+			r.Now = func() time.Time { return now.Add(recovery) }
+			check("plan-0")
+			r.Health = router.NewWarmHealthStore(db, now)
+			r.Now = func() time.Time { return now }
+			check("plan-1")
+			now = now.Add(recovery)
+			check("plan-0")
+		})
+	}
+}

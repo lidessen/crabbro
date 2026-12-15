@@ -90,7 +90,7 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 	}
 
 	sess := router.NewSessionCacheStore(4096)
-	health := router.NewHealthStore()
+	health := router.NewWarmHealthStore(ldg, time.Now())
 	rtr := router.New(secrets, sess, health, ldg)
 	qs := quota.New(secrets, opt.RootDir)
 	rtr.Quotas = qs

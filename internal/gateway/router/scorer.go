@@ -689,10 +689,13 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			out = append(out, cand)
 			continue
 		}
+		var keyQuota, planQuota *quota.RemoteQuota
 		if r.Quotas != nil {
-			q, _ := r.Quotas.Get(plan.ID + "/" + ref)
+			keyQuota, _ = r.Quotas.Get(plan.ID + "/" + ref)
+			planQuota, _ = r.Quotas.Get(plan.ID)
+			q := keyQuota
 			if q == nil {
-				q, _ = r.Quotas.Get(plan.ID)
+				q = planQuota
 			}
 			if remoteQuotaExhausted(q) {
 				cand.RejectReason = "quota exhausted"
@@ -756,10 +759,8 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		}
 
 		quotaScore, blockedHard, blockedSoft := r.computeQuotaScore(plan, now)
-		if r.Quotas != nil {
-			if q, ok := r.Quotas.Get(plan.ID + "/" + ref); ok && q != nil && !q.Stale && q.UsagePct != nil {
-				quotaScore = clamp01(1-*q.UsagePct/100) - 0.5
-			}
+		if keyQuota != nil && !keyQuota.Stale && keyQuota.UsagePct != nil {
+			quotaScore = clamp01(1-*keyQuota.UsagePct/100) - 0.5
 		}
 		if blockedHard {
 			cand.RejectReason = "hard quota window exhausted"
@@ -772,13 +773,8 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			continue
 		}
 
-		if r.Quotas != nil {
-			if q, ok := r.Quotas.Get(plan.ID); ok && !q.Stale {
-				healthy := r.Health == nil || r.Health.Snapshot(plan.ID, now).Healthy
-				if healthy {
-					quotaScore += expiringQuotaBoost(q, now)
-				}
-			}
+		if planQuota != nil && !planQuota.Stale && (r.Health == nil || r.Health.Snapshot(plan.ID, now).Healthy) {
+			quotaScore += expiringQuotaBoost(planQuota, now)
 		}
 
 		var cacheRaw, continuity float64
@@ -806,9 +802,19 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			if sig.Urgency == UrgencyBackground {
 				// Give surplus quota a little more influence without overriding a zero weight.
 				quotaScore *= 1.15
+			} else if sig.Operation != "count_tokens" {
+				pace := planQuota
+				if keyQuota != nil && len(keyQuota.Windows) > 0 {
+					pace = keyQuota
+				}
+				quotaScore += quotaPaceBias(pace)
 			}
 		}
 
+		// Keep a repeatedly rejected target available as a last resort.
+		if cand.ModelHealth.demoted {
+			healthPen += max(0, weights.cache)*(cacheRaw+continuity) + 2
+		}
 		scores := shared.CandidateScores{
 			Quality:    weights.quality * qualRaw,
 			Cache:      weights.cache * cacheRaw,
@@ -860,7 +866,11 @@ func applySpeedScores(candidates []Candidate, urgency string) {
 			rateGap = clamp01(1-h.OutputTokPerSecEWMA/(0.8*fastest)) * h.speedConfidence
 		}
 		if h.TTFTEWMA > 0 && lowestTTFT > 0 {
-			delayGap = clamp01(1-max(1000, 1.5*lowestTTFT)/h.TTFTEWMA) * h.ttftConfidence
+			tolerance := 1.25
+			if urgency == UrgencyBackground {
+				tolerance = 1.5
+			}
+			delayGap = clamp01(1-max(1000, tolerance*lowestTTFT)/h.TTFTEWMA) * h.ttftConfidence
 		}
 		c.SpeedAdjustment = -(1.5*rateGap + delayGap)
 		if urgency == UrgencyBackground {

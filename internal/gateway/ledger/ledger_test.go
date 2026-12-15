@@ -223,3 +223,21 @@ func TestAggregateGenerationSpeed(t *testing.T) {
 		t.Fatalf("filtered speed = %v, err = %v", filtered.Totals.AvgTokensPerSec, err)
 	}
 }
+
+func TestRecentAttemptsBoundedAndOrdered(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "usage.db"), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now().Truncate(time.Millisecond)
+	for i, offset := range []time.Duration{-time.Minute, 0, -time.Second, 0, time.Second} {
+		if err := db.Record(UsageEntry{Timestamp: now.Add(offset), Status: 200, OutputTokens: int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := db.RecentAttempts(t.Context(), now.Add(-time.Minute), now, 3)
+	if err != nil || len(entries) != 3 || entries[0].OutputTokens != 2 || entries[1].OutputTokens != 1 || entries[2].OutputTokens != 3 {
+		t.Fatalf("entries %+v err %v", entries, err)
+	}
+}

@@ -342,7 +342,11 @@ Requests default to `foreground`. Use `worker:background`, `advisor:background`,
 
 Each plan and model has separate EWMAs for errors, positive TTFT in milliseconds, and output tokens per second. Only successful generations with at least 32 output tokens and positive generation time contribute throughput. The generation interval excludes retries and the first-token wait. Idle estimates decay toward 40 tok/s, 1000 ms and zero errors with a five-minute half-life. Their influence on ranking also fades. Plan health and cooldowns remain available separately.
 
-Foreground scoring penalizes throughput below 80% of the fastest eligible peer and TTFT above both one second and 1.5 times the lowest eligible TTFT. Background scoring gives slower targets up to 0.25 extra points and increases the influence of quota surplus or deficit by 15%. Unknown speeds are neutral. Strict failover keeps its existing ordering.
+At startup the gateway reads up to 512 attempts from the last 30 minutes of the usage ledger with a 35 ms query timeout. It replays them in completion order at their recorded timestamps, ignoring client cancellations and downstream stream errors. An empty or failed query leaves model health empty.
+
+Foreground scoring penalizes throughput below 80% of the fastest eligible peer and TTFT above both one second and 1.25 times the lowest eligible TTFT. Fresh quota trends contribute up to ±0.12 before quota weighting. A hot window takes precedence over underutilized windows. Token counting skips speed and pace scoring. Background scoring gives slower targets up to 0.25 extra points and increases the influence of quota surplus or deficit by 15%. Unknown speeds are neutral. Strict failover ignores speed and quota pace.
+
+Two consecutive upstream 400 responses classified as `client_bad_request` within five minutes demote the plan and model for one minute, including on strict failover. A success clears the penalty. A 403 auth failure still cools the credential for ten minutes. Since the ledger omits credential identity, restart restores only a soft penalty on the affected plan and model for the remaining time. These penalties offset cache affinity and subtract two points while keeping the target available as a fallback.
 
 The router's decision includes `urgency` and a `speed` entry per eligible target with `tokPerSec`, `ttftMs` and the signed score adjustment. The shared capture and preview API exposes the net adjustment through `scores.health` only.
 

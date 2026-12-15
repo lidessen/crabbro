@@ -3,10 +3,12 @@
 package ledger
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -309,4 +311,35 @@ func (s *Store) Prune() (int64, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+// RecentAttempts returns the newest bounded slice in completion order. The
+// timestamp index includes the row id, which breaks millisecond ties.
+func (s *Store) RecentAttempts(ctx context.Context, since, until time.Time, limit int) ([]UsageEntry, error) {
+	if s == nil || s.db == nil || limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+ SELECT ts,plan_id,model,status,error_kind,output_tokens,ttft_ms,duration_ms,gen_ms
+ FROM gateway_usage WHERE ts BETWEEN ? AND ? ORDER BY ts DESC,id DESC LIMIT ?`,
+		since.UnixMilli(), until.UnixMilli(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []UsageEntry
+	for rows.Next() {
+		var e UsageEntry
+		var ts int64
+		if err := rows.Scan(&ts, &e.PlanID, &e.Model, &e.Status, &e.ErrorKind, &e.OutputTokens, &e.TTFTMs, &e.DurationMs, &e.GenMs); err != nil {
+			return nil, err
+		}
+		e.Timestamp = time.UnixMilli(ts).UTC()
+		entries = append(entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slices.Reverse(entries)
+	return entries, nil
 }

@@ -342,3 +342,37 @@ func windowBounds(w config.WindowSpec, dur time.Duration, now time.Time) (since,
 		return now.UTC().Add(-dur), time.Time{}, 0.5
 	}
 }
+
+// quotaPaceBias lets the tightest hot window override spare capacity
+// elsewhere. Bound the effect regardless of how many windows overlap.
+func quotaPaceBias(q *quota.RemoteQuota) float64 {
+	if q == nil || q.Stale {
+		return 0
+	}
+	var spare, heat float64
+	for _, w := range q.Windows {
+		t := w.Trend
+		if t == nil {
+			continue
+		}
+		switch t.Status {
+		case "hot":
+			strength := 1.0
+			if t.ProjectedEndPct != nil {
+				// A window is already hot at 95% projected use.
+				strength = clamp01((*t.ProjectedEndPct - 90) / 10)
+			}
+			heat = max(heat, strength)
+		case "underutilized":
+			strength := 1.0
+			if t.ProjectedEndPct != nil {
+				strength = clamp01((60 - *t.ProjectedEndPct) / 60)
+			}
+			spare = max(spare, strength)
+		}
+	}
+	if heat > 0 {
+		return -0.12 * heat
+	}
+	return 0.12 * spare
+}
