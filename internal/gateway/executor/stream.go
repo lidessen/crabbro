@@ -99,7 +99,10 @@ func (e *Executor) commitStream(
 	if timed.writeErr != nil {
 		streamErr = timed.writeErr
 	}
-	upstreamErrorForwarded := false
+	// The fast path copies the upstream SSE bytes to the client as they arrive,
+	// so an upstream error event observed by the tap has already reached the
+	// client even when the body read later ends with a transport error.
+	upstreamErrorForwarded := !needBridge && upstreamErrSeen
 	if streamErr == nil && upstreamErrSeen {
 		msg := upstreamErrMsg
 		if msg == "" {
@@ -109,8 +112,6 @@ func (e *Executor) commitStream(
 			msg = "upstream stream error"
 		}
 		streamErr = errors.New(msg)
-		// Fast Path already forwarded the upstream error frame to the client.
-		upstreamErrorForwarded = !needBridge
 	}
 
 	finished := time.Now()

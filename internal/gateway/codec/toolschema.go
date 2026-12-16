@@ -385,7 +385,7 @@ func cleanRelativeSchemaPath(path string) string {
 		out = "/" + out
 	}
 	last := parts[len(parts)-1]
-	if (last == "." || last == "..") && out != "" && !(absolute && len(stack) == 0) {
+	if (last == "." || last == "..") && len(stack) > 0 {
 		out += "/"
 	}
 	return out

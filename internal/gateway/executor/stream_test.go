@@ -153,6 +153,32 @@ func TestChatStreamFailureOnlyCoolsPlanForUpstreamReadError(t *testing.T) {
 	}
 }
 
+func TestChatStreamDoesNotDuplicateForwardedUpstreamErrorAfterTransportError(t *testing.T) {
+	exec, snap := newChatStreamFixture(t)
+	const upstreamError = "data: {\"error\":{\"type\":\"upstream_error\",\"message\":\"upstream boom\"}}\n\n"
+	const stream = chatStreamDelta + upstreamError
+	exec.roundTrip = func(*http.Request) (*http.Response, error) {
+		return chatStreamResponse(io.MultiReader(
+			strings.NewReader(stream),
+			streamReaderFunc(func([]byte) (int, error) {
+				return 0, io.ErrUnexpectedEOF
+			}),
+		)), nil
+	}
+	rec := httptest.NewRecorder()
+	serveChatStream(exec, snap, t.Context(), rec)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%q", rec.Code, body)
+	}
+	if strings.Contains(body, "upstream_stream_error") || strings.Count(body, `"type":"upstream_error"`) != 1 {
+		t.Fatalf("duplicate terminal error frame after forwarded upstream error: %q", body)
+	}
+	if body != stream {
+		t.Fatalf("body=%q want %q", body, stream)
+	}
+}
+
 func TestChatStreamIDWriter(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
