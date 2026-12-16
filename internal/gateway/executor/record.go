@@ -23,10 +23,11 @@ func (e *Executor) health() *router.HealthStore {
 	return e.Router.Health
 }
 
-func (e *Executor) applyFailure(cand router.Candidate, fc FailureClass, latencyMs int64, routeID, sessionKey string, status int, accountedAttempts *int) {
+func (e *Executor) applyFailure(cand router.Candidate, fc FailureClass, latencyMs int64, routeID, sessionKey string, status int, accountedAttempts *int) router.ModelEpoch {
+	var epoch router.ModelEpoch
 	now := time.Now().UTC()
 	if e.health() != nil {
-		e.health().RecordAttempt(cand.Plan.ID, cand.Target.Model, router.AttemptMetrics{
+		epoch = e.health().RecordAttemptWithEpoch(cand.Plan.ID, cand.Target.Model, router.AttemptMetrics{
 			Failed: true, LatencyMs: latencyMs,
 			VendorRejected: status == http.StatusBadRequest && fc.Kind == ErrKindVendorRejection,
 		}, now)
@@ -64,9 +65,10 @@ func (e *Executor) applyFailure(cand router.Candidate, fc FailureClass, latencyM
 	if accountedAttempts != nil {
 		*accountedAttempts++
 	}
+	return epoch
 }
 
-func (e *Executor) recordSuccess(sel *router.Selection, cand router.Candidate, usage shared.TokenUsage, ttftMs, totalMs, genMs int64, accountedAttempts *int) {
+func (e *Executor) recordSuccess(sel *router.Selection, cand router.Candidate, usage shared.TokenUsage, ttftMs, totalMs, genMs int64, accountedAttempts *int, retry *vendorRetry) {
 	now := time.Now().UTC()
 	// Keep token-count probes out of both live and replayed generation metrics.
 	if sel.Signals.Operation == "count_tokens" {
@@ -74,7 +76,11 @@ func (e *Executor) recordSuccess(sel *router.Selection, cand router.Candidate, u
 	}
 	if e.health() != nil {
 		metrics := router.AttemptMetrics{LatencyMs: totalMs, TTFTMs: ttftMs, GenMs: genMs, OutputTokens: usage.OutputTokens}
-		e.health().RecordAttempt(cand.Plan.ID, cand.Target.Model, metrics, now)
+		// RecordAttemptWithEpoch clears demotion and the vendor-rejection
+		// cooldown in the same lock that advances the success epoch, so a
+		// concurrent stale vendor rejection cannot re-cool the recovered model.
+		e.health().RecordAttemptWithEpoch(cand.Plan.ID, cand.Target.Model, metrics, now)
+		retry.commitCooldowns(e.health(), cand, now)
 		e.health().ResetKeyBackoff(cand.Plan.ID, cand.CredentialRef)
 	}
 	if e.Ledger != nil {

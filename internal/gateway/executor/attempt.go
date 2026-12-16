@@ -30,6 +30,7 @@ type candidateAttempt struct {
 	rawBody              []byte
 	attempts             *[]shared.GatewayAttempt
 	accountedAttempts    *int
+	retry                *vendorRetry
 	exStarted, attStart  time.Time
 	auth                 Authenticator
 	scrubVals            []string
@@ -169,6 +170,9 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	if err == nil && cand.EndpointProto == config.ProtocolAnthropic && !strings.EqualFold(upReq.URL.Hostname(), "api.anthropic.com") {
 		upBody, err = codec.NormalizeAnthropicCompatibleMessages(upBody)
 		if err == nil {
+			upBody, err = codec.NormalizeAnthropicCompatibleTools(upBody)
+		}
+		if err == nil {
 			upBody, err = transform.Request(upReq, upBody, cand.Endpoint.AuthHeader)
 		}
 	}
@@ -279,7 +283,7 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 		}
 		latMs := time.Since(attStart).Milliseconds()
 		fc := ClassifyHTTPFailure(resp.StatusCode, errBody, resp.Header, cand.Plan.ID, e.health(), cand.CredentialRef)
-		e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, resp.StatusCode, accountedAttempts)
+		epoch := e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, resp.StatusCode, accountedAttempts)
 
 		ctxMin := 0
 		if fc.ContextOnly && cand.ModelSpec != nil {
@@ -298,6 +302,7 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 		return &attemptOutcome{
 			retryable:      fc.Retryable,
 			vendorRejected: fc.Kind == ErrKindVendorRejection,
+			vendorEpoch:    epoch,
 			contextMin:     ctxMin,
 			status:         resp.StatusCode,
 			headers:        resp.Header.Clone(),
@@ -357,7 +362,7 @@ func (e *Executor) handleSSEAttempt(a *candidateAttempt) attemptOutcome {
 		Status:   resp.StatusCode,
 	})
 
-	e.commitStream(w, r, rec, cand, sel, ingress, *attempts, resp, peeked, sseRest, bridgeState, scrubVals, accountedAttempts, exStarted, attStart)
+	e.commitStream(w, r, rec, cand, sel, ingress, *attempts, resp, peeked, sseRest, bridgeState, scrubVals, accountedAttempts, a.retry, exStarted, attStart)
 	return attemptOutcome{committed: true}
 }
 
@@ -458,7 +463,7 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 	w.WriteHeader(outStatus)
 	_, _ = w.Write(outBody)
 
-	e.recordSuccess(sel, cand, usage, ttftMs, time.Since(exStarted).Milliseconds(), 0, accountedAttempts)
+	e.recordSuccess(sel, cand, usage, ttftMs, time.Since(exStarted).Milliseconds(), 0, accountedAttempts, a.retry)
 	e.finalizeRecord(rec, cand, *attempts, usage, outStatus, outHdr, outBody, needBridge, scrubVals, exStarted, "")
 	return attemptOutcome{committed: true}
 }

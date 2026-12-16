@@ -32,6 +32,7 @@ func (e *Executor) commitStream(
 	bridgeState any,
 	scrubVals []string,
 	accountedAttempts *int,
+	retry *vendorRetry,
 	exStarted time.Time,
 	attStart time.Time,
 ) {
@@ -59,6 +60,8 @@ func (e *Executor) commitStream(
 	var usage shared.TokenUsage
 	var preview bytes.Buffer
 	var streamErr error
+	var upstreamErrCode, upstreamErrMsg string
+	var upstreamErrSeen bool
 
 	if timed.writeErr != nil {
 		streamErr = timed.writeErr
@@ -84,6 +87,7 @@ func (e *Executor) commitStream(
 		}
 		sigTap.Close()
 		usage = tap.Usage()
+		upstreamErrCode, upstreamErrMsg, upstreamErrSeen = tap.SSEError()
 	} else {
 		capW := &limitedPreviewWriter{w: timed, preview: &preview}
 		srcRC := struct {
@@ -94,6 +98,19 @@ func (e *Executor) commitStream(
 	}
 	if timed.writeErr != nil {
 		streamErr = timed.writeErr
+	}
+	upstreamErrorForwarded := false
+	if streamErr == nil && upstreamErrSeen {
+		msg := upstreamErrMsg
+		if msg == "" {
+			msg = upstreamErrCode
+		}
+		if msg == "" {
+			msg = "upstream stream error"
+		}
+		streamErr = errors.New(msg)
+		// Fast Path already forwarded the upstream error frame to the client.
+		upstreamErrorForwarded = !needBridge
 	}
 
 	finished := time.Now()
@@ -121,7 +138,9 @@ func (e *Executor) commitStream(
 				health.EnterPlanCooldown(cand.Plan.ID, "plan", "mid-stream drop", 10*time.Second, finished.UTC())
 				attempts[len(attempts)-1].CooldownApplied = "plan:10s"
 			}
-			writeMidStreamError(w, flusher, ingress.Protocol, secret.ScrubText(streamErr.Error(), scrubVals...))
+			if !upstreamErrorForwarded {
+				writeMidStreamError(w, flusher, ingress.Protocol, secret.ScrubText(streamErr.Error(), scrubVals...))
+			}
 		}
 		attempts[len(attempts)-1].ErrorKind = failureStage
 		if e.Ledger != nil {
@@ -143,7 +162,7 @@ func (e *Executor) commitStream(
 		return
 	}
 
-	e.recordSuccess(sel, cand, usage, ttftMs, totalDur, genMs, accountedAttempts)
+	e.recordSuccess(sel, cand, usage, ttftMs, totalDur, genMs, accountedAttempts, retry)
 	e.finalizeRecord(rec, cand, attempts, usage, http.StatusOK, w.Header(), preview.Bytes(), needBridge, scrubVals, exStarted, "")
 }
 

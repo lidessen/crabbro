@@ -46,7 +46,7 @@ func (geminiCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenReque
 			} `json:"thinkingConfig"`
 		} `json:"generationConfig"`
 	}
-	if err := json.Unmarshal(body, &raw); err != nil {
+	if err := decodeJSONUseNumber(body, &raw); err != nil {
 		return nil, fmt.Errorf("decode gemini request: %w", err)
 	}
 	out := &ir.GenRequest{

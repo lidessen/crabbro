@@ -67,7 +67,7 @@ type oaChatTool struct {
 
 func (oaChatCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRequest, error) {
 	var raw oaChatReqWire
-	if err := json.Unmarshal(body, &raw); err != nil {
+	if err := decodeJSONUseNumber(body, &raw); err != nil {
 		return nil, fmt.Errorf("decode openai-chat request: %w", err)
 	}
 	out := &ir.GenRequest{
@@ -304,7 +304,7 @@ func (oaChatCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 				fn["description"] = t.Description
 			}
 			if t.Parameters != nil {
-				fn["parameters"] = t.Parameters
+				fn["parameters"] = NormalizeToolSchema(t.Parameters)
 			}
 			tools = append(tools, map[string]any{"type": "function", "function": fn})
 		}

@@ -231,3 +231,113 @@ func TestKeyHealthSnapshotsAndScopedReset(t *testing.T) {
 		t.Fatal("key reset not isolated")
 	}
 }
+
+func TestSuccessClearsVendorRejectionCooldownWithEpoch(t *testing.T) {
+	h := NewHealthStore()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+	reject := h.RecordAttemptWithEpoch("plan", "model", AttemptMetrics{Failed: true, VendorRejected: true}, now)
+	if !h.ModelSnapshot("plan", "model", now).demoted {
+		t.Fatal("vendor rejection soft demotion not active")
+	}
+	if !h.EnterVendorRejectionCooldown("plan", "model", "upstream rejected request (400)", time.Minute, now, reject) {
+		t.Fatal("fresh rejection cooldown was not committed")
+	}
+	if !h.IsModelCooling("plan", "model", now) {
+		t.Fatal("vendor rejection cooldown not active")
+	}
+	if h.IsModelCooling("plan", "model", now.Add(time.Minute)) {
+		t.Fatal("vendor rejection cooldown did not expire")
+	}
+
+	// A success clears demotion and the vendor-rejection cooldown in the same
+	// critical section that advances the epoch.
+	h.RecordAttemptWithEpoch("plan", "model", AttemptMetrics{}, now.Add(time.Second))
+	if h.ModelSnapshot("plan", "model", now.Add(time.Second)).demoted {
+		t.Fatal("success did not clear soft demotion")
+	}
+	if h.IsModelCooling("plan", "model", now.Add(time.Second)) {
+		t.Fatal("success did not clear vendor rejection cooldown")
+	}
+
+	// Reverse ordering: a rejection recorded after that success observes the
+	// advanced epoch, so its committed cooldown survives because the earlier
+	// success has no later clear step.
+	laterReject := h.RecordAttemptWithEpoch("plan", "model", AttemptMetrics{Failed: true, VendorRejected: true}, now.Add(2*time.Second))
+	if !h.EnterVendorRejectionCooldown("plan", "model", "upstream rejected request (400)", time.Minute, now.Add(3*time.Second), laterReject) {
+		t.Fatal("later rejection should commit its cooldown")
+	}
+	if !h.IsModelCooling("plan", "model", now.Add(3*time.Second)) {
+		t.Fatal("earlier success cleared a newer rejection cooldown")
+	}
+}
+
+func TestVendorRejectionCooldownRequiresUnchangedSuccessEpoch(t *testing.T) {
+	h := NewHealthStore()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	rejected := h.RecordAttemptWithEpoch("p", "m", AttemptMetrics{Failed: true, VendorRejected: true}, now)
+	succeeded := h.RecordAttemptWithEpoch("p", "m", AttemptMetrics{}, now.Add(time.Second))
+	if rejected.Success == succeeded.Success {
+		t.Fatalf("success did not advance the pair epoch: %d == %d", rejected.Success, succeeded.Success)
+	}
+	if h.EnterVendorRejectionCooldown("p", "m", "upstream rejected request (400)", time.Minute, now.Add(2*time.Second), rejected) {
+		t.Fatal("stale rejection epoch must not commit a cooldown after a success")
+	}
+	if h.IsModelCooling("p", "m", now.Add(2*time.Second)) {
+		t.Fatal("cooldown unexpectedly active")
+	}
+	if !h.EnterVendorRejectionCooldown("p", "m", "upstream rejected request (400)", time.Minute, now.Add(2*time.Second), succeeded) {
+		t.Fatal("current epoch should commit a cooldown")
+	}
+	if !h.IsModelCooling("p", "m", now.Add(2*time.Second)) {
+		t.Fatal("cooldown not active")
+	}
+}
+
+func TestVendorRejectionEpochSurvivesReset(t *testing.T) {
+	h := NewHealthStore()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	for i := range 4 {
+		h.RecordAttemptWithEpoch("plan", "model", AttemptMetrics{Failed: true}, now.Add(time.Duration(i)*time.Millisecond))
+	}
+	reject := h.RecordAttemptWithEpoch("plan", "model", AttemptMetrics{Failed: true, VendorRejected: true}, now.Add(10*time.Millisecond))
+	h.ResetCooldown("plan")
+	if h.EnterVendorRejectionCooldown("plan", "model", "upstream rejected request (400)", time.Minute, now.Add(time.Second), reject) {
+		t.Fatal("stale rejection cooldown committed after reset")
+	}
+	fresh := h.RecordAttemptWithEpoch("plan", "model", AttemptMetrics{Failed: true, VendorRejected: true}, now.Add(2*time.Second))
+	if !h.EnterVendorRejectionCooldown("plan", "model", "upstream rejected request (400)", time.Minute, now.Add(3*time.Second), fresh) {
+		t.Fatal("fresh rejection after reset was not committed")
+	}
+	if !h.IsModelCooling("plan", "model", now.Add(3*time.Second)) {
+		t.Fatal("fresh rejection cooldown not active")
+	}
+}
+
+func TestStaleSuccessDoesNotClearVendorRejectionCooldown(t *testing.T) {
+	h := NewHealthStore()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	revision := h.RecordAttemptWithEpoch("p", "m", AttemptMetrics{Failed: true, VendorRejected: true}, now)
+	if !h.EnterVendorRejectionCooldown("p", "m", "upstream rejected request (400)", time.Minute, now.Add(time.Second), revision) {
+		t.Fatal("vendor rejection cooldown not committed")
+	}
+	// Recorded after the commit but timestamped before it: stale success.
+	h.RecordAttemptWithEpoch("p", "m", AttemptMetrics{}, now)
+	if !h.IsModelCooling("p", "m", now.Add(2*time.Second)) {
+		t.Fatal("stale success cleared a newer vendor rejection cooldown")
+	}
+	h.RecordAttemptWithEpoch("p", "m", AttemptMetrics{}, now.Add(2*time.Second))
+	if h.IsModelCooling("p", "m", now.Add(2*time.Second)) {
+		t.Fatal("fresh success did not clear vendor rejection cooldown")
+	}
+}
+
+func TestSuccessDoesNotClearHardModelCooldown(t *testing.T) {
+	h := NewHealthStore()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	h.EnterModelCooldown("p", "m", "model or endpoint not found (404)", 10*time.Minute, now)
+	h.RecordAttemptWithEpoch("p", "m", AttemptMetrics{}, now.Add(time.Second))
+	if !h.IsModelCooling("p", "m", now.Add(time.Second)) {
+		t.Fatal("success cleared a model_unavailable hard cooldown")
+	}
+}

@@ -83,6 +83,10 @@ type UsageTap struct {
 	buf    []byte
 	framer sseFramer
 	usage  shared.TokenUsage
+	// First protocol-level error frame observed while scanning the stream.
+	errSeen bool
+	errCode string
+	errMsg  string
 }
 
 // NewUsageTap returns a UsageTap configured for the given upstream wire protocol.
@@ -143,8 +147,25 @@ func (t *UsageTap) Usage() shared.TokenUsage {
 	return t.usage
 }
 
+// SSEError reports the first protocol-level error event observed in the
+// stream (for example an Anthropic `event: error` frame or an OpenAI chunk
+// with `finish_reason: "error"`). It is independent of transport read errors.
+func (t *UsageTap) SSEError() (code, msg string, ok bool) {
+	if len(t.framer.data) > 0 {
+		_, _ = t.framer.flush(t.processEvent)
+	}
+	return t.errCode, t.errMsg, t.errSeen
+}
+
 func (t *UsageTap) processEvent(ev, data string) (bool, error) {
 	payload := []byte(data)
+	if code, msg, isErr := DetectSSEError(t.proto, ev, payload); isErr {
+		if !t.errSeen {
+			t.errSeen = true
+			t.errCode = code
+			t.errMsg = msg
+		}
+	}
 	if bytes.Equal(bytes.TrimSpace(payload), []byte("[DONE]")) {
 		return t.proto == protocol.ProtocolOpenAIChat, nil
 	}

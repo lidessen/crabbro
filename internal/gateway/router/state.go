@@ -206,6 +206,24 @@ type ModelHealthSnapshot struct {
 type modelState struct {
 	speed, ttft, errors metricEWMA
 	demotedUntil        time.Time
+	successSeq          uint64
+}
+
+// ModelEpoch identifies the success/reset generation for a (plan, model)
+// pair. Deferred vendor-rejection cooldowns are committed only while the epoch
+// captured at rejection time still matches, so a newer success or reset wins.
+type ModelEpoch struct {
+	Success uint64
+	Reset   uint64
+}
+
+// vendorRejectionCooldown is a short hard cooldown committed after a vendor
+// rejection is proven vendor-specific by another candidate succeeding in the
+// same request. Unlike other hard model cooldowns, a fresh success clears it;
+// created orders stale successes that were recorded after the commit.
+type vendorRejectionCooldown struct {
+	until   time.Time
+	created time.Time
 }
 
 type metricEWMA struct {
@@ -273,6 +291,8 @@ type planState struct {
 	errorEWMA      float64
 	latencyEWMA    float64
 	modelCool      map[string]time.Time
+	vendorCool     map[string]vendorRejectionCooldown
+	resetEpoch     uint64
 	keyCool        map[string]time.Time
 	keyStep        map[string]int
 	keyReason      map[string]string
@@ -329,7 +349,7 @@ func NewWarmHealthStore(db *ledger.Store, now time.Time) *HealthStore {
 func (h *HealthStore) ensureLocked(planID string) *planState {
 	st, ok := h.plans[planID]
 	if !ok {
-		st = &planState{modelCool: map[string]time.Time{}, keyCool: map[string]time.Time{}, keyStep: map[string]int{}, keyReason: map[string]string{}, keyModelCool: map[string]time.Time{}, keyModelReason: map[string]string{}, keyDisabled: map[string]bool{}}
+		st = &planState{modelCool: map[string]time.Time{}, vendorCool: map[string]vendorRejectionCooldown{}, keyCool: map[string]time.Time{}, keyStep: map[string]int{}, keyReason: map[string]string{}, keyModelCool: map[string]time.Time{}, keyModelReason: map[string]string{}, keyDisabled: map[string]bool{}}
 		h.plans[planID] = st
 	}
 	return st
@@ -523,6 +543,33 @@ func (h *HealthStore) EnterModelCooldown(planID, model, reason string, dur time.
 	h.mu.Unlock()
 }
 
+// EnterVendorRejectionCooldown applies a hard (plan, model) cooldown only if
+// no successful attempt or cooldown reset for that pair occurred after the
+// rejection epoch was captured. The epoch check and cooldown write share one
+// lock, so a concurrent success can never be followed by a stale cooldown.
+func (h *HealthStore) EnterVendorRejectionCooldown(planID, model, reason string, dur time.Duration, now time.Time, rejectionEpoch ModelEpoch) bool {
+	if h == nil || planID == "" || model == "" || dur <= 0 {
+		return false
+	}
+	cleanReason := SanitizeReason(reason)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := h.ensureLocked(planID)
+	current := ModelEpoch{Reset: st.resetEpoch}
+	if st.models != nil {
+		current.Success = st.models[model].successSeq
+	}
+	if current != rejectionEpoch {
+		return false
+	}
+	until := now.Add(dur)
+	if cur := st.vendorCool[model]; until.After(cur.until) {
+		st.vendorCool[model] = vendorRejectionCooldown{until: until, created: now}
+	}
+	st.lastError = cleanReason
+	return true
+}
+
 // IsPlanCooling reports whether planID is in active cooldown at now.
 func (h *HealthStore) IsPlanCooling(planID string, now time.Time) (bool, time.Time, string) {
 	if h == nil {
@@ -551,8 +598,13 @@ func (h *HealthStore) IsModelCooling(planID, model string, now time.Time) bool {
 	if !ok {
 		return false
 	}
-	until, ok := st.modelCool[model]
-	return ok && now.Before(until)
+	if until, ok := st.modelCool[model]; ok && now.Before(until) {
+		return true
+	}
+	if entry, ok := st.vendorCool[model]; ok && now.Before(entry.until) {
+		return true
+	}
+	return false
 }
 
 // ResetCooldown clears plan-level and model-level cooldowns for planID immediately.
@@ -568,8 +620,10 @@ func (h *HealthStore) ResetCooldown(planID string) {
 		st.cooldownStep = 0
 		st.errorEWMA = 0
 		st.latencyEWMA = 0
+		st.resetEpoch++
 		st.models = nil
 		st.modelCool = map[string]time.Time{}
+		st.vendorCool = map[string]vendorRejectionCooldown{}
 		st.keyCool = map[string]time.Time{}
 		st.keyStep = map[string]int{}
 		st.keyReason = map[string]string{}
@@ -634,8 +688,19 @@ type AttemptMetrics struct {
 
 // RecordAttempt updates aggregate plan health and model telemetry atomically.
 func (h *HealthStore) RecordAttempt(planID, model string, a AttemptMetrics, now time.Time) {
+	_ = h.RecordAttemptWithEpoch(planID, model, a, now)
+}
+
+// RecordAttemptWithEpoch updates aggregate plan health and model telemetry
+// atomically and returns the (plan, model) success/reset epoch observed with
+// the attempt. A successful attempt clears the soft demotion and any
+// vendor-rejection cooldown and advances the model's success epoch inside the
+// same critical section; non-vendor hard model cooldowns are left untouched.
+// Vendor rejections return the current epoch so a delayed cooldown commit can
+// detect a newer success or reset.
+func (h *HealthStore) RecordAttemptWithEpoch(planID, model string, a AttemptMetrics, now time.Time) ModelEpoch {
 	if h == nil || planID == "" {
-		return
+		return ModelEpoch{}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -646,6 +711,7 @@ func (h *HealthStore) RecordAttempt(planID, model string, a AttemptMetrics, now 
 	} else {
 		st.cooldownStep = 0
 	}
+	var epoch ModelEpoch
 	if model != "" {
 		if st.models == nil {
 			st.models = make(map[string]modelState)
@@ -654,6 +720,10 @@ func (h *HealthStore) RecordAttempt(planID, model string, a AttemptMetrics, now 
 		m.errors.observe(now, errSample, errorHalfLife, true)
 		if !a.Failed {
 			m.demotedUntil = time.Time{}
+			m.successSeq++
+			if entry, ok := st.vendorCool[model]; ok && !now.Before(entry.created) {
+				delete(st.vendorCool, model)
+			}
 		} else if a.authUntil.After(m.demotedUntil) {
 			m.demotedUntil = a.authUntil
 		}
@@ -669,7 +739,9 @@ func (h *HealthStore) RecordAttempt(planID, model string, a AttemptMetrics, now 
 			m.speed.observe(now, float64(a.OutputTokens)*1000/float64(a.GenMs), speedHalfLife, false)
 		}
 		st.models[model] = m
+		epoch.Success = m.successSeq
 	}
+	epoch.Reset = st.resetEpoch
 	st.errorEWMA = healthAlpha*errSample + (1-healthAlpha)*st.errorEWMA
 	if latencyMs := a.LatencyMs; latencyMs > 0 {
 		if st.latencyEWMA == 0 {
@@ -678,6 +750,7 @@ func (h *HealthStore) RecordAttempt(planID, model string, a AttemptMetrics, now 
 			st.latencyEWMA = healthAlpha*float64(latencyMs) + (1-healthAlpha)*st.latencyEWMA
 		}
 	}
+	return epoch
 }
 
 // Snapshot returns a redacted health view for planID at now.

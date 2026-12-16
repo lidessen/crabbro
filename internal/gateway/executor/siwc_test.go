@@ -36,7 +36,7 @@ func TestUnverifiedSIWCSessionFailsClosed(t *testing.T) {
 	cand := router.Candidate{Plan: &config.Plan{ID: "plan", SIWC: &config.SIWCSpec{SessionRef: "session", HostIDRef: "host"}}, CredentialRef: "session"}
 	var attempts []shared.GatewayAttempt
 	accounted := 0
-	out := e.tryCandidate(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), httptest.NewRecorder(), nil, cand, nil, codec.IngressInfo{}, nil, &attempts, &accounted, time.Now())
+	out := e.tryCandidate(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), httptest.NewRecorder(), nil, cand, nil, codec.IngressInfo{}, nil, &attempts, &accounted, nil, time.Now())
 	if out.status != http.StatusUnauthorized || len(attempts) != 1 || attempts[0].ErrorKind != ErrKindAuthError {
 		t.Fatalf("unexpected failure: %+v, %+v", out, attempts)
 	}
@@ -149,7 +149,7 @@ func TestSIWCVerifiedExecution(t *testing.T) {
 			output := httptest.NewRecorder()
 			var attempts []shared.GatewayAttempt
 			accounted := 0
-			result := e.tryCandidate(request, output, nil, cand, selection, codec.IngressInfo{Protocol: config.ProtocolOpenAIResponses, Action: "responses", Stream: tc.stream}, []byte(`{"model":"model","stream":false,"store":true}`), &attempts, &accounted, time.Now())
+			result := e.tryCandidate(request, output, nil, cand, selection, codec.IngressInfo{Protocol: config.ProtocolOpenAIResponses, Action: "responses", Stream: tc.stream}, []byte(`{"model":"model","stream":false,"store":true}`), &attempts, &accounted, nil, time.Now())
 			if tc.invalid {
 				if result.committed || result.status != 401 || calls != 0 || refreshes != 0 {
 					t.Fatalf("unverified identity accepted: %+v", result)

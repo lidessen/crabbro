@@ -136,7 +136,7 @@ func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRe
 		StopSequences []string `json:"stop_sequences"`
 		Stream        bool     `json:"stream"`
 	}
-	if err := json.Unmarshal(body, &raw); err != nil {
+	if err := decodeJSONUseNumber(body, &raw); err != nil {
 		return nil, fmt.Errorf("decode anthropic request: %w", err)
 	}
 	out := &ir.GenRequest{

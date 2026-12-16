@@ -270,6 +270,12 @@ func (b *Bridge) TranslateStream(cand Target, ingress IngressInfo, _ any, peeked
 
 	reader := io.MultiReader(bytes.NewReader(peeked), src)
 	if err := readSSEEvents(reader, func(event, data string) (bool, error) {
+		if _, errMsg, isErr := DetectSSEError(proto, event, []byte(data)); isErr {
+			if errMsg == "" {
+				errMsg = "upstream stream error"
+			}
+			return true, fmt.Errorf("%s", errMsg)
+		}
 		evs, done, decErr := dec.Feed(event, data)
 		if decErr != nil {
 			return true, decErr

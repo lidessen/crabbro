@@ -39,7 +39,7 @@ func (oaResponsesCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.Gen
 			} `json:"format"`
 		} `json:"text"`
 	}
-	if err := json.Unmarshal(body, &raw); err != nil {
+	if err := decodeJSONUseNumber(body, &raw); err != nil {
 		return nil, fmt.Errorf("decode openai-responses request: %w", err)
 	}
 	out := &ir.GenRequest{

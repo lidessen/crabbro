@@ -79,9 +79,9 @@ func TestVendorRetryBoundary(t *testing.T) {
 		vendors    []string
 		hits       int
 	}{
-		{"one switch", "rejected", []string{"a", "b", "c"}, 2},
+		{"all vendors", "rejected", []string{"a", "b", "c"}, 3},
 		{"same vendor", "rejected", []string{"a", "a"}, 1},
-		{"empty rejection", "", []string{"", "", ""}, 2},
+		{"empty rejection", "", []string{"", "", ""}, 3},
 		{"client error", "missing required field", []string{"a", "b"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

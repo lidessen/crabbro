@@ -1,0 +1,527 @@
+package codec
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/lidessen/crabbro/internal/gateway/config"
+)
+
+func decodeToolSchema(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	var out map[string]any
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("decode schema %s: %v", raw, err)
+	}
+	return out
+}
+
+func TestNormalizeToolSchema(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{
+			name:  "compliant object unchanged",
+			input: `{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`,
+			want:  `{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`,
+		},
+		{
+			name:  "array without items gains empty items",
+			input: `{"type":"object","properties":{"files":{"type":"array"},"nested":{"type":"array","items":{"type":"object","properties":{"ids":{"type":"array"}}}}}}`,
+			want:  `{"type":"object","properties":{"files":{"type":"array","items":{}},"nested":{"type":"array","items":{"type":"object","properties":{"ids":{"type":"array","items":{}}}}}}}`,
+		},
+		{
+			name:  "array with existing items unchanged",
+			input: `{"type":"array","items":{"type":"string"}}`,
+			want:  `{"type":"array","items":{"type":"string"}}`,
+		},
+		{
+			name:  "multi-type array expands to anyOf and keeps sibling keywords",
+			input: `{"type":["array","string"],"description":"either","items":{"type":"integer"},"minLength":2}`,
+			want:  `{"description":"either","items":{"type":"integer"},"minLength":2,"anyOf":[{"type":"array","items":{}},{"type":"string"}]}`,
+		},
+		{
+			name:  "multi-type array without items only fills branch",
+			input: `{"type":["array","string"]}`,
+			want:  `{"anyOf":[{"type":"array","items":{}},{"type":"string"}]}`,
+		},
+		{
+			name:  "multi-type array keeps prefixItems and local refs",
+			input: `{"type":["array","string"],"prefixItems":[{"type":"integer"}],"items":{"$ref":"#/prefixItems/0"}}`,
+			want:  `{"prefixItems":[{"type":"integer"}],"items":{"$ref":"#/prefixItems/0"},"anyOf":[{"type":"array","items":{}},{"type":"string"}]}`,
+		},
+		{
+			name:  "multi-type array preserves definitions and refs",
+			input: `{"type":["array","string"],"$defs":{"item":{"type":"integer"}},"items":{"$ref":"#/$defs/item"}}`,
+			want:  `{"$defs":{"item":{"type":"integer"}},"items":{"$ref":"#/$defs/item"},"anyOf":[{"type":"array","items":{}},{"type":"string"}]}`,
+		},
+		{
+			name:  "existing anyOf combined through allOf",
+			input: `{"type":["string","integer"],"anyOf":[{"minLength":1}]}`,
+			want:  `{"anyOf":[{"minLength":1}],"allOf":[{"anyOf":[{"type":"string"},{"type":"integer"}]}]}`,
+		},
+		{
+			name:  "existing allOf and anyOf both preserved",
+			input: `{"type":["string","integer"],"anyOf":[{"minLength":1}],"allOf":[{"maxLength":4}]}`,
+			want:  `{"anyOf":[{"minLength":1}],"allOf":[{"maxLength":4},{"anyOf":[{"type":"string"},{"type":"integer"}]}]}`,
+		},
+		{
+			name:  "nested schema positions normalize recursively",
+			input: `{"type":"object","properties":{"choice":{"oneOf":[{"type":["number","string"]},{"type":"array"}]}},"$defs":{"list":{"type":"array"}},"additionalProperties":{"type":["string","array"]}}`,
+			want:  `{"type":"object","properties":{"choice":{"oneOf":[{"anyOf":[{"type":"number"},{"type":"string"}]},{"type":"array","items":{}}]}},"$defs":{"list":{"type":"array","items":{}}},"additionalProperties":{"anyOf":[{"type":"string"},{"type":"array","items":{}}]}}`,
+		},
+		{
+			name:  "multi-type array with null preserves null branch",
+			input: `{"type":["string","null","integer"],"minLength":1,"minimum":0}`,
+			want:  `{"minLength":1,"minimum":0,"anyOf":[{"type":"string"},{"type":"null"},{"type":"integer"}]}`,
+		},
+		{
+			name:  "single non-null type with null left untouched",
+			input: `{"type":["string","null"]}`,
+			want:  `{"type":["string","null"]}`,
+		},
+		{
+			name:  "nullable array gains items",
+			input: `{"type":["array","null"]}`,
+			want:  `{"type":["array","null"],"items":{}}`,
+		},
+		{
+			name:  "null items repaired",
+			input: `{"type":"array","items":null}`,
+			want:  `{"type":"array","items":{}}`,
+		},
+		{
+			name:  "items false preserved",
+			input: `{"type":"array","items":false}`,
+			want:  `{"type":"array","items":false}`,
+		},
+		{
+			name:  "array with unevaluatedItems false keeps missing items",
+			input: `{"type":"array","unevaluatedItems":false}`,
+			want:  `{"type":"array","unevaluatedItems":false}`,
+		},
+		{
+			name:  "union respects parent unevaluatedItems",
+			input: `{"type":["array","string"],"unevaluatedItems":false}`,
+			want:  `{"unevaluatedItems":false,"anyOf":[{"type":"array"},{"type":"string"}]}`,
+		},
+		{
+			name:  "allOf array respects parent unevaluatedItems",
+			input: `{"allOf":[{"type":"array"}],"unevaluatedItems":false}`,
+			want:  `{"allOf":[{"type":"array"}],"unevaluatedItems":false}`,
+		},
+		{
+			name:  "nested property location still fills items under parent unevaluatedItems",
+			input: `{"type":"object","properties":{"a":{"type":"array"}},"unevaluatedItems":false}`,
+			want:  `{"type":"object","properties":{"a":{"type":"array","items":{}}},"unevaluatedItems":false}`,
+		},
+		{
+			name:  "independent sibling unevaluatedItems does not guard other properties",
+			input: `{"type":"object","properties":{"a":{"type":"array","unevaluatedItems":false},"b":{"type":"array"}}}`,
+			want:  `{"type":"object","properties":{"a":{"type":"array","unevaluatedItems":false},"b":{"type":"array","items":{}}}}`,
+		},
+		{
+			name:  "key names matching schema keywords are property names",
+			input: `{"type":"object","properties":{"default":{"type":"array"},"enum":{"type":"array"},"const":{"type":"array"},"examples":{"type":"array"},"unevaluatedItems":{"type":"array"}}}`,
+			want:  `{"type":"object","properties":{"default":{"type":"array","items":{}},"enum":{"type":"array","items":{}},"const":{"type":"array","items":{}},"examples":{"type":"array","items":{}},"unevaluatedItems":{"type":"array","items":{}}}}`,
+		},
+		{
+			name:  "property named default with unevaluatedItems stays guarded",
+			input: `{"type":"object","properties":{"default":{"type":"array","unevaluatedItems":false},"enum":{"type":"array"},"unevaluatedItems":{"type":"array"}}}`,
+			want:  `{"type":"object","properties":{"default":{"type":"array","unevaluatedItems":false},"enum":{"type":"array","items":{}},"unevaluatedItems":{"type":"array","items":{}}}}`,
+		},
+		{
+			name:  "data keywords containing schema-looking maps are not traversed",
+			input: `{"type":"object","properties":{"a":{"type":"array"}},"default":{"unevaluatedItems":false,"type":"array"},"enum":[{"type":"array","unevaluatedItems":false}],"const":{"unevaluatedItems":false},"examples":{"unevaluatedItems":false}}`,
+			want:  `{"type":"object","properties":{"a":{"type":"array","items":{}}},"default":{"unevaluatedItems":false,"type":"array"},"enum":[{"type":"array","unevaluatedItems":false}],"const":{"unevaluatedItems":false},"examples":{"unevaluatedItems":false}}`,
+		},
+		{
+			name:  "local ref target stays guarded by root unevaluatedItems",
+			input: `{"$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a","unevaluatedItems":false}`,
+			want:  `{"$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a","unevaluatedItems":false}`,
+		},
+		{
+			name:  "definitions ref target stays guarded by root unevaluatedItems",
+			input: `{"definitions":{"a":{"type":["array","string"]}},"$ref":"#/definitions/a","unevaluatedItems":false}`,
+			want:  `{"definitions":{"a":{"anyOf":[{"type":"array"},{"type":"string"}]}},"$ref":"#/definitions/a","unevaluatedItems":false}`,
+		},
+		{
+			name:  "local ref chain inherits guard",
+			input: `{"$defs":{"a":{"$ref":"#/$defs/b"},"b":{"type":"array"}},"$ref":"#/$defs/a","unevaluatedItems":false}`,
+			want:  `{"$defs":{"a":{"$ref":"#/$defs/b"},"b":{"type":"array"}},"$ref":"#/$defs/a","unevaluatedItems":false}`,
+		},
+		{
+			name:  "local ref under guarded branch stays protected",
+			input: `{"$defs":{"a":{"type":"array"}},"allOf":[{"$ref":"#/$defs/a","unevaluatedItems":false}]}`,
+			want:  `{"$defs":{"a":{"type":"array"}},"allOf":[{"$ref":"#/$defs/a","unevaluatedItems":false}]}`,
+		},
+		{
+			name:  "local pointer into properties stays protected",
+			input: `{"properties":{"x":{"type":"array"}},"allOf":[{"$ref":"#/properties/x","unevaluatedItems":false}]}`,
+			want:  `{"properties":{"x":{"type":"array"}},"allOf":[{"$ref":"#/properties/x","unevaluatedItems":false}]}`,
+		},
+		{
+			name:  "local ref without unevaluatedItems still normalizes targets",
+			input: `{"$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a"}`,
+			want:  `{"$defs":{"a":{"type":"array","items":{}}},"$ref":"#/$defs/a"}`,
+		},
+		{
+			name:  "unrelated local ref does not block normalization",
+			input: `{"$defs":{"a":{"type":"array"},"b":{"type":"string"}},"$ref":"#/$defs/b","properties":{"x":{"$ref":"#/$defs/a"}}}`,
+			want:  `{"$defs":{"a":{"type":"array","items":{}},"b":{"type":"string"}},"$ref":"#/$defs/b","properties":{"x":{"$ref":"#/$defs/a"}}}`,
+		},
+		{
+			name:  "prefixItems element scope is independent",
+			input: `{"type":"object","properties":{"x":{"type":"array","prefixItems":[{"type":"array"}]}},"unevaluatedItems":false}`,
+			want:  `{"type":"object","properties":{"x":{"type":"array","items":{},"prefixItems":[{"type":"array","items":{}}]}},"unevaluatedItems":false}`,
+		},
+		{
+			name:  "tuple items are normalized",
+			input: `{"type":"array","items":[{"type":"array"},{"type":"string"}]}`,
+			want:  `{"type":"array","items":[{"type":"array","items":{}},{"type":"string"}]}`,
+		},
+		{
+			name:  "dependentSchemas inherits same-instance guard",
+			input: `{"type":"object","dependentSchemas":{"a":{"type":"array"}},"unevaluatedItems":false}`,
+			want:  `{"type":"object","dependentSchemas":{"a":{"type":"array"}},"unevaluatedItems":false}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := decodeToolSchema(t, tc.input)
+			before := decodeToolSchema(t, tc.input)
+			got := NormalizeToolSchema(input)
+			if !reflect.DeepEqual(input, before) {
+				t.Fatalf("input map mutated:\n got %#v\nwant %#v", input, before)
+			}
+			want := decodeToolSchema(t, tc.want)
+			if !reflect.DeepEqual(got, want) {
+				gotJSON, _ := json.Marshal(got)
+				t.Fatalf("normalized schema:\n got %s\nwant %s", gotJSON, tc.want)
+			}
+			if again := NormalizeToolSchema(got); !reflect.DeepEqual(again, got) {
+				againJSON, _ := json.Marshal(again)
+				t.Fatalf("normalizer is not idempotent:\n got %s", againJSON)
+			}
+			assertLocalToolRefsResolve(t, got)
+		})
+	}
+}
+
+func TestNormalizeToolSchemaDoesNotShareNestedValues(t *testing.T) {
+	input := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"tags": map[string]any{"type": "array"},
+		},
+	}
+	out := NormalizeToolSchema(input)
+	outProps := out["properties"].(map[string]any)
+	outTags := outProps["tags"].(map[string]any)
+	outTags["items"].(map[string]any)["type"] = "mutated"
+
+	inProps := input["properties"].(map[string]any)
+	inTags := inProps["tags"].(map[string]any)
+	if _, ok := inTags["items"]; ok {
+		t.Fatalf("output shares nested schema with input: %#v", input)
+	}
+}
+
+func TestNormalizeToolSchemaNil(t *testing.T) {
+	if got := NormalizeToolSchema(nil); got != nil {
+		t.Fatalf("nil schema normalized to %#v", got)
+	}
+}
+
+func assertLocalToolRefsResolve(t *testing.T, root map[string]any) {
+	t.Helper()
+	var refs []string
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if ref, ok := x["$ref"].(string); ok && strings.HasPrefix(ref, "#/") {
+				refs = append(refs, ref)
+			}
+			for _, child := range x {
+				walk(child)
+			}
+		case []any:
+			for _, child := range x {
+				walk(child)
+			}
+		}
+	}
+	walk(root)
+	for _, ref := range refs {
+		var current any = root
+		for _, part := range strings.Split(strings.TrimPrefix(ref, "#/"), "/") {
+			part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
+			switch node := current.(type) {
+			case map[string]any:
+				next, ok := node[part]
+				if !ok {
+					t.Fatalf("ref %q does not resolve at %q", ref, part)
+				}
+				current = next
+			case []any:
+				var index int
+				if _, err := fmt.Sscanf(part, "%d", &index); err != nil || index < 0 || index >= len(node) {
+					t.Fatalf("ref %q does not resolve at %q", ref, part)
+				}
+				current = node[index]
+			default:
+				t.Fatalf("ref %q does not resolve at %q", ref, part)
+			}
+		}
+	}
+}
+
+func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, schema string
+		instances    []string
+	}{
+		{
+			name:      "unevaluatedItems false union",
+			schema:    `{"type":["array","string"],"unevaluatedItems":false}`,
+			instances: []string{`[]`, `[1]`, `["a"]`, `"ok"`, `1`},
+		},
+		{
+			name:      "unevaluatedItems schema union",
+			schema:    `{"type":["array","string"],"unevaluatedItems":{"type":"string"}}`,
+			instances: []string{`[]`, `[1]`, `["a"]`, `[1,"a"]`, `"ok"`},
+		},
+		{
+			name:      "prefixItems with unevaluatedItems false",
+			schema:    `{"type":["array","string"],"prefixItems":[{"type":"integer"}],"unevaluatedItems":false}`,
+			instances: []string{`[]`, `[1]`, `[1,2]`, `["a"]`, `"ok"`},
+		},
+		{
+			name:      "array unevaluatedItems false",
+			schema:    `{"type":"array","unevaluatedItems":false}`,
+			instances: []string{`[]`, `[1]`, `"ok"`},
+		},
+		{
+			name:      "union with items and minLength",
+			schema:    `{"type":["array","string"],"items":{"type":"integer"},"minLength":2,"description":"x"}`,
+			instances: []string{`[]`, `[1,2]`, `["a"]`, `"ab"`, `"a"`},
+		},
+		{
+			name:      "prefixItems with items false",
+			schema:    `{"type":["array","string"],"prefixItems":[{"type":"integer"}],"items":false}`,
+			instances: []string{`[]`, `[1]`, `[1,2]`, `"ok"`},
+		},
+		{
+			name:      "properties named default and unevaluatedItems",
+			schema:    `{"type":"object","properties":{"default":{"type":"array"},"enum":{"type":"array"},"const":{"type":"array"},"examples":{"type":"array"},"unevaluatedItems":{"type":"array"}}}`,
+			instances: []string{`{}`, `{"default":[1,2]}`, `{"enum":[1]}`, `{"const":"x"}`, `{"examples":[]}`, `{"unevaluatedItems":[1]}`, `{"default":"x"}`},
+		},
+		{
+			name:      "property named default with unevaluatedItems false",
+			schema:    `{"type":"object","properties":{"default":{"type":"array","unevaluatedItems":false},"enum":{"type":"array"},"unevaluatedItems":{"type":"array"}}}`,
+			instances: []string{`{}`, `{"default":[]}`, `{"default":[1]}`, `{"enum":[1,2]}`, `{"unevaluatedItems":[1]}`},
+		},
+		{
+			name:      "independent sibling unevaluatedItems",
+			schema:    `{"type":"object","properties":{"a":{"type":"array","unevaluatedItems":false},"b":{"type":"array"}}}`,
+			instances: []string{`{}`, `{"a":[]}`, `{"a":[1]}`, `{"b":[1,2]}`, `{"a":[],"b":[1]}`},
+		},
+		{
+			name:      "local ref with unevaluatedItems false",
+			schema:    `{"$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a","unevaluatedItems":false}`,
+			instances: []string{`[]`, `[1]`, `"x"`},
+		},
+		{
+			name:      "definitions ref with unevaluatedItems false",
+			schema:    `{"definitions":{"a":{"type":["array","string"]}},"$ref":"#/definitions/a","unevaluatedItems":false}`,
+			instances: []string{`[]`, `[1]`, `"ok"`, `1`},
+		},
+		{
+			name:      "local ref under guarded branch",
+			schema:    `{"$defs":{"a":{"type":"array"}},"allOf":[{"$ref":"#/$defs/a","unevaluatedItems":false}]}`,
+			instances: []string{`[]`, `[1]`, `"x"`},
+		},
+		{
+			name:      "local pointer into properties protected",
+			schema:    `{"properties":{"x":{"type":"array"}},"allOf":[{"$ref":"#/properties/x","unevaluatedItems":false}]}`,
+			instances: []string{`{}`, `{"x":[1]}`, `{"x":"s"}`},
+		},
+		{
+			name:      "local ref without unevaluatedItems",
+			schema:    `{"$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a"}`,
+			instances: []string{`[]`, `[1,2]`, `"x"`},
+		},
+		{
+			name:      "local ref chain with unevaluatedItems false",
+			schema:    `{"$defs":{"a":{"$ref":"#/$defs/b"},"b":{"type":"array"}},"$ref":"#/$defs/a","unevaluatedItems":false}`,
+			instances: []string{`[]`, `[1]`, `"x"`},
+		},
+		{
+			name:      "properties refs",
+			schema:    `{"type":["object","string"],"properties":{"a":{"type":"string"},"b":{"$ref":"#/properties/a"}}}`,
+			instances: []string{`{}`, `{"a":"x"}`, `{"b":"y"}`, `{"b":1}`, `"ok"`},
+		},
+		{
+			name:      "object union required",
+			schema:    `{"type":["object","string"],"properties":{"a":{"type":"string"}},"required":["a"]}`,
+			instances: []string{`{}`, `{"a":"x"}`, `"ok"`},
+		},
+		{
+			name:      "nullable array items",
+			schema:    `{"type":["array","null"],"items":{"type":"string"}}`,
+			instances: []string{`[]`, `["a"]`, `[1]`, `null`},
+		},
+		{
+			name:      "data keywords are not schemas",
+			schema:    `{"type":"object","properties":{"a":{"type":"array"}},"default":{"unevaluatedItems":false},"enum":[{"type":"array"}],"const":{"unevaluatedItems":false},"examples":[{"unevaluatedItems":false}]}`,
+			instances: []string{`{}`, `{"a":[1]}`, `{"a":"x"}`},
+		},
+		{
+			name:      "prefixItems ref and union",
+			schema:    `{"type":["array","string"],"prefixItems":[{"type":"array"}],"items":{"$ref":"#/prefixItems/0"}}`,
+			instances: []string{`[]`, `[[1]]`, `[[1],"x"]`, `[[1],2]`, `"ok"`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := decodeToolSchema(t, tc.schema)
+			normalized := NormalizeToolSchema(original)
+			origValidator := compileToolSchema(t, original)
+			normValidator := compileToolSchema(t, normalized)
+			for _, raw := range tc.instances {
+				var instance any
+				if err := json.Unmarshal([]byte(raw), &instance); err != nil {
+					t.Fatalf("decode instance %s: %v", raw, err)
+				}
+				origErr := origValidator.Validate(instance)
+				normErr := normValidator.Validate(instance)
+				if (origErr == nil) != (normErr == nil) {
+					normalizedJSON, _ := json.Marshal(normalized)
+					t.Fatalf("validation changed for %s (original err=%v, normalized err=%v)\nnormalized: %s", raw, origErr, normErr, normalizedJSON)
+				}
+			}
+		})
+	}
+}
+
+func compileToolSchema(t *testing.T, schema map[string]any) *jsonschema.Schema {
+	t.Helper()
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("tool-schema.json", doc); err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := c.Compile("tool-schema.json")
+	if err != nil {
+		t.Fatalf("compile schema %s: %v", raw, err)
+	}
+	return compiled
+}
+
+func TestNormalizeAnthropicCompatibleTools(t *testing.T) {
+	compliant := `{"model":"x","tools":[{"name":"a","input_schema":{"type":"object","properties":{"x":{"type":"string"}}}},{"type":"server_tool","name":"s"}]}`
+	out, err := NormalizeAnthropicCompatibleTools([]byte(compliant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != compliant {
+		t.Fatalf("compliant body changed: %s", out)
+	}
+
+	raw := `{"model":"x","tools":[{"name":"files","input_schema":{"type":"object","properties":{"paths":{"type":["array","string"]},"cursor":{"type":["string","null"]}}}}]}`
+	out, err = NormalizeAnthropicCompatibleTools([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Tools []struct {
+			Name        string         `json:"name"`
+			InputSchema map[string]any `json:"input_schema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	props := parsed.Tools[0].InputSchema["properties"].(map[string]any)
+	paths := props["paths"].(map[string]any)
+	if _, ok := paths["type"]; ok {
+		t.Fatalf("type array retained: %#v", paths)
+	}
+	branches, ok := paths["anyOf"].([]any)
+	if !ok || len(branches) != 2 {
+		t.Fatalf("missing anyOf branches: %#v", paths)
+	}
+	arrayBranch := branches[0].(map[string]any)
+	if arrayBranch["type"] != "array" || arrayBranch["items"] == nil {
+		t.Fatalf("array branch missing items: %#v", arrayBranch)
+	}
+	cursor := props["cursor"].(map[string]any)
+	if !reflect.DeepEqual(cursor["type"], []any{"string", "null"}) {
+		t.Fatalf("nullable single type changed: %#v", cursor)
+	}
+	again, err := NormalizeAnthropicCompatibleTools(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again) != string(out) {
+		t.Fatalf("normalized body not idempotent: %s", again)
+	}
+}
+
+func TestNormalizeAnthropicCompatibleToolsPreservesNumbers(t *testing.T) {
+	raw := `{"tools":[{"name":"x","input_schema":{"type":"object","properties":{"constraint":{"const":9007199254740993},"tags":{"type":["array","string"]}}}}]}`
+	out, err := NormalizeAnthropicCompatibleTools([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, []byte("9007199254740993")) || bytes.Contains(out, []byte("9007199254740992")) {
+		t.Fatalf("large integer lost precision: %s", out)
+	}
+}
+
+func TestBridgeOpenAIChatNormalizesToolSchemas(t *testing.T) {
+	ingress := IngressInfo{Protocol: config.ProtocolAnthropic, Family: config.FamilyGenerative}
+	raw := `{"model":"claude","max_tokens":64,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"files","input_schema":{"type":"object","properties":{"constraint":{"const":9007199254740993},"paths":{"type":["array","string"]}}}}]}`
+	body, _, err := NewBridge().BuildUpstreamBody(testCand(config.ProtocolOpenAIChat, "gpt-5"), ingress, []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(body, []byte("9007199254740993")) || bytes.Contains(body, []byte("9007199254740992")) {
+		t.Fatalf("openai-chat bridge lost large integer precision: %s", body)
+	}
+	var payload struct {
+		Tools []struct {
+			Function struct {
+				Name       string         `json:"name"`
+				Parameters map[string]any `json:"parameters"`
+			} `json:"function"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	props := payload.Tools[0].Function.Parameters["properties"].(map[string]any)
+	paths := props["paths"].(map[string]any)
+	if _, ok := paths["type"]; ok {
+		t.Fatalf("openai-chat bridge retained type array: %s", body)
+	}
+	branches, ok := paths["anyOf"].([]any)
+	if !ok || len(branches) != 2 {
+		t.Fatalf("openai-chat bridge missing anyOf branches: %#v", paths)
+	}
+	if branches[0].(map[string]any)["items"] == nil {
+		t.Fatalf("openai-chat bridge array branch missing items: %#v", branches[0])
+	}
+}

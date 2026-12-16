@@ -207,14 +207,14 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			fc := ClassifyHTTPFailure(resp.StatusCode, respBytes, resp.Header, cand.Plan.ID, e.health(), cand.CredentialRef)
-			e.applyFailure(cand, fc, latMs, sel.Route.ID, "", resp.StatusCode, &accountedAttempts)
+			epoch := e.applyFailure(cand, fc, latMs, sel.Route.ID, "", resp.StatusCode, &accountedAttempts)
 			attempts = append(attempts, shared.GatewayAttempt{
 				Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Model: cand.Target.Model, Protocol: cand.EndpointProto,
 				Status: resp.StatusCode, ErrorKind: fc.Kind, ErrorMessage: secret.ScrubText(fc.Summary, scrubVals...),
 				LatencyMs: latMs, CooldownApplied: fc.CooldownLabel,
 			})
 			lastErr = fmt.Errorf("decision backend status %d", resp.StatusCode)
-			if fc.Kind == ErrKindVendorRejection && !retry.reject(cand, upstreamAttempts) {
+			if fc.Kind == ErrKindVendorRejection && !retry.reject(cand, epoch) {
 				break
 			}
 			if !fc.Retryable {
@@ -252,7 +252,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 			Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Model: cand.Target.Model, Protocol: cand.EndpointProto,
 			Status: resp.StatusCode, LatencyMs: latMs, TTFTMs: latMs,
 		})
-		e.recordSuccess(sel, cand, dresp.Usage, latMs, time.Since(started).Milliseconds(), 0, &accountedAttempts)
+		e.recordSuccess(sel, cand, dresp.Usage, latMs, time.Since(started).Milliseconds(), 0, &accountedAttempts, &retry)
 		e.finalizeRecord(rec, cand, attempts, dresp.Usage, resp.StatusCode, resp.Header, respBytes, needBridge, scrubVals, started, "")
 		return dresp, nil
 	}

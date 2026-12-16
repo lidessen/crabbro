@@ -30,6 +30,11 @@ const (
 	maxSSEPeekBytes           = 64 * 1024
 	statusClientClosedRequest = 499
 	clientCanceled            = "client_canceled"
+
+	// VendorRejectionCooldown is the hard (plan, model) cooldown committed once
+	// a request that saw a pre-commit vendor_rejection succeeds on another
+	// candidate, proving the rejection was vendor-specific.
+	VendorRejectionCooldown = 60 * time.Second
 )
 
 var errChatStreamDone = errors.New("chat stream complete")
@@ -188,7 +193,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 			continue
 		}
 
-		res := e.tryCandidate(r, w, rec, cand, sel, ingress, rawBody, &attempts, &accountedAttempts, started)
+		res := e.tryCandidate(r, w, rec, cand, sel, ingress, rawBody, &attempts, &accountedAttempts, &retry, started)
 		if res.committed {
 			return
 		}
@@ -203,7 +208,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		if !res.retryable {
 			break
 		}
-		if res.vendorRejected && !retry.reject(cand, accountedAttempts) {
+		if res.vendorRejected && !retry.reject(cand, res.vendorEpoch) {
 			break
 		}
 		if res.contextMin > minContextNeeded {
@@ -240,27 +245,79 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	e.writeFailure(w, rec, ingress.Protocol, http.StatusBadGateway, "upstream_error", lastErrMsg, started)
 }
 
-// vendorRetry is local to one request. Only the first upstream hop can
-// authorize a switch on a generic 400. Skip every sibling credential and
-// plan for that vendor without consuming the remaining attempt budget.
+// vendorRetry is local to one request. Any pre-commit upstream 400 classified
+// as vendor_rejection authorizes switching away from that vendor. Skip every
+// sibling credential and plan for a rejected vendor without consuming the
+// remaining attempt budget. Rejected (plan, model) pairs are hard-cooled only
+// when another candidate later succeeds in the same request, so a malformed
+// client payload cannot cool every candidate at once.
 type vendorRetry struct {
-	rejected string
+	rejected   map[string]struct{}
+	candidates []vendorRejection
+	index      map[[2]string]int
 }
 
-func (v *vendorRetry) reject(cand router.Candidate, hop int) bool {
-	if hop != 1 {
+type vendorRejection struct {
+	cand  router.Candidate
+	epoch router.ModelEpoch
+}
+
+func (v *vendorRetry) reject(cand router.Candidate, epoch router.ModelEpoch) bool {
+	if cand.Plan == nil {
 		return false
 	}
-	v.rejected = codec.CandidateSignatureOrigin(cand).Vendor
-	return v.rejected != ""
+	vendor := codec.CandidateSignatureOrigin(cand).Vendor
+	if vendor == "" {
+		return false
+	}
+	if v.rejected == nil {
+		v.rejected = make(map[string]struct{})
+	}
+	v.rejected[vendor] = struct{}{}
+	key := [2]string{cand.Plan.ID, cand.Target.Model}
+	if v.index == nil {
+		v.index = make(map[[2]string]int)
+	}
+	if idx, ok := v.index[key]; ok {
+		v.candidates[idx] = vendorRejection{cand: cand, epoch: epoch}
+	} else {
+		v.index[key] = len(v.candidates)
+		v.candidates = append(v.candidates, vendorRejection{cand: cand, epoch: epoch})
+	}
+	return true
 }
 
-func (v vendorRetry) excludes(cand router.Candidate) bool {
-	return v.rejected != "" && codec.CandidateSignatureOrigin(cand).Vendor == v.rejected
+func (v *vendorRetry) excludes(cand router.Candidate) bool {
+	if v == nil || len(v.rejected) == 0 {
+		return false
+	}
+	_, ok := v.rejected[codec.CandidateSignatureOrigin(cand).Vendor]
+	return ok
+}
+
+// commitCooldowns hard-cools candidates that were vendor-rejected earlier in
+// this request. Call only after another candidate succeeded. The epoch
+// captured at rejection time ensures a newer success or reset on the same
+// pair wins.
+func (v *vendorRetry) commitCooldowns(health *router.HealthStore, success router.Candidate, now time.Time) {
+	if v == nil || health == nil || len(v.candidates) == 0 {
+		return
+	}
+	for _, rej := range v.candidates {
+		cand := rej.cand
+		if cand.Plan == nil {
+			continue
+		}
+		if success.Plan != nil && cand.Plan.ID == success.Plan.ID && cand.Target.Model == success.Target.Model {
+			continue
+		}
+		health.EnterVendorRejectionCooldown(cand.Plan.ID, cand.Target.Model, "upstream rejected request (400)", VendorRejectionCooldown, now, rej.epoch)
+	}
 }
 
 type attemptOutcome struct {
 	vendorRejected bool
+	vendorEpoch    router.ModelEpoch
 	committed      bool
 	retryable      bool
 	contextMin     int
@@ -273,10 +330,10 @@ type attemptOutcome struct {
 func (e *Executor) tryCandidate(
 	r *http.Request, w http.ResponseWriter, rec *shared.Request, cand router.Candidate,
 	sel *router.Selection, ingress codec.IngressInfo, rawBody []byte,
-	attempts *[]shared.GatewayAttempt, accountedAttempts *int, exStarted time.Time,
+	attempts *[]shared.GatewayAttempt, accountedAttempts *int, retry *vendorRetry, exStarted time.Time,
 ) attemptOutcome {
 	a := &candidateAttempt{r: r, w: w, rec: rec, cand: cand, sel: sel, ingress: ingress,
-		rawBody: rawBody, attempts: attempts, accountedAttempts: accountedAttempts,
+		rawBody: rawBody, attempts: attempts, accountedAttempts: accountedAttempts, retry: retry,
 		exStarted: exStarted, attStart: time.Now()}
 	if outcome := e.prepareUpstreamRequest(a); outcome != nil {
 		if a.cancelReq != nil {
