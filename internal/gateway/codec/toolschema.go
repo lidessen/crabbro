@@ -173,7 +173,9 @@ type schemaAnalyzer struct {
 // newSchemaAnalyzer builds the resource index for root. Documents without an
 // absolute root $id cannot know their retrieval URI, so they resolve against a
 // synthetic deep retrieval URI built from a sentinel absent from the document
-// and a depth greater than every ".." occurrence in it. Relative references
+// and a depth greater than every ".." occurrence in it. Every synthetic
+// directory segment contains the sentinel so no document URI can reconstruct a
+// synthetic segment by climbing to parent directories. Relative references
 // therefore keep distinct RFC 3986 identities without clamping at an invented
 // root.
 func newSchemaAnalyzer(root map[string]any) *schemaAnalyzer {
@@ -188,7 +190,9 @@ func newSchemaAnalyzer(root map[string]any) *schemaAnalyzer {
 	base.WriteString(".invalid/")
 	base.WriteString(sentinel)
 	for i := 1; i <= depth; i++ {
-		base.WriteString("/d")
+		base.WriteString("/")
+		base.WriteString(sentinel)
+		base.WriteString("-")
 		base.WriteString(strconv.Itoa(i))
 	}
 	documentDir := base.String() + "/"

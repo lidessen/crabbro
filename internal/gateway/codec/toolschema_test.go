@@ -297,6 +297,11 @@ func TestNormalizeToolSchema(t *testing.T) {
 			want:  `{"$defs":{"A":{"$id":"../array","type":"array"}},"properties":{"x":{"$ref":"../array","unevaluatedItems":false},"y":{"$ref":"/array","unevaluatedItems":false},"z":{"type":"array"}}}`,
 		},
 		{
+			name:  "rootless parent-climbing id cannot reconstruct synthetic directory",
+			input: `{"$defs":{"A":{"$id":"../d3/array","type":"array"},"B":{"$id":"/array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}`,
+			want:  `{"$defs":{"A":{"$id":"../d3/array","type":"array"},"B":{"$id":"/array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}`,
+		},
+		{
 			name:  "encoded path separator in resource id stays distinct from slash",
 			input: `{"$defs":{"A":{"$id":"a%2Fb","type":"array"},"B":{"$id":"a/b","type":"array"}},"properties":{"p":{"$ref":"a%2Fb","unevaluatedItems":false},"q":{"$ref":"a/b","unevaluatedItems":false},"s":{"type":"array"}}}`,
 			want:  `{"$defs":{"A":{"$id":"a%2Fb","type":"array"},"B":{"$id":"a/b","type":"array"}},"properties":{"p":{"$ref":"a%2Fb","unevaluatedItems":false},"q":{"$ref":"a/b","unevaluatedItems":false},"s":{"type":"array","items":{}}}}`,
@@ -676,6 +681,16 @@ func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
 
 func compileToolSchema(t *testing.T, schema map[string]any) *jsonschema.Schema {
 	t.Helper()
+	compiled, err := tryCompileToolSchemaAt(t, schema, "https://example.org/tools/schema.json")
+	if err != nil {
+		raw, _ := json.Marshal(schema)
+		t.Fatalf("compile schema %s: %v", raw, err)
+	}
+	return compiled
+}
+
+func tryCompileToolSchemaAt(t *testing.T, schema map[string]any, retrievalURI string) (*jsonschema.Schema, error) {
+	t.Helper()
 	raw, err := json.Marshal(schema)
 	if err != nil {
 		t.Fatal(err)
@@ -685,15 +700,49 @@ func compileToolSchema(t *testing.T, schema map[string]any) *jsonschema.Schema {
 		t.Fatal(err)
 	}
 	c := jsonschema.NewCompiler()
-	const retrievalURI = "https://example.org/tools/schema.json"
 	if err := c.AddResource(retrievalURI, doc); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	compiled, err := c.Compile(retrievalURI)
-	if err != nil {
-		t.Fatalf("compile schema %s: %v", raw, err)
+	return c.Compile(retrievalURI)
+}
+
+func TestNormalizeToolSchemaSyntheticDirectoryCollision(t *testing.T) {
+	const schema = `{"$defs":{"A":{"$id":"../d3/array","type":"array"},"B":{"$id":"/array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}`
+	for _, retrievalURI := range []string{
+		"https://example.org/schema.json",
+		"https://example.org/tools/schema.json",
+	} {
+		t.Run(retrievalURI, func(t *testing.T) {
+			original := decodeToolSchema(t, schema)
+			normalized := NormalizeToolSchema(original)
+			origValidator, origCompileErr := tryCompileToolSchemaAt(t, original, retrievalURI)
+			normValidator, normCompileErr := tryCompileToolSchemaAt(t, normalized, retrievalURI)
+			if (origCompileErr == nil) != (normCompileErr == nil) {
+				t.Fatalf("compile outcome changed: original err=%v normalized err=%v", origCompileErr, normCompileErr)
+			}
+			if origCompileErr != nil {
+				// At depth 1 the relative reference has no embedded target; both
+				// forms fail identically rather than validating divergently.
+				return
+			}
+			for _, raw := range []string{`{}`, `{"x":[]}`, `{"x":[1]}`, `{"x":"s"}`} {
+				var instance any
+				if err := json.Unmarshal([]byte(raw), &instance); err != nil {
+					t.Fatal(err)
+				}
+				origErr := origValidator.Validate(instance)
+				normErr := normValidator.Validate(instance)
+				if (origErr == nil) != (normErr == nil) {
+					normalizedJSON, _ := json.Marshal(normalized)
+					t.Fatalf("validation changed for %s (original err=%v, normalized err=%v)\nnormalized: %s", raw, origErr, normErr, normalizedJSON)
+				}
+				if raw == `{"x":[1]}` && normErr == nil {
+					t.Fatalf("expected %s to be rejected at %s", raw, retrievalURI)
+				}
+
+			}
+		})
 	}
-	return compiled
 }
 
 func TestNormalizeAnthropicCompatibleTools(t *testing.T) {
