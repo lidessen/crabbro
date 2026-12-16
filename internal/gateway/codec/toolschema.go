@@ -148,6 +148,8 @@ func (g schemaGuards) isGuarded(path string) bool {
 
 var schemaRefKeywords = []string{"$ref", "$dynamicRef", "$recursiveRef"}
 
+const schemaBaseSentinelSeed = "__crabbro_base__"
+
 // schemaAnalyzer collects schema nodes, $id resources, anchors, and reference
 // sites so local and document-internal resource references can be resolved
 // before guard propagation.
@@ -161,9 +163,39 @@ type schemaAnalyzer struct {
 	dynamicAnchors   map[string][]string
 	recursiveAnchors []string
 	hasUnevaluated   bool
+
+	rootless          bool
+	documentDir       string
+	hasRootRelative   bool
+	hasClimbingDotDot bool
 }
 
+// newSchemaAnalyzer builds the resource index for root. Documents without an
+// absolute root $id cannot know their retrieval URI, so they resolve against a
+// synthetic deep retrieval URI built from a sentinel absent from the document
+// and a depth greater than every ".." occurrence in it. Relative references
+// therefore keep distinct RFC 3986 identities without clamping at an invented
+// root.
 func newSchemaAnalyzer(root map[string]any) *schemaAnalyzer {
+	sentinel := schemaBaseSentinelSeed
+	for schemaContainsString(root, sentinel) {
+		sentinel += "_"
+	}
+	depth := countSchemaDotDot(root) + 2
+	var base strings.Builder
+	base.WriteString("https://")
+	base.WriteString(sentinel)
+	base.WriteString(".invalid/")
+	base.WriteString(sentinel)
+	for i := 1; i <= depth; i++ {
+		base.WriteString("/d")
+		base.WriteString(strconv.Itoa(i))
+	}
+	documentDir := base.String() + "/"
+	base.WriteString("/schema.json")
+
+	rootID, _ := root["$id"].(string)
+	rootless := !schemaURIHasAuthority(rootID)
 	a := &schemaAnalyzer{
 		nodes:          make(map[string]map[string]any),
 		resourceRoots:  make(map[string]string),
@@ -172,19 +204,143 @@ func newSchemaAnalyzer(root map[string]any) *schemaAnalyzer {
 		ambiguousURIs:  make(map[string]bool),
 		anchors:        make(map[string]map[string][]string),
 		dynamicAnchors: make(map[string][]string),
+		rootless:       rootless,
+		documentDir:    documentDir,
 	}
-	a.collect(root, "", "", "")
+	a.collect(root, "", "", base.String())
 	return a
+}
+
+func schemaURIHasAuthority(ref string) bool {
+	if ref == "" {
+		return false
+	}
+	parsed, err := url.Parse(ref)
+	if err != nil {
+		return false
+	}
+	return parsed.Scheme != "" || parsed.Host != ""
+}
+
+func schemaContainsString(v any, want string) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.Contains(x, want)
+	case map[string]any:
+		for k, val := range x {
+			if strings.Contains(k, want) || schemaContainsString(val, want) {
+				return true
+			}
+		}
+	case []any:
+		for _, val := range x {
+			if schemaContainsString(val, want) {
+				return true
+			}
+		}
+	case []map[string]any:
+		for _, val := range x {
+			if schemaContainsString(val, want) {
+				return true
+			}
+		}
+	case []string:
+		for _, val := range x {
+			if strings.Contains(val, want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func countSchemaDotDot(v any) int {
+	switch x := v.(type) {
+	case string:
+		return strings.Count(x, "..")
+	case map[string]any:
+		total := 0
+		for k, val := range x {
+			total += strings.Count(k, "..") + countSchemaDotDot(val)
+		}
+		return total
+	case []any:
+		total := 0
+		for _, val := range x {
+			total += countSchemaDotDot(val)
+		}
+		return total
+	case []map[string]any:
+		total := 0
+		for _, val := range x {
+			total += countSchemaDotDot(val)
+		}
+		return total
+	case []string:
+		total := 0
+		for _, val := range x {
+			total += strings.Count(val, "..")
+		}
+		return total
+	}
+	return 0
+}
+
+func (a *schemaAnalyzer) observeSchemaURI(baseURI, ref string) {
+	if !a.rootless || ref == "" {
+		return
+	}
+	if strings.HasPrefix(ref, "/") && !strings.HasPrefix(ref, "//") {
+		a.hasRootRelative = true
+	}
+	if a.schemaURIClimbsAboveDocumentDir(baseURI, ref) {
+		a.hasClimbingDotDot = true
+	}
+}
+
+func (a *schemaAnalyzer) schemaURIClimbsAboveDocumentDir(baseURI, ref string) bool {
+	parsed, err := url.Parse(ref)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || strings.HasPrefix(ref, "/") {
+		return false
+	}
+	hasParent := false
+	for _, segment := range strings.Split(parsed.EscapedPath(), "/") {
+		if segment == ".." {
+			hasParent = true
+			break
+		}
+	}
+	if !hasParent {
+		return false
+	}
+	resolved, err := url.Parse(resolveSchemaURI(baseURI, ref))
+	if err != nil {
+		return false
+	}
+	doc, err := url.Parse(a.documentDir)
+	if err != nil {
+		return false
+	}
+	if resolved.Scheme != doc.Scheme || resolved.Host != doc.Host {
+		return false
+	}
+	return !strings.HasPrefix(resolved.EscapedPath(), doc.EscapedPath())
 }
 
 func (a *schemaAnalyzer) collect(node map[string]any, path, resourceRoot, baseURI string) {
 	if id, ok := node["$id"].(string); ok && id != "" {
+		a.observeSchemaURI(baseURI, id)
 		if path != "" {
 			resourceRoot = path
 		}
 		baseURI = resolveSchemaURI(baseURI, id)
 		a.resourceURIs[resourceRoot] = baseURI
 		a.registerResource(baseURI, resourceRoot)
+	}
+	for _, key := range schemaRefKeywords {
+		if ref, ok := node[key].(string); ok {
+			a.observeSchemaURI(baseURI, ref)
+		}
 	}
 	a.nodes[path] = node
 	a.resourceRoots[path] = resourceRoot
@@ -290,17 +446,9 @@ func (a *schemaAnalyzer) resolveRef(path, key, ref string) ([]string, bool) {
 	return dedupeSchemaPaths(targets), true
 }
 
-// resolveSchemaURI resolves ref against base and returns the canonical
-// resource identifier form used for $id indexing. Fragments are interpreted
-// separately from the resource identifier, so they are stripped here.
-//
-// When base has a scheme or authority, standard RFC 3986 resolution applies.
-// Documents without an absolute root $id resolve relative identifiers
-// symbolically relative to the unknown retrieval directory: dot segments pop
-// enclosing segments but never clamp at an invented root, so distinct relative
-// identities such as "array" and "../array" stay distinct and match the
-// retrieval URI semantics. Path cleaning operates on the escaped path so
-// encoded separators such as a%2Fb remain distinct from nested segments a/b.
+// resolveSchemaURI resolves ref against base using the standard library's
+// RFC 3986 reference resolution. Fragments are interpreted separately from the
+// resource identifier, so they are stripped here.
 func resolveSchemaURI(base, ref string) string {
 	parsed, err := url.Parse(ref)
 	if err != nil {
@@ -308,87 +456,11 @@ func resolveSchemaURI(base, ref string) string {
 	}
 	parsed.Fragment = ""
 	parsed.RawFragment = ""
-	baseURL, baseErr := url.Parse(base)
-	if baseErr == nil && (baseURL.Scheme != "" || baseURL.Host != "") {
-		return baseURL.ResolveReference(parsed).String()
-	}
-	if parsed.Scheme != "" || parsed.Host != "" {
-		setEscapedSchemaPath(parsed, cleanRelativeSchemaPath(parsed.EscapedPath()))
-		return parsed.String()
-	}
-	basePath := ""
-	if baseErr == nil {
-		basePath = baseURL.EscapedPath()
-	}
-	refPath := parsed.EscapedPath()
-	if refPath == "" {
-		setEscapedSchemaPath(parsed, basePath)
-		return parsed.String()
-	}
-	targetPath := refPath
-	if !strings.HasPrefix(refPath, "/") {
-		dir := ""
-		if i := strings.LastIndexByte(basePath, '/'); i >= 0 {
-			dir = basePath[:i+1]
-		}
-		targetPath = dir + refPath
-	}
-	setEscapedSchemaPath(parsed, cleanRelativeSchemaPath(targetPath))
-	return parsed.String()
-}
-
-// setEscapedSchemaPath stores an already escaped path on u while preserving
-// its encoding so encoded separators are not re-decoded into path segments.
-func setEscapedSchemaPath(u *url.URL, escaped string) {
-	decoded, err := url.PathUnescape(escaped)
+	baseURL, err := url.Parse(base)
 	if err != nil {
-		u.Path = escaped
-		u.RawPath = ""
-		return
+		return ref
 	}
-	u.Path = decoded
-	u.RawPath = escaped
-}
-
-// cleanRelativeSchemaPath removes dot segments without inventing an absolute
-// root: leading ".." segments are preserved so relative identities remain
-// distinct, empty path segments are preserved as in RFC 3986 section 5.2.4,
-// and a final "." or ".." leaves the result in directory form with a trailing
-// separator. It operates on escaped paths so encoded separators stay
-// distinct.
-func cleanRelativeSchemaPath(path string) string {
-	if path == "" {
-		return ""
-	}
-	absolute := strings.HasPrefix(path, "/")
-	if absolute {
-		path = path[1:]
-	}
-	parts := strings.Split(path, "/")
-	stack := make([]string, 0, len(parts))
-	for _, part := range parts {
-		switch part {
-		case ".":
-			continue
-		case "..":
-			if len(stack) > 0 && stack[len(stack)-1] != ".." {
-				stack = stack[:len(stack)-1]
-			} else if !absolute {
-				stack = append(stack, "..")
-			}
-		default:
-			stack = append(stack, part)
-		}
-	}
-	out := strings.Join(stack, "/")
-	if absolute {
-		out = "/" + out
-	}
-	last := parts[len(parts)-1]
-	if (last == "." || last == "..") && len(stack) > 0 {
-		out += "/"
-	}
-	return out
+	return baseURL.ResolveReference(parsed).String()
 }
 
 func dedupeSchemaPaths(paths []string) []string {
@@ -422,6 +494,9 @@ func analyzeSchemaGuards(root map[string]any) schemaGuards {
 	a := newSchemaAnalyzer(root)
 	if !a.hasUnevaluated {
 		return schemaGuards{}
+	}
+	if a.rootless && a.hasRootRelative && a.hasClimbingDotDot {
+		return schemaGuards{all: true}
 	}
 	for path, node := range a.nodes {
 		for _, key := range schemaRefKeywords {

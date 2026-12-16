@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -288,6 +287,16 @@ func TestNormalizeToolSchema(t *testing.T) {
 			want:  `{"$id":"https://example.org/tools/schema.json","$defs":{"A":{"$id":"array","type":"array","items":{}},"B":{"$id":".//.","$defs":{"C":{"$id":"array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}},"allOf":[{"$ref":"#/$defs/B"}],"properties":{"b":{"type":"array","items":{}}}}`,
 		},
 		{
+			name:  "rootless dot-double-slash ref targets and protects sibling resource",
+			input: `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"/array","type":"array"}},"properties":{"x":{"$id":".//.","$ref":"../array","unevaluatedItems":false}}}`,
+			want:  `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"/array","type":"array","items":{}}},"properties":{"x":{"$id":".//.","$ref":"../array","unevaluatedItems":false}}}`,
+		},
+		{
+			name:  "rootless aliasing parent and root-relative refs guard conservatively",
+			input: `{"$defs":{"A":{"$id":"../array","type":"array"}},"properties":{"x":{"$ref":"../array","unevaluatedItems":false},"y":{"$ref":"/array","unevaluatedItems":false},"z":{"type":"array"}}}`,
+			want:  `{"$defs":{"A":{"$id":"../array","type":"array"}},"properties":{"x":{"$ref":"../array","unevaluatedItems":false},"y":{"$ref":"/array","unevaluatedItems":false},"z":{"type":"array"}}}`,
+		},
+		{
 			name:  "encoded path separator in resource id stays distinct from slash",
 			input: `{"$defs":{"A":{"$id":"a%2Fb","type":"array"},"B":{"$id":"a/b","type":"array"}},"properties":{"p":{"$ref":"a%2Fb","unevaluatedItems":false},"q":{"$ref":"a/b","unevaluatedItems":false},"s":{"type":"array"}}}`,
 			want:  `{"$defs":{"A":{"$id":"a%2Fb","type":"array"},"B":{"$id":"a/b","type":"array"}},"properties":{"p":{"$ref":"a%2Fb","unevaluatedItems":false},"q":{"$ref":"a/b","unevaluatedItems":false},"s":{"type":"array","items":{}}}}`,
@@ -352,67 +361,6 @@ func TestNormalizeToolSchemaDoesNotShareNestedValues(t *testing.T) {
 func TestNormalizeToolSchemaNil(t *testing.T) {
 	if got := NormalizeToolSchema(nil); got != nil {
 		t.Fatalf("nil schema normalized to %#v", got)
-	}
-}
-
-func TestCleanRelativeSchemaPath(t *testing.T) {
-	for _, tc := range []struct {
-		in, want string
-	}{
-		{"dir//.", "dir//"},
-		{"dir/.", "dir/"},
-		{"dir//..", "dir/"},
-		{"a//b/.", "a//b/"},
-		{".//.", "/"},
-		{".//", "/"},
-		{"a/..//b", "/b"},
-		{"a//../b", "a/b"},
-		{"/.", "/"},
-		{"/..", "/"},
-		{".", ""},
-		{"..", "../"},
-		{"../array", "../array"},
-		{"a/../../b", "../b"},
-		{"a%2Fb/.", "a%2Fb/"},
-		{"dir//./array", "dir//array"},
-		{"/dir//.", "/dir//"},
-		{"/a/b/c/./../../g", "/a/g"},
-		{"mid/content=5/../6", "mid/6"},
-	} {
-		if got := cleanRelativeSchemaPath(tc.in); got != tc.want {
-			t.Errorf("cleanRelativeSchemaPath(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
-func TestCleanRelativeSchemaPathMatchesRFC3986Resolution(t *testing.T) {
-	base, err := url.Parse("https://example.org/tools/schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, ref := range []string{
-		".", "./", ".//", ".//.", ".//./",
-		"a/.", "a//.", "a//..", "a/../", "a/../b", "a/..//b", "a//../b",
-		"a/./b", "a//./b", "a/../b/", "a/b/c/./../../g", "mid/content=5/../6",
-		"dir/.", "dir//.", "dir//..", "dir//./array", "dir//../array",
-		"a%2Fb/.", "a%2Fb/../c",
-		"/.", "/..", "/a/..", "/a//.", "/a/../../b", "/dir/./", "/dir//.",
-	} {
-		refURL, err := url.Parse(ref)
-		if err != nil {
-			t.Fatalf("parse ref %q: %v", ref, err)
-		}
-		resolved := base.ResolveReference(refURL).EscapedPath()
-		want := resolved
-		if !strings.HasPrefix(ref, "/") {
-			if !strings.HasPrefix(resolved, "/tools/") {
-				continue
-			}
-			want = strings.TrimPrefix(resolved, "/tools/")
-		}
-		if got := cleanRelativeSchemaPath(refURL.EscapedPath()); got != want {
-			t.Errorf("cleanRelativeSchemaPath(%q) = %q, RFC 3986 resolution gives %q", ref, got, want)
-		}
 	}
 }
 
@@ -481,6 +429,11 @@ func TestRecursiveRefAndAnchorCounterexamplesKeepRejection(t *testing.T) {
 			name:     "dependencies schema guard",
 			schema:   `{"$defs":{"A":{"type":"array"}},"dependencies":{"flag":{"properties":{"a":{"$ref":"#/$defs/A","unevaluatedItems":false}}}}}`,
 			instance: `{"flag":true,"a":[1]}`,
+		},
+		{
+			name:     "rootless dot-double-slash parent ref guard",
+			schema:   `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"/array","type":"array"}},"properties":{"x":{"$id":".//.","$ref":"../array","unevaluatedItems":false}}}`,
+			instance: `{"x":[1]}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -683,6 +636,16 @@ func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
 			name:      "dot-double-slash directory id resolves against absolute root",
 			schema:    `{"$id":"https://example.org/tools/schema.json","$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":".//.","$defs":{"C":{"$id":"array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}},"allOf":[{"$ref":"#/$defs/B"}],"properties":{"b":{"type":"array"}}}`,
 			instances: []string{`{}`, `{"x":[]}`, `{"x":[1]}`, `{"x":"s"}`, `{"b":[]}`, `{"b":[1,2]}`, `{"b":"x"}`, `{"x":[],"b":[]}`},
+		},
+		{
+			name:      "rootless dot-double-slash ref targets sibling resource",
+			schema:    `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"/array","type":"array"}},"properties":{"x":{"$id":".//.","$ref":"../array","unevaluatedItems":false}}}`,
+			instances: []string{`{}`, `{"x":[]}`, `{"x":[1]}`, `{"x":"s"}`},
+		},
+		{
+			name:      "rootless aliasing parent and root-relative refs",
+			schema:    `{"$defs":{"A":{"$id":"../array","type":"array"}},"properties":{"x":{"$ref":"../array","unevaluatedItems":false},"y":{"$ref":"/array","unevaluatedItems":false},"z":{"type":"array"}}}`,
+			instances: []string{`{}`, `{"x":[]}`, `{"x":[1]}`, `{"x":"s"}`, `{"y":[]}`, `{"y":[1]}`, `{"y":"s"}`, `{"z":[]}`, `{"z":[1]}`, `{"x":[],"y":[],"z":[]}`},
 		},
 		{
 			name:      "encoded path separator resource identities stay distinct",
