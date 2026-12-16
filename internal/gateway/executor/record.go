@@ -76,9 +76,9 @@ func (e *Executor) recordSuccess(sel *router.Selection, cand router.Candidate, u
 	}
 	if e.health() != nil {
 		metrics := router.AttemptMetrics{LatencyMs: totalMs, TTFTMs: ttftMs, GenMs: genMs, OutputTokens: usage.OutputTokens}
-		// RecordAttemptWithEpoch clears demotion and the vendor-rejection
-		// cooldown in the same lock that advances the success epoch, so a
-		// concurrent stale vendor rejection cannot re-cool the recovered model.
+		// RecordAttemptWithEpoch clears demotion and any prior vendor-rejection
+		// cooldown in the same lock that advances the success epoch, so recovery
+		// follows serialized lock order rather than the timestamp captured above.
 		e.health().RecordAttemptWithEpoch(cand.Plan.ID, cand.Target.Model, metrics, now)
 		retry.commitCooldowns(e.health(), cand, now)
 		e.health().ResetKeyBackoff(cand.Plan.ID, cand.CredentialRef)

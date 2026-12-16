@@ -217,13 +217,26 @@ type ModelEpoch struct {
 	Reset   uint64
 }
 
+// precedes reports whether e was recorded before other in serialized epoch
+// order. Resets dominate for the same pair; within one reset generation the
+// success sequence orders events.
+func (e ModelEpoch) precedes(other ModelEpoch) bool {
+	if e.Reset != other.Reset {
+		return e.Reset < other.Reset
+	}
+	return e.Success < other.Success
+}
+
 // vendorRejectionCooldown is a short hard cooldown committed after a vendor
 // rejection is proven vendor-specific by another candidate succeeding in the
-// same request. Unlike other hard model cooldowns, a fresh success clears it;
-// created orders stale successes that were recorded after the commit.
+// same request. Unlike other hard model cooldowns, a later serialized success
+// clears it. Recovery depends only on serialized event order: the stored
+// rejection epoch is older than every success recorded after the commit, so
+// the success clears the cooldown regardless of the timestamps captured
+// before taking the health lock.
 type vendorRejectionCooldown struct {
-	until   time.Time
-	created time.Time
+	until          time.Time
+	rejectionEpoch ModelEpoch
 }
 
 type metricEWMA struct {
@@ -564,7 +577,7 @@ func (h *HealthStore) EnterVendorRejectionCooldown(planID, model, reason string,
 	}
 	until := now.Add(dur)
 	if cur := st.vendorCool[model]; until.After(cur.until) {
-		st.vendorCool[model] = vendorRejectionCooldown{until: until, created: now}
+		st.vendorCool[model] = vendorRejectionCooldown{until: until, rejectionEpoch: rejectionEpoch}
 	}
 	st.lastError = cleanReason
 	return true
@@ -694,10 +707,11 @@ func (h *HealthStore) RecordAttempt(planID, model string, a AttemptMetrics, now 
 // RecordAttemptWithEpoch updates aggregate plan health and model telemetry
 // atomically and returns the (plan, model) success/reset epoch observed with
 // the attempt. A successful attempt clears the soft demotion and any
-// vendor-rejection cooldown and advances the model's success epoch inside the
-// same critical section; non-vendor hard model cooldowns are left untouched.
-// Vendor rejections return the current epoch so a delayed cooldown commit can
-// detect a newer success or reset.
+// vendor-rejection cooldown whose rejection epoch precedes this success, and
+// advances the model's success epoch, all inside the same critical section.
+// Non-vendor hard model cooldowns are left untouched. Vendor rejections
+// return the current epoch so a delayed cooldown commit can detect a newer
+// success or reset.
 func (h *HealthStore) RecordAttemptWithEpoch(planID, model string, a AttemptMetrics, now time.Time) ModelEpoch {
 	if h == nil || planID == "" {
 		return ModelEpoch{}
@@ -721,7 +735,8 @@ func (h *HealthStore) RecordAttemptWithEpoch(planID, model string, a AttemptMetr
 		if !a.Failed {
 			m.demotedUntil = time.Time{}
 			m.successSeq++
-			if entry, ok := st.vendorCool[model]; ok && !now.Before(entry.created) {
+			current := ModelEpoch{Success: m.successSeq, Reset: st.resetEpoch}
+			if entry, ok := st.vendorCool[model]; ok && entry.rejectionEpoch.precedes(current) {
 				delete(st.vendorCool, model)
 			}
 		} else if a.authUntil.After(m.demotedUntil) {

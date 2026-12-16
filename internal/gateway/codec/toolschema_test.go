@@ -246,6 +246,16 @@ func TestNormalizeToolSchema(t *testing.T) {
 			input: `{"$defs":{"a":{"type":"array"}},"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a"}}}`,
 			want:  `{"$defs":{"a":{"type":"array","items":{}}},"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"type":"array","items":{}}},"$ref":"#/$defs/a"}}}`,
 		},
+		{
+			name:  "document resource ref protects its target without blocking sibling normalization",
+			input: `{"$id":"https://example.org/root","$defs":{"A":{"$id":"https://example.org/array","type":"array"}},"properties":{"a":{"$ref":"https://example.org/array","unevaluatedItems":false},"b":{"type":"array"}}}`,
+			want:  `{"$id":"https://example.org/root","$defs":{"A":{"$id":"https://example.org/array","type":"array"}},"properties":{"a":{"$ref":"https://example.org/array","unevaluatedItems":false},"b":{"type":"array","items":{}}}}`,
+		},
+		{
+			name:  "relative document resource ref resolves against enclosing base URI",
+			input: `{"$id":"https://example.org/schemas/root","$defs":{"A":{"$id":"array","type":"array"}},"properties":{"a":{"$ref":"array","unevaluatedItems":false},"b":{"type":"array"}}}`,
+			want:  `{"$id":"https://example.org/schemas/root","$defs":{"A":{"$id":"array","type":"array"}},"properties":{"a":{"$ref":"array","unevaluatedItems":false},"b":{"type":"array","items":{}}}}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := decodeToolSchema(t, tc.input)
@@ -272,6 +282,7 @@ func TestNormalizeToolSchemaUnresolvableLocalRefStaysConservative(t *testing.T) 
 	for _, raw := range []string{
 		`{"properties":{"x":{"$id":"https://example.org/child","$ref":"#/$defs/missing","unevaluatedItems":false},"y":{"type":"array"}}}`,
 		`{"properties":{"x":{"$ref":"#missing","unevaluatedItems":false},"y":{"type":"array"}}}`,
+		`{"$id":"https://example.org/root","properties":{"x":{"$ref":"https://example.org/missing","unevaluatedItems":false},"y":{"type":"array"}}}`,
 	} {
 		input := decodeToolSchema(t, raw)
 		got := NormalizeToolSchema(input)
@@ -539,6 +550,11 @@ func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
 			name:      "nested id resource local ref without unevaluatedItems",
 			schema:    `{"$defs":{"a":{"type":"array"}},"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a"}}}`,
 			instances: []string{`{}`, `{"x":[]}`, `{"x":[1,2]}`, `{"x":"s"}`},
+		},
+		{
+			name:      "document resource ref with unevaluatedItems",
+			schema:    `{"$id":"https://example.org/root","$defs":{"A":{"$id":"https://example.org/array","type":"array"}},"properties":{"a":{"$ref":"https://example.org/array","unevaluatedItems":false},"b":{"type":"array"}}}`,
+			instances: []string{`{}`, `{"b":[]}`, `{"b":[1,2]}`, `{"b":"x"}`, `{"a":[]}`, `{"a":[1]}`, `{"a":"s"}`},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

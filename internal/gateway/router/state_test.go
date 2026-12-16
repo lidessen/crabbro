@@ -314,21 +314,50 @@ func TestVendorRejectionEpochSurvivesReset(t *testing.T) {
 	}
 }
 
-func TestStaleSuccessDoesNotClearVendorRejectionCooldown(t *testing.T) {
+func TestStaleTimestampSuccessClearsVendorRejectionCooldown(t *testing.T) {
 	h := NewHealthStore()
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	revision := h.RecordAttemptWithEpoch("p", "m", AttemptMetrics{Failed: true, VendorRejected: true}, now)
 	if !h.EnterVendorRejectionCooldown("p", "m", "upstream rejected request (400)", time.Minute, now.Add(time.Second), revision) {
 		t.Fatal("vendor rejection cooldown not committed")
 	}
-	// Recorded after the commit but timestamped before it: stale success.
+	// The success captured its timestamp before the cooldown committed but is
+	// serialized after it; recovery follows lock order, not wall clock.
 	h.RecordAttemptWithEpoch("p", "m", AttemptMetrics{}, now)
-	if !h.IsModelCooling("p", "m", now.Add(2*time.Second)) {
-		t.Fatal("stale success cleared a newer vendor rejection cooldown")
-	}
-	h.RecordAttemptWithEpoch("p", "m", AttemptMetrics{}, now.Add(2*time.Second))
 	if h.IsModelCooling("p", "m", now.Add(2*time.Second)) {
-		t.Fatal("fresh success did not clear vendor rejection cooldown")
+		t.Fatal("success serialized after the commit kept the vendor rejection cooldown")
+	}
+}
+
+// TestVendorRejectionCooldownRecoveryFollowsSerializedOrder replays the
+// interleaving where request B captures its success timestamp T1, is preempted
+// before acquiring the health lock, request A commits the vendor-rejection
+// cooldown at T2 > T1, and B then records success. The success is serialized
+// after the rejection commit and must clear the hard cooldown even though its
+// captured timestamp precedes the commit timestamp.
+func TestVendorRejectionCooldownRecoveryFollowsSerializedOrder(t *testing.T) {
+	h := NewHealthStore()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	rejected := h.RecordAttemptWithEpoch("p", "m", AttemptMetrics{Failed: true, VendorRejected: true}, now)
+	successCapturedAt := now.Add(time.Second)
+	commitAt := now.Add(2 * time.Second)
+	if !h.EnterVendorRejectionCooldown("p", "m", "upstream rejected request (400)", time.Minute, commitAt, rejected) {
+		t.Fatal("vendor rejection cooldown not committed")
+	}
+	if !h.IsModelCooling("p", "m", commitAt) {
+		t.Fatal("precondition: model should be cooling after rejected commit")
+	}
+	h.RecordAttemptWithEpoch("p", "m", AttemptMetrics{}, successCapturedAt)
+	if h.IsModelCooling("p", "m", commitAt) {
+		t.Fatal("serialized-after success left the model hard-cooled")
+	}
+	// A stale rejection still carrying the pre-success epoch cannot re-cool the
+	// recovered model after the success.
+	if h.EnterVendorRejectionCooldown("p", "m", "upstream rejected request (400)", time.Minute, commitAt, rejected) {
+		t.Fatal("stale rejection epoch re-committed a cooldown after success")
+	}
+	if h.IsModelCooling("p", "m", commitAt) {
+		t.Fatal("stale rejection re-cooled the recovered model")
 	}
 }
 

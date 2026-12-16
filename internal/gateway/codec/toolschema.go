@@ -28,9 +28,11 @@ import (
 // unevaluatedItems constraint. Such synthetic item schemas are skipped for
 // every schema node that participates in the same-instance annotation scope of
 // an unevaluatedItems keyword, including through in-place applicators and
-// local $ref, $dynamicRef, and $recursiveRef targets (resolved against the
-// nearest enclosing schema resource declared by a nested $id, including
-// $anchor, $dynamicAnchor, and $recursiveAnchor declarations). The guard is
+// local or document-internal resource $ref, $dynamicRef, and $recursiveRef
+// targets (resolved against the nearest enclosing schema resource declared by
+// a nested $id, including $anchor, $dynamicAnchor, and $recursiveAnchor
+// declarations). Only references that cannot be resolved within the document
+// fall back to document-wide protection. The guard is
 // computed per scope, never per document: an independent property schema or a
 // property literally named "unevaluatedItems" is unaffected. Data-valued
 // keywords such as default, enum, const, and examples are never traversed as
@@ -145,10 +147,13 @@ func (g schemaGuards) isGuarded(path string) bool {
 var schemaRefKeywords = []string{"$ref", "$dynamicRef", "$recursiveRef"}
 
 // schemaAnalyzer collects schema nodes, $id resources, anchors, and reference
-// sites so local reference targets can be resolved before guard propagation.
+// sites so local and document-internal resource references can be resolved
+// before guard propagation.
 type schemaAnalyzer struct {
 	nodes            map[string]map[string]any
 	resourceRoots    map[string]string
+	resourceURIs     map[string]string
+	resourcesByURI   map[string]string
 	anchors          map[string]map[string][]string
 	dynamicAnchors   map[string][]string
 	recursiveAnchors []string
@@ -159,18 +164,23 @@ func newSchemaAnalyzer(root map[string]any) *schemaAnalyzer {
 	a := &schemaAnalyzer{
 		nodes:          make(map[string]map[string]any),
 		resourceRoots:  make(map[string]string),
+		resourceURIs:   make(map[string]string),
+		resourcesByURI: make(map[string]string),
 		anchors:        make(map[string]map[string][]string),
 		dynamicAnchors: make(map[string][]string),
 	}
-	a.collect(root, "", "")
+	a.collect(root, "", "", "")
 	return a
 }
 
-func (a *schemaAnalyzer) collect(node map[string]any, path, resourceRoot string) {
-	if path != "" {
-		if id, ok := node["$id"].(string); ok && id != "" {
+func (a *schemaAnalyzer) collect(node map[string]any, path, resourceRoot, baseURI string) {
+	if id, ok := node["$id"].(string); ok && id != "" {
+		if path != "" {
 			resourceRoot = path
 		}
+		baseURI = resolveSchemaURI(baseURI, id)
+		a.resourceURIs[resourceRoot] = baseURI
+		a.resourcesByURI[baseURI] = resourceRoot
 	}
 	a.nodes[path] = node
 	a.resourceRoots[path] = resourceRoot
@@ -188,7 +198,7 @@ func (a *schemaAnalyzer) collect(node map[string]any, path, resourceRoot string)
 		a.recursiveAnchors = append(a.recursiveAnchors, path)
 	}
 	walkSchemaChildren(node, path, func(childPath string, child map[string]any, _ bool) {
-		a.collect(child, childPath, resourceRoot)
+		a.collect(child, childPath, resourceRoot, baseURI)
 	})
 }
 
@@ -201,20 +211,30 @@ func (a *schemaAnalyzer) addAnchor(resourceRoot, name, path string) {
 	byName[name] = append(byName[name], path)
 }
 
-// resolveRef resolves a local reference as seen at path. It returns every
-// schema path that can receive constraints or annotations at the same
-// instance location, and reports false when the reference cannot be resolved
-// statically.
+// resolveRef resolves a reference as seen at path. Local "#..." references
+// resolve within the enclosing schema resource; references with a URI part
+// resolve against that resource's base URI and select the embedded $id
+// resource they identify. It returns every schema path that can receive
+// constraints or annotations at the same instance location, and reports false
+// when the reference cannot be resolved statically within this document.
 func (a *schemaAnalyzer) resolveRef(path, key, ref string) ([]string, bool) {
-	if !strings.HasPrefix(ref, "#") {
-		return nil, false
+	uriPart, fragment := ref, ""
+	if i := strings.IndexByte(ref, '#'); i >= 0 {
+		uriPart, fragment = ref[:i], ref[i+1:]
 	}
 	resourceRoot := a.resourceRoots[path]
+	if uriPart != "" {
+		resolved := resolveSchemaURI(a.resourceURIs[resourceRoot], uriPart)
+		target, ok := a.resourcesByURI[resolved]
+		if !ok {
+			return nil, false
+		}
+		resourceRoot = target
+	}
 	resource := a.nodes[resourceRoot]
 	if resource == nil {
 		return nil, false
 	}
-	fragment := ref[1:]
 	if fragment == "" {
 		targets := []string{resourceRoot}
 		if key == "$recursiveRef" {
@@ -247,6 +267,25 @@ func (a *schemaAnalyzer) resolveRef(path, key, ref string) ([]string, bool) {
 		return nil, false
 	}
 	return dedupeSchemaPaths(targets), true
+}
+
+// resolveSchemaURI resolves ref against base and returns the resource
+// identifier form used for $id indexing. Fragments are interpreted separately
+// from the resource identifier, so they are stripped here.
+func resolveSchemaURI(base, ref string) string {
+	parsed, err := url.Parse(ref)
+	if err != nil {
+		return ref
+	}
+	if base != "" {
+		baseURL, err := url.Parse(base)
+		if err == nil {
+			parsed = baseURL.ResolveReference(parsed)
+		}
+	}
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
+	return parsed.String()
 }
 
 func dedupeSchemaPaths(paths []string) []string {
