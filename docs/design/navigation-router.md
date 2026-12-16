@@ -110,3 +110,9 @@ Each `GatewayPlanStatus` gains an optional `nav` array of per-model lanes:
 ```
 
 `inFlight` is omitted when zero, so the block stays compact for an idle gateway. `gateway plans --pretty` renders a `nav <model> congestion=<level> eta=… queue=… toll=… incident=… total=…` line per lane.
+
+## 7. Design principles & orthogonal boundaries
+
+1. **Objective throughput measurement, never overthinking heuristics.** The gateway measures physical token emission rate (`(output_tokens + reasoning_tokens) / gen_ms`) and TTFT objectively, with a 30-minute EWMA half-life so stable fast lanes are not forgotten between waves (while transient error EWMA decays on a shorter 5-minute half-life). `crabbro` never guesses or penalizes whether a model is "overthinking" — reasoning depth is controlled by caller-supplied `effort` / `thinking` budgets preserved faithfully across `GenIR` translation, not by gateway heuristics.
+2. **Smooth cost degradation instead of hard circuit breakers.** Congestion, slow throughput, and transient incidents raise `TotalCostSec` continuously and decay automatically without permanently tripping lanes offline.
+3. **Foreground vs. background lane separation.** Latency-insensitive workloads declare `:background` or `X-Crabbro-Urgency: background` (`economy` profile) to absorb slower or underutilized quota windows while preserving low-ETA lanes for interactive foreground work.
