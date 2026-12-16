@@ -35,7 +35,8 @@ import (
 //
 // Compliant schemas are returned semantically unchanged. The input map and its
 // nested maps/slices are never mutated, numeric literals are preserved, and
-// the transformation is idempotent.
+// the transformation is idempotent. Local references resolve against the
+// nearest enclosing schema resource declared by a nested $id.
 func NormalizeToolSchema(schema map[string]any) map[string]any {
 	if schema == nil {
 		return nil
@@ -145,30 +146,39 @@ func (g schemaGuards) isGuarded(path string) bool {
 // Same-instance applicators (allOf/anyOf/oneOf, if/then/else, not,
 // dependentSchemas) and local $ref targets inherit a guarded parent's scope.
 // Child-instance keywords (properties, items, prefixItems, ...) start a fresh
-// scope of their own unless referenced from a guarded scope.
+// scope of their own unless referenced from a guarded scope. References are
+// resolved against the innermost enclosing schema resource established by
+// $id, not always against the document root.
 func analyzeSchemaGuards(root map[string]any) schemaGuards {
 	nodes := make(map[string]map[string]any)
+	resourceRoots := make(map[string]string)
 	hasUnevaluated := false
 	unresolvable := false
 
-	var walk func(node map[string]any, path string)
-	walk = func(node map[string]any, path string) {
+	var walk func(node map[string]any, path, resourceRoot string)
+	walk = func(node map[string]any, path, resourceRoot string) {
+		if path != "" {
+			if id, ok := node["$id"].(string); ok && id != "" {
+				resourceRoot = path
+			}
+		}
 		nodes[path] = node
+		resourceRoots[path] = resourceRoot
 		if _, ok := node["unevaluatedItems"]; ok {
 			hasUnevaluated = true
 		}
 		for _, key := range []string{"$ref", "$dynamicRef"} {
 			if ref, ok := node[key].(string); ok {
-				if _, resolved := resolveLocalSchemaRef(root, ref); !resolved {
+				if _, resolved := resolveLocalSchemaRef(nodes[resourceRoot], resourceRoot, ref); !resolved {
 					unresolvable = true
 				}
 			}
 		}
 		walkSchemaChildren(node, path, func(childPath string, child map[string]any, _ bool) {
-			walk(child, childPath)
+			walk(child, childPath, resourceRoot)
 		})
 	}
-	walk(root, "")
+	walk(root, "", "")
 
 	if !hasUnevaluated {
 		return schemaGuards{}
@@ -202,9 +212,10 @@ func analyzeSchemaGuards(root map[string]any) schemaGuards {
 				mark(childPath)
 			}
 		})
+		resourceRoot := resourceRoots[path]
 		for _, key := range []string{"$ref", "$dynamicRef"} {
 			if ref, ok := node[key].(string); ok {
-				if target, resolved := resolveLocalSchemaRef(root, ref); resolved && nodes[target] != nil {
+				if target, resolved := resolveLocalSchemaRef(nodes[resourceRoot], resourceRoot, ref); resolved && nodes[target] != nil {
 					mark(target)
 				}
 			}
@@ -304,16 +315,18 @@ func unescapeJSONPointerToken(token string) string {
 	return strings.ReplaceAll(token, "~0", "~")
 }
 
-// resolveLocalSchemaRef resolves a local "#" or "#/..." reference to its
-// canonical JSON Pointer path within root. Anchors and external references are
-// reported as unresolved so callers can fall back conservatively.
-func resolveLocalSchemaRef(root map[string]any, ref string) (string, bool) {
+// resolveLocalSchemaRef resolves a local "#" or "#/..." reference against the
+// current schema resource root (established by the nearest enclosing $id) to
+// its canonical JSON Pointer path within the whole document. Anchors and
+// external references are reported as unresolved so callers can fall back
+// conservatively.
+func resolveLocalSchemaRef(resource map[string]any, basePath, ref string) (string, bool) {
 	if !strings.HasPrefix(ref, "#") {
 		return "", false
 	}
 	fragment := ref[1:]
 	if fragment == "" {
-		return "", true
+		return basePath, true
 	}
 	if !strings.HasPrefix(fragment, "/") {
 		return "", false
@@ -322,8 +335,8 @@ func resolveLocalSchemaRef(root map[string]any, ref string) (string, bool) {
 	if err != nil || !strings.HasPrefix(decoded, "/") {
 		return "", false
 	}
-	var current any = root
-	canonical := ""
+	var current any = resource
+	canonical := basePath
 	for _, rawToken := range strings.Split(decoded[1:], "/") {
 		token := unescapeJSONPointerToken(rawToken)
 		switch node := current.(type) {

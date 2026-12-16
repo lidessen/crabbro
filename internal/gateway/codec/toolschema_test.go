@@ -191,6 +191,21 @@ func TestNormalizeToolSchema(t *testing.T) {
 			input: `{"type":"object","dependentSchemas":{"a":{"type":"array"}},"unevaluatedItems":false}`,
 			want:  `{"type":"object","dependentSchemas":{"a":{"type":"array"}},"unevaluatedItems":false}`,
 		},
+		{
+			name:  "nested id resource local ref protects resource definition",
+			input: `{"$defs":{"a":{"type":"array"}},"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a","unevaluatedItems":false}}}`,
+			want:  `{"$defs":{"a":{"type":"array","items":{}}},"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a","unevaluatedItems":false}}}`,
+		},
+		{
+			name:  "nested id resource local pointer resolves inside resource",
+			input: `{"properties":{"x":{"$id":"https://example.org/child","properties":{"y":{"type":"array"}},"$ref":"#/properties/y","unevaluatedItems":false}}}`,
+			want:  `{"properties":{"x":{"$id":"https://example.org/child","properties":{"y":{"type":"array"}},"$ref":"#/properties/y","unevaluatedItems":false}}}`,
+		},
+		{
+			name:  "nested id resource without unevaluatedItems normalizes its local target",
+			input: `{"$defs":{"a":{"type":"array"}},"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a"}}}`,
+			want:  `{"$defs":{"a":{"type":"array","items":{}}},"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"type":"array","items":{}}},"$ref":"#/$defs/a"}}}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := decodeToolSchema(t, tc.input)
@@ -210,6 +225,16 @@ func TestNormalizeToolSchema(t *testing.T) {
 			}
 			assertLocalToolRefsResolve(t, got)
 		})
+	}
+}
+
+func TestNormalizeToolSchemaUnresolvableLocalRefStaysConservative(t *testing.T) {
+	raw := `{"properties":{"x":{"$id":"https://example.org/child","$ref":"#/$defs/missing","unevaluatedItems":false},"y":{"type":"array"}}}`
+	input := decodeToolSchema(t, raw)
+	got := NormalizeToolSchema(input)
+	if want := decodeToolSchema(t, raw); !reflect.DeepEqual(got, want) {
+		gotJSON, _ := json.Marshal(got)
+		t.Fatalf("unresolvable local ref must guard conservatively, got %s", gotJSON)
 	}
 }
 
@@ -240,26 +265,9 @@ func TestNormalizeToolSchemaNil(t *testing.T) {
 
 func assertLocalToolRefsResolve(t *testing.T, root map[string]any) {
 	t.Helper()
-	var refs []string
-	var walk func(any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case map[string]any:
-			if ref, ok := x["$ref"].(string); ok && strings.HasPrefix(ref, "#/") {
-				refs = append(refs, ref)
-			}
-			for _, child := range x {
-				walk(child)
-			}
-		case []any:
-			for _, child := range x {
-				walk(child)
-			}
-		}
-	}
-	walk(root)
-	for _, ref := range refs {
-		var current any = root
+	var resolve func(resource map[string]any, ref string)
+	resolve = func(resource map[string]any, ref string) {
+		var current any = resource
 		for _, part := range strings.Split(strings.TrimPrefix(ref, "#/"), "/") {
 			part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
 			switch node := current.(type) {
@@ -280,6 +288,26 @@ func assertLocalToolRefsResolve(t *testing.T, root map[string]any) {
 			}
 		}
 	}
+	var walk func(resource map[string]any, v any)
+	walk = func(resource map[string]any, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if id, ok := x["$id"].(string); ok && id != "" {
+				resource = x
+			}
+			if ref, ok := x["$ref"].(string); ok && strings.HasPrefix(ref, "#/") {
+				resolve(resource, ref)
+			}
+			for _, child := range x {
+				walk(resource, child)
+			}
+		case []any:
+			for _, child := range x {
+				walk(resource, child)
+			}
+		}
+	}
+	walk(root, root)
 }
 
 func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
@@ -386,6 +414,21 @@ func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
 			name:      "prefixItems ref and union",
 			schema:    `{"type":["array","string"],"prefixItems":[{"type":"array"}],"items":{"$ref":"#/prefixItems/0"}}`,
 			instances: []string{`[]`, `[[1]]`, `[[1],"x"]`, `[[1],2]`, `"ok"`},
+		},
+		{
+			name:      "nested id resource local ref under unevaluatedItems",
+			schema:    `{"$defs":{"a":{"type":"array"}},"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a","unevaluatedItems":false}}}`,
+			instances: []string{`{}`, `{"x":[]}`, `{"x":[1]}`, `{"x":"s"}`},
+		},
+		{
+			name:      "nested id resource local pointer under unevaluatedItems",
+			schema:    `{"properties":{"x":{"$id":"https://example.org/child","properties":{"y":{"type":"array"}},"$ref":"#/properties/y","unevaluatedItems":false}}}`,
+			instances: []string{`{}`, `{"x":[]}`, `{"x":[1]}`, `{"x":"s"}`},
+		},
+		{
+			name:      "nested id resource local ref without unevaluatedItems",
+			schema:    `{"$defs":{"a":{"type":"array"}},"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a"}}}`,
+			instances: []string{`{}`, `{"x":[]}`, `{"x":[1,2]}`, `{"x":"s"}`},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
