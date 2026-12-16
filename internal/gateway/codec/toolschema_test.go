@@ -192,6 +192,31 @@ func TestNormalizeToolSchema(t *testing.T) {
 			want:  `{"type":"object","dependentSchemas":{"a":{"type":"array"}},"unevaluatedItems":false}`,
 		},
 		{
+			name:  "recursiveRef propagates guard to root resource",
+			input: `{"$schema":"https://json-schema.org/draft/2019-09/schema","type":["object","array"],"properties":{"a":{"$recursiveRef":"#","unevaluatedItems":false}}}`,
+			want:  `{"$schema":"https://json-schema.org/draft/2019-09/schema","anyOf":[{"type":"object"},{"type":"array"}],"properties":{"a":{"$recursiveRef":"#","unevaluatedItems":false}}}`,
+		},
+		{
+			name:  "recursiveAnchor resource stays guarded through recursiveRef",
+			input: `{"$recursiveAnchor":true,"type":["object","array"],"properties":{"a":{"$recursiveRef":"#","unevaluatedItems":false}}}`,
+			want:  `{"$recursiveAnchor":true,"anyOf":[{"type":"object"},{"type":"array"}],"properties":{"a":{"$recursiveRef":"#","unevaluatedItems":false}}}`,
+		},
+		{
+			name:  "local anchor resolves without document-wide guard",
+			input: `{"properties":{"a":{"$anchor":"restricted","type":"array","unevaluatedItems":false},"b":{"type":"array"},"c":{"$ref":"#restricted"}}}`,
+			want:  `{"properties":{"a":{"$anchor":"restricted","type":"array","unevaluatedItems":false},"b":{"type":"array","items":{}},"c":{"$ref":"#restricted"}}}`,
+		},
+		{
+			name:  "dynamicAnchor propagates guard through dynamicRef",
+			input: `{"$defs":{"base":{"$dynamicAnchor":"node","type":"array"}},"allOf":[{"$dynamicRef":"#node","unevaluatedItems":false}]}`,
+			want:  `{"$defs":{"base":{"$dynamicAnchor":"node","type":"array"}},"allOf":[{"$dynamicRef":"#node","unevaluatedItems":false}]}`,
+		},
+		{
+			name:  "anchor resolves within nested id resource only",
+			input: `{"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"$anchor":"target","type":"array"}},"allOf":[{"$ref":"#target","unevaluatedItems":false}]},"y":{"type":"array"}}}`,
+			want:  `{"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"$anchor":"target","type":"array"}},"allOf":[{"$ref":"#target","unevaluatedItems":false}]},"y":{"type":"array","items":{}}}}`,
+		},
+		{
 			name:  "nested id resource local ref protects resource definition",
 			input: `{"$defs":{"a":{"type":"array"}},"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a","unevaluatedItems":false}}}`,
 			want:  `{"$defs":{"a":{"type":"array","items":{}}},"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"type":"array"}},"$ref":"#/$defs/a","unevaluatedItems":false}}}`,
@@ -229,12 +254,16 @@ func TestNormalizeToolSchema(t *testing.T) {
 }
 
 func TestNormalizeToolSchemaUnresolvableLocalRefStaysConservative(t *testing.T) {
-	raw := `{"properties":{"x":{"$id":"https://example.org/child","$ref":"#/$defs/missing","unevaluatedItems":false},"y":{"type":"array"}}}`
-	input := decodeToolSchema(t, raw)
-	got := NormalizeToolSchema(input)
-	if want := decodeToolSchema(t, raw); !reflect.DeepEqual(got, want) {
-		gotJSON, _ := json.Marshal(got)
-		t.Fatalf("unresolvable local ref must guard conservatively, got %s", gotJSON)
+	for _, raw := range []string{
+		`{"properties":{"x":{"$id":"https://example.org/child","$ref":"#/$defs/missing","unevaluatedItems":false},"y":{"type":"array"}}}`,
+		`{"properties":{"x":{"$ref":"#missing","unevaluatedItems":false},"y":{"type":"array"}}}`,
+	} {
+		input := decodeToolSchema(t, raw)
+		got := NormalizeToolSchema(input)
+		if want := decodeToolSchema(t, raw); !reflect.DeepEqual(got, want) {
+			gotJSON, _ := json.Marshal(got)
+			t.Fatalf("unresolvable local ref must guard conservatively, got %s", gotJSON)
+		}
 	}
 }
 
@@ -308,6 +337,37 @@ func assertLocalToolRefsResolve(t *testing.T, root map[string]any) {
 		}
 	}
 	walk(root, root)
+}
+
+func TestRecursiveRefAndAnchorCounterexamplesKeepRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name, schema, instance string
+	}{
+		{
+			name:     "recursiveRef guard",
+			schema:   `{"$schema":"https://json-schema.org/draft/2019-09/schema","type":["object","array"],"properties":{"a":{"$recursiveRef":"#","unevaluatedItems":false}}}`,
+			instance: `{"a":[1]}`,
+		},
+		{
+			name:     "anchor guard",
+			schema:   `{"properties":{"a":{"$anchor":"restricted","type":"array","unevaluatedItems":false},"b":{"type":"array"},"c":{"$ref":"#restricted"}}}`,
+			instance: `{"a":[1]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := decodeToolSchema(t, tc.schema)
+			normalized := NormalizeToolSchema(original)
+			var instance any
+			if err := json.Unmarshal([]byte(tc.instance), &instance); err != nil {
+				t.Fatal(err)
+			}
+			for label, schema := range map[string]map[string]any{"original": original, "normalized": normalized} {
+				if err := compileToolSchema(t, schema).Validate(instance); err == nil {
+					t.Fatalf("%s schema accepted %s", label, tc.instance)
+				}
+			}
+		})
+	}
 }
 
 func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
@@ -414,6 +474,31 @@ func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
 			name:      "prefixItems ref and union",
 			schema:    `{"type":["array","string"],"prefixItems":[{"type":"array"}],"items":{"$ref":"#/prefixItems/0"}}`,
 			instances: []string{`[]`, `[[1]]`, `[[1],"x"]`, `[[1],2]`, `"ok"`},
+		},
+		{
+			name:      "recursiveRef propagates unevaluatedItems guard",
+			schema:    `{"$schema":"https://json-schema.org/draft/2019-09/schema","type":["object","array"],"properties":{"a":{"$recursiveRef":"#","unevaluatedItems":false}}}`,
+			instances: []string{`{}`, `{"a":[]}`, `{"a":[1]}`, `[]`, `[1]`},
+		},
+		{
+			name:      "recursiveAnchor resource stays guarded",
+			schema:    `{"$schema":"https://json-schema.org/draft/2019-09/schema","$recursiveAnchor":true,"type":["object","array"],"properties":{"a":{"$recursiveRef":"#","unevaluatedItems":false}}}`,
+			instances: []string{`{}`, `{"a":[]}`, `{"a":[1]}`, `[]`, `[1]`},
+		},
+		{
+			name:      "local anchor resolves without over-guarding sibling",
+			schema:    `{"properties":{"a":{"$anchor":"restricted","type":"array","unevaluatedItems":false},"b":{"type":"array"},"c":{"$ref":"#restricted"}}}`,
+			instances: []string{`{}`, `{"b":[1,2]}`, `{"b":"x"}`, `{"a":[]}`, `{"a":[1]}`, `{"c":[]}`, `{"c":[1]}`},
+		},
+		{
+			name:      "dynamicAnchor propagates guard through dynamicRef",
+			schema:    `{"$defs":{"base":{"$dynamicAnchor":"node","type":"array"}},"allOf":[{"$dynamicRef":"#node","unevaluatedItems":false}]}`,
+			instances: []string{`[]`, `[1]`, `"x"`},
+		},
+		{
+			name:      "anchor resolves within nested id resource",
+			schema:    `{"properties":{"x":{"$id":"https://example.org/child","$defs":{"a":{"$anchor":"target","type":"array"}},"allOf":[{"$ref":"#target","unevaluatedItems":false}]},"y":{"type":"array"}}}`,
+			instances: []string{`{}`, `{"y":[1]}`, `{"x":[]}`, `{"x":[1]}`, `{"x":"s"}`},
 		},
 		{
 			name:      "nested id resource local ref under unevaluatedItems",

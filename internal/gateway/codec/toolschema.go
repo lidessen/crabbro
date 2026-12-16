@@ -28,15 +28,17 @@ import (
 // unevaluatedItems constraint. Such synthetic item schemas are skipped for
 // every schema node that participates in the same-instance annotation scope of
 // an unevaluatedItems keyword, including through in-place applicators and
-// local $ref targets. The guard is computed per scope, never per document:
-// an independent property schema or a property literally named
-// "unevaluatedItems" is unaffected. Data-valued keywords such as default,
-// enum, const, and examples are never traversed as schemas.
+// local $ref, $dynamicRef, and $recursiveRef targets (resolved against the
+// nearest enclosing schema resource declared by a nested $id, including
+// $anchor, $dynamicAnchor, and $recursiveAnchor declarations). The guard is
+// computed per scope, never per document: an independent property schema or a
+// property literally named "unevaluatedItems" is unaffected. Data-valued
+// keywords such as default, enum, const, and examples are never traversed as
+// schemas.
 //
 // Compliant schemas are returned semantically unchanged. The input map and its
 // nested maps/slices are never mutated, numeric literals are preserved, and
-// the transformation is idempotent. Local references resolve against the
-// nearest enclosing schema resource declared by a nested $id.
+// the transformation is idempotent.
 func NormalizeToolSchema(schema map[string]any) map[string]any {
 	if schema == nil {
 		return nil
@@ -132,7 +134,7 @@ func isJSONNull(raw json.RawMessage) bool {
 type schemaGuards struct {
 	guarded map[string]bool
 	// all marks a conservative fallback for documents where an unresolvable
-	// (non-local or anchor) reference could feed an unevaluatedItems scope.
+	// reference could feed an unevaluatedItems scope.
 	all bool
 }
 
@@ -140,51 +142,153 @@ func (g schemaGuards) isGuarded(path string) bool {
 	return g.all || g.guarded[path]
 }
 
+var schemaRefKeywords = []string{"$ref", "$dynamicRef", "$recursiveRef"}
+
+// schemaAnalyzer collects schema nodes, $id resources, anchors, and reference
+// sites so local reference targets can be resolved before guard propagation.
+type schemaAnalyzer struct {
+	nodes            map[string]map[string]any
+	resourceRoots    map[string]string
+	anchors          map[string]map[string][]string
+	dynamicAnchors   map[string][]string
+	recursiveAnchors []string
+	hasUnevaluated   bool
+}
+
+func newSchemaAnalyzer(root map[string]any) *schemaAnalyzer {
+	a := &schemaAnalyzer{
+		nodes:          make(map[string]map[string]any),
+		resourceRoots:  make(map[string]string),
+		anchors:        make(map[string]map[string][]string),
+		dynamicAnchors: make(map[string][]string),
+	}
+	a.collect(root, "", "")
+	return a
+}
+
+func (a *schemaAnalyzer) collect(node map[string]any, path, resourceRoot string) {
+	if path != "" {
+		if id, ok := node["$id"].(string); ok && id != "" {
+			resourceRoot = path
+		}
+	}
+	a.nodes[path] = node
+	a.resourceRoots[path] = resourceRoot
+	if _, ok := node["unevaluatedItems"]; ok {
+		a.hasUnevaluated = true
+	}
+	if name, ok := node["$anchor"].(string); ok && name != "" {
+		a.addAnchor(resourceRoot, name, path)
+	}
+	if name, ok := node["$dynamicAnchor"].(string); ok && name != "" {
+		a.addAnchor(resourceRoot, name, path)
+		a.dynamicAnchors[name] = append(a.dynamicAnchors[name], path)
+	}
+	if recursive, ok := node["$recursiveAnchor"].(bool); ok && recursive {
+		a.recursiveAnchors = append(a.recursiveAnchors, path)
+	}
+	walkSchemaChildren(node, path, func(childPath string, child map[string]any, _ bool) {
+		a.collect(child, childPath, resourceRoot)
+	})
+}
+
+func (a *schemaAnalyzer) addAnchor(resourceRoot, name, path string) {
+	byName := a.anchors[resourceRoot]
+	if byName == nil {
+		byName = make(map[string][]string)
+		a.anchors[resourceRoot] = byName
+	}
+	byName[name] = append(byName[name], path)
+}
+
+// resolveRef resolves a local reference as seen at path. It returns every
+// schema path that can receive constraints or annotations at the same
+// instance location, and reports false when the reference cannot be resolved
+// statically.
+func (a *schemaAnalyzer) resolveRef(path, key, ref string) ([]string, bool) {
+	if !strings.HasPrefix(ref, "#") {
+		return nil, false
+	}
+	resourceRoot := a.resourceRoots[path]
+	resource := a.nodes[resourceRoot]
+	if resource == nil {
+		return nil, false
+	}
+	fragment := ref[1:]
+	if fragment == "" {
+		targets := []string{resourceRoot}
+		if key == "$recursiveRef" {
+			// A recursive reference can follow the dynamic scope to an
+			// enclosing recursive anchor; include every recursive anchor
+			// declaration so the guard never under-approximates.
+			targets = append(targets, a.recursiveAnchors...)
+		}
+		return dedupeSchemaPaths(targets), true
+	}
+	if strings.HasPrefix(fragment, "/") {
+		target, ok := resolveSchemaPointer(resource, resourceRoot, fragment)
+		if !ok {
+			return nil, false
+		}
+		return []string{target}, true
+	}
+	decoded, err := url.PathUnescape(fragment)
+	if err != nil || decoded == "" || strings.Contains(decoded, "/") {
+		return nil, false
+	}
+	targets := append([]string(nil), a.anchors[resourceRoot][decoded]...)
+	if key == "$dynamicRef" {
+		// A dynamic anchor can resolve to the outermost matching dynamic
+		// scope during evaluation; include every matching $dynamicAnchor
+		// declaration in the document.
+		targets = append(targets, a.dynamicAnchors[decoded]...)
+	}
+	if len(targets) == 0 {
+		return nil, false
+	}
+	return dedupeSchemaPaths(targets), true
+}
+
+func dedupeSchemaPaths(paths []string) []string {
+	if len(paths) < 2 {
+		return paths
+	}
+	out := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		out = append(out, path)
+	}
+	return out
+}
+
 // analyzeSchemaGuards computes which schema nodes must not receive synthetic
 // items keywords because they participate in an unevaluatedItems scope.
 //
 // Same-instance applicators (allOf/anyOf/oneOf, if/then/else, not,
-// dependentSchemas) and local $ref targets inherit a guarded parent's scope.
-// Child-instance keywords (properties, items, prefixItems, ...) start a fresh
-// scope of their own unless referenced from a guarded scope. References are
-// resolved against the innermost enclosing schema resource established by
-// $id, not always against the document root.
+// dependentSchemas) and local reference targets inherit a guarded parent's
+// scope. Child-instance keywords (properties, items, prefixItems, ...) start
+// a fresh scope of their own unless referenced from a guarded scope.
+// References resolve against the innermost enclosing schema resource
+// established by $id, including $anchor, $dynamicAnchor, and $recursiveRef
+// targets; only truly unresolvable references fall back to document-wide
+// protection.
 func analyzeSchemaGuards(root map[string]any) schemaGuards {
-	nodes := make(map[string]map[string]any)
-	resourceRoots := make(map[string]string)
-	hasUnevaluated := false
-	unresolvable := false
-
-	var walk func(node map[string]any, path, resourceRoot string)
-	walk = func(node map[string]any, path, resourceRoot string) {
-		if path != "" {
-			if id, ok := node["$id"].(string); ok && id != "" {
-				resourceRoot = path
-			}
-		}
-		nodes[path] = node
-		resourceRoots[path] = resourceRoot
-		if _, ok := node["unevaluatedItems"]; ok {
-			hasUnevaluated = true
-		}
-		for _, key := range []string{"$ref", "$dynamicRef"} {
+	a := newSchemaAnalyzer(root)
+	if !a.hasUnevaluated {
+		return schemaGuards{}
+	}
+	for path, node := range a.nodes {
+		for _, key := range schemaRefKeywords {
 			if ref, ok := node[key].(string); ok {
-				if _, resolved := resolveLocalSchemaRef(nodes[resourceRoot], resourceRoot, ref); !resolved {
-					unresolvable = true
+				if _, resolved := a.resolveRef(path, key, ref); !resolved {
+					return schemaGuards{all: true}
 				}
 			}
 		}
-		walkSchemaChildren(node, path, func(childPath string, child map[string]any, _ bool) {
-			walk(child, childPath, resourceRoot)
-		})
-	}
-	walk(root, "", "")
-
-	if !hasUnevaluated {
-		return schemaGuards{}
-	}
-	if unresolvable {
-		return schemaGuards{all: true}
 	}
 
 	guarded := make(map[string]bool)
@@ -195,7 +299,7 @@ func analyzeSchemaGuards(root map[string]any) schemaGuards {
 			queue = append(queue, path)
 		}
 	}
-	for path, node := range nodes {
+	for path, node := range a.nodes {
 		if _, ok := node["unevaluatedItems"]; ok {
 			mark(path)
 		}
@@ -203,7 +307,7 @@ func analyzeSchemaGuards(root map[string]any) schemaGuards {
 	for len(queue) > 0 {
 		path := queue[0]
 		queue = queue[1:]
-		node := nodes[path]
+		node := a.nodes[path]
 		if node == nil {
 			continue
 		}
@@ -212,11 +316,16 @@ func analyzeSchemaGuards(root map[string]any) schemaGuards {
 				mark(childPath)
 			}
 		})
-		resourceRoot := resourceRoots[path]
-		for _, key := range []string{"$ref", "$dynamicRef"} {
+		for _, key := range schemaRefKeywords {
 			if ref, ok := node[key].(string); ok {
-				if target, resolved := resolveLocalSchemaRef(nodes[resourceRoot], resourceRoot, ref); resolved && nodes[target] != nil {
-					mark(target)
+				targets, resolved := a.resolveRef(path, key, ref)
+				if !resolved {
+					continue
+				}
+				for _, target := range targets {
+					if a.nodes[target] != nil {
+						mark(target)
+					}
 				}
 			}
 		}
@@ -315,22 +424,10 @@ func unescapeJSONPointerToken(token string) string {
 	return strings.ReplaceAll(token, "~0", "~")
 }
 
-// resolveLocalSchemaRef resolves a local "#" or "#/..." reference against the
+// resolveSchemaPointer resolves a local "#/..." JSON Pointer against the
 // current schema resource root (established by the nearest enclosing $id) to
-// its canonical JSON Pointer path within the whole document. Anchors and
-// external references are reported as unresolved so callers can fall back
-// conservatively.
-func resolveLocalSchemaRef(resource map[string]any, basePath, ref string) (string, bool) {
-	if !strings.HasPrefix(ref, "#") {
-		return "", false
-	}
-	fragment := ref[1:]
-	if fragment == "" {
-		return basePath, true
-	}
-	if !strings.HasPrefix(fragment, "/") {
-		return "", false
-	}
+// its canonical path within the whole document.
+func resolveSchemaPointer(resource map[string]any, basePath, fragment string) (string, bool) {
 	decoded, err := url.PathUnescape(fragment)
 	if err != nil || !strings.HasPrefix(decoded, "/") {
 		return "", false
