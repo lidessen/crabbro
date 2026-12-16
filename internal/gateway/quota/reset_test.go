@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
@@ -380,69 +381,59 @@ func TestResetSingleFlightProtections(t *testing.T) {
 // refresh that reports an exhausted window redeems exactly one coupon,
 // respects minInterval, and never spends when the policy is disabled.
 func TestAutoResetOnExhaustion(t *testing.T) {
-	mock := newBigModelMock(t)
-	server := httptest.NewServer(mock)
-	defer server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		mock := newBigModelMock(t)
+		// Keep the provider inside the test so Wait covers the detached reset,
+		// including the post-redemption refresh and OnAutoReset callback.
+		s := newTestSyncer(t)
+		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Body != nil {
+				defer r.Body.Close()
+			}
+			w := httptest.NewRecorder()
+			mock.ServeHTTP(w, r)
+			return w.Result(), nil
+		})
+		var triggered []string
+		s.OnAutoReset = func(planID, scope string, out ResetOutcome) {
+			triggered = append(triggered, planID+"/"+scope)
+		}
+		refresh := func(policy config.AutoResetSpec, wantUses int, wantUsage float64) {
+			t.Helper()
+			s.Refresh(t.Context(), map[string]*config.Plan{"zcode": zcodePlan("https://zcode.example", policy)})
+			synctest.Wait()
+			if _, got := mock.stats(); got != wantUses {
+				t.Fatalf("/use calls = %d, want %d", got, wantUses)
+			}
+			if len(triggered) != wantUses {
+				t.Fatalf("auto-reset callbacks = %v, want %d", triggered, wantUses)
+			}
+			for _, got := range triggered {
+				if got != "zcode/fiveHour" {
+					t.Fatalf("unexpected auto-reset callback %q", got)
+				}
+			}
+			q, ok := s.Get("zcode")
+			if !ok || q.Stale || q.UsagePct == nil || *q.UsagePct != wantUsage {
+				t.Fatalf("expected fresh quota at %.0f%% usage after %d redemptions", wantUsage, wantUses)
+			}
+		}
 
-	policy := config.AutoResetSpec{Enabled: true, Scopes: []string{ScopeFiveHour}, MinInterval: "10m"}
-	s := newTestSyncer(t)
-	var triggered []string
-	var cbMu sync.Mutex
-	s.OnAutoReset = func(planID, scope string, out ResetOutcome) {
-		cbMu.Lock()
-		defer cbMu.Unlock()
-		triggered = append(triggered, planID+"/"+scope)
-	}
-	plans := map[string]*config.Plan{"zcode": zcodePlan(server.URL, policy)}
+		refresh(config.AutoResetSpec{}, 0, 100)
+		policy := config.AutoResetSpec{Enabled: true, Scopes: []string{ScopeFiveHour}, MinInterval: "10m"}
+		refresh(policy, 1, 10)
+		if body := mock.useBody(); body["resetType"] != "FIVE_HOUR" {
+			t.Fatalf("auto /use body = %v", body)
+		}
 
-	// Disabled policy never redeems.
-	off := config.AutoResetSpec{}
-	s2 := newTestSyncer(t)
-	s2.Refresh(context.Background(), map[string]*config.Plan{"zcode": zcodePlan(server.URL, off)})
-	waitFor(t, "disabled-policy sync", func() bool { _, ok := s2.Get("zcode"); return ok })
-	if _, useCalls := mock.stats(); useCalls != 0 {
-		t.Fatalf("auto-reset spent a coupon with the policy disabled (%d calls)", useCalls)
-	}
-
-	// Enabled policy: the exhausted five-hour window is auto-redeemed once.
-	s.Refresh(context.Background(), plans)
-	waitFor(t, "automatic redemption", func() bool { _, useCalls := mock.stats(); return useCalls == 1 })
-	cbMu.Lock()
-	if len(triggered) != 1 || triggered[0] != "zcode/fiveHour" {
-		t.Fatalf("auto-reset callbacks = %v", triggered)
-	}
-	cbMu.Unlock()
-	if body := mock.useBody(); body["resetType"] != "FIVE_HOUR" {
-		t.Fatalf("auto /use body = %v", body)
-	}
-
-	// The refreshed snapshot reflects the reset window.
-	waitFor(t, "post-reset snapshot", func() bool {
-		q, ok := s.Get("zcode")
-		return ok && q.UsagePct != nil && *q.UsagePct == 10
+		// Re-arm exhaustion and verify the cooldown before advancing virtual time.
+		mock.mu.Lock()
+		mock.redeemed = false
+		mock.mu.Unlock()
+		refresh(policy, 1, 100)
+		time.Sleep(11 * time.Minute)
+		refresh(policy, 2, 10)
 	})
-
-	// Re-arming the exhaustion does not double spend inside minInterval.
-	mock.mu.Lock()
-	mock.usagePct = 100
-	mock.redeemed = false
-	mock.mu.Unlock()
-	s.Refresh(context.Background(), plans)
-	waitFor(t, "second sync", func() bool {
-		q, _ := s.Get("zcode")
-		return q != nil && q.UsagePct != nil && *q.UsagePct == 100
-	})
-	if _, useCalls := mock.stats(); useCalls != 1 {
-		t.Fatalf("/use called %d times inside minInterval, want 1", useCalls)
-	}
-
-	// Once minInterval elapses the same evidence may redeem again.
-	s.SetClock(func() time.Time { return time.Now().Add(11 * time.Minute) })
-	mock.mu.Lock()
-	mock.usagePct = 100
-	mock.mu.Unlock()
-	s.Refresh(context.Background(), plans)
-	waitFor(t, "redemption after minInterval", func() bool { _, useCalls := mock.stats(); return useCalls == 2 })
 }
 
 // TestAutoResetHonorsExpiringWithinAndFailsClosed covers the expiry horizon
