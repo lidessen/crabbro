@@ -352,8 +352,10 @@ func setEscapedSchemaPath(u *url.URL, escaped string) {
 
 // cleanRelativeSchemaPath removes dot segments without inventing an absolute
 // root: leading ".." segments are preserved so relative identities remain
-// distinct, and a final "." or ".." keeps its directory separator. It
-// operates on escaped paths so encoded separators stay distinct.
+// distinct, empty path segments are preserved as in RFC 3986 section 5.2.4,
+// and a final "." or ".." leaves the result in directory form with a trailing
+// separator. It operates on escaped paths so encoded separators stay
+// distinct.
 func cleanRelativeSchemaPath(path string) string {
 	if path == "" {
 		return ""
@@ -383,7 +385,7 @@ func cleanRelativeSchemaPath(path string) string {
 		out = "/" + out
 	}
 	last := parts[len(parts)-1]
-	if (last == "." || last == "..") && out != "" && !strings.HasSuffix(out, "/") {
+	if (last == "." || last == "..") && out != "" && !(absolute && len(stack) == 0) {
 		out += "/"
 	}
 	return out

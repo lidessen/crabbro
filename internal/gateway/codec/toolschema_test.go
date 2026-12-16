@@ -272,6 +272,11 @@ func TestNormalizeToolSchema(t *testing.T) {
 			want:  `{"$defs":{"A":{"$id":"array","type":"array","items":{}},"B":{"$id":"dir/.","$defs":{"C":{"$id":"array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}},"allOf":[{"$ref":"#/$defs/B"}],"properties":{"b":{"type":"array","items":{}}}}`,
 		},
 		{
+			name:  "relative double-slash directory id keeps empty segment for nested refs",
+			input: `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"dir//.","$defs":{"C":{"$id":"array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}},"allOf":[{"$ref":"#/$defs/B"}],"properties":{"b":{"type":"array"}}}`,
+			want:  `{"$defs":{"A":{"$id":"array","type":"array","items":{}},"B":{"$id":"dir//.","$defs":{"C":{"$id":"array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}},"allOf":[{"$ref":"#/$defs/B"}],"properties":{"b":{"type":"array","items":{}}}}`,
+		},
+		{
 			name:  "encoded path separator in resource id stays distinct from slash",
 			input: `{"$defs":{"A":{"$id":"a%2Fb","type":"array"},"B":{"$id":"a/b","type":"array"}},"properties":{"p":{"$ref":"a%2Fb","unevaluatedItems":false},"q":{"$ref":"a/b","unevaluatedItems":false},"s":{"type":"array"}}}`,
 			want:  `{"$defs":{"A":{"$id":"a%2Fb","type":"array"},"B":{"$id":"a/b","type":"array"}},"properties":{"p":{"$ref":"a%2Fb","unevaluatedItems":false},"q":{"$ref":"a/b","unevaluatedItems":false},"s":{"type":"array","items":{}}}}`,
@@ -336,6 +341,32 @@ func TestNormalizeToolSchemaDoesNotShareNestedValues(t *testing.T) {
 func TestNormalizeToolSchemaNil(t *testing.T) {
 	if got := NormalizeToolSchema(nil); got != nil {
 		t.Fatalf("nil schema normalized to %#v", got)
+	}
+}
+
+func TestCleanRelativeSchemaPath(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"dir//.", "dir//"},
+		{"dir/.", "dir/"},
+		{"dir//..", "dir/"},
+		{"a//b/.", "a//b/"},
+		{"/.", "/"},
+		{"/..", "/"},
+		{".", ""},
+		{"..", "../"},
+		{"../array", "../array"},
+		{"a/../../b", "../b"},
+		{"a%2Fb/.", "a%2Fb/"},
+		{"dir//./array", "dir//array"},
+		{"/dir//.", "/dir//"},
+		{"/a/b/c/./../../g", "/a/g"},
+		{"mid/content=5/../6", "mid/6"},
+	} {
+		if got := cleanRelativeSchemaPath(tc.in); got != tc.want {
+			t.Errorf("cleanRelativeSchemaPath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 
@@ -590,6 +621,11 @@ func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
 		{
 			name:      "relative directory id keeps trailing slash for nested refs",
 			schema:    `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"dir/.","$defs":{"C":{"$id":"array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}},"allOf":[{"$ref":"#/$defs/B"}],"properties":{"b":{"type":"array"}}}`,
+			instances: []string{`{}`, `{"x":[]}`, `{"x":[1]}`, `{"x":"s"}`, `{"b":[]}`, `{"b":[1,2]}`, `{"b":"x"}`, `{"x":[],"b":[]}`},
+		},
+		{
+			name:      "relative double-slash directory id keeps empty segment for nested refs",
+			schema:    `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"dir//.","$defs":{"C":{"$id":"array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}},"allOf":[{"$ref":"#/$defs/B"}],"properties":{"b":{"type":"array"}}}`,
 			instances: []string{`{}`, `{"x":[]}`, `{"x":[1]}`, `{"x":"s"}`, `{"b":[]}`, `{"b":[1,2]}`, `{"b":"x"}`, `{"x":[],"b":[]}`},
 		},
 		{
