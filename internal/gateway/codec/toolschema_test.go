@@ -256,6 +256,11 @@ func TestNormalizeToolSchema(t *testing.T) {
 			input: `{"$id":"https://example.org/schemas/root","$defs":{"A":{"$id":"array","type":"array"}},"properties":{"a":{"$ref":"array","unevaluatedItems":false},"b":{"type":"array"}}}`,
 			want:  `{"$id":"https://example.org/schemas/root","$defs":{"A":{"$id":"array","type":"array"}},"properties":{"a":{"$ref":"array","unevaluatedItems":false},"b":{"type":"array","items":{}}}}`,
 		},
+		{
+			name:  "rootless relative id resource resolves against consistent document base",
+			input: `{"$defs":{"A":{"$id":"array","type":"array"}},"properties":{"a":{"$id":"child","$ref":"array","unevaluatedItems":false},"b":{"type":"array"}}}`,
+			want:  `{"$defs":{"A":{"$id":"array","type":"array"}},"properties":{"a":{"$id":"child","$ref":"array","unevaluatedItems":false},"b":{"type":"array","items":{}}}}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := decodeToolSchema(t, tc.input)
@@ -554,6 +559,11 @@ func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
 		{
 			name:      "document resource ref with unevaluatedItems",
 			schema:    `{"$id":"https://example.org/root","$defs":{"A":{"$id":"https://example.org/array","type":"array"}},"properties":{"a":{"$ref":"https://example.org/array","unevaluatedItems":false},"b":{"type":"array"}}}`,
+			instances: []string{`{}`, `{"b":[]}`, `{"b":[1,2]}`, `{"b":"x"}`, `{"a":[]}`, `{"a":[1]}`, `{"a":"s"}`},
+		},
+		{
+			name:      "rootless relative id resource ref with unevaluatedItems",
+			schema:    `{"$defs":{"A":{"$id":"array","type":"array"}},"properties":{"a":{"$id":"child","$ref":"array","unevaluatedItems":false},"b":{"type":"array"}}}`,
 			instances: []string{`{}`, `{"b":[]}`, `{"b":[1,2]}`, `{"b":"x"}`, `{"a":[]}`, `{"a":[1]}`, `{"a":"s"}`},
 		},
 	} {

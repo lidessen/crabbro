@@ -146,6 +146,11 @@ func (g schemaGuards) isGuarded(path string) bool {
 
 var schemaRefKeywords = []string{"$ref", "$dynamicRef", "$recursiveRef"}
 
+// syntheticDocumentBaseURI gives documents without a root $id a consistent
+// retrieval base so relative $id values and relative references resolve
+// against the same absolute URI namespace.
+const syntheticDocumentBaseURI = "https://tool-schema.invalid/root"
+
 // schemaAnalyzer collects schema nodes, $id resources, anchors, and reference
 // sites so local and document-internal resource references can be resolved
 // before guard propagation.
@@ -169,7 +174,7 @@ func newSchemaAnalyzer(root map[string]any) *schemaAnalyzer {
 		anchors:        make(map[string]map[string][]string),
 		dynamicAnchors: make(map[string][]string),
 	}
-	a.collect(root, "", "", "")
+	a.collect(root, "", "", syntheticDocumentBaseURI)
 	return a
 }
 
@@ -184,6 +189,9 @@ func (a *schemaAnalyzer) collect(node map[string]any, path, resourceRoot, baseUR
 	}
 	a.nodes[path] = node
 	a.resourceRoots[path] = resourceRoot
+	if _, ok := a.resourceURIs[resourceRoot]; !ok {
+		a.resourceURIs[resourceRoot] = baseURI
+	}
 	if _, ok := node["unevaluatedItems"]; ok {
 		a.hasUnevaluated = true
 	}
