@@ -31,8 +31,10 @@ import (
 // local or document-internal resource $ref, $dynamicRef, and $recursiveRef
 // targets (resolved against the nearest enclosing schema resource declared by
 // a nested $id, including $anchor, $dynamicAnchor, and $recursiveAnchor
-// declarations). Only references that cannot be resolved within the document
-// fall back to document-wide protection. The guard is
+// declarations). Only references that cannot be resolved within the document,
+// or that target ambiguous duplicate resource identifiers, fall back to
+// document-wide protection. Relative identifiers in documents without an
+// absolute root $id keep distinct symbolic identities. The guard is
 // computed per scope, never per document: an independent property schema or a
 // property literally named "unevaluatedItems" is unaffected. Data-valued
 // keywords such as default, enum, const, and examples are never traversed as
@@ -146,11 +148,6 @@ func (g schemaGuards) isGuarded(path string) bool {
 
 var schemaRefKeywords = []string{"$ref", "$dynamicRef", "$recursiveRef"}
 
-// syntheticDocumentBaseURI gives documents without a root $id a consistent
-// retrieval base so relative $id values and relative references resolve
-// against the same absolute URI namespace.
-const syntheticDocumentBaseURI = "https://tool-schema.invalid/root"
-
 // schemaAnalyzer collects schema nodes, $id resources, anchors, and reference
 // sites so local and document-internal resource references can be resolved
 // before guard propagation.
@@ -159,6 +156,7 @@ type schemaAnalyzer struct {
 	resourceRoots    map[string]string
 	resourceURIs     map[string]string
 	resourcesByURI   map[string]string
+	ambiguousURIs    map[string]bool
 	anchors          map[string]map[string][]string
 	dynamicAnchors   map[string][]string
 	recursiveAnchors []string
@@ -171,10 +169,11 @@ func newSchemaAnalyzer(root map[string]any) *schemaAnalyzer {
 		resourceRoots:  make(map[string]string),
 		resourceURIs:   make(map[string]string),
 		resourcesByURI: make(map[string]string),
+		ambiguousURIs:  make(map[string]bool),
 		anchors:        make(map[string]map[string][]string),
 		dynamicAnchors: make(map[string][]string),
 	}
-	a.collect(root, "", "", syntheticDocumentBaseURI)
+	a.collect(root, "", "", "")
 	return a
 }
 
@@ -185,7 +184,7 @@ func (a *schemaAnalyzer) collect(node map[string]any, path, resourceRoot, baseUR
 		}
 		baseURI = resolveSchemaURI(baseURI, id)
 		a.resourceURIs[resourceRoot] = baseURI
-		a.resourcesByURI[baseURI] = resourceRoot
+		a.registerResource(baseURI, resourceRoot)
 	}
 	a.nodes[path] = node
 	a.resourceRoots[path] = resourceRoot
@@ -208,6 +207,17 @@ func (a *schemaAnalyzer) collect(node map[string]any, path, resourceRoot, baseUR
 	walkSchemaChildren(node, path, func(childPath string, child map[string]any, _ bool) {
 		a.collect(child, childPath, resourceRoot, baseURI)
 	})
+}
+
+func (a *schemaAnalyzer) registerResource(uri, root string) {
+	if existing, ok := a.resourcesByURI[uri]; ok && existing != root {
+		delete(a.resourcesByURI, uri)
+		a.ambiguousURIs[uri] = true
+		return
+	}
+	if !a.ambiguousURIs[uri] {
+		a.resourcesByURI[uri] = root
+	}
 }
 
 func (a *schemaAnalyzer) addAnchor(resourceRoot, name, path string) {
@@ -233,6 +243,9 @@ func (a *schemaAnalyzer) resolveRef(path, key, ref string) ([]string, bool) {
 	resourceRoot := a.resourceRoots[path]
 	if uriPart != "" {
 		resolved := resolveSchemaURI(a.resourceURIs[resourceRoot], uriPart)
+		if a.ambiguousURIs[resolved] {
+			return nil, false
+		}
 		target, ok := a.resourcesByURI[resolved]
 		if !ok {
 			return nil, false
@@ -277,23 +290,107 @@ func (a *schemaAnalyzer) resolveRef(path, key, ref string) ([]string, bool) {
 	return dedupeSchemaPaths(targets), true
 }
 
-// resolveSchemaURI resolves ref against base and returns the resource
-// identifier form used for $id indexing. Fragments are interpreted separately
-// from the resource identifier, so they are stripped here.
+// resolveSchemaURI resolves ref against base and returns the canonical
+// resource identifier form used for $id indexing. Fragments are interpreted
+// separately from the resource identifier, so they are stripped here.
+//
+// When base has a scheme or authority, standard RFC 3986 resolution applies.
+// Documents without an absolute root $id resolve relative identifiers
+// symbolically relative to the unknown retrieval directory: dot segments pop
+// enclosing segments but never clamp at an invented root, so distinct relative
+// identities such as "array" and "../array" stay distinct and match the
+// retrieval URI semantics.
 func resolveSchemaURI(base, ref string) string {
 	parsed, err := url.Parse(ref)
 	if err != nil {
 		return ref
 	}
-	if base != "" {
-		baseURL, err := url.Parse(base)
-		if err == nil {
-			parsed = baseURL.ResolveReference(parsed)
-		}
-	}
 	parsed.Fragment = ""
 	parsed.RawFragment = ""
+	baseURL, baseErr := url.Parse(base)
+	if baseErr == nil && (baseURL.Scheme != "" || baseURL.Host != "") {
+		return baseURL.ResolveReference(parsed).String()
+	}
+	if parsed.Scheme != "" || parsed.Host != "" {
+		parsed.Path = cleanAbsoluteSchemaPath(parsed.Path)
+		parsed.RawPath = ""
+		return parsed.String()
+	}
+	basePath := ""
+	if baseErr == nil {
+		basePath = baseURL.Path
+	}
+	if parsed.Path == "" {
+		parsed.Path = basePath
+		parsed.RawPath = ""
+		return parsed.String()
+	}
+	if strings.HasPrefix(parsed.Path, "/") {
+		parsed.Path = cleanRelativeSchemaPath(parsed.Path)
+	} else {
+		dir := ""
+		if i := strings.LastIndexByte(basePath, '/'); i >= 0 {
+			dir = basePath[:i+1]
+		}
+		parsed.Path = cleanRelativeSchemaPath(dir + parsed.Path)
+	}
+	parsed.RawPath = ""
 	return parsed.String()
+}
+
+// cleanAbsoluteSchemaPath removes dot segments from a rooted path, matching
+// RFC 3986 resolution against an authority root.
+func cleanAbsoluteSchemaPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	base := &url.URL{Scheme: "https", Host: "schema.invalid"}
+	return base.ResolveReference(&url.URL{Path: path}).Path
+}
+
+// cleanRelativeSchemaPath removes dot segments without inventing an absolute
+// root: leading ".." segments are preserved so relative identities remain
+// distinct.
+func cleanRelativeSchemaPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	absolute := strings.HasPrefix(path, "/")
+	if absolute {
+		path = path[1:]
+	}
+	trailing := strings.HasSuffix(path, "/")
+	if trailing && path != "" {
+		path = path[:len(path)-1]
+	}
+	var stack []string
+	if path != "" {
+		for _, part := range strings.Split(path, "/") {
+			switch part {
+			case ".":
+				continue
+			case "..":
+				if len(stack) > 0 && stack[len(stack)-1] != ".." && stack[len(stack)-1] != "" {
+					stack = stack[:len(stack)-1]
+				} else if !absolute {
+					stack = append(stack, "..")
+				}
+			default:
+				stack = append(stack, part)
+			}
+		}
+	}
+	out := strings.Join(stack, "/")
+	if absolute {
+		out = "/" + out
+	}
+	if trailing && out != "" && !strings.HasSuffix(out, "/") {
+		out += "/"
+	}
+	if out == "" && absolute {
+		return "/"
+	}
+	return out
 }
 
 func dedupeSchemaPaths(paths []string) []string {

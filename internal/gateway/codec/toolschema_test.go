@@ -261,6 +261,11 @@ func TestNormalizeToolSchema(t *testing.T) {
 			input: `{"$defs":{"A":{"$id":"array","type":"array"}},"properties":{"a":{"$id":"child","$ref":"array","unevaluatedItems":false},"b":{"type":"array"}}}`,
 			want:  `{"$defs":{"A":{"$id":"array","type":"array"}},"properties":{"a":{"$id":"child","$ref":"array","unevaluatedItems":false},"b":{"type":"array","items":{}}}}`,
 		},
+		{
+			name:  "rootless relative resource identities remain distinct",
+			input: `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"../array","type":"array"}},"properties":{"a":{"$ref":"array","unevaluatedItems":false},"c":{"$ref":"../array","unevaluatedItems":false},"b":{"type":"array"}}}`,
+			want:  `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"../array","type":"array"}},"properties":{"a":{"$ref":"array","unevaluatedItems":false},"c":{"$ref":"../array","unevaluatedItems":false},"b":{"type":"array","items":{}}}}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := decodeToolSchema(t, tc.input)
@@ -288,6 +293,7 @@ func TestNormalizeToolSchemaUnresolvableLocalRefStaysConservative(t *testing.T) 
 		`{"properties":{"x":{"$id":"https://example.org/child","$ref":"#/$defs/missing","unevaluatedItems":false},"y":{"type":"array"}}}`,
 		`{"properties":{"x":{"$ref":"#missing","unevaluatedItems":false},"y":{"type":"array"}}}`,
 		`{"$id":"https://example.org/root","properties":{"x":{"$ref":"https://example.org/missing","unevaluatedItems":false},"y":{"type":"array"}}}`,
+		`{"$defs":{"A":{"$id":"same","type":"array"},"B":{"$id":"./same","type":"array"}},"properties":{"a":{"$ref":"same","unevaluatedItems":false},"b":{"type":"array"}}}`,
 	} {
 		input := decodeToolSchema(t, raw)
 		got := NormalizeToolSchema(input)
@@ -566,6 +572,11 @@ func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
 			schema:    `{"$defs":{"A":{"$id":"array","type":"array"}},"properties":{"a":{"$id":"child","$ref":"array","unevaluatedItems":false},"b":{"type":"array"}}}`,
 			instances: []string{`{}`, `{"b":[]}`, `{"b":[1,2]}`, `{"b":"x"}`, `{"a":[]}`, `{"a":[1]}`, `{"a":"s"}`},
 		},
+		{
+			name:      "rootless relative resource identities stay distinct",
+			schema:    `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"../array","type":"array"}},"properties":{"a":{"$ref":"array","unevaluatedItems":false},"c":{"$ref":"../array","unevaluatedItems":false},"b":{"type":"array"}}}`,
+			instances: []string{`{}`, `{"b":[]}`, `{"b":[1,2]}`, `{"b":"x"}`, `{"a":[]}`, `{"a":[1]}`, `{"a":"s"}`, `{"c":[]}`, `{"c":[1]}`, `{"c":"s"}`, `{"a":[],"c":[],"b":[]}`},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := decodeToolSchema(t, tc.schema)
@@ -599,10 +610,11 @@ func compileToolSchema(t *testing.T, schema map[string]any) *jsonschema.Schema {
 		t.Fatal(err)
 	}
 	c := jsonschema.NewCompiler()
-	if err := c.AddResource("tool-schema.json", doc); err != nil {
+	const retrievalURI = "https://example.org/tools/schema.json"
+	if err := c.AddResource(retrievalURI, doc); err != nil {
 		t.Fatal(err)
 	}
-	compiled, err := c.Compile("tool-schema.json")
+	compiled, err := c.Compile(retrievalURI)
 	if err != nil {
 		t.Fatalf("compile schema %s: %v", raw, err)
 	}
