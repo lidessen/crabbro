@@ -324,6 +324,46 @@ func TestVendorRejectionCooldownNotCommittedOnStreamSSEError(t *testing.T) {
 	}
 }
 
+func TestVendorRejectionCooldownNotCommittedOnMultiChoiceSSEError(t *testing.T) {
+	first := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":{"message":"vendor rejected input"}}`)
+	})
+	second := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"},{\"index\":1,\"finish_reason\":\"error\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+	e, snap := newExecutorFixture(t, first, second)
+	for _, plan := range snap.Plans {
+		baseURL := plan.Endpoints[config.ProtocolAnthropic].BaseURL
+		plan.Endpoints = map[string]*config.EndpointSpec{
+			config.ProtocolOpenAIChat: {BaseURL: baseURL},
+		}
+	}
+	snap.Routes[0].Match.Protocols = []string{config.ProtocolOpenAIChat}
+	body := `{"model":"coding-main","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req, snap, codec.IngressInfo{
+		Protocol: config.ProtocolOpenAIChat, Family: config.FamilyGenerative,
+		Action: "chat/completions", RequestedModel: "coding-main", Stream: true,
+	}, []byte(body))
+	if first.hits.Load() != 1 || second.hits.Load() != 1 {
+		t.Fatalf("hits first=%d second=%d", first.hits.Load(), second.hits.Load())
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "partial") {
+		t.Fatalf("unexpected committed stream response: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if vendorModelCooling(e, 0) {
+		t.Fatal("a multi-choice stream carrying a protocol-level error event must not hard-cool the earlier vendor_rejection candidate")
+	}
+}
+
 func TestSuccessfulAttemptClearsVendorRejectionCooldown(t *testing.T) {
 	e, snap := vendorFixture(t, "alpha")
 	sig := router.ExtractSignals("", config.ProtocolAnthropic, config.FamilyGenerative, "coding-main", "", nil)

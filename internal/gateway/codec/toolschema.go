@@ -335,8 +335,10 @@ func analyzeSchemaGuards(root map[string]any) schemaGuards {
 
 // walkSchemaChildren visits schema-valued children of one schema node using
 // structural keyword semantics: keys of properties/patternProperties/$defs/
-// definitions/dependentSchemas are names, never keywords, and data-valued
-// keywords (default, enum, const, examples, ...) are not traversed.
+// definitions/dependentSchemas/dependencies are names, never keywords, and
+// data-valued keywords (default, enum, const, examples, ...) are not
+// traversed. Array-valued draft-07 dependencies entries are property-name
+// lists, not schemas, and are skipped.
 func walkSchemaChildren(node map[string]any, path string, visit func(childPath string, child map[string]any, sameLocation bool)) {
 	single := func(key string, sameLocation bool) {
 		if child, ok := node[key].(map[string]any); ok {
@@ -379,6 +381,7 @@ func walkSchemaChildren(node map[string]any, path string, visit func(childPath s
 	list("anyOf", true)
 	list("oneOf", true)
 	mapOf("dependentSchemas", true)
+	mapOf("dependencies", true)
 
 	mapOf("properties", false)
 	mapOf("patternProperties", false)
@@ -473,7 +476,7 @@ func normalizeToolSchemaNode(schema map[string]any, path string, guards schemaGu
 	changed := false
 	for k, v := range schema {
 		switch k {
-		case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas":
+		case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies":
 			if m, ok := v.(map[string]any); ok {
 				nm, c := normalizeSchemaMapOfSchemas(m, schemaPath(path, k), guards)
 				out[k] = nm

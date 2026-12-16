@@ -289,8 +289,12 @@ func DetectSSEError(proto, eventName string, data []byte) (code, msg string, isE
 		}
 		return c, m, true
 	}
-	if proto == protocol.ProtocolOpenAIChat && len(env.Choices) > 0 && env.Choices[0].FinishReason == "error" {
-		return "upstream_error", "choice finish_reason=error", true
+	if proto == protocol.ProtocolOpenAIChat {
+		for _, choice := range env.Choices {
+			if choice.FinishReason == "error" {
+				return "upstream_error", "choice finish_reason=error", true
+			}
+		}
 	}
 	return "", "", false
 }

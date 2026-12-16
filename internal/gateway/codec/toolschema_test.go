@@ -192,6 +192,21 @@ func TestNormalizeToolSchema(t *testing.T) {
 			want:  `{"type":"object","dependentSchemas":{"a":{"type":"array"}},"unevaluatedItems":false}`,
 		},
 		{
+			name:  "dependencies schema values propagate guard and property lists stay data",
+			input: `{"$defs":{"A":{"type":"array"}},"dependencies":{"flag":{"properties":{"a":{"$ref":"#/$defs/A","unevaluatedItems":false}}},"names":["other"]}}`,
+			want:  `{"$defs":{"A":{"type":"array"}},"dependencies":{"flag":{"properties":{"a":{"$ref":"#/$defs/A","unevaluatedItems":false}}},"names":["other"]}}`,
+		},
+		{
+			name:  "dependencies schema values normalize independently",
+			input: `{"dependencies":{"x":{"properties":{"a":{"type":"array"}}},"names":["other"],"y":{"type":"array"}}}`,
+			want:  `{"dependencies":{"x":{"properties":{"a":{"type":"array","items":{}}}},"names":["other"],"y":{"type":"array","items":{}}}}`,
+		},
+		{
+			name:  "dependencies inherits same-instance guard",
+			input: `{"type":["object","array"],"dependencies":{"x":{"type":"array"}},"unevaluatedItems":false}`,
+			want:  `{"anyOf":[{"type":"object"},{"type":"array"}],"dependencies":{"x":{"type":"array"}},"unevaluatedItems":false}`,
+		},
+		{
 			name:  "recursiveRef propagates guard to root resource",
 			input: `{"$schema":"https://json-schema.org/draft/2019-09/schema","type":["object","array"],"properties":{"a":{"$recursiveRef":"#","unevaluatedItems":false}}}`,
 			want:  `{"$schema":"https://json-schema.org/draft/2019-09/schema","anyOf":[{"type":"object"},{"type":"array"}],"properties":{"a":{"$recursiveRef":"#","unevaluatedItems":false}}}`,
@@ -353,6 +368,11 @@ func TestRecursiveRefAndAnchorCounterexamplesKeepRejection(t *testing.T) {
 			schema:   `{"properties":{"a":{"$anchor":"restricted","type":"array","unevaluatedItems":false},"b":{"type":"array"},"c":{"$ref":"#restricted"}}}`,
 			instance: `{"a":[1]}`,
 		},
+		{
+			name:     "dependencies schema guard",
+			schema:   `{"$defs":{"A":{"type":"array"}},"dependencies":{"flag":{"properties":{"a":{"$ref":"#/$defs/A","unevaluatedItems":false}}}}}`,
+			instance: `{"flag":true,"a":[1]}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := decodeToolSchema(t, tc.schema)
@@ -474,6 +494,11 @@ func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
 			name:      "prefixItems ref and union",
 			schema:    `{"type":["array","string"],"prefixItems":[{"type":"array"}],"items":{"$ref":"#/prefixItems/0"}}`,
 			instances: []string{`[]`, `[[1]]`, `[[1],"x"]`, `[[1],2]`, `"ok"`},
+		},
+		{
+			name:      "dependencies schema value propagates unevaluatedItems guard",
+			schema:    `{"$defs":{"A":{"type":"array"}},"dependencies":{"flag":{"properties":{"a":{"$ref":"#/$defs/A","unevaluatedItems":false}}}}}`,
+			instances: []string{`{}`, `{"flag":true}`, `{"a":[1]}`, `{"flag":true,"a":[]}`, `{"flag":true,"a":[1]}`, `{"flag":true,"a":"s"}`},
 		},
 		{
 			name:      "recursiveRef propagates unevaluatedItems guard",

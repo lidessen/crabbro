@@ -26,6 +26,31 @@ func TestUsageTapDetectsSSEErrorAfterFirstEvent(t *testing.T) {
 	}
 }
 
+func TestUsageTapDetectsAllChoiceErrorsInOpenAIChatStream(t *testing.T) {
+	tap := NewUsageTap(config.ProtocolOpenAIChat)
+	if _, err := tap.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := tap.SSEError(); ok {
+		t.Fatal("normal content delta must not be treated as an error")
+	}
+	if _, err := tap.Write([]byte("data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"},{\"index\":1,\"finish_reason\":\"error\"}]}\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	code, msg, ok := tap.SSEError()
+	if !ok || code != "upstream_error" || msg != "choice finish_reason=error" {
+		t.Fatalf("SSEError = (%q, %q, %v), want upstream_error/choice finish_reason=error/true", code, msg, ok)
+	}
+
+	okTap := NewUsageTap(config.ProtocolOpenAIChat)
+	if _, err := okTap.Write([]byte("data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"},{\"index\":1,\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := okTap.SSEError(); ok {
+		t.Fatal("non-error finish reasons must not be treated as an error")
+	}
+}
+
 func TestBridgeTranslateStreamRejectsUpstreamSSEErrorEvent(t *testing.T) {
 	br := NewBridge()
 	cand := testCand(config.ProtocolOpenAIChat, "gpt-5")
