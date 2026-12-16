@@ -299,7 +299,8 @@ func (a *schemaAnalyzer) resolveRef(path, key, ref string) ([]string, bool) {
 // symbolically relative to the unknown retrieval directory: dot segments pop
 // enclosing segments but never clamp at an invented root, so distinct relative
 // identities such as "array" and "../array" stay distinct and match the
-// retrieval URI semantics.
+// retrieval URI semantics. Path cleaning operates on the escaped path so
+// encoded separators such as a%2Fb remain distinct from nested segments a/b.
 func resolveSchemaURI(base, ref string) string {
 	parsed, err := url.Parse(ref)
 	if err != nil {
@@ -312,45 +313,47 @@ func resolveSchemaURI(base, ref string) string {
 		return baseURL.ResolveReference(parsed).String()
 	}
 	if parsed.Scheme != "" || parsed.Host != "" {
-		parsed.Path = cleanAbsoluteSchemaPath(parsed.Path)
-		parsed.RawPath = ""
+		setEscapedSchemaPath(parsed, cleanRelativeSchemaPath(parsed.EscapedPath()))
 		return parsed.String()
 	}
 	basePath := ""
 	if baseErr == nil {
-		basePath = baseURL.Path
+		basePath = baseURL.EscapedPath()
 	}
-	if parsed.Path == "" {
-		parsed.Path = basePath
-		parsed.RawPath = ""
+	refPath := parsed.EscapedPath()
+	if refPath == "" {
+		setEscapedSchemaPath(parsed, basePath)
 		return parsed.String()
 	}
-	if strings.HasPrefix(parsed.Path, "/") {
-		parsed.Path = cleanRelativeSchemaPath(parsed.Path)
-	} else {
+	targetPath := refPath
+	if !strings.HasPrefix(refPath, "/") {
 		dir := ""
 		if i := strings.LastIndexByte(basePath, '/'); i >= 0 {
 			dir = basePath[:i+1]
 		}
-		parsed.Path = cleanRelativeSchemaPath(dir + parsed.Path)
+		targetPath = dir + refPath
 	}
-	parsed.RawPath = ""
+	setEscapedSchemaPath(parsed, cleanRelativeSchemaPath(targetPath))
 	return parsed.String()
 }
 
-// cleanAbsoluteSchemaPath removes dot segments from a rooted path, matching
-// RFC 3986 resolution against an authority root.
-func cleanAbsoluteSchemaPath(path string) string {
-	if path == "" {
-		return ""
+// setEscapedSchemaPath stores an already escaped path on u while preserving
+// its encoding so encoded separators are not re-decoded into path segments.
+func setEscapedSchemaPath(u *url.URL, escaped string) {
+	decoded, err := url.PathUnescape(escaped)
+	if err != nil {
+		u.Path = escaped
+		u.RawPath = ""
+		return
 	}
-	base := &url.URL{Scheme: "https", Host: "schema.invalid"}
-	return base.ResolveReference(&url.URL{Path: path}).Path
+	u.Path = decoded
+	u.RawPath = escaped
 }
 
 // cleanRelativeSchemaPath removes dot segments without inventing an absolute
 // root: leading ".." segments are preserved so relative identities remain
-// distinct.
+// distinct, and a final "." or ".." keeps its directory separator. It
+// operates on escaped paths so encoded separators stay distinct.
 func cleanRelativeSchemaPath(path string) string {
 	if path == "" {
 		return ""
@@ -359,36 +362,29 @@ func cleanRelativeSchemaPath(path string) string {
 	if absolute {
 		path = path[1:]
 	}
-	trailing := strings.HasSuffix(path, "/")
-	if trailing && path != "" {
-		path = path[:len(path)-1]
-	}
-	var stack []string
-	if path != "" {
-		for _, part := range strings.Split(path, "/") {
-			switch part {
-			case ".":
-				continue
-			case "..":
-				if len(stack) > 0 && stack[len(stack)-1] != ".." && stack[len(stack)-1] != "" {
-					stack = stack[:len(stack)-1]
-				} else if !absolute {
-					stack = append(stack, "..")
-				}
-			default:
-				stack = append(stack, part)
+	parts := strings.Split(path, "/")
+	stack := make([]string, 0, len(parts))
+	for _, part := range parts {
+		switch part {
+		case ".":
+			continue
+		case "..":
+			if len(stack) > 0 && stack[len(stack)-1] != ".." {
+				stack = stack[:len(stack)-1]
+			} else if !absolute {
+				stack = append(stack, "..")
 			}
+		default:
+			stack = append(stack, part)
 		}
 	}
 	out := strings.Join(stack, "/")
 	if absolute {
 		out = "/" + out
 	}
-	if trailing && out != "" && !strings.HasSuffix(out, "/") {
+	last := parts[len(parts)-1]
+	if (last == "." || last == "..") && out != "" && !strings.HasSuffix(out, "/") {
 		out += "/"
-	}
-	if out == "" && absolute {
-		return "/"
 	}
 	return out
 }

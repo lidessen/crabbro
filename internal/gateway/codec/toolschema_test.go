@@ -266,6 +266,16 @@ func TestNormalizeToolSchema(t *testing.T) {
 			input: `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"../array","type":"array"}},"properties":{"a":{"$ref":"array","unevaluatedItems":false},"c":{"$ref":"../array","unevaluatedItems":false},"b":{"type":"array"}}}`,
 			want:  `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"../array","type":"array"}},"properties":{"a":{"$ref":"array","unevaluatedItems":false},"c":{"$ref":"../array","unevaluatedItems":false},"b":{"type":"array","items":{}}}}`,
 		},
+		{
+			name:  "relative directory id keeps trailing slash for nested refs",
+			input: `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"dir/.","$defs":{"C":{"$id":"array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}},"allOf":[{"$ref":"#/$defs/B"}],"properties":{"b":{"type":"array"}}}`,
+			want:  `{"$defs":{"A":{"$id":"array","type":"array","items":{}},"B":{"$id":"dir/.","$defs":{"C":{"$id":"array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}},"allOf":[{"$ref":"#/$defs/B"}],"properties":{"b":{"type":"array","items":{}}}}`,
+		},
+		{
+			name:  "encoded path separator in resource id stays distinct from slash",
+			input: `{"$defs":{"A":{"$id":"a%2Fb","type":"array"},"B":{"$id":"a/b","type":"array"}},"properties":{"p":{"$ref":"a%2Fb","unevaluatedItems":false},"q":{"$ref":"a/b","unevaluatedItems":false},"s":{"type":"array"}}}`,
+			want:  `{"$defs":{"A":{"$id":"a%2Fb","type":"array"},"B":{"$id":"a/b","type":"array"}},"properties":{"p":{"$ref":"a%2Fb","unevaluatedItems":false},"q":{"$ref":"a/b","unevaluatedItems":false},"s":{"type":"array","items":{}}}}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := decodeToolSchema(t, tc.input)
@@ -576,6 +586,16 @@ func TestNormalizeToolSchemaPreservesValidation(t *testing.T) {
 			name:      "rootless relative resource identities stay distinct",
 			schema:    `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"../array","type":"array"}},"properties":{"a":{"$ref":"array","unevaluatedItems":false},"c":{"$ref":"../array","unevaluatedItems":false},"b":{"type":"array"}}}`,
 			instances: []string{`{}`, `{"b":[]}`, `{"b":[1,2]}`, `{"b":"x"}`, `{"a":[]}`, `{"a":[1]}`, `{"a":"s"}`, `{"c":[]}`, `{"c":[1]}`, `{"c":"s"}`, `{"a":[],"c":[],"b":[]}`},
+		},
+		{
+			name:      "relative directory id keeps trailing slash for nested refs",
+			schema:    `{"$defs":{"A":{"$id":"array","type":"array"},"B":{"$id":"dir/.","$defs":{"C":{"$id":"array","type":"array"}},"properties":{"x":{"$ref":"array","unevaluatedItems":false}}}},"allOf":[{"$ref":"#/$defs/B"}],"properties":{"b":{"type":"array"}}}`,
+			instances: []string{`{}`, `{"x":[]}`, `{"x":[1]}`, `{"x":"s"}`, `{"b":[]}`, `{"b":[1,2]}`, `{"b":"x"}`, `{"x":[],"b":[]}`},
+		},
+		{
+			name:      "encoded path separator resource identities stay distinct",
+			schema:    `{"$defs":{"A":{"$id":"a%2Fb","type":"array"},"B":{"$id":"a/b","type":"array"}},"properties":{"p":{"$ref":"a%2Fb","unevaluatedItems":false},"q":{"$ref":"a/b","unevaluatedItems":false},"s":{"type":"array"}}}`,
+			instances: []string{`{}`, `{"p":[]}`, `{"p":[1]}`, `{"p":"x"}`, `{"q":[]}`, `{"q":[1]}`, `{"q":"x"}`, `{"s":[]}`, `{"s":[1]}`, `{"s":"x"}`, `{"p":[],"q":[],"s":[]}`},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
