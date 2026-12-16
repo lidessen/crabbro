@@ -95,12 +95,6 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 		if err == nil {
 			upBody, err = codec.PatchModelAndExtraBody(rawBody, cand.EndpointProto, cand.Target.Model, cand.ModelSpec.ExtraBody)
 		}
-		if err == nil {
-			// Same-protocol failover can cross providers/model families. A
-			// native body otherwise carries vendor signatures verbatim into
-			// the next upstream, which rejects them as invalid.
-			upBody, err = codec.NormalizeSameProtocolBody(upBody, cand.EndpointProto, codec.CandidateSignatureOrigin(cand), e.Signatures)
-		}
 	} else {
 		upBody, bridgeState, err = e.Bridge.BuildUpstreamBody(cand, ingress, rawBody)
 	}
@@ -171,7 +165,7 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	if upReq.Header.Get("User-Agent") == "" {
 		upReq.Header.Set("User-Agent", "crabbro-gateway/1.0")
 	}
-	upBody, err = transformUpstreamRequest(upReq, upBody, cand)
+	upBody, err = e.transformUpstreamRequest(upReq, upBody, cand)
 	if err == nil && cand.EndpointProto == config.ProtocolAnthropic && !strings.EqualFold(upReq.URL.Hostname(), "api.anthropic.com") {
 		upBody, err = codec.NormalizeAnthropicCompatibleMessages(upBody)
 		if err == nil {
@@ -302,12 +296,13 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 			CooldownApplied: fc.CooldownLabel,
 		})
 		return &attemptOutcome{
-			retryable:  fc.Retryable,
-			contextMin: ctxMin,
-			status:     resp.StatusCode,
-			headers:    resp.Header.Clone(),
-			errBody:    errBody,
-			errMsg:     fc.Summary,
+			retryable:      fc.Retryable,
+			vendorRejected: fc.Kind == ErrKindVendorRejection,
+			contextMin:     ctxMin,
+			status:         resp.StatusCode,
+			headers:        resp.Header.Clone(),
+			errBody:        errBody,
+			errMsg:         fc.Summary,
 		}
 	}
 
@@ -403,7 +398,7 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 	outBody := respBytes
 	var usage shared.TokenUsage
 	if !needBridge {
-		// Remember which exact upstream minted each thinking signature so the
+		// Remember which upstream minted each thinking signature so the
 		// next same-protocol turn can preserve it only for that target.
 		e.Signatures.RecordResponse(cand.EndpointProto, codec.CandidateSignatureOrigin(cand), respBytes)
 		var decErr error

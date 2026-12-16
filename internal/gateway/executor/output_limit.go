@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/transform"
@@ -15,7 +16,7 @@ import (
 // Models with different limits can override it in either direction.
 const fallbackMaxOutputTokens = 131072
 
-func transformUpstreamRequest(req *http.Request, body []byte, cand router.Candidate) ([]byte, error) {
+func (e *Executor) transformUpstreamRequest(req *http.Request, body []byte, cand router.Candidate) ([]byte, error) {
 	body, err := transform.Request(req, body, cand.Endpoint.AuthHeader, planRequestTransform(cand.Plan), cand.Endpoint.RequestTransform, cand.ModelSpec.RequestTransform)
 	if err != nil {
 		return nil, err
@@ -23,6 +24,12 @@ func transformUpstreamRequest(req *http.Request, body []byte, cand router.Candid
 	// Transforms can rename or replace the budget. Clamp the final wire field
 	// independently on each attempt, keeping the original input for failover.
 	limited, err := clampOutputTokens(body, cand.EndpointProto, cand.ModelSpec.MaxOutputTokens)
+	// Check the actual wire history after adapters and transforms, on both
+	// native and bridged attempts. Rebind the HTTP body and replay reader
+	// together if either the budget or the history changed.
+	if err == nil {
+		limited, err = codec.NormalizeUpstreamBody(limited, cand.EndpointProto, codec.CandidateSignatureOrigin(cand), e.Signatures)
+	}
 	if err != nil || bytes.Equal(limited, body) {
 		return limited, err
 	}

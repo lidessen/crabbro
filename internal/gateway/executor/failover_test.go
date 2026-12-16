@@ -407,10 +407,10 @@ func TestExecutorDirectFallbackPolicy(t *testing.T) {
 }
 
 func TestExecutorRetryBoundaries400Versus429(t *testing.T) {
-	t.Run("400 stops before fallback", func(t *testing.T) {
+	t.Run("malformed JSON stops before fallback", func(t *testing.T) {
 		first := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"bad"}}`)
+			fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"invalid JSON"}}`)
 		})
 		second := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, anthropicOK)
@@ -841,11 +841,6 @@ func TestStrictRejectionRecovery(t *testing.T) {
 			fail()
 			recovery := 10 * time.Minute
 			if status == 400 {
-				check("plan-0")
-				r.Health.RecordAttempt(primary.Plan.ID, primary.Target.Model, router.AttemptMetrics{}, time.Now())
-				fail()
-				check("plan-0")
-				fail()
 				recovery = time.Minute
 			}
 			check("plan-1")

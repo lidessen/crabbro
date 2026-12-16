@@ -60,7 +60,7 @@ type Executor struct {
 	roundTrip      func(*http.Request) (*http.Response, error)
 
 	// Signatures tracks in-memory thinking-signature provenance so the
-	// same-protocol fast path can preserve signed history for the upstream
+	// outbound request can preserve signed history for the vendor
 	// that minted it and strip it everywhere else.
 	Signatures *codec.SignatureProvenance
 
@@ -167,6 +167,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	var attempts []shared.GatewayAttempt
 	accountedAttempts := 0
 	minContextNeeded := 0
+	var retry vendorRetry
 	var lastStatus int
 	var lastHeaders http.Header
 	var lastErrBody []byte
@@ -177,6 +178,9 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 			break
 		}
 		cand := sel.Candidates[i]
+		if retry.excludes(cand) {
+			continue
+		}
 		if e.candidateCooling(cand) {
 			continue
 		}
@@ -199,6 +203,9 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		if !res.retryable {
 			break
 		}
+		if res.vendorRejected && !retry.reject(cand, accountedAttempts) {
+			break
+		}
 		if res.contextMin > minContextNeeded {
 			minContextNeeded = res.contextMin
 		}
@@ -219,7 +226,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 			shared.ReportOffloadFailure(r.Context(), shared.OffloadUpstreamUnavailable)
 		}
 	}
-	if lastStatus > 0 && len(lastErrBody) > 0 {
+	if lastStatus == http.StatusBadRequest || (lastStatus > 0 && len(lastErrBody) > 0) {
 		e.writeUpstreamError(w, rec, attempts, lastStatus, lastHeaders, lastErrBody, started)
 		return
 	}
@@ -233,14 +240,34 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	e.writeFailure(w, rec, ingress.Protocol, http.StatusBadGateway, "upstream_error", lastErrMsg, started)
 }
 
+// vendorRetry is local to one request. Only the first upstream hop can
+// authorize a switch on a generic 400. Skip every sibling credential and
+// plan for that vendor without consuming the remaining attempt budget.
+type vendorRetry struct {
+	rejected string
+}
+
+func (v *vendorRetry) reject(cand router.Candidate, hop int) bool {
+	if hop != 1 {
+		return false
+	}
+	v.rejected = codec.CandidateSignatureOrigin(cand).Vendor
+	return v.rejected != ""
+}
+
+func (v vendorRetry) excludes(cand router.Candidate) bool {
+	return v.rejected != "" && codec.CandidateSignatureOrigin(cand).Vendor == v.rejected
+}
+
 type attemptOutcome struct {
-	committed  bool
-	retryable  bool
-	contextMin int
-	status     int
-	headers    http.Header
-	errBody    []byte
-	errMsg     string
+	vendorRejected bool
+	committed      bool
+	retryable      bool
+	contextMin     int
+	status         int
+	headers        http.Header
+	errBody        []byte
+	errMsg         string
 }
 
 func (e *Executor) tryCandidate(

@@ -60,7 +60,7 @@ func TestClassifyHTTPFailureNeverCopiesUpstreamBody(t *testing.T) {
 		{http.StatusUnauthorized, "upstream auth error (401)"},
 		{http.StatusForbidden, "upstream permission denied (403)"},
 		{http.StatusNotFound, "model or endpoint not found (404)"},
-		{http.StatusBadRequest, "upstream invalid request (400)"},
+		{http.StatusBadRequest, "upstream rejected request (400)"},
 		{http.StatusUnprocessableEntity, "upstream invalid request (422)"},
 		{http.StatusBadGateway, "upstream server error (502)"},
 		{http.StatusTeapot, "upstream rejected request (418)"},
@@ -148,5 +148,26 @@ func TestRateLimitCooldownScopes(t *testing.T) {
 		if fc.CooldownScope != "key" {
 			t.Fatalf("quota: %+v", fc)
 		}
+	}
+}
+
+func TestPrecommitVendorRejectionClassification(t *testing.T) {
+	for _, tc := range []struct {
+		status     int
+		body, kind string
+	}{
+		{400, "", ErrKindVendorRejection},
+		{400, `{"error":{"type":"invalid_request_error","message":"Invalid signature in thinking block"}}`, ErrKindVendorRejection},
+		{400, "invalid JSON", ErrKindClientBadRequest},
+		{400, "missing required field: messages", ErrKindClientBadRequest},
+		{422, "unsupported input", ErrKindClientBadRequest},
+		{400, "maximum context length", ErrKindContextOverflow},
+		{400, "insufficient_quota", ErrKindQuotaExhausted},
+	} {
+		fc := ClassifyHTTPFailure(tc.status, []byte(tc.body), nil, "p", nil)
+		if fc.Kind != tc.kind || fc.Retryable != (tc.kind != ErrKindClientBadRequest) {
+			t.Errorf("%d %q: %+v", tc.status, tc.body, fc)
+		}
+		assertSafeSummary(t, fc.Summary)
 	}
 }

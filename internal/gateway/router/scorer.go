@@ -69,6 +69,14 @@ func (c Candidate) CodecTarget() (string, string, map[string]any) {
 	return c.EndpointProto, c.Target.Model, extra
 }
 
+// CodecProvider identifies a configured vendor across plans and credentials.
+func (c Candidate) CodecProvider() string {
+	if c.Plan == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(c.Plan.Provider))
+}
+
 // CodecOrigin provides signature provenance without exposing credentials.
 func (c Candidate) CodecOrigin() (string, string, string, string) {
 	var planID, baseURL string

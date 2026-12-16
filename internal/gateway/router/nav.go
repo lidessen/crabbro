@@ -60,8 +60,8 @@ const (
 	// EWMA half-life gives automatic recovery. Deliberately large enough that
 	// a clearly failing lane out-prices a warm-cache lane saving.
 	navIncidentScaleSec = 30.0
-	// navDemotedSec is the extra cost of a lane demoted for repeated
-	// 400/403-class failures. Demotion is temporary (badRequestWindow).
+	// navDemotedSec is the extra cost of a temporarily demoted lane
+	// after a vendor rejection or forbidden credential.
 	navDemotedSec = 12.0
 	// navCrossProtocolSec prices GenIR bridging under preferNativeProtocol.
 	navCrossProtocolSec = 1.5

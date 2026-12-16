@@ -193,8 +193,7 @@ func TestNavWarmLaneKeepingVersusReroute(t *testing.T) {
 	for range 3 {
 		r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{Failed: true}, now)
 	}
-	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{Failed: false, BadRequest: true}, now)
-	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{Failed: false, BadRequest: true}, now)
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{Failed: true, VendorRejected: true}, now)
 	incident := pick()
 	if incident.Candidates[0].Plan.ID != "glm-coding" {
 		t.Fatalf("incident must reroute the warm session: %+v", incident.Decision.Candidates)
@@ -292,13 +291,11 @@ func TestNavStrictFailoverPreservesPriority(t *testing.T) {
 	if blocked.Plan == nil || blocked.Plan.ID != "kimi-coding" || blocked.Nav != nil {
 		t.Fatalf("cooling lane should be rejected, not ranked: %+v", blocked)
 	}
-	// Two consecutive bad requests demote the priority lane temporarily, so
+	// One vendor rejection demotes the priority lane temporarily, so
 	// strict-failover fails over past it while it recovers; the demotion is
 	// priced and visible rather than hidden.
 	r.Health.ResetCooldown("kimi-coding")
-	for range 2 {
-		r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{BadRequest: true}, now)
-	}
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{Failed: true, VendorRejected: true}, now)
 	demoted := navSelect(t, r, snap, "coding-main", "")
 	if demoted.Candidates[0].Plan.ID != "glm-coding" {
 		t.Fatalf("demoted priority lane must fail over until it recovers: %+v", demoted.Decision.Candidates)
@@ -527,11 +524,9 @@ func TestNavToolLoopForfeitsContinuityOnDemotionAndSevereIncident(t *testing.T) 
 		t.Fatalf("healthy tool loop should stay on its warm lane: %+v", sel.Decision.Candidates)
 	}
 
-	// Two consecutive bad requests demote the warm lane.
+	// One vendor rejection demotes the warm lane.
 	r, snap, sig, now := setup(t)
-	for range 2 {
-		r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{BadRequest: true}, now)
-	}
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{Failed: true, VendorRejected: true}, now)
 	demoted := pick(t, r, snap, sig)
 	if demoted.Candidates[0].Plan.ID != "glm-coding" {
 		t.Fatalf("demoted tool-loop lane must fail over to the healthy sibling: %+v", demoted.Decision.Candidates)

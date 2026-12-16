@@ -28,7 +28,7 @@ func (e *Executor) applyFailure(cand router.Candidate, fc FailureClass, latencyM
 	if e.health() != nil {
 		e.health().RecordAttempt(cand.Plan.ID, cand.Target.Model, router.AttemptMetrics{
 			Failed: true, LatencyMs: latencyMs,
-			BadRequest: status == http.StatusBadRequest && fc.Kind == ErrKindClientBadRequest,
+			VendorRejected: status == http.StatusBadRequest && fc.Kind == ErrKindVendorRejection,
 		}, now)
 		switch fc.CooldownScope {
 		case "key":

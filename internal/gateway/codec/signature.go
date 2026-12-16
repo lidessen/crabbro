@@ -15,8 +15,9 @@ import (
 // SignatureOrigin identifies the upstream that minted an opaque thinking
 // signature or redacted-thinking blob. Provider is a credential-free endpoint
 // identity (scheme, host, and path) so two plans on the same vendor host but
-// different endpoints never match by accident.
+// different endpoints are distinct unless explicitly grouped by vendor.
 type SignatureOrigin struct {
+	Vendor   string // Gateway vendor identity, empty for standalone endpoint callers.
 	PlanID   string
 	Provider string
 	Protocol string
@@ -42,7 +43,14 @@ func CandidateSignatureOrigin(cand interface {
 	CodecOrigin() (planID, baseURL, protocol, model string)
 }) SignatureOrigin {
 	planID, baseURL, protocol, model := cand.CodecOrigin()
-	return SignatureOrigin{PlanID: planID, Provider: endpointIdentity(baseURL), Protocol: protocol, Model: model}
+	origin := SignatureOrigin{PlanID: planID, Provider: endpointIdentity(baseURL), Protocol: protocol, Model: model}
+	if c, ok := cand.(interface{ CodecProvider() string }); ok {
+		origin.Vendor = c.CodecProvider()
+		if origin.Vendor == "" {
+			origin.Vendor = origin.Provider
+		}
+	}
+	return origin
 }
 
 func endpointIdentity(raw string) string {
@@ -132,7 +140,13 @@ func (p *SignatureProvenance) matches(namespace, value string, target SignatureO
 	p.mu.RLock()
 	origin, ok := p.entries[key]
 	p.mu.RUnlock()
-	return ok && origin.matches(target)
+	// Signed Anthropic history belongs to the issuing vendor, independent
+	// of plan, key and model. Unsigned text and standalone endpoints retain
+	// the stricter exact-origin contract.
+	if ok && namespace == "" && origin.Protocol == protocol.ProtocolAnthropic && origin.Vendor != "" {
+		return target.Protocol == origin.Protocol && target.Vendor == origin.Vendor
+	}
+	return ok && origin.Vendor == target.Vendor && origin.matches(target)
 }
 
 // RecordResponse registers thinking provenance in a
@@ -196,19 +210,20 @@ func recordGeminiSignatures(p *SignatureProvenance, origin SignatureOrigin, body
 	}
 }
 
-// NormalizeSameProtocolBody sanitizes a native protocol request body before it
-// is forwarded to a candidate using the same wire protocol. Anthropic
+// NormalizeUpstreamBody sanitizes a native protocol request body before it
+// is forwarded, after native patching or bridge encoding. Anthropic
 // thinking and Gemini thought-signature parts are preserved only when their
-// provenance is known to match the target plan/provider/model; otherwise the
+// provenance is known to match the target origin; otherwise the
 // thinking is removed so a foreign signature can never reach the wrong
 // upstream. All other request fields are left intact.
-func NormalizeSameProtocolBody(body []byte, proto string, target SignatureOrigin, prov *SignatureProvenance) ([]byte, error) {
+func NormalizeUpstreamBody(body []byte, proto string, target SignatureOrigin, prov *SignatureProvenance) ([]byte, error) {
 	if len(body) == 0 {
 		return body, nil
 	}
 	switch proto {
 	case protocol.ProtocolAnthropic:
-		if !bytes.Contains(body, []byte(`"thinking"`)) && !bytes.Contains(body, []byte(`"signature"`)) && !bytes.Contains(body, []byte(`"redacted_thinking"`)) {
+		// JSON escapes can hide even the discriminator itself.
+		if !bytes.Contains(body, []byte("thinking")) && !bytes.Contains(body, []byte(`\u`)) {
 			return body, nil
 		}
 		return normalizeAnthropicBody(body, target, prov)
@@ -272,7 +287,7 @@ func normalizeAnthropicBody(body []byte, target SignatureOrigin, prov *Signature
 			}
 			kept = append(kept, block)
 		}
-		if len(kept) == 0 {
+		if len(kept) == 0 && len(blocks) > 0 {
 			// A thinking-only turn must not become an empty assistant/user
 			// message: upstream Anthropic schemas reject empty content arrays.
 			changed = true

@@ -65,7 +65,7 @@ func TestNormalizeAnthropicThinkingProvenance(t *testing.T) {
 			{"role":"user","content":"next"}
 		]
 	}`)
-	out, err := NormalizeSameProtocolBody(body, config.ProtocolAnthropic, target, prov)
+	out, err := NormalizeUpstreamBody(body, config.ProtocolAnthropic, target, prov)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestNormalizeAnthropicUnknownSignatureStripsThinkingOnlyTurn(t *testing.T) 
 		{"role":"user","content":"hi"},
 		{"role":"assistant","content":[{"type":"thinking","thinking":"private","signature":"sig-after-restart"}]}
 	]}`)
-	out, err := NormalizeSameProtocolBody(body, config.ProtocolAnthropic, anthTarget(), NewSignatureProvenance())
+	out, err := NormalizeUpstreamBody(body, config.ProtocolAnthropic, anthTarget(), NewSignatureProvenance())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestNormalizeGeminiThoughtSignatures(t *testing.T) {
 		]},
 		{"role":"user","parts":[{"text":"go"}]}
 	]}`)
-	out, err := NormalizeSameProtocolBody(body, config.ProtocolGemini, target, prov)
+	out, err := NormalizeUpstreamBody(body, config.ProtocolGemini, target, prov)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestNormalizeAnthropicUnsignedThinkingResponse(t *testing.T) {
 		{"other protocol", otherProtocol, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := NormalizeSameProtocolBody(body, config.ProtocolAnthropic, tc.target, prov)
+			out, err := NormalizeUpstreamBody(body, config.ProtocolAnthropic, tc.target, prov)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -489,7 +489,7 @@ func TestNormalizeAnthropicUnsignedThinkingStream(t *testing.T) {
 		{"empty provenance", origin, NewSignatureProvenance(), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := NormalizeSameProtocolBody(body, config.ProtocolAnthropic, tc.target, tc.prov)
+			out, err := NormalizeUpstreamBody(body, config.ProtocolAnthropic, tc.target, tc.prov)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -500,6 +500,39 @@ func TestNormalizeAnthropicUnsignedThinkingStream(t *testing.T) {
 			}
 			if strings.Contains(string(out), "signed at start") || strings.Contains(string(out), "signed by delta") {
 				t.Fatalf("signed text was recorded as unsigned: %s", out)
+			}
+		})
+	}
+}
+
+func TestAnthropicVendorScopedHistory(t *testing.T) {
+	a := anthTarget()
+	a.Vendor = "a"
+	b := a
+	b.Vendor = "b"
+	prov := NewSignatureProvenance()
+	prov.Record("sig-a", a)
+	prov.Record("sig-b", b)
+	body := []byte(`{"messages":[{"role":"assistant","content":[{"type":"th\u0069nking","th\u0069nking":"alpha","signat\u0075re":"sig-a"},{"type":"th\u0069nking","th\u0069nking":"beta","signat\u0075re":"sig-b"},{"type":"text","text":"answer"}]}]}`)
+	// Both providers can be reached through the same endpoint. Filtering
+	// concurrent attempts must never rewrite the shared client history.
+	for _, target := range []SignatureOrigin{a, b} {
+		t.Run(target.Vendor, func(t *testing.T) {
+			t.Parallel()
+			out, err := NormalizeUpstreamBody(body, config.ProtocolAnthropic, target, prov)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				Messages []struct {
+					Content []struct{ Signature, Text string }
+				}
+			}
+			if err := json.Unmarshal(out, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if len(doc.Messages) != 1 || len(doc.Messages[0].Content) != 2 || doc.Messages[0].Content[0].Signature != "sig-"+target.Vendor || doc.Messages[0].Content[1].Text != "answer" {
+				t.Fatalf("unexpected history: %s", out)
 			}
 		})
 	}

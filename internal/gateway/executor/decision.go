@@ -94,9 +94,13 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 	accountedAttempts := 0
 	var lastErr error
 	upstreamAttempts := 0
+	var retry vendorRetry
 	for _, cand := range sel.Candidates {
 		if upstreamAttempts >= maxAttempts {
 			break
+		}
+		if retry.excludes(cand) {
+			continue
 		}
 		if e.candidateCooling(cand) {
 			continue
@@ -149,7 +153,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 		if upReq.Header.Get("User-Agent") == "" {
 			upReq.Header.Set("User-Agent", "crabbro-gateway/1.0")
 		}
-		upBody, err = transformUpstreamRequest(upReq, upBody, cand)
+		upBody, err = e.transformUpstreamRequest(upReq, upBody, cand)
 		if err != nil {
 			timer.Stop()
 			cancelReq()
@@ -210,6 +214,9 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 				LatencyMs: latMs, CooldownApplied: fc.CooldownLabel,
 			})
 			lastErr = fmt.Errorf("decision backend status %d", resp.StatusCode)
+			if fc.Kind == ErrKindVendorRejection && !retry.reject(cand, upstreamAttempts) {
+				break
+			}
 			if !fc.Retryable {
 				break
 			}

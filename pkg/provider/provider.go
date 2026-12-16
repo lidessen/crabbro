@@ -208,9 +208,6 @@ func (c *Client) call(ctx context.Context, ep Endpoint, req Request, dst io.Writ
 				}
 			}
 		}
-		if err == nil {
-			body, err = codec.NormalizeSameProtocolBody(body, ep.Protocol, ep.SignatureOrigin(), req.SignatureProvenance)
-		}
 	} else {
 		body, state, err = bridge.BuildUpstreamBody(ep, ingress, req.Body)
 	}
@@ -245,6 +242,15 @@ func (c *Client) call(ctx context.Context, ep Endpoint, req Request, dst io.Writ
 	body, err = transform.Request(up, body, ep.AuthHeader, ep.RequestTransform, ep.ModelRequestTransform)
 	if err != nil {
 		return nil, err
+	}
+	normalized, err := codec.NormalizeUpstreamBody(body, ep.Protocol, ep.SignatureOrigin(), req.SignatureProvenance)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(normalized, body) {
+		if _, err := transform.Request(up, normalized, ep.AuthHeader); err != nil {
+			return nil, err
+		}
 	}
 	codec.InjectCredential(up.Header, ep, ep.Protocol, token)
 	client := http.DefaultClient

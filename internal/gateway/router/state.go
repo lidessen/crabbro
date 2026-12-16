@@ -204,8 +204,8 @@ type ModelHealthSnapshot struct {
 }
 
 type modelState struct {
-	speed, ttft, errors          metricEWMA
-	lastBadRequest, demotedUntil time.Time
+	speed, ttft, errors metricEWMA
+	demotedUntil        time.Time
 }
 
 type metricEWMA struct {
@@ -216,7 +216,6 @@ type metricEWMA struct {
 const (
 	speedHalfLife    = 30 * time.Minute
 	errorHalfLife    = 5 * time.Minute
-	badRequestWindow = 5 * time.Minute
 	healthAlpha      = 0.2
 	neutralTokPerSec = 40
 	neutralTTFTMs    = 1000
@@ -310,12 +309,12 @@ func NewWarmHealthStore(db *ledger.Store, now time.Time) *HealthStore {
 			continue
 		}
 		a := AttemptMetrics{
-			Failed:       e.ErrorKind != "" || e.Status < 200 || e.Status >= 300,
-			BadRequest:   e.Status == 400 && e.ErrorKind == "client_bad_request",
-			LatencyMs:    e.DurationMs,
-			TTFTMs:       e.TTFTMs,
-			GenMs:        e.GenMs,
-			OutputTokens: e.OutputTokens,
+			Failed:         e.ErrorKind != "" || e.Status < 200 || e.Status >= 300,
+			VendorRejected: e.Status == 400 && e.ErrorKind == "vendor_rejection",
+			LatencyMs:      e.DurationMs,
+			TTFTMs:         e.TTFTMs,
+			GenMs:          e.GenMs,
+			OutputTokens:   e.OutputTokens,
 		}
 		// The ledger has no credential identity. Preserve only a soft model
 		// penalty for the remainder of a forbidden key's ten-minute cooldown.
@@ -628,7 +627,7 @@ func (h *HealthStore) RecordOutcome(planID string, failed bool, latencyMs int64)
 }
 
 type AttemptMetrics struct {
-	Failed, BadRequest                     bool
+	Failed, VendorRejected                 bool
 	authUntil                              time.Time
 	LatencyMs, TTFTMs, GenMs, OutputTokens int64
 }
@@ -658,13 +657,10 @@ func (h *HealthStore) RecordAttempt(planID, model string, a AttemptMetrics, now 
 		} else if a.authUntil.After(m.demotedUntil) {
 			m.demotedUntil = a.authUntil
 		}
-		if a.BadRequest {
-			if !m.lastBadRequest.IsZero() && now.Sub(m.lastBadRequest) <= badRequestWindow && now.Add(time.Minute).After(m.demotedUntil) {
-				m.demotedUntil = now.Add(time.Minute)
-			}
-			m.lastBadRequest = now
-		} else {
-			m.lastBadRequest = time.Time{}
+		// A single vendor rejection should move traffic away immediately,
+		// while leaving the plan/model available as a last resort.
+		if a.VendorRejected && now.Add(time.Minute).After(m.demotedUntil) {
+			m.demotedUntil = now.Add(time.Minute)
 		}
 		if !a.Failed && a.TTFTMs > 0 {
 			m.ttft.observe(now, float64(a.TTFTMs), speedHalfLife, false)

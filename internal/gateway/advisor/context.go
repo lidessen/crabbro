@@ -119,7 +119,7 @@ func (t *advisorTurn) transcriptMessages(before []map[string]any) []advisorMessa
 
 func prepareAdvisorTranscript(body []byte, secrets []string) ([]byte, error) {
 	// A separate reviewer never replays another invocation's private thinking.
-	body, err := codec.NormalizeSameProtocolBody(body, config.ProtocolAnthropic, codec.SignatureOrigin{}, nil)
+	body, err := codec.NormalizeUpstreamBody(body, config.ProtocolAnthropic, codec.SignatureOrigin{}, nil)
 	if err != nil {
 		return nil, err
 	}

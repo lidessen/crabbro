@@ -15,6 +15,7 @@ const (
 	ErrKindAuthError           = "auth_error"
 	ErrKindModelUnavailable    = "model_unavailable"
 	ErrKindContextOverflow     = "context_overflow"
+	ErrKindVendorRejection     = "vendor_rejection"
 	ErrKindClientBadRequest    = "client_bad_request"
 	ErrKindUpstreamUnavailable = "upstream_unavailable"
 )
@@ -88,6 +89,13 @@ func ClassifyHTTPFailure(status int, body []byte, h http.Header, planID string, 
 		}
 		if strings.Contains(lower, "credit balance is too low") || strings.Contains(lower, "insufficient_quota") {
 			return classifiedFailure(ErrKindQuotaExhausted, true, false, "key", 5*time.Minute, "key:5m", "quota exhausted")
+		}
+		// Only a real, pre-commit HTTP 400 can indicate vendor-specific
+		// validation. Generic invalid_request_error also covers incompatible
+		// thinking signatures. Explicit syntax/schema failures, 422 and local
+		// validation errors remain terminal. The loop permits one vendor switch.
+		if status == http.StatusBadRequest && !isMalformedPayload(lower) {
+			return classifiedFailure(ErrKindVendorRejection, true, false, "", 0, "", "upstream rejected request (400)")
 		}
 		return classifiedFailure(ErrKindClientBadRequest, false, false, "", 0, "", "upstream invalid request ("+strconv.Itoa(status)+")")
 	default:
@@ -172,4 +180,16 @@ func maxDuration(a, b time.Duration) time.Duration {
 		return a
 	}
 	return b
+}
+
+func isMalformedPayload(lower string) bool {
+	for _, marker := range []string{
+		"invalid json", "invalid_json", "malformed json", "json parse error", "could not parse the json",
+		"missing required", "field required", "required field", "messages is required", "messages must be a non-empty array",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }

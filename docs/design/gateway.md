@@ -247,6 +247,8 @@ Streaming translation uses a closed union of ~10 `StreamEvent` kinds (`stream_st
 
 **Thinking-signature safety invariant:** Cryptographic or opaque reasoning signatures (`thinking.signature` in Anthropic, encrypted reasoning items in OpenAI Responses, `thoughtSignature` in Gemini) are **never** forwarded across different providers. When bridging cross-provider, thinking text is either omitted or downgraded according to target rules, and opaque signatures are dropped cleanly so upstream validators do not reject foreign signatures with `400 Bad Request`.
 
+The gateway records hashes of signed Anthropic blocks from native JSON and SSE responses in a bounded, process-local registry. The configured plan `provider` identifies the issuing vendor across keys, models and plans. Without it, the gateway uses the endpoint scheme, host and path. Native and bridged attempts check the transformed request against the target vendor before authentication. Foreign and unknown blocks (including history predating a restart) are removed from that attempt only. Unsigned thinking still requires an exact origin match.
+
 #### `DecisionIR` and one-way `DecisionIR -> GenIR` emulation
 
 ```go
@@ -356,7 +358,7 @@ At startup the gateway reads up to 512 attempts from the last 30 minutes of the 
 
 Foreground scoring penalizes throughput below 80% of the fastest eligible peer and TTFT above both one second and 1.25 times the lowest eligible TTFT. Fresh quota trends contribute up to ±0.12 before quota weighting. A hot window takes precedence over underutilized windows. Token counting skips speed and pace scoring. Background scoring gives slower targets up to 0.25 extra points and increases the influence of quota surplus or deficit by 15%. Unknown speeds are neutral. Strict failover ignores speed and quota pace.
 
-Two consecutive upstream 400 responses classified as `client_bad_request` within five minutes demote the plan and model for one minute, including on strict failover. A success clears the penalty. A 403 auth failure still cools the credential for ten minutes. Since the ledger omits credential identity, restart restores only a soft penalty on the affected plan and model for the remaining time. These penalties offset cache affinity and subtract two points while keeping the target available as a fallback.
+A single upstream 400 classified as `vendor_rejection` demotes the plan and model for one minute, including on strict failover. A success clears the penalty. A 403 auth failure still cools the credential for ten minutes. Since the ledger omits credential identity, restart restores only a soft penalty on the affected plan and model for the remaining time. These penalties offset cache affinity and subtract two points while keeping the target available as a fallback.
 
 The router's decision includes `urgency` and a `speed` entry per eligible target with `tokPerSec`, `ttftMs` and the signed score adjustment. The shared capture and preview API exposes the net adjustment through `scores.health` only.
 
@@ -488,7 +490,8 @@ If an upstream stream drops **after** headers are already committed to the clien
 | `401` / `403` Auth / Invalid key | `auth_error` | Yes | **Plan**; long cooldown (`10m`), emits `gateway_plan_health_changed` |
 | `404` Model not found / `model_not_found` | `model_unavailable` | Yes | **Plan+Model** pair only (`10m`); other models on same plan stay healthy |
 | `400` Context length exceeded (`context_length_exceeded`) | `context_overflow` | Yes (only if a remaining candidate has larger `contextWindow`) | **None** |
-| `400` / `422` Other client payload errors | `client_bad_request` | **No** (return verbatim/translated error to client) | **None** |
+| `400` Other vendor validation rejection | `vendor_rejection` | First upstream hop only, skip remaining plans for that vendor within the route attempt budget | Soft plan/model demotion for one minute |
+| `400` Explicit malformed JSON or missing required fields / `422` Other client payload errors | `client_bad_request` | **No** (return verbatim/translated error to client) | **None** |
 | `500` / `502` / `503` / `529` Overloaded / Dial / TTFT timeout | `upstream_unavailable` | Yes | **Plan**; short jittered cooldown (`10s` -> `30s`) |
 
 ### 7.4 Dedicated transport defaults
