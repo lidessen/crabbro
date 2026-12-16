@@ -294,8 +294,8 @@ func (oaResponsesCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 	if req.Temperature != nil {
 		payload["temperature"] = *req.Temperature
 	}
-	if req.Thinking != nil && req.Thinking.Enabled && req.Thinking.Effort != "" {
-		payload["reasoning"] = map[string]any{"effort": req.Thinking.Effort}
+	if effort := openAIEffort(req.Thinking); effort != "" {
+		payload["reasoning"] = map[string]any{"effort": effort}
 	}
 	if len(req.ResponseSchema) > 0 {
 		payload["text"] = map[string]any{

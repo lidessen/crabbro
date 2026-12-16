@@ -71,6 +71,38 @@ func normalizePromptCacheKey(raw string) string {
 	return trimmed
 }
 
+func normalizeEffort(effort string) string {
+	return strings.ToLower(strings.TrimSpace(effort))
+}
+
+func budgetEffort(tokens int) string {
+	switch {
+	case tokens <= 0:
+		return ""
+	case tokens <= 4096:
+		return "low"
+	case tokens <= 16384:
+		return "medium"
+	default:
+		return "high"
+	}
+}
+
+// Keep max in the IR until the target protocol is known.
+func openAIEffort(thinking *ir.ThinkingConfig) string {
+	if thinking == nil || !thinking.Enabled {
+		return ""
+	}
+	switch normalizeEffort(thinking.Effort) {
+	case "low", "medium", "high":
+		return normalizeEffort(thinking.Effort)
+	case "xhigh", "max":
+		return "high"
+	default:
+		return budgetEffort(thinking.BudgetTokens)
+	}
+}
+
 func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRequest, error) {
 	var raw struct {
 		Model    string          `json:"model"`
@@ -93,6 +125,9 @@ func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRe
 			Type         string `json:"type"`
 			BudgetTokens int    `json:"budget_tokens"`
 		} `json:"thinking"`
+		OutputConfig *struct {
+			Effort string `json:"effort"`
+		} `json:"output_config"`
 		Metadata struct {
 			UserID string `json:"user_id"`
 		} `json:"metadata"`
@@ -116,8 +151,22 @@ func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRe
 	if len(raw.System) > 0 {
 		out.System = decodeAnthContent(raw.System)
 	}
-	if raw.Thinking != nil && raw.Thinking.Type == "enabled" {
-		out.Thinking = &ir.ThinkingConfig{Enabled: true, BudgetTokens: raw.Thinking.BudgetTokens}
+	var effort string
+	if raw.OutputConfig != nil {
+		effort = normalizeEffort(raw.OutputConfig.Effort)
+	}
+	if raw.Thinking == nil {
+		if effort != "" {
+			out.Thinking = &ir.ThinkingConfig{Enabled: true, Effort: effort}
+		}
+	} else {
+		switch raw.Thinking.Type {
+		case "enabled":
+			budget := raw.Thinking.BudgetTokens
+			out.Thinking = &ir.ThinkingConfig{Enabled: true, BudgetTokens: budget, Effort: firstNonEmpty(effort, budgetEffort(budget))}
+		case "adaptive":
+			out.Thinking = &ir.ThinkingConfig{Enabled: true, Effort: firstNonEmpty(effort, "medium")}
+		}
 	}
 	for _, t := range raw.Tools {
 		out.Tools = append(out.Tools, ir.ToolDecl{
@@ -392,6 +441,14 @@ func (anthropicCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 	}
 	// Anthropic rejects extended thinking combined with forced tool_choice.
 	if req.Thinking != nil && req.Thinking.Enabled && !forcedToolChoice {
+		effort := normalizeEffort(req.Thinking.Effort)
+		if effort == "xhigh" {
+			effort = "high"
+		}
+		switch effort {
+		case "low", "medium", "high", "max":
+			payload["output_config"] = map[string]any{"effort": effort}
+		}
 		budget := req.Thinking.BudgetTokens
 		if budget <= 0 {
 			budget = 1024

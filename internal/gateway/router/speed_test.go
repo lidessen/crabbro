@@ -31,15 +31,27 @@ func TestModelHealthIsolationAndDecay(t *testing.T) {
 	if got := h.ModelSnapshot("other", "slow", now); got != (ModelHealthSnapshot{}) {
 		t.Fatal(got)
 	}
-	halfway := h.ModelSnapshot("p", "slow", now.Add(modelHalfLife))
-	if halfway.OutputTokPerSecEWMA != 24 || halfway.TTFTEWMA != 3000 || halfway.ErrorEWMA != 0.1 {
+	halfway := h.ModelSnapshot("p", "slow", now.Add(30*time.Minute))
+	if halfway.OutputTokPerSecEWMA != 24 || halfway.TTFTEWMA != 3000 || halfway.speedConfidence != 0.5 || halfway.ttftConfidence != 0.5 {
 		t.Fatal(halfway)
+	}
+	if got := h.ModelSnapshot("p", "slow", now.Add(5*time.Minute)); got.ErrorEWMA != 0.1 {
+		t.Fatal(got)
+	}
+	for _, idle := range []time.Duration{10 * time.Minute, 15 * time.Minute} {
+		got := h.ModelSnapshot("p", "slow", now.Add(idle))
+		if got.speedConfidence < 0.7 || got.ttftConfidence < 0.7 {
+			t.Fatalf("after %v: %+v", idle, got)
+		}
 	}
 	if got := h.ModelSnapshot("p", "slow", now); got != slow {
 		t.Fatal("preview mutated history")
 	}
 	h.RecordAttempt("p", "slow", AttemptMetrics{TTFTMs: 100, OutputTokens: 100, GenMs: 1000}, now.Add(time.Hour))
-	if got := h.ModelSnapshot("p", "slow", now.Add(time.Hour)); got.OutputTokPerSecEWMA < 99 || got.TTFTEWMA > 101 || got.ErrorEWMA > 0.001 {
+	// One hour spans two speed half-lives and twelve error half-lives.
+	got := h.ModelSnapshot("p", "slow", now.Add(time.Hour))
+	if math.Abs(got.OutputTokPerSecEWMA-81.6) > 1e-8 || got.TTFTEWMA != 1080 ||
+		math.Abs(got.ErrorEWMA-0.2*0.8/4096) > 1e-10 {
 		t.Fatal(got)
 	}
 	h.RecordAttempt("p", "fast", AttemptMetrics{TTFTMs: 200, GenMs: 1000, OutputTokens: 64}, now)
@@ -115,14 +127,10 @@ func TestUrgencyRanksEligiblePeers(t *testing.T) {
 			rt.Policy.Preset = config.PresetStrictFailover
 			check("worker:background", UrgencyBackground, "fast")
 			rt.Policy.Preset = config.PresetBalanced
-			now = now.Add(time.Hour)
+			now = now.Add(12 * speedHalfLife)
 			r.Health.RecordAttempt(p.ID, "fast", fast, now)
 			rt.Targets[0].Priority, rt.Targets[1].Priority = 0, 10
-			// A stale sample fades toward neutral: slow's old 10 tok/s no
-			// longer penalizes it, but 12 half-lives out its confidence is
-			// negligible (~1.3s, half of the neutral 13.5s ETA), so the
-			// freshly measured fast lane (100 tok/s) still beats it and the
-			// bounded priority bias cannot flip the measured ETA gap.
+			// After twelve half-lives the stale lane should be near neutral.
 			fresh := check("worker", UrgencyForeground, "fast")
 			neutralETA := navNeutralTTFTSec + float64(navEstOutputTokens)/float64(neutralTokPerSec)
 			if n := fresh.Decision.Candidates[1].Nav; n == nil || math.Abs(n.BaseETASec-neutralETA) > 0.05 {

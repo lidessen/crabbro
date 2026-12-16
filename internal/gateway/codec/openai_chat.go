@@ -332,8 +332,8 @@ func (oaChatCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 	if len(req.StopSequences) > 0 {
 		payload["stop"] = req.StopSequences
 	}
-	if req.Thinking != nil && req.Thinking.Enabled && req.Thinking.Effort != "" {
-		payload["reasoning_effort"] = req.Thinking.Effort
+	if effort := openAIEffort(req.Thinking); effort != "" {
+		payload["reasoning_effort"] = effort
 	}
 	if len(req.ResponseSchema) > 0 {
 		payload["response_format"] = map[string]any{

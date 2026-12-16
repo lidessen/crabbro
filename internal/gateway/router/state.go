@@ -214,24 +214,25 @@ type metricEWMA struct {
 }
 
 const (
-	modelHalfLife    = 5 * time.Minute
+	speedHalfLife    = 30 * time.Minute
+	errorHalfLife    = 5 * time.Minute
 	badRequestWindow = 5 * time.Minute
 	healthAlpha      = 0.2
 	neutralTokPerSec = 40
 	neutralTTFTMs    = 1000
 )
 
-func (m metricEWMA) estimate(now time.Time, neutral float64) (float64, float64) {
+func (m metricEWMA) estimate(now time.Time, neutral float64, halfLife time.Duration) (float64, float64) {
 	if m.at.IsZero() {
 		return 0, 0
 	}
-	confidence := math.Exp2(-float64(max(0, now.Sub(m.at))) / float64(modelHalfLife))
+	confidence := math.Exp2(-float64(max(0, now.Sub(m.at))) / float64(halfLife))
 	return neutral + (m.value-neutral)*confidence, confidence
 }
 
-func (m *metricEWMA) observe(now time.Time, sample float64, isError bool) {
+func (m *metricEWMA) observe(now time.Time, sample float64, halfLife time.Duration, isError bool) {
 	// After a long gap a fresh sample should replace stale history.
-	_, confidence := m.estimate(now, 0)
+	_, confidence := m.estimate(now, 0, halfLife)
 	historyWeight := (1 - healthAlpha) * confidence
 	if isError {
 		m.value = historyWeight*m.value + healthAlpha*sample
@@ -257,9 +258,9 @@ func (h *HealthStore) ModelSnapshot(planID, model string, now time.Time) ModelHe
 	m := st.models[model]
 	var snap ModelHealthSnapshot
 	snap.demoted = now.Before(m.demotedUntil)
-	snap.OutputTokPerSecEWMA, snap.speedConfidence = m.speed.estimate(now, neutralTokPerSec)
-	snap.TTFTEWMA, snap.ttftConfidence = m.ttft.estimate(now, neutralTTFTMs)
-	snap.ErrorEWMA, _ = m.errors.estimate(now, 0)
+	snap.OutputTokPerSecEWMA, snap.speedConfidence = m.speed.estimate(now, neutralTokPerSec, speedHalfLife)
+	snap.TTFTEWMA, snap.ttftConfidence = m.ttft.estimate(now, neutralTTFTMs, speedHalfLife)
+	snap.ErrorEWMA, _ = m.errors.estimate(now, 0, errorHalfLife)
 	return snap
 }
 
@@ -651,7 +652,7 @@ func (h *HealthStore) RecordAttempt(planID, model string, a AttemptMetrics, now 
 			st.models = make(map[string]modelState)
 		}
 		m := st.models[model]
-		m.errors.observe(now, errSample, true)
+		m.errors.observe(now, errSample, errorHalfLife, true)
 		if !a.Failed {
 			m.demotedUntil = time.Time{}
 		} else if a.authUntil.After(m.demotedUntil) {
@@ -666,10 +667,10 @@ func (h *HealthStore) RecordAttempt(planID, model string, a AttemptMetrics, now 
 			m.lastBadRequest = time.Time{}
 		}
 		if !a.Failed && a.TTFTMs > 0 {
-			m.ttft.observe(now, float64(a.TTFTMs), false)
+			m.ttft.observe(now, float64(a.TTFTMs), speedHalfLife, false)
 		}
 		if !a.Failed && a.OutputTokens >= 32 && a.GenMs > 0 {
-			m.speed.observe(now, float64(a.OutputTokens)*1000/float64(a.GenMs), false)
+			m.speed.observe(now, float64(a.OutputTokens)*1000/float64(a.GenMs), speedHalfLife, false)
 		}
 		st.models[model] = m
 	}

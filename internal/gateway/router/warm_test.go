@@ -1,6 +1,7 @@
 package router
 
 import (
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -35,8 +36,11 @@ func TestWarmHealthFromLedger(t *testing.T) {
 	}
 	h := NewWarmHealthStore(db, now)
 	got := h.ModelSnapshot("p", "m", now)
-	if len(h.plans) != 1 || got.OutputTokPerSecEWMA != 60 || got.TTFTEWMA != 2000 || got.ErrorEWMA != 0.1 || !got.demoted || h.Snapshot("p", now).LatencyEWMAMs != 6000 {
-		t.Fatalf("replay %+v", got)
+	conf := math.Exp2(-10.0 / 30.0)
+	wantSpeed := 40 + (120-40)*conf
+	wantTTFT := 1000 + (5000-1000)*conf
+	if len(h.plans) != 1 || math.Abs(got.OutputTokPerSecEWMA-wantSpeed) > 1e-6 || math.Abs(got.TTFTEWMA-wantTTFT) > 1e-6 || got.ErrorEWMA != 0.1 || !got.demoted || h.Snapshot("p", now).LatencyEWMAMs != 6000 {
+		t.Fatalf("replay %+v (want speed=%.4f ttft=%.4f)", got, wantSpeed, wantTTFT)
 	}
 	if h.ModelSnapshot("p", "m", now.Add(5*time.Minute)).demoted {
 		t.Fatal("restarted auth penalty extended")
