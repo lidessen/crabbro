@@ -138,7 +138,18 @@ const (
 	ResolutionExplicit = "explicit"
 	ResolutionDirect   = "direct"
 	ResolutionFallback = "fallback"
+
+	// emergencyFallbackPriority is the target priority threshold at or above
+	// which a balanced-route target is treated as an emergency fallback anchor.
+	// Eligible regular targets (priority < 150) always rank ahead of emergency
+	// targets under balanced navigation ranking; emergency targets only win
+	// once no regular target remains eligible.
+	emergencyFallbackPriority = 150
 )
+
+func isEmergencyFallbackTarget(tgt config.Target) bool {
+	return tgt.Priority >= emergencyFallbackPriority
+}
 
 // ErrWebSearchUnsupported indicates the route has no configured candidate
 // that can execute the Anthropic server tool.
@@ -410,7 +421,10 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 	}
 
 	// Stage 4: Sort into the ordered failover candidate list. Balanced routes
-	// rank ascending by the navigation cost model's TotalCostSec (equivalent
+	// partition eligible targets into regular (priority < 150) ahead of
+	// emergency fallback (priority >= 150) so a faster emergency anchor never
+	// overtakes an eligible regular target on ETA/cost, and rank within each
+	// band ascending by the navigation cost model's TotalCostSec (equivalent
 	// seconds, lower is better); every other preset keeps the legacy unified
 	// Total score. strict-failover still ranks by Total score so warm-cache
 	// gravity wins on ToolLoop/NewUserTurn; its zero quality/quota weights
@@ -429,9 +443,16 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 		if directFallback && eligible[i].Target.Priority != eligible[j].Target.Priority {
 			return eligible[i].Target.Priority < eligible[j].Target.Priority
 		}
-		if navRank && eligible[i].Nav != nil && eligible[j].Nav != nil &&
-			math.Abs(eligible[i].Nav.TotalCostSec-eligible[j].Nav.TotalCostSec) > 1e-9 {
-			return eligible[i].Nav.TotalCostSec < eligible[j].Nav.TotalCostSec
+		if navRank {
+			iEmergency := isEmergencyFallbackTarget(eligible[i].Target)
+			jEmergency := isEmergencyFallbackTarget(eligible[j].Target)
+			if iEmergency != jEmergency {
+				return !iEmergency
+			}
+			if eligible[i].Nav != nil && eligible[j].Nav != nil &&
+				math.Abs(eligible[i].Nav.TotalCostSec-eligible[j].Nav.TotalCostSec) > 1e-9 {
+				return eligible[i].Nav.TotalCostSec < eligible[j].Nav.TotalCostSec
+			}
 		}
 		if math.Abs(eligible[i].Scores.Total-eligible[j].Scores.Total) > 1e-9 {
 			return eligible[i].Scores.Total > eligible[j].Scores.Total

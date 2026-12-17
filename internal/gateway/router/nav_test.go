@@ -732,3 +732,204 @@ func TestNavLedgerWindowExactTenPercentBoundary(t *testing.T) {
 		t.Fatalf("91%% used ledger window must not earn a rebate: spare=%v", s)
 	}
 }
+
+// A faster emergency fallback target (priority >= 150) must never overtake an
+// eligible regular target (priority < 150) under balanced routing, across both
+// foreground and background urgencies, while regular targets still rank by
+// TotalCostSec among themselves.
+func TestNavEmergencyFallbackNeverOvertakesHealthyRegular(t *testing.T) {
+	r, snap, now := navPool(t, 8, 8)
+	snap.Plans["expiring-frontier"].Limits.Concurrency = 8
+	snap.Plans["expiring-frontier"].Limits.Windows = nil
+	snap.Plans["expiring-frontier"].Models["opus-max"].Tier = config.TierStrong
+
+	// Slow regular, medium regular, and much faster emergency fallback.
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{TTFTMs: 4000, GenMs: 1000, OutputTokens: 60}, now)
+	r.Health.RecordAttempt("expiring-frontier", "opus-max", AttemptMetrics{TTFTMs: 1200, GenMs: 1000, OutputTokens: 120}, now)
+	r.Health.RecordAttempt("glm-coding", "glm-4.7", AttemptMetrics{TTFTMs: 200, GenMs: 1000, OutputTokens: 250}, now)
+
+	snap.Routes[0].Targets = []config.Target{
+		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 10},
+		{Plan: "glm-coding", Model: "glm-4.7", Priority: 200, Weight: 0.01},
+	}
+
+	sel := navSelect(t, r, snap, "coding-main", "")
+	regular := navCandidate(sel, "kimi-coding", "kimi-k2.5")
+	emergency := navCandidate(sel, "glm-coding", "glm-4.7")
+	if regular.Nav == nil || emergency.Nav == nil {
+		t.Fatal("missing navigation breakdown")
+	}
+	if emergency.Nav.TotalCostSec >= regular.Nav.TotalCostSec {
+		t.Fatalf("test fixture expects emergency cost %.2fs < regular cost %.2fs", emergency.Nav.TotalCostSec, regular.Nav.TotalCostSec)
+	}
+	if sel.Candidates[0].Plan.ID != "kimi-coding" || sel.Candidates[1].Plan.ID != "glm-coding" {
+		t.Fatalf("faster emergency candidate overtook healthy regular target: %+v", sel.Decision.Candidates)
+	}
+
+	// Exact priority threshold boundary: 149 is regular, 150 is emergency.
+	snap.Routes[0].Targets = []config.Target{
+		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 149},
+		{Plan: "glm-coding", Model: "glm-4.7", Priority: 150},
+	}
+	boundary := navSelect(t, r, snap, "coding-main", "")
+	if boundary.Candidates[0].Plan.ID != "kimi-coding" || boundary.Candidates[1].Plan.ID != "glm-coding" {
+		t.Fatalf("priority 150 emergency overtook priority 149 regular target: %+v", boundary.Decision.Candidates)
+	}
+
+	// Background (:background / economy) urgency also keeps emergency behind regular,
+	// even when spare quota rebate gives the emergency lane a lower TotalCostSec.
+	hotPct := 97.0
+	sparePct := 10.0
+	r.Quotas = quotaFixture{
+		"kimi-coding": {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &hotPct, Trend: &api.WindowTrend{Status: "hot"}}}},
+		"glm-coding":  {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &sparePct, Trend: &api.WindowTrend{Status: "underutilized"}}}},
+	}
+	bg := navSelect(t, r, snap, "coding-main:background", "")
+	r.Quotas = nil
+	if bg.Decision.Urgency != UrgencyBackground {
+		t.Fatalf("urgency = %s, want background", bg.Decision.Urgency)
+	}
+	bgRegular := navCandidate(bg, "kimi-coding", "kimi-k2.5")
+	bgEmergency := navCandidate(bg, "glm-coding", "glm-4.7")
+	if bgRegular.Nav == nil || bgEmergency.Nav == nil || bgEmergency.Nav.TotalCostSec >= bgRegular.Nav.TotalCostSec {
+		t.Fatalf("background fixture expects emergency cost < regular cost: regular=%+v emergency=%+v", bgRegular.Nav, bgEmergency.Nav)
+	}
+	if bg.Candidates[0].Plan.ID != "kimi-coding" || bg.Candidates[1].Plan.ID != "glm-coding" {
+		t.Fatalf("background urgency let emergency overtake regular target: %+v", bg.Decision.Candidates)
+	}
+
+	// Multiple regular targets still rank freely by TotalCostSec ahead of emergency.
+	snap.Routes[0].Targets = []config.Target{
+		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 10},
+		{Plan: "expiring-frontier", Model: "opus-max", Priority: 40},
+		{Plan: "glm-coding", Model: "glm-4.7", Priority: 200, Weight: 0.01},
+	}
+	multi := navSelect(t, r, snap, "coding-main", "")
+	if len(multi.Candidates) != 3 ||
+		multi.Candidates[0].Plan.ID != "expiring-frontier" ||
+		multi.Candidates[1].Plan.ID != "kimi-coding" ||
+		multi.Candidates[2].Plan.ID != "glm-coding" {
+		t.Fatalf("want [expiring-frontier, kimi-coding, glm-coding], got %+v", multi.Decision.Candidates)
+	}
+}
+
+// Once every regular target is ineligible (cooling, exhausted, etc.), balanced
+// routing selects among the remaining emergency fallback targets using normal
+// TotalCostSec ranking, and returns to regular targets as soon as one recovers.
+func TestNavEmergencyFallbackWinsWhenAllRegularIneligible(t *testing.T) {
+	r, snap, now := navPool(t, 8, 8)
+	snap.Plans["expiring-frontier"].Limits.Concurrency = 8
+	snap.Plans["expiring-frontier"].Limits.Windows = nil
+	snap.Plans["expiring-frontier"].Models["opus-max"].Tier = config.TierStrong
+
+	r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{TTFTMs: 4000, GenMs: 1000, OutputTokens: 50}, now)
+	r.Health.RecordAttempt("glm-coding", "glm-4.7", AttemptMetrics{TTFTMs: 2500, GenMs: 1000, OutputTokens: 80}, now)
+	r.Health.RecordAttempt("expiring-frontier", "opus-max", AttemptMetrics{TTFTMs: 300, GenMs: 1000, OutputTokens: 200}, now)
+
+	snap.Routes[0].Targets = []config.Target{
+		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 10},
+		{Plan: "glm-coding", Model: "glm-4.7", Priority: 150},
+		{Plan: "expiring-frontier", Model: "opus-max", Priority: 200},
+	}
+
+	// Regular target leads while eligible; emergency targets behind it still rank by cost.
+	healthy := navSelect(t, r, snap, "coding-main", "")
+	if len(healthy.Candidates) != 3 ||
+		healthy.Candidates[0].Plan.ID != "kimi-coding" ||
+		healthy.Candidates[1].Plan.ID != "expiring-frontier" ||
+		healthy.Candidates[2].Plan.ID != "glm-coding" {
+		t.Fatalf("healthy order = %+v, want [kimi-coding, expiring-frontier, glm-coding]", healthy.Decision.Candidates)
+	}
+
+	// Regular target enters cooldown: emergency targets win in normal TotalCostSec order.
+	r.Health.EnterPlanCooldown("kimi-coding", "plan", "rate limited (429)", time.Minute, now)
+	cooled := navSelect(t, r, snap, "coding-main", "")
+	if len(cooled.Candidates) != 2 ||
+		cooled.Candidates[0].Plan.ID != "expiring-frontier" ||
+		cooled.Candidates[1].Plan.ID != "glm-coding" {
+		t.Fatalf("cooled regular should fall back to ranked emergency pool, got %+v", cooled.Decision.Candidates)
+	}
+
+	// Regular target recovers from cooldown but has exhausted remote quota: emergency still wins.
+	r.Health.ResetCooldown("kimi-coding")
+	used := 100.0
+	r.Quotas = quotaFixture{"kimi-coding": {UsagePct: &used}}
+	exhausted := navSelect(t, r, snap, "coding-main", "")
+	if len(exhausted.Candidates) != 2 ||
+		exhausted.Candidates[0].Plan.ID != "expiring-frontier" ||
+		exhausted.Candidates[1].Plan.ID != "glm-coding" {
+		t.Fatalf("exhausted regular should fall back to ranked emergency pool, got %+v", exhausted.Decision.Candidates)
+	}
+
+	// Once quota is available again, the regular target immediately reclaims first place.
+	r.Quotas = nil
+	recovered := navSelect(t, r, snap, "coding-main", "")
+	if recovered.Candidates[0].Plan.ID != "kimi-coding" {
+		t.Fatalf("recovered regular target should reclaim first place, got %+v", recovered.Decision.Candidates)
+	}
+}
+
+// Non-balanced presets keep their legacy unified Total score ranking untouched,
+// even when targets span the priority 150 boundary.
+func TestNavEmergencyGuardDoesNotAffectNonBalancedPresets(t *testing.T) {
+	t.Run("quality-first", func(t *testing.T) {
+		r, snap, now := navPool(t, 8, 8)
+		snap.Routes[0].Policy.Preset = config.PresetQualityFirst
+		snap.Routes[0].Targets = []config.Target{
+			{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 10},
+			{Plan: "glm-coding", Model: "glm-4.7", Priority: 200},
+		}
+		// Under quality-first, the legacy speed penalty outweighs the small priority bias.
+		r.Health.RecordAttempt("kimi-coding", "kimi-k2.5", AttemptMetrics{TTFTMs: 6000, GenMs: 4000, OutputTokens: 40}, now)
+		r.Health.RecordAttempt("glm-coding", "glm-4.7", AttemptMetrics{TTFTMs: 200, GenMs: 1000, OutputTokens: 200}, now)
+
+		sel := navSelect(t, r, snap, "coding-main", "")
+		if sel.Candidates[0].Plan.ID != "glm-coding" {
+			t.Fatalf("quality-first should preserve legacy Total ranking, got %+v", sel.Decision.Candidates)
+		}
+	})
+
+	t.Run("burn-expiring", func(t *testing.T) {
+		r, snap, _ := navPool(t, 8, 8)
+		now := time.Date(2026, 12, 1, 10, 54, 0, 0, time.UTC)
+		r.Now = func() time.Time { return now }
+		snap.Plans["expiring-frontier"].Models["opus-max"].Tier = config.TierStrong
+		snap.Routes[0].Policy.Preset = config.PresetBurnExpiring
+		snap.Routes[0].Targets = []config.Target{
+			{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 10},
+			{Plan: "expiring-frontier", Model: "opus-max", Priority: 200},
+		}
+
+		sel := navSelect(t, r, snap, "coding-main", "")
+		if sel.Candidates[0].Plan.ID != "expiring-frontier" {
+			t.Fatalf("burn-expiring should preserve legacy expiring-surplus ranking, got %+v", sel.Decision.Candidates)
+		}
+	})
+
+	t.Run("strict-failover", func(t *testing.T) {
+		r, snap, now := navPool(t, 8, 8)
+		snap.Routes[0].Policy.Preset = config.PresetStrictFailover
+		snap.Routes[0].Targets = []config.Target{
+			{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 10},
+			{Plan: "glm-coding", Model: "glm-4.7", Priority: 200},
+		}
+
+		cold := navSelect(t, r, snap, "coding-main", "")
+		if cold.Candidates[0].Plan.ID != "kimi-coding" {
+			t.Fatalf("cold strict-failover should keep priority order, got %+v", cold.Decision.Candidates)
+		}
+
+		r.Sessions.Update(SessionCacheEntry{
+			SessionKey: "strict-emergency-loop", LastPlan: "glm-coding", LastModel: "glm-4.7",
+			LastProtocol: config.ProtocolAnthropic, WarmPrefixTokens: 20000, LastSuccessAt: now.Add(-30 * time.Second),
+		})
+		sig := ExtractSignals("", config.ProtocolAnthropic, config.FamilyGenerative, "coding-main", "strict-emergency-loop", toolLoopBody())
+		sel, err := r.Select(context.Background(), snap, sig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sel.Candidates[0].Plan.ID != "glm-coding" {
+			t.Fatalf("strict-failover should preserve ToolLoop continuity regardless of priority 200, got %+v", sel.Decision.Candidates)
+		}
+	})
+}
