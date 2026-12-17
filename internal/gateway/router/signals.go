@@ -78,6 +78,18 @@ func ExtractSignals(profile, proto, family, requestedModel, sessionHint string, 
 		EstimatedInputTokens: max(1, int(float64(len(body))/3.5)),
 	}
 	sig = sig.withUrgency()
+	var doc map[string]any
+	if len(body) > 0 {
+		_ = json.Unmarshal(body, &doc)
+	}
+
+	images := media.ExtractRequestImages(proto, doc)
+	if len(images.Images) > 0 {
+		sig.textInputTokens = int(float64(max(0, len(body)-images.TransportBytes)) / 3.5)
+		sig.images = images
+		sig.EstimatedInputTokens = sig.inputTokensForModel("")
+	}
+
 	if family == config.FamilyDecision || proto == config.ProtocolTypeSafeJev {
 		sig.TurnPhase = PhaseDecisionCall
 		sig.NeedStructuredOutput = true
@@ -85,11 +97,6 @@ func ExtractSignals(profile, proto, family, requestedModel, sessionHint string, 
 			sig.SessionKey = sessionHint
 		}
 		return sig
-	}
-
-	var doc map[string]any
-	if len(body) > 0 {
-		_ = json.Unmarshal(body, &doc)
 	}
 
 	var sysPrefix, firstUser, lastUser string
@@ -105,13 +112,6 @@ func ExtractSignals(profile, proto, family, requestedModel, sessionHint string, 
 	case config.ProtocolGemini:
 		sig.MessageCount, sysPrefix, firstUser, lastUser, isToolLoop = inspectGemini(doc, &sig)
 	}
-	images := media.ExtractRequestImages(proto, doc)
-	if len(images.Images) > 0 {
-		sig.textInputTokens = int(float64(max(0, len(body)-images.TransportBytes)) / 3.5)
-		sig.images = images
-		sig.EstimatedInputTokens = sig.inputTokensForModel("")
-	}
-
 	sig.SessionKey = deriveSessionKey(profile, proto, sessionHint, sysPrefix, firstUser)
 
 	sig.mayBeAuxiliary = !sig.NeedTools && !sig.NeedWebSearch && sig.EstimatedInputTokens < 4000

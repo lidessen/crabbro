@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"strings"
 	"testing"
@@ -63,5 +64,63 @@ func TestGeminiDecisionImageIngress(t *testing.T) {
 	}
 	if _, _, err := NewBridge().BuildUpstreamBody(router.Candidate{EndpointProto: config.ProtocolOpenAIChat}, ingress, raw); err == nil {
 		t.Fatal("image emulation accepted")
+	}
+}
+
+func TestDecisionJPEGTranslation(t *testing.T) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 16, 16)), nil); err != nil {
+		t.Fatal(err)
+	}
+	data := base64.StdEncoding.EncodeToString(buf.Bytes())
+	ingress := IngressInfo{Family: config.FamilyDecision, Protocol: config.ProtocolTypeSafeJev, Action: "systemone"}
+	build := func(format, payload, proto string) ([]byte, error) {
+		raw := []byte(`{"state":{"text":"hello","image":"window"},"assets":{"window":{"type":"image","format":"` + format + `","data_base64":"` + payload + `"}},"questions":{"ok":{"type":"noul","instructions":"ok?"}}}`)
+		body, _, err := NewBridge().BuildUpstreamBody(router.Candidate{EndpointProto: proto}, ingress, raw)
+		return body, err
+	}
+	for _, format := range []string{"jpeg", "jpg"} {
+		t.Run(format, func(t *testing.T) {
+			body, err := build(format, data, config.ProtocolOpenAIDecisions)
+			if err != nil || !bytes.Contains(body, []byte("data:image/jpeg;base64,"+data)) {
+				t.Fatalf("OpenAI JPEG translation failed: %v", err)
+			}
+			body, err = build(format, data, config.ProtocolGeminiDecisions)
+			if err != nil || !bytes.Contains(body, []byte(`"mime_type":"image/jpeg"`)) {
+				t.Fatalf("Gemini JPEG translation failed: %v", err)
+			}
+			req, err := DecodeGeminiDecisionRequest(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if asset := req.Assets["input"]; asset.Format != "jpeg" || asset.DataBase64 != data {
+				t.Fatal("Gemini round trip lost JPEG format or data")
+			}
+			body, err = build(format, data, config.ProtocolTypeSafeJev)
+			if err != nil || !bytes.Contains(body, []byte(data)) {
+				t.Fatalf("native JPEG forwarding failed: %v", err)
+			}
+		})
+	}
+	if _, err := build("png", data, config.ProtocolGeminiDecisions); err == nil {
+		t.Fatal("accepted JPEG labeled as PNG")
+	}
+	truncated := base64.StdEncoding.EncodeToString(buf.Bytes()[:buf.Len()-4])
+	if _, err := build("jpeg", truncated, config.ProtocolOpenAIDecisions); err == nil {
+		t.Fatal("accepted truncated JPEG")
+	}
+}
+
+func TestGeminiDecisionWebP(t *testing.T) {
+	// One transparent pixel encoded as lossless WebP.
+	const data = "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=="
+	body := []byte(`{"input":[{"type":"text","text":"hello"},{"type":"image","mime_type":"image/webp","data":"` + data + `"}],"questions":{"ok":{"type":"noul"}}}`)
+	req, err := DecodeGeminiDecisionRequest(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := EncodeOpenAIDecisionsRequest(req)
+	if err != nil || !bytes.Contains(out, []byte("data:image/webp;base64,"+data)) {
+		t.Fatalf("WebP translation failed: %v", err)
 	}
 }

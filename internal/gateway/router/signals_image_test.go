@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/base64"
 	"image"
+	"image/jpeg"
 	"image/png"
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -81,4 +83,29 @@ func testPNGBase64(t *testing.T, width, height int) string {
 		t.Fatal(err)
 	}
 	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+func TestDecisionJPEGFitsJevContextWindow(t *testing.T) {
+	img := image.NewGray(image.Rect(0, 0, 560, 560))
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range img.Pix {
+		img.Pix[i] = byte(rng.Uint32())
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	data := base64.StdEncoding.EncodeToString(buf.Bytes())
+	body := []byte(`{"model":"jev-latest","state":{"text":"hello","image":"window"},"assets":{"window":{"type":"image","format":"jpeg","data_base64":"` + data + `"}},"questions":{"ok":{"type":"noul","instructions":"ok?"}}}`)
+	old := int(float64(len(body)) / 3.5)
+	if old <= 65536 {
+		t.Fatalf("fixture must exceed the old byte-based limit, got %d", old)
+	}
+	sig := ExtractSignals("", config.ProtocolTypeSafeJev, config.FamilyDecision, "jev-latest", "", body)
+	want := int(float64(len(body)-len(data))/3.5) + 20*20
+	got := sig.inputTokensForModel("jev-latest")
+	t.Logf("%d base64 bytes, old estimate %d, new estimate %d", len(data), old, got)
+	if got != want || sig.EstimatedInputTokens != want {
+		t.Fatalf("model estimate %d, request estimate %d, want %d", got, sig.EstimatedInputTokens, want)
+	}
 }

@@ -25,18 +25,36 @@ type RequestImages struct {
 	TransportBytes int
 }
 
-// Inspect only message parts. Strings that resemble images inside text, tool
+// Inspect only structured image fields. Strings that resemble images inside text, tool
 // arguments, or schemas still contribute to the text estimate.
 func ExtractRequestImages(proto string, doc map[string]any) RequestImages {
 	var media RequestImages
 	switch proto {
+	case config.ProtocolTypeSafeJev:
+		assets, _ := doc["assets"].(map[string]any)
+		for _, raw := range assets {
+			asset, _ := raw.(map[string]any)
+			if asset["type"] == "image" {
+				data, _ := asset["data_base64"].(string)
+				media.add(data, data, "")
+			}
+		}
+	case config.ProtocolGeminiDecisions:
+		parts, _ := doc["input"].([]any)
+		for _, raw := range parts {
+			part, _ := raw.(map[string]any)
+			if part["type"] == "image" {
+				data, _ := part["data"].(string)
+				media.add(data, data, "")
+			}
+		}
 	case config.ProtocolAnthropic, config.ProtocolOpenAIChat:
 		messages, _ := doc["messages"].([]any)
 		for _, raw := range messages {
 			message, _ := raw.(map[string]any)
 			media.addParts(proto, message["content"])
 		}
-	case config.ProtocolOpenAIResponses:
+	case config.ProtocolOpenAIResponses, config.ProtocolOpenAIDecisions:
 		input, _ := doc["input"].([]any)
 		for _, raw := range input {
 			item, _ := raw.(map[string]any)
@@ -106,7 +124,7 @@ func (m *RequestImages) addPart(proto string, part map[string]any) {
 				m.addURL(url, "")
 			}
 		}
-	case config.ProtocolOpenAIResponses:
+	case config.ProtocolOpenAIResponses, config.ProtocolOpenAIDecisions:
 		if part["type"] == "input_image" {
 			url, _ := part["image_url"].(string)
 			detail, _ := part["detail"].(string)

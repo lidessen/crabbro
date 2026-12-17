@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/lidessen/crabbro/internal/gateway/ir"
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
@@ -60,7 +61,7 @@ func EncodeGeminiDecisionRequest(req *ir.DecisionRequest, model string) ([]byte,
 	if req == nil {
 		return nil, fmt.Errorf("decision request is nil")
 	}
-	text, image, hasImage, err := decisionImage(req)
+	text, image, mimeType, err := decisionImage(req)
 	if err != nil {
 		return nil, err
 	}
@@ -73,8 +74,8 @@ func EncodeGeminiDecisionRequest(req *ir.DecisionRequest, model string) ([]byte,
 		input = string(b)
 	}
 	var wireInput any = input
-	if hasImage {
-		wireInput = []any{map[string]any{"type": "text", "text": text}, map[string]any{"type": "image", "data": image, "mime_type": "image/png"}}
+	if mimeType != "" {
+		wireInput = []any{map[string]any{"type": "text", "text": text}, map[string]any{"type": "image", "data": image, "mime_type": mimeType}}
 	}
 	questions := make(map[string]geminiDecisionQuestion, len(req.Questions))
 	for name, q := range req.Questions {
@@ -173,12 +174,12 @@ func DecodeGeminiDecisionRequest(body []byte) (*ir.DecisionRequest, error) {
 	}
 	if json.Unmarshal(wire.Input, &parts) != nil || len(parts) != 2 ||
 		parts[0].Type != "text" || parts[0].Text == nil ||
-		parts[1].Type != "image" || parts[1].MIMEType != "image/png" {
-		return nil, fmt.Errorf("decision input requires text or text followed by one PNG image")
+		parts[1].Type != "image" || !strings.HasPrefix(parts[1].MIMEType, "image/") {
+		return nil, fmt.Errorf("decision input requires text or text followed by one image")
 	}
 	req.State = map[string]any{"text": *parts[0].Text, "image": "input"}
 	req.Assets = map[string]ir.DecisionAsset{
-		"input": {Type: "image", Format: "png", DataBase64: parts[1].Data},
+		"input": {Type: "image", Format: strings.TrimPrefix(parts[1].MIMEType, "image/"), DataBase64: parts[1].Data},
 	}
 	if _, _, _, err := decisionImage(req); err != nil {
 		return nil, err

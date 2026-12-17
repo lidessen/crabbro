@@ -5,7 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"image/png"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+
+	_ "golang.org/x/image/webp"
 
 	"github.com/lidessen/crabbro/internal/gateway/ir"
 )
@@ -61,40 +65,49 @@ func EncodeDecisionResponse(resp *ir.DecisionResponse) ([]byte, error) {
 }
 
 // decisionImage resolves the supported Jev image state without discarding fields.
-func decisionImage(req *ir.DecisionRequest) (string, string, bool, error) {
+func decisionImage(req *ir.DecisionRequest) (text, dataBase64, mimeType string, err error) {
 	state, object := req.State.(map[string]any)
 	_, hasImage := state["image"]
 	if len(req.Assets) == 0 && !hasImage {
-		return "", "", false, nil
+		return "", "", "", nil
 	}
 	if !object || len(state) != 2 {
-		return "", "", false, fmt.Errorf("unsupported image state")
+		return "", "", "", fmt.Errorf("unsupported image state")
 	}
 	text, ok := state["text"].(string)
 	if !ok {
-		return "", "", false, fmt.Errorf("image state requires text")
+		return "", "", "", fmt.Errorf("image state requires text")
 	}
 	ref, ok := state["image"].(string)
 	if !ok || ref == "" {
-		return "", "", false, fmt.Errorf("image state requires an asset reference")
+		return "", "", "", fmt.Errorf("image state requires an asset reference")
 	}
 	asset, ok := req.Assets[ref]
 	if !ok || len(req.Assets) != 1 {
-		return "", "", false, fmt.Errorf("unresolved or unused image asset")
+		return "", "", "", fmt.Errorf("unresolved or unused image asset")
 	}
-	if asset.Type != "image" || asset.Format != "png" || len(asset.DataBase64) > 8*1024*1024 {
-		return "", "", false, fmt.Errorf("unsupported or oversized image asset")
+	if asset.Type != "image" || len(asset.DataBase64) > 8*1024*1024 {
+		return "", "", "", fmt.Errorf("unsupported or oversized image asset")
+	}
+	format := asset.Format
+	if format == "jpg" {
+		format = "jpeg"
+	}
+	switch format {
+	case "png", "jpeg", "webp":
+	default:
+		return "", "", "", fmt.Errorf("unsupported image format")
 	}
 	data, err := base64.StdEncoding.Strict().DecodeString(asset.DataBase64)
 	if err != nil || len(data) == 0 || len(data) > 6*1024*1024 {
-		return "", "", false, fmt.Errorf("invalid image data")
+		return "", "", "", fmt.Errorf("invalid image data")
 	}
-	cfg, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 || int64(cfg.Width)*int64(cfg.Height) > 16000000 {
-		return "", "", false, fmt.Errorf("invalid or oversized PNG")
+	cfg, detected, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || detected != format || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 || int64(cfg.Width)*int64(cfg.Height) > 16000000 {
+		return "", "", "", fmt.Errorf("invalid or oversized image")
 	}
-	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
-		return "", "", false, fmt.Errorf("invalid PNG")
+	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+		return "", "", "", fmt.Errorf("invalid image")
 	}
-	return text, asset.DataBase64, true, nil
+	return text, asset.DataBase64, "image/" + format, nil
 }
