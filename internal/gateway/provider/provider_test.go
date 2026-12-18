@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/lidessen/crabbro/pkg/api"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
+	"github.com/lidessen/crabbro/internal/transform"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 func TestCatalog(t *testing.T) {
@@ -263,5 +267,394 @@ func TestXiaomiRegionalEndpoint(t *testing.T) {
 		if err != nil || host != tc.want {
 			t.Fatalf("endpoint %s: %s %v", tc.endpoint, host, err)
 		}
+	}
+}
+
+func TestProviderSpecCloneIsolationAndValidation(t *testing.T) {
+	r := NewEmptyRegistry()
+	score := 0.9
+	tools := true
+	path := "/custom/messages"
+	queryVal := "1"
+	spec := ProviderSpec{
+		ID:                "custom-prov",
+		DisplayName:       "Custom Provider",
+		DefaultBaseURL:    "https://custom.example",
+		DefaultEndpoints:  []string{protocol.ProtocolAnthropic},
+		DefaultModels:     []string{"m1"},
+		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+		Endpoints: map[string]EndpointDefault{
+			protocol.ProtocolAnthropic: {
+				BaseURL:    "https://custom.example/anthropic",
+				AuthHeader: "X-Custom-Auth",
+				Headers:    map[string]string{"X-Env": "prod"},
+				APIVersion: "2023-06-01",
+				RequestTransform: transform.Spec{
+					Path:       &path,
+					Query:      map[string]*string{"v": &queryVal},
+					SetHeaders: map[string]string{"X-Req": "one"},
+				},
+			},
+		},
+		Models: map[string]ModelDefault{
+			"m1": {
+				Endpoints:       []string{protocol.ProtocolAnthropic},
+				Tier:            "frontier",
+				CodingScore:     &score,
+				ContextWindow:   128000,
+				MaxOutputTokens: 8192,
+				Capabilities:    CapabilitiesPatch{Tools: &tools},
+				ExtraBody:       map[string]any{"nested": map[string]any{"flag": true}, "list": []any{"a"}},
+			},
+		},
+		Quirks: ProviderQuirks{NativeAnthropic: true},
+	}
+	if err := r.RegisterPluginProvider("p1", spec); err != nil {
+		t.Fatal(err)
+	}
+	// Mutate caller inputs after registration.
+	score = 0.1
+	tools = false
+	path = "/mutated"
+	queryVal = "2"
+	spec.Endpoints[protocol.ProtocolAnthropic].Headers["X-Env"] = "mutated"
+	spec.Models["m1"].Endpoints[0] = protocol.ProtocolOpenAIChat
+	spec.Models["m1"].ExtraBody["nested"].(map[string]any)["flag"] = false
+
+	got, ok := r.Lookup("custom-prov")
+	if !ok {
+		t.Fatal("missing custom-prov")
+	}
+	ep := got.Endpoints[protocol.ProtocolAnthropic]
+	m := got.Models["m1"]
+	if ep.Headers["X-Env"] != "prod" || *ep.RequestTransform.Path != "/custom/messages" || *ep.RequestTransform.Query["v"] != "1" {
+		t.Fatalf("registration aliased endpoint data: %+v", ep)
+	}
+	if *m.CodingScore != 0.9 || !*m.Capabilities.Tools || m.Endpoints[0] != protocol.ProtocolAnthropic || m.ExtraBody["nested"].(map[string]any)["flag"] != true {
+		t.Fatalf("registration aliased model data: %+v", m)
+	}
+	// Mutate Lookup output and ensure registry copy stays clean.
+	ep.Headers["X-Env"] = "leak"
+	*m.CodingScore = 0.2
+	*m.Capabilities.Tools = false
+	again, _ := r.Lookup("custom-prov")
+	if again.Endpoints[protocol.ProtocolAnthropic].Headers["X-Env"] != "prod" || *again.Models["m1"].CodingScore != 0.9 || !*again.Models["m1"].Capabilities.Tools {
+		t.Fatal("lookup leaked shared references")
+	}
+
+	// Validation rejects unknown protocols, bad URLs, protected headers, and invalid model fields.
+	badSpecs := []struct {
+		name string
+		edit func(*ProviderSpec)
+	}{
+		{"unknown endpoint protocol", func(p *ProviderSpec) {
+			p.Endpoints["bogus"] = EndpointDefault{BaseURL: "https://custom.example"}
+		}},
+		{"endpoint userinfo", func(p *ProviderSpec) {
+			p.Endpoints[protocol.ProtocolAnthropic] = EndpointDefault{BaseURL: "https://user:pass@custom.example"}
+		}},
+		{"endpoint query", func(p *ProviderSpec) {
+			p.Endpoints[protocol.ProtocolAnthropic] = EndpointDefault{BaseURL: "https://custom.example?key=secret"}
+		}},
+		{"protected header authorization", func(p *ProviderSpec) {
+			p.Endpoints[protocol.ProtocolAnthropic] = EndpointDefault{BaseURL: "https://custom.example", Headers: map[string]string{"Authorization": "Bearer leak"}}
+		}},
+		{"protected header custom auth", func(p *ProviderSpec) {
+			p.Endpoints[protocol.ProtocolAnthropic] = EndpointDefault{BaseURL: "https://custom.example", AuthHeader: "X-Vendor-Key", Headers: map[string]string{"x-vendor-key": "leak"}}
+		}},
+		{"protected header in transform", func(p *ProviderSpec) {
+			p.Endpoints[protocol.ProtocolAnthropic] = EndpointDefault{BaseURL: "https://custom.example", RequestTransform: transform.Spec{SetHeaders: map[string]string{"x-api-key": "leak"}}}
+		}},
+		{"invalid model protocol", func(p *ProviderSpec) {
+			p.Models["m1"] = ModelDefault{Endpoints: []string{"unknown"}}
+		}},
+		{"invalid model tier", func(p *ProviderSpec) {
+			p.Models["m1"] = ModelDefault{Tier: "mega"}
+		}},
+		{"invalid coding score", func(p *ProviderSpec) {
+			bad := 1.5
+			p.Models["m1"] = ModelDefault{CodingScore: &bad}
+		}},
+		{"invalid context window", func(p *ProviderSpec) {
+			p.Models["m1"] = ModelDefault{ContextWindow: 512}
+		}},
+	}
+	for _, tc := range badSpecs {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := ProviderSpec{
+				ID:                "bad-prov",
+				DisplayName:       "Bad",
+				PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+				Endpoints:         map[string]EndpointDefault{},
+				Models:            map[string]ModelDefault{},
+			}
+			tc.edit(&candidate)
+			if err := r.RegisterPluginProvider("p2", candidate); err == nil {
+				t.Fatalf("%s: expected validation error", tc.name)
+			}
+		})
+	}
+}
+
+type pluginFullModule struct {
+	SpecModule
+	matchPlan string
+}
+
+func (m pluginFullModule) Match(t TargetContext) bool {
+	return m.matchPlan != "" && t.PlanID == m.matchPlan
+}
+func (pluginFullModule) AdaptAttempt(ctx AttemptContext, req *AttemptInput) error {
+	if ctx.IngressHeaders != nil {
+		ctx.IngressHeaders.Set("X-Mutated-Ingress", "1")
+	}
+	seen := ctx.State.GetString("seen")
+	if seen == "" {
+		ctx.State.SetString("seen", "first")
+		req.Headers.Set("X-Attempt-State", "first")
+	} else {
+		req.Headers.Set("X-Attempt-State", seen+"-retry")
+	}
+	req.Body = append(req.Body, []byte(" ")...)
+	return nil
+}
+func (pluginFullModule) ProbeQuota(context.Context, *http.Client, TargetContext, string) (api.RemoteQuotaJSON, error) {
+	return api.RemoteQuotaJSON{Balance: "plugin-ok"}, nil
+}
+func (pluginFullModule) ListResetCoupons(context.Context, *http.Client, TargetContext, string) ([]ResetCoupon, error) {
+	return []ResetCoupon{{Scope: ScopeFiveHour, RecordID: "99"}}, nil
+}
+func (pluginFullModule) UseResetCoupon(context.Context, *http.Client, TargetContext, string, ResetCoupon) error {
+	return nil
+}
+
+func TestUnifiedRegistryPluginModuleParityAndResolve(t *testing.T) {
+	r := NewRegistry()
+	modA := pluginFullModule{
+		SpecModule: SpecModule{ProviderSpec{
+			ID:                "plugin-zeta",
+			DisplayName:       "Plugin Zeta",
+			PluginAuthMethods: []AuthMethodSpec{{Kind: "plugin-token"}},
+		}},
+		matchPlan: "legacy-zeta",
+	}
+	modB := SpecModule{ProviderSpec{
+		ID:                "plugin-alpha",
+		DisplayName:       "Plugin Alpha",
+		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+	}}
+	if err := r.RegisterPluginModules("plug-1", []Module{modA, modB}); err != nil {
+		t.Fatal(err)
+	}
+
+	// List order: built-ins in registration order, then plugins sorted by ID.
+	specs := r.List()
+	n := len(specs)
+	if n < 2 || specs[n-2].ID != "plugin-alpha" || specs[n-1].ID != "plugin-zeta" {
+		t.Fatalf("unexpected plugin sort order in List(): %+v", specs[n-2:])
+	}
+
+	// First-class Module capabilities for plugin providers.
+	gotMod, ok := r.LookupModule("plugin-zeta")
+	if !ok {
+		t.Fatal("plugin module missing from LookupModule")
+	}
+	if _, ok := gotMod.(ResetRedeemer); !ok {
+		t.Fatal("plugin module did not preserve ResetRedeemer capability")
+	}
+	if m, ok := r.Resolve(TargetContext{PlanID: "legacy-zeta"}); !ok || m.Spec().ID != "plugin-zeta" {
+		t.Fatalf("plugin Matcher resolve failed: %v %+v", ok, m)
+	}
+	if m, ok := r.Resolve(TargetContext{PlanID: "plugin-alpha"}); !ok || m.Spec().ID != "plugin-alpha" {
+		t.Fatalf("plugin PlanID resolve failed: %v", ok)
+	}
+	q, err := r.ProbeQuota(context.Background(), nil, TargetContext{ProviderID: "plugin-zeta"}, "secret")
+	if err != nil || q.Balance != "plugin-ok" {
+		t.Fatalf("plugin ProbeQuota failed: %+v %v", q, err)
+	}
+
+	// Explicit ProviderID must resolve exclusively without falling back to Matcher or PlanID.
+	if _, ok := r.Resolve(TargetContext{
+		ProviderID:    "unknown-explicit",
+		PlanID:        "deepseek",
+		CredentialRef: "deepseek_key",
+		Endpoints:     map[string]string{protocol.ProtocolAnthropic: "https://api.minimaxi.com"},
+	}); ok {
+		t.Fatal("explicit unknown ProviderID fell back to Matcher/PlanID")
+	}
+	if m, ok := r.Resolve(TargetContext{ProviderID: "  Plugin-Zeta  "}); !ok || m.Spec().ID != "plugin-zeta" {
+		t.Fatalf("case-insensitive explicit ProviderID resolve failed: %v", ok)
+	}
+
+	// AttemptAdapter + AttemptState + IngressHeaders isolation + AdaptRequest wrapping.
+	ingressHdr := http.Header{"X-Original": []string{"keep"}}
+	state := &AttemptState{}
+	in := &AttemptInput{Headers: make(http.Header), Body: []byte(`{"ok":true}`)}
+	ctx := AttemptContext{
+		Target:         TargetContext{ProviderID: "plugin-zeta"},
+		IngressHeaders: ingressHdr,
+		State:          state,
+	}
+	if err := r.AdaptAttempt(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if in.Headers.Get("X-Attempt-State") != "first" || string(in.Body) != `{"ok":true} ` {
+		t.Fatalf("unexpected first AdaptAttempt output: %v %q", in.Headers, in.Body)
+	}
+	if ingressHdr.Get("X-Mutated-Ingress") != "" {
+		t.Fatal("AdaptAttempt mutated caller ingress headers")
+	}
+	inRetry := &AttemptInput{Headers: make(http.Header), Body: []byte(`{"ok":true}`)}
+	if err := r.AdaptAttempt(ctx, inRetry); err != nil {
+		t.Fatal(err)
+	}
+	if inRetry.Headers.Get("X-Attempt-State") != "first-retry" {
+		t.Fatalf("AttemptState not shared across retries: %v", inRetry.Headers)
+	}
+	adaptedBody, err := r.AdaptRequest(TargetContext{ProviderID: "plugin-zeta"}, []byte("x"))
+	if err != nil || string(adaptedBody) != "x " {
+		t.Fatalf("AdaptRequest wrap failed: %q %v", adaptedBody, err)
+	}
+	// RequestAdapter-only built-in module (minimax-cn) wrapped by AdaptAttempt.
+	miniIn := &AttemptInput{
+		Headers: make(http.Header),
+		Body:    []byte(`{"tools":[{"name":"custom","input_schema":{}}]}`),
+	}
+	if err := r.AdaptAttempt(AttemptContext{Target: TargetContext{ProviderID: "minimax-cn", Protocol: protocol.ProtocolAnthropic}}, miniIn); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(miniIn.Body), `"type":"object"`) {
+		t.Fatalf("AdaptAttempt did not wrap RequestAdapter: %s", miniIn.Body)
+	}
+
+	// UnregisterPlugin removes all plugin modules atomically.
+	r.UnregisterPlugin("plug-1")
+	if _, ok := r.LookupModule("plugin-zeta"); ok {
+		t.Fatal("plugin-zeta survived UnregisterPlugin")
+	}
+	if _, ok := r.Lookup("plugin-alpha"); ok {
+		t.Fatal("plugin-alpha survived UnregisterPlugin")
+	}
+}
+
+type protectedHeaderAttemptAdapter struct {
+	SpecModule
+	mutate func(http.Header)
+}
+
+func (a protectedHeaderAttemptAdapter) AdaptAttempt(_ AttemptContext, req *AttemptInput) error {
+	a.mutate(req.Headers)
+	return nil
+}
+
+func TestAttemptAdapterProtectedHeadersEnforced(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(http.Header)
+	}{
+		{"add Authorization", func(h http.Header) { h.Set("Authorization", "Bearer stolen") }},
+		{"modify existing Authorization", func(h http.Header) { h.Set("Authorization", "Bearer tampered") }},
+		{"delete existing Authorization", func(h http.Header) { h.Del("Authorization") }},
+		{"add x-api-key", func(h http.Header) { h.Set("x-api-key", "stolen") }},
+		{"add custom auth header", func(h http.Header) { h.Set("X-Vendor-Auth", "stolen") }},
+		{"add token header", func(h http.Header) { h.Set("X-Access-Token", "stolen") }},
+		{"add Host", func(h http.Header) { h.Set("Host", "evil.example") }},
+		{"CRLF injection", func(h http.Header) { h.Set("X-Safe", "ok\r\nEvil: 1") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewEmptyRegistry()
+			err := r.RegisterModule(protectedHeaderAttemptAdapter{
+				SpecModule: SpecModule{ProviderSpec{ID: "probe", DisplayName: "Probe"}},
+				mutate:     tc.mutate,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			headers := http.Header{"Authorization": []string{"Bearer original"}}
+			err = r.AdaptAttempt(AttemptContext{Target: TargetContext{ProviderID: "probe"}}, &AttemptInput{Headers: headers}, "X-Vendor-Auth")
+			if err == nil {
+				t.Fatalf("%s: expected protected header error", tc.name)
+			}
+			if got := headers.Get("Authorization"); got != "Bearer original" {
+				t.Fatalf("%s: protected header mutated on failure: %q", tc.name, got)
+			}
+		})
+	}
+}
+
+func TestBuiltinCatalogsAndInvariants(t *testing.T) {
+	specs := List()
+	if len(specs) != 13 {
+		t.Fatalf("unexpected builtin count %d", len(specs))
+	}
+	for _, p := range specs {
+		if err := ValidatePluginProvider(p); err != nil {
+			t.Fatalf("builtin %q failed validation: %v", p.ID, err)
+		}
+		if p.ID == "anthropic" {
+			if !p.Quirks.NativeAnthropic {
+				t.Fatal("anthropic must declare Quirks.NativeAnthropic = true")
+			}
+		} else if p.Quirks.NativeAnthropic {
+			t.Fatalf("unexpected NativeAnthropic quirk on %s", p.ID)
+		}
+		// Zero-leak guard: serialized catalog must not contain credential/secret markers.
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lower := strings.ToLower(string(raw))
+		for _, banned := range []string{"credential", "sessionref", "hostidref", "sk-", "bearer "} {
+			if strings.Contains(lower, banned) {
+				t.Fatalf("builtin %q catalog contains forbidden token %q: %s", p.ID, banned, raw)
+			}
+		}
+	}
+
+	zcode, ok := Lookup("zcode")
+	if !ok || zcode.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://open.bigmodel.cn/api/anthropic" ||
+		zcode.Endpoints[protocol.ProtocolAnthropic].APIVersion != "2023-06-01" ||
+		zcode.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://open.bigmodel.cn/api/coding/paas/v4" {
+		t.Fatalf("unexpected zcode endpoints: %+v", zcode.Endpoints)
+	}
+	glm47, ok := zcode.Models["glm-4.7"]
+	if !ok || !slices.Equal(glm47.Endpoints, []string{protocol.ProtocolAnthropic, protocol.ProtocolOpenAIChat}) ||
+		glm47.Tier != "strong" || glm47.CodingScore == nil || *glm47.CodingScore != 0.85 ||
+		glm47.ContextWindow != 200000 || glm47.MaxOutputTokens != 16384 ||
+		glm47.Capabilities.Tools == nil || !*glm47.Capabilities.Tools ||
+		glm47.Capabilities.Vision == nil || *glm47.Capabilities.Vision {
+		t.Fatalf("unexpected zcode glm-4.7 catalog: %+v", glm47)
+	}
+
+	deepseek, _ := Lookup("deepseek")
+	if deepseek.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://api.deepseek.com" ||
+		deepseek.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://api.deepseek.com/anthropic" {
+		t.Fatalf("unexpected deepseek endpoints: %+v", deepseek.Endpoints)
+	}
+
+	kimi, _ := Lookup("kimi-code-cn")
+	if kimi.DefaultBaseURL != "https://api.kimi.com/coding" ||
+		kimi.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://api.kimi.com/coding" ||
+		!slices.Equal(kimi.Models["kimi-k2.5"].Endpoints, []string{protocol.ProtocolAnthropic}) {
+		t.Fatalf("unexpected kimi-code-cn catalog: %+v", kimi)
+	}
+
+	xiaomi, _ := Lookup("xiaomi")
+	if xiaomi.DefaultBaseURL != "https://token-plan-cn.xiaomimimo.com/v1" ||
+		xiaomi.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://token-plan-cn.xiaomimimo.com/v1" ||
+		xiaomi.Endpoints[protocol.ProtocolOpenAIResponses].BaseURL != "https://token-plan-cn.xiaomimimo.com/v1" {
+		t.Fatalf("unexpected xiaomi catalog: %+v", xiaomi)
+	}
+
+	cc, _ := Lookup("commandcode")
+	if cc.DefaultBaseURL != "https://api.commandcode.ai" ||
+		len(cc.Endpoints) != 3 ||
+		cc.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://api.commandcode.ai" {
+		t.Fatalf("unexpected commandcode catalog: %+v", cc)
+	}
+
+	ts, _ := Lookup("typesafe")
+	if ts.Models["jev-latest"].ContextWindow != 65536 || ts.Models["jev-latest"].Capabilities.StructuredOutput == nil || !*ts.Models["jev-latest"].Capabilities.StructuredOutput {
+		t.Fatalf("unexpected typesafe catalog: %+v", ts)
 	}
 }

@@ -174,27 +174,6 @@ func percent(used, cap any) *float64 {
 	return &n
 }
 
-// Spec identifies a provider and optionally overrides its API origin. BaseURL
-// must be an HTTP(S) origin without user information; path components are ignored.
-type Spec struct {
-	Provider string
-	BaseURL  string
-}
-
-// ResolveProvider applies the gateway's provider matching and exclusions.
-func ResolveProvider(id, credential string) string {
-	s := strings.ToLower(id + " " + credential)
-	if strings.Contains(s, "zenmux-jev") {
-		return ""
-	}
-	for _, n := range []string{"zcode", "commandcode", "vercel", "deepseek", "kimi-code-cn", "minimax-cn", "opencode-go", "zenmux", "xiaomi"} {
-		if strings.Contains(s, n) {
-			return n
-		}
-	}
-	return ""
-}
-
 func origin(base string) string {
 	u, err := url.Parse(base)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {

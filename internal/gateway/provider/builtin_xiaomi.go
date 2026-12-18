@@ -5,15 +5,29 @@ import (
 	"time"
 
 	"context"
-	"github.com/lidessen/crabbro/pkg/api"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 type xiaomiModule struct{}
 
-func (xiaomiModule) Spec() ProviderSpec         { return ProviderSpec{ID: "xiaomi", DisplayName: "Xiaomi"} }
+func (xiaomiModule) Spec() ProviderSpec {
+	return ProviderSpec{
+		ID:                "xiaomi",
+		DisplayName:       "Xiaomi",
+		DefaultBaseURL:    "https://token-plan-cn.xiaomimimo.com/v1",
+		DefaultEndpoints:  []string{protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses},
+		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+		Endpoints: map[string]EndpointDefault{
+			protocol.ProtocolOpenAIChat:      {BaseURL: "https://token-plan-cn.xiaomimimo.com/v1"},
+			protocol.ProtocolOpenAIResponses: {BaseURL: "https://token-plan-cn.xiaomimimo.com/v1"},
+		},
+	}
+}
 func (xiaomiModule) Match(t TargetContext) bool { return matchName(t, "xiaomi") }
 func (xiaomiModule) ProbeQuota(c context.Context, h *http.Client, t TargetContext, k string) (api.RemoteQuotaJSON, error) {
 	if t.BaseURL == "" {

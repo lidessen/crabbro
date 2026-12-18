@@ -10,7 +10,17 @@ import (
 
 type zenmuxModule struct{}
 
-func (zenmuxModule) Spec() ProviderSpec { return ProviderSpec{ID: "zenmux", DisplayName: "ZenMux"} }
+func (zenmuxModule) Spec() ProviderSpec {
+	return ProviderSpec{
+		ID:                "zenmux",
+		DisplayName:       "ZenMux",
+		DefaultModels:     []string{"deepseek-v4.1-flash"},
+		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+		Models: map[string]ModelDefault{
+			"deepseek-v4.1-flash": {},
+		},
+	}
+}
 func (zenmuxModule) Match(t TargetContext) bool {
 	return !matchName(t, "zenmux-jev") && matchName(t, "zenmux")
 }

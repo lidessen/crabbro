@@ -9,7 +9,16 @@ import (
 type opencodeModule struct{}
 
 func (opencodeModule) Spec() ProviderSpec {
-	return ProviderSpec{ID: "opencode-go", DisplayName: "OpenCode Go"}
+	return ProviderSpec{
+		ID:                "opencode-go",
+		DisplayName:       "OpenCode Go",
+		DefaultModels:     []string{"glm-5.4", "deepseek-v4.1-flash"},
+		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+		Models: map[string]ModelDefault{
+			"glm-5.4":           {},
+			"deepseek-v4.1-flash": {},
+		},
+	}
 }
 func (opencodeModule) Match(t TargetContext) bool { return matchName(t, "opencode-go") }
 func (opencodeModule) ProbeQuota(c context.Context, h *http.Client, t TargetContext, k string) (api.RemoteQuotaJSON, error) {

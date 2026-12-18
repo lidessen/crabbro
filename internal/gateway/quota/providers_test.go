@@ -517,3 +517,51 @@ func TestXiaomiQuotaURL(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type pluginQuotaModule struct{}
+
+func (pluginQuotaModule) Spec() gatewayprovider.ProviderSpec {
+	return gatewayprovider.ProviderSpec{
+		ID:                "partner-quota",
+		DisplayName:       "Partner Quota",
+		PluginAuthMethods: []gatewayprovider.AuthMethodSpec{{Kind: gatewayprovider.APIKey}},
+	}
+}
+
+func (pluginQuotaModule) ProbeQuota(_ context.Context, _ *http.Client, _ gatewayprovider.TargetContext, _ string) (RemoteQuota, error) {
+	pct := 42.0
+	return RemoteQuota{Balance: "$9.50", Windows: []QuotaWindow{{Name: "5 hours", UsagePct: &pct}}}, nil
+}
+
+func TestUnifiedRegistryQuotaResolutionAndExplicitProvider(t *testing.T) {
+	reg := gatewayprovider.NewRegistry()
+	if err := reg.RegisterPluginModule("partner-plugin", pluginQuotaModule{}); err != nil {
+		t.Fatal(err)
+	}
+	store := secret.New(t.TempDir())
+	if err := store.Set("partner_key", "secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set("deepseek_key", "secret"); err != nil {
+		t.Fatal(err)
+	}
+	s := New(store, t.TempDir())
+	s.SetProviders(reg)
+
+	// Plugin QuotaProber resolves and syncs via the unified Registry.
+	s.Refresh(context.Background(), map[string]*config.Plan{
+		"partner-plan": {ID: "partner-plan", Provider: "partner-quota", Credential: "partner_key"},
+		// Unknown explicit Provider must not fall back to Matcher on deepseek_key.
+		"explicit-unknown": {ID: "deepseek-alias", Provider: "unknown-vendor", Credential: "deepseek_key"},
+	})
+	q, ok := s.Get("partner-plan")
+	if !ok || q.Balance != "$9.50" || len(q.Windows) != 1 || *q.Windows[0].UsagePct != 42 {
+		t.Fatalf("unexpected plugin quota snapshot: ok=%t q=%+v", ok, q)
+	}
+	if _, ok := s.Get("explicit-unknown"); ok {
+		t.Fatal("unknown explicit Provider fell back to Matcher")
+	}
+	if _, _, ok := s.resolveQuotaProber(&config.Plan{ID: "deepseek-alias", Provider: "unknown-vendor", Credential: "deepseek_key"}); ok {
+		t.Fatal("resolveQuotaProber fell back to Matcher on unknown explicit Provider")
+	}
+}

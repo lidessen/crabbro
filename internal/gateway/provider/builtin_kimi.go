@@ -2,14 +2,31 @@ package provider
 
 import (
 	"context"
-	"github.com/lidessen/crabbro/pkg/api"
 	"net/http"
+
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 type kimiModule struct{}
 
 func (kimiModule) Spec() ProviderSpec {
-	return ProviderSpec{ID: "kimi-code-cn", DisplayName: "Kimi Code China"}
+	return ProviderSpec{
+		ID:                "kimi-code-cn",
+		DisplayName:       "Kimi Code China",
+		DefaultBaseURL:    "https://api.kimi.com/coding",
+		DefaultEndpoints:  []string{protocol.ProtocolAnthropic},
+		DefaultModels:     []string{"kimi-k2.5"},
+		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+		Endpoints: map[string]EndpointDefault{
+			protocol.ProtocolAnthropic: {BaseURL: "https://api.kimi.com/coding"},
+		},
+		Models: map[string]ModelDefault{
+			"kimi-k2.5": {
+				Endpoints: []string{protocol.ProtocolAnthropic},
+			},
+		},
+	}
 }
 func (kimiModule) Match(t TargetContext) bool { return matchName(t, "kimi-code-cn") }
 func (kimiModule) ProbeQuota(c context.Context, h *http.Client, t TargetContext, k string) (api.RemoteQuotaJSON, error) {

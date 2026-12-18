@@ -4,14 +4,32 @@ import (
 	"fmt"
 
 	"context"
-	"github.com/lidessen/crabbro/pkg/api"
 	"net/http"
+
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 type commandcodeModule struct{}
 
 func (commandcodeModule) Spec() ProviderSpec {
-	return ProviderSpec{ID: "commandcode", DisplayName: "CommandCode"}
+	return ProviderSpec{
+		ID:                "commandcode",
+		DisplayName:       "CommandCode",
+		DefaultBaseURL:    "https://api.commandcode.ai",
+		DefaultEndpoints:  []string{protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses, protocol.ProtocolAnthropic},
+		DefaultModels:     []string{"glm-5.4", "deepseek-v4.1-flash"},
+		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+		Endpoints: map[string]EndpointDefault{
+			protocol.ProtocolOpenAIChat:      {BaseURL: "https://api.commandcode.ai"},
+			protocol.ProtocolOpenAIResponses: {BaseURL: "https://api.commandcode.ai"},
+			protocol.ProtocolAnthropic:       {BaseURL: "https://api.commandcode.ai"},
+		},
+		Models: map[string]ModelDefault{
+			"glm-5.4":           {},
+			"deepseek-v4.1-flash": {},
+		},
+	}
 }
 func (commandcodeModule) Match(t TargetContext) bool { return matchName(t, "commandcode") }
 func (commandcodeModule) ProbeQuota(c context.Context, h *http.Client, t TargetContext, k string) (api.RemoteQuotaJSON, error) {

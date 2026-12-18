@@ -14,7 +14,11 @@ import (
 type minimaxModule struct{}
 
 func (minimaxModule) Spec() ProviderSpec {
-	return ProviderSpec{ID: "minimax-cn", DisplayName: "MiniMax China"}
+	return ProviderSpec{
+		ID:                "minimax-cn",
+		DisplayName:       "MiniMax China",
+		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+	}
 }
 func (minimaxModule) Match(t TargetContext) bool {
 	s := strings.ToLower(t.ProviderID + " " + t.PlanID + " " + t.CredentialRef)

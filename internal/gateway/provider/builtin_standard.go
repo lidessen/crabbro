@@ -1,19 +1,74 @@
 package provider
 
 import (
-	"fmt"
-	"regexp"
-
 	"context"
-	"github.com/lidessen/crabbro/pkg/api"
+	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
+
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
-var openaiModule = SpecModule{ProviderSpec{ID: "openai", DisplayName: "OpenAI", DefaultBaseURL: "https://api.openai.com/v1", DefaultEndpoints: []string{"openai-chat", "openai-responses"}}}
-var anthropicModule = SpecModule{ProviderSpec{ID: "anthropic", DisplayName: "Anthropic", DefaultBaseURL: "https://api.anthropic.com", DefaultEndpoints: []string{"anthropic"}}}
-var googleModule = SpecModule{ProviderSpec{ID: "google", DisplayName: "Google", DefaultBaseURL: "https://generativelanguage.googleapis.com", DefaultEndpoints: []string{"gemini"}}}
-var typesafeModule = SpecModule{ProviderSpec{ID: "typesafe", DisplayName: "TypeSafe", DefaultBaseURL: "https://api.typesafe.ai", DefaultEndpoints: []string{"typesafe-jev"}}}
+func boolPtr(v bool) *bool       { return &v }
+func float64Ptr(v float64) *float64 { return &v }
+
+var openaiModule = SpecModule{ProviderSpec{
+	ID:                "openai",
+	DisplayName:       "OpenAI",
+	DefaultBaseURL:    "https://api.openai.com/v1",
+	DefaultEndpoints:  []string{protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses},
+	PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}, {Kind: OAuthSIWC}},
+	Endpoints: map[string]EndpointDefault{
+		protocol.ProtocolOpenAIChat:      {BaseURL: "https://api.openai.com/v1"},
+		protocol.ProtocolOpenAIResponses: {BaseURL: "https://api.openai.com/v1"},
+	},
+}}
+
+var anthropicModule = SpecModule{ProviderSpec{
+	ID:                "anthropic",
+	DisplayName:       "Anthropic",
+	DefaultBaseURL:    "https://api.anthropic.com",
+	DefaultEndpoints:  []string{protocol.ProtocolAnthropic},
+	PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+	Endpoints: map[string]EndpointDefault{
+		protocol.ProtocolAnthropic: {BaseURL: "https://api.anthropic.com", APIVersion: "2023-06-01"},
+	},
+	Quirks: ProviderQuirks{NativeAnthropic: true},
+}}
+
+var googleModule = SpecModule{ProviderSpec{
+	ID:                "google",
+	DisplayName:       "Google",
+	DefaultBaseURL:    "https://generativelanguage.googleapis.com",
+	DefaultEndpoints:  []string{protocol.ProtocolGemini},
+	PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+	Endpoints: map[string]EndpointDefault{
+		protocol.ProtocolGemini: {BaseURL: "https://generativelanguage.googleapis.com"},
+	},
+}}
+
+var typesafeModule = SpecModule{ProviderSpec{
+	ID:                "typesafe",
+	DisplayName:       "TypeSafe",
+	DefaultBaseURL:    "https://api.typesafe.ai",
+	DefaultEndpoints:  []string{protocol.ProtocolTypeSafeJev},
+	DefaultModels:     []string{"jev-latest"},
+	PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+	Endpoints: map[string]EndpointDefault{
+		protocol.ProtocolTypeSafeJev: {BaseURL: "https://api.typesafe.ai"},
+	},
+	Models: map[string]ModelDefault{
+		"jev-latest": {
+			Endpoints:     []string{protocol.ProtocolTypeSafeJev},
+			Tier:          "fast",
+			CodingScore:   float64Ptr(0.50),
+			ContextWindow: 65536,
+			Capabilities:  CapabilitiesPatch{StructuredOutput: boolPtr(true)},
+		},
+	},
+}}
 
 func matchName(t TargetContext, name string) bool {
 	return strings.Contains(strings.ToLower(t.PlanID+" "+t.CredentialRef), name)
@@ -22,7 +77,17 @@ func matchName(t TargetContext, name string) bool {
 type deepseekModule struct{}
 
 func (deepseekModule) Spec() ProviderSpec {
-	return ProviderSpec{ID: "deepseek", DisplayName: "DeepSeek", DefaultBaseURL: "https://api.deepseek.com", DefaultEndpoints: []string{"openai-chat"}}
+	return ProviderSpec{
+		ID:                "deepseek",
+		DisplayName:       "DeepSeek",
+		DefaultBaseURL:    "https://api.deepseek.com",
+		DefaultEndpoints:  []string{protocol.ProtocolOpenAIChat},
+		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+		Endpoints: map[string]EndpointDefault{
+			protocol.ProtocolOpenAIChat: {BaseURL: "https://api.deepseek.com"},
+			protocol.ProtocolAnthropic:  {BaseURL: "https://api.deepseek.com/anthropic"},
+		},
+	}
 }
 func (deepseekModule) Match(t TargetContext) bool { return matchName(t, "deepseek") }
 func (deepseekModule) ProbeQuota(c context.Context, h *http.Client, t TargetContext, k string) (api.RemoteQuotaJSON, error) {
@@ -31,7 +96,13 @@ func (deepseekModule) ProbeQuota(c context.Context, h *http.Client, t TargetCont
 
 type vercelModule struct{}
 
-func (vercelModule) Spec() ProviderSpec         { return ProviderSpec{ID: "vercel", DisplayName: "Vercel"} }
+func (vercelModule) Spec() ProviderSpec {
+	return ProviderSpec{
+		ID:                "vercel",
+		DisplayName:       "Vercel",
+		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+	}
+}
 func (vercelModule) Match(t TargetContext) bool { return matchName(t, "vercel") }
 func (vercelModule) ProbeQuota(c context.Context, h *http.Client, t TargetContext, k string) (api.RemoteQuotaJSON, error) {
 	return probeEndpoint(c, h, t, k, "https://ai-gateway.vercel.sh/v1/credits", true, false, parseVercelQuota)

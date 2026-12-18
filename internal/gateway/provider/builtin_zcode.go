@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/pkg/api"
 	"io"
 	"net/http"
@@ -21,7 +22,36 @@ import (
 
 type zcodeModule struct{}
 
-func (zcodeModule) Spec() ProviderSpec         { return ProviderSpec{ID: "zcode", DisplayName: "Zcode"} }
+func (zcodeModule) Spec() ProviderSpec {
+	return ProviderSpec{
+		ID:                "zcode",
+		DisplayName:       "Zcode",
+		DefaultEndpoints:  []string{protocol.ProtocolAnthropic, protocol.ProtocolOpenAIChat},
+		DefaultModels:     []string{"glm-4.7", "glm-5.4"},
+		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+		Endpoints: map[string]EndpointDefault{
+			protocol.ProtocolAnthropic:  {BaseURL: "https://open.bigmodel.cn/api/anthropic", APIVersion: "2023-06-01"},
+			protocol.ProtocolOpenAIChat: {BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4"},
+		},
+		Models: map[string]ModelDefault{
+			"glm-4.7": {
+				Endpoints:       []string{protocol.ProtocolAnthropic, protocol.ProtocolOpenAIChat},
+				Tier:            "strong",
+				CodingScore:     float64Ptr(0.85),
+				ContextWindow:   200000,
+				MaxOutputTokens: 16384,
+				Capabilities: CapabilitiesPatch{
+					Tools:            boolPtr(true),
+					Vision:           boolPtr(false),
+					Thinking:         boolPtr(true),
+					StructuredOutput: boolPtr(true),
+					PromptCache:      boolPtr(true),
+				},
+			},
+			"glm-5.4": {},
+		},
+	}
+}
 func (zcodeModule) Match(t TargetContext) bool { return matchName(t, "zcode") }
 func zcodeBase(t TargetContext) string {
 	if t.BaseURL != "" {
