@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/lidessen/crabbro/internal/configstage"
+	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
@@ -17,6 +18,7 @@ import (
 // immutable snapshots atomically.
 type Store struct {
 	RootDir  string
+	Registry *provider.Registry
 	OnChange func(*Snapshot)
 
 	mu              sync.Mutex
@@ -26,10 +28,21 @@ type Store struct {
 	snap            atomic.Pointer[Snapshot]
 }
 
-// Open opens or initializes a gateway config Store at rootDir (~/.crabbro/gateway).
+// Open opens or initializes a gateway config Store at rootDir (~/.crabbro/gateway)
+// using provider.DefaultRegistry.
 func Open(rootDir string) *Store {
+	return OpenWithRegistry(rootDir, provider.DefaultRegistry)
+}
+
+// OpenWithRegistry opens or initializes a gateway config Store at rootDir using reg
+// (defaulting to provider.DefaultRegistry when nil).
+func OpenWithRegistry(rootDir string, reg *provider.Registry) *Store {
+	if reg == nil {
+		reg = provider.DefaultRegistry
+	}
 	s := &Store{
 		RootDir:         rootDir,
+		Registry:        reg,
 		lastValidPlans:  map[string]*Plan{},
 		lastValidRoutes: map[string]*Route{},
 	}
@@ -40,6 +53,13 @@ func Open(rootDir string) *Store {
 	s.snap.Store(empty)
 	_, _ = s.Reload()
 	return s
+}
+
+func (s *Store) registry() *provider.Registry {
+	if s != nil && s.Registry != nil {
+		return s.Registry
+	}
+	return provider.DefaultRegistry
 }
 
 // Snapshot returns the current immutable configuration snapshot without locking.
@@ -130,7 +150,7 @@ func (s *Store) Status() ([]FileStatus, bool, error) {
 					continue
 				}
 				if kind == KindPlan {
-					p, diags := ValidatePlanBytes(name, id, b)
+					p, diags := ValidatePlanBytesWithRegistry(name, id, b, s.registry())
 					if len(diags) > 0 {
 						complete = false
 						st.Diagnostics = append(st.Diagnostics, diags...)
@@ -296,7 +316,7 @@ func (s *Store) loadPlansLocked() (plans map[string]*Plan, broken []string, diag
 			broken = append(broken, id)
 			continue
 		}
-		p, pDiags := ValidatePlanBytes(name, id, b)
+		p, pDiags := ValidatePlanBytesWithRegistry(name, id, b, s.registry())
 		if len(pDiags) > 0 {
 			complete = false
 			diags = append(diags, pDiags...)
@@ -405,7 +425,7 @@ func (s *Store) validateBytes(kind, id, name string, b []byte) []shared.Diagnost
 
 	switch kind {
 	case KindPlan:
-		p, diags := ValidatePlanBytes(name, id, b)
+		p, diags := ValidatePlanBytesWithRegistry(name, id, b, s.registry())
 		if len(diags) > 0 {
 			return diags
 		}

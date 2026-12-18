@@ -13,7 +13,9 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
+	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/shared"
+	"github.com/lidessen/crabbro/internal/transform"
 )
 
 //go:embed gateway-plan.v1.json
@@ -59,8 +61,15 @@ func loadSchemas() (*jsonschema.Schema, *jsonschema.Schema, error) {
 	return planSchema, routeSchema, schemaErr
 }
 
-// ValidatePlanBytes parses and schema-validates one plan YAML document.
+// ValidatePlanBytes parses, validates, and materializes one plan YAML document
+// against provider.DefaultRegistry.
 func ValidatePlanBytes(filename, expectedID string, data []byte) (*Plan, []shared.Diagnostic) {
+	return ValidatePlanBytesWithRegistry(filename, expectedID, data, provider.DefaultRegistry)
+}
+
+// ValidatePlanBytesWithRegistry parses, schema-validates, materializes, and
+// validates one plan YAML document against reg (defaulting to provider.DefaultRegistry when nil).
+func ValidatePlanBytesWithRegistry(filename, expectedID string, data []byte, reg *provider.Registry) (*Plan, []shared.Diagnostic) {
 	if int64(len(data)) > MaxFileBytes {
 		return nil, []shared.Diagnostic{{File: filename, Path: "$", Message: "file exceeds 256 KiB"}}
 	}
@@ -75,11 +84,12 @@ func ValidatePlanBytes(filename, expectedID string, data []byte) (*Plan, []share
 	if err := ps.Validate(norm); err != nil {
 		return nil, schemaDiags(filename, err)
 	}
-	var plan Plan
-	if err := yaml.Unmarshal(data, &plan); err != nil {
+	var raw rawPlan
+	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return nil, []shared.Diagnostic{{File: filename, Path: "$", Message: "invalid YAML"}}
 	}
-	var diags []shared.Diagnostic
+	planPtr, endpointsResolved, diags := materializePlan(&raw, reg, filename)
+	plan := *planPtr
 	if expectedID != "" && plan.ID != expectedID {
 		diags = append(diags, shared.Diagnostic{File: filename, Path: "$.id", Message: "id does not match the filename"})
 	}
@@ -90,7 +100,7 @@ func ValidatePlanBytes(filename, expectedID string, data []byte) (*Plan, []share
 		if plan.SIWC.SessionRef == plan.SIWC.HostIDRef {
 			diags = append(diags, shared.Diagnostic{File: filename, Path: "$.siwc.hostIdRef", Message: "host ID and session must use distinct references"})
 		}
-		if len(plan.Endpoints) != 1 || plan.Endpoints[ProtocolOpenAIResponses] == nil || plan.Endpoints[ProtocolOpenAIResponses].BaseURL != "https://api.openai.com/v1" {
+		if endpointsResolved && (len(plan.Endpoints) != 1 || plan.Endpoints[ProtocolOpenAIResponses] == nil || plan.Endpoints[ProtocolOpenAIResponses].BaseURL != "https://api.openai.com/v1") {
 			diags = append(diags, shared.Diagnostic{File: filename, Path: "$.endpoints", Message: "SIWC requires only the OpenAI Responses endpoint at https://api.openai.com/v1"})
 		}
 	}
@@ -101,7 +111,8 @@ func ValidatePlanBytes(filename, expectedID string, data []byte) (*Plan, []share
 		}
 	}
 	protectedHeaders := []string{}
-	for _, ep := range plan.Endpoints {
+	for _, proto := range sortedKeys(plan.Endpoints) {
+		ep := plan.Endpoints[proto]
 		if ep != nil {
 			protectedHeaders = append(protectedHeaders, ep.AuthHeader)
 		}
@@ -115,10 +126,16 @@ func ValidatePlanBytes(filename, expectedID string, data []byte) (*Plan, []share
 	if err := plan.ResponseTransform.Validate(protectedHeaders...); err != nil {
 		diags = append(diags, shared.Diagnostic{File: filename, Path: "$.responseTransform", Message: err.Error()})
 	}
-	for proto, ep := range plan.Endpoints {
+	for _, proto := range sortedKeys(plan.Endpoints) {
+		ep := plan.Endpoints[proto]
 		if ep == nil {
 			diags = append(diags, shared.Diagnostic{File: filename, Path: "$.endpoints." + proto, Message: "endpoint is empty"})
 			continue
+		}
+		if len(ep.Headers) > 0 {
+			if err := (transform.Spec{SetHeaders: ep.Headers}).Validate(ep.AuthHeader); err != nil {
+				diags = append(diags, shared.Diagnostic{File: filename, Path: "$.endpoints." + proto + ".headers", Message: err.Error()})
+			}
 		}
 		if err := ep.RequestTransform.Validate(ep.AuthHeader); err != nil {
 			diags = append(diags, shared.Diagnostic{File: filename, Path: "$.endpoints." + proto + ".requestTransform", Message: err.Error()})
@@ -131,11 +148,13 @@ func ValidatePlanBytes(filename, expectedID string, data []byte) (*Plan, []share
 			diags = append(diags, shared.Diagnostic{File: filename, Path: "$.endpoints." + proto + ".baseUrl", Message: "invalid endpoint baseUrl"})
 		}
 	}
-	for model, ms := range plan.Models {
+	for _, model := range sortedKeys(plan.Models) {
+		ms := plan.Models[model]
 		if ms == nil {
 			continue
 		}
-		for proto, ep := range plan.Endpoints {
+		for _, proto := range sortedKeys(plan.Endpoints) {
+			ep := plan.Endpoints[proto]
 			if ep != nil && (len(ms.Endpoints) == 0 || containsProtocol(ms.Endpoints, proto)) {
 				if err := ms.ResponseTransform.Validate(ep.AuthHeader); err != nil {
 					diags = append(diags, shared.Diagnostic{File: filename, Path: "$.models." + model + ".responseTransform", Message: err.Error()})
@@ -146,9 +165,11 @@ func ValidatePlanBytes(filename, expectedID string, data []byte) (*Plan, []share
 				}
 			}
 		}
-		for i, proto := range ms.Endpoints {
-			if plan.Endpoints[proto] == nil {
-				diags = append(diags, shared.Diagnostic{File: filename, Path: fmt.Sprintf("$.models.%s.endpoints[%d]", model, i), Message: fmt.Sprintf("endpoint %q is not configured on plan", proto)})
+		if endpointsResolved {
+			for i, proto := range ms.Endpoints {
+				if plan.Endpoints[proto] == nil {
+					diags = append(diags, shared.Diagnostic{File: filename, Path: fmt.Sprintf("$.models.%s.endpoints[%d]", model, i), Message: fmt.Sprintf("endpoint %q is not configured on plan", proto)})
+				}
 			}
 		}
 	}
