@@ -5,6 +5,7 @@ package ir
 
 import (
 	"encoding/json"
+	"fmt"
 
 	"github.com/lidessen/crabbro/internal/shared"
 )
@@ -158,4 +159,20 @@ type DecisionResponse struct {
 	Usage      shared.TokenUsage         `json:"usage"`
 	Calibrated bool                      `json:"calibrated"`
 	Mode       string                    `json:"mode,omitempty"` // native | emulated
+}
+
+// DecisionRefusalError reports that the upstream model semantically refused one
+// or more individual decision questions rather than failing availability.
+type DecisionRefusalError struct {
+	Questions []string
+}
+
+func (e *DecisionRefusalError) Error() string {
+	if e == nil || len(e.Questions) == 0 {
+		return "decision question refused"
+	}
+	if len(e.Questions) == 1 {
+		return fmt.Sprintf("decision question %q refused", e.Questions[0])
+	}
+	return fmt.Sprintf("decision questions %q refused", e.Questions)
 }

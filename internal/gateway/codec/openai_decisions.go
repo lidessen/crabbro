@@ -255,9 +255,16 @@ func DecodeOpenAIDecisionsResponse(body []byte, req *ir.DecisionRequest) (*ir.De
 		return nil, err
 	}
 	r := &ir.DecisionResponse{Model: w.Model, Answers: map[string]ir.DecisionAnswer{}, Usage: ExtractUsageJSON(protocol.ProtocolOpenAIDecisions, body), Mode: "native", Calibrated: true}
+	var refused []string
+	var hasUnnamedRefusal bool
 	for _, a := range w.Answers {
 		if a.Type == "refusal" {
-			return nil, fmt.Errorf("decision question %q refused", a.Name)
+			if a.Name != "" {
+				refused = append(refused, a.Name)
+			} else {
+				hasUnnamedRefusal = true
+			}
+			continue
 		}
 		kind := a.Type
 		if kind == "predicate" {
@@ -272,12 +279,18 @@ func DecodeOpenAIDecisionsResponse(body []byte, req *ir.DecisionRequest) (*ir.De
 		for k, q := range req.Questions {
 			a, ok := r.Answers[k]
 			if !ok {
+				if len(refused) > 0 || hasUnnamedRefusal {
+					continue
+				}
 				return nil, fmt.Errorf("missing decision answer %q", k)
 			}
 			if a.Type != q.Type {
 				return nil, fmt.Errorf("decision answer %q has wrong type", k)
 			}
 		}
+	}
+	if len(refused) > 0 || hasUnnamedRefusal {
+		return nil, &ir.DecisionRefusalError{Questions: refused}
 	}
 	return r, nil
 }

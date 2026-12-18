@@ -239,6 +239,18 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 		} else {
 			dresp, err = e.Bridge.DecodeDecisionResponse(cand, bridgeState, respBytes)
 			if err != nil {
+				var refusalErr *ir.DecisionRefusalError
+				if errors.As(err, &refusalErr) {
+					_, usage := e.recordDecisionRefusal(
+						cand, sel.Route.ID, "", respBytes,
+						latMs, latMs, &accountedAttempts, &attempts, scrubVals, refusalErr,
+					)
+					if rec != nil {
+						rec.Gateway.Attempts = attempts
+						e.finalizeRecord(rec, cand, attempts, usage, http.StatusUnprocessableEntity, resp.Header, respBytes, needBridge, scrubVals, started, ErrKindDecisionRefusal)
+					}
+					return nil, refusalErr
+				}
 				fc := ClassifyHTTPFailure(http.StatusBadGateway, []byte(err.Error()), nil, cand.Plan.ID, e.health(), cand.CredentialRef)
 				e.applyFailure(cand, fc, time.Since(attStart).Milliseconds(), sel.Route.ID, "", http.StatusBadGateway, &accountedAttempts)
 				lastErr = err

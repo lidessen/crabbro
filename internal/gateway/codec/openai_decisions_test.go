@@ -2,6 +2,7 @@ package codec
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -96,6 +97,64 @@ func TestOpenAIDecisionsIngressURL(t *testing.T) {
 		u, err := BuildUpstreamURL(base, config.ProtocolOpenAIDecisions, "decisions", "m", "", false)
 		if err != nil || u != "https://api.openai.com/v1/decisions" {
 			t.Fatalf("url %q: %v", u, err)
+		}
+	}
+}
+
+func TestOpenAIDecisionsRefusalClassification(t *testing.T) {
+	req := &ir.DecisionRequest{
+		Model: "gpt-6-luna",
+		State: "hello",
+		Questions: map[string]ir.DecisionQuestion{
+			"a": {Type: ir.DecisionKindNoul, Instructions: "a?"},
+			"x": {Type: ir.DecisionKindNoul, Instructions: "x?"},
+		},
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			name: "single refusal",
+			body: `{"model":"gpt-6-luna","answers":[{"name":"x","type":"refusal"}]}`,
+			want: []string{"x"},
+		},
+		{
+			name: "mixed answered and refused",
+			body: `{"model":"gpt-6-luna","answers":[{"name":"a","type":"predicate","probability":0.8},{"name":"x","type":"refusal","reason":"policy"}]}`,
+			want: []string{"x"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeOpenAIDecisionsResponse([]byte(tc.body), req)
+			var refusalErr *ir.DecisionRefusalError
+			if !errors.As(err, &refusalErr) {
+				t.Fatalf("got err %v, want *ir.DecisionRefusalError", err)
+			}
+			if !reflect.DeepEqual(refusalErr.Questions, tc.want) {
+				t.Fatalf("refused questions = %v, want %v", refusalErr.Questions, tc.want)
+			}
+			if err.Error() != `decision question "x" refused` {
+				t.Fatalf("err.Error() = %q", err.Error())
+			}
+		})
+	}
+
+	for _, bad := range []string{
+		`{"answers":[{"name":"a","type":"predicate","probability":0.8}]}`,
+		`{"answers":[{"name":"a","type":"bogus"},{"name":"x","type":"refusal"}]}`,
+		`{"answers":[{"name":"a","type":"choice","choice":"yes"},{"name":"x","type":"refusal"}]}`,
+		`{not json`,
+	} {
+		_, err := DecodeOpenAIDecisionsResponse([]byte(bad), req)
+		if err == nil {
+			t.Fatalf("expected error for %s", bad)
+		}
+		var refusalErr *ir.DecisionRefusalError
+		if errors.As(err, &refusalErr) {
+			t.Fatalf("malformed response %s misclassified as DecisionRefusalError: %v", bad, err)
 		}
 	}
 }

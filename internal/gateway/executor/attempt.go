@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/ir"
+	"github.com/lidessen/crabbro/internal/gateway/ledger"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/scrub"
@@ -468,6 +471,12 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 		case config.ProtocolGeminiDecisions:
 			_, decErr = codec.DecodeGeminiDecisionResponse(respBytes, a.geminiDecisionReq, cand.Target.Model)
 		}
+		var refusalErr *ir.DecisionRefusalError
+		if cand.EndpointProto == config.ProtocolOpenAIDecisions && errors.As(decErr, &refusalErr) {
+			// Same-protocol openai-decisions supports native per-question refusal
+			// answers; pass through the 200 payload without retrying or cooling health.
+			decErr = nil
+		}
 		if decErr != nil {
 			msg := secret.ScrubText(decErr.Error(), scrubVals...)
 			fc := ClassifyHTTPFailure(http.StatusBadGateway, []byte(msg), nil, cand.Plan.ID, e.health(), cand.CredentialRef)
@@ -480,6 +489,10 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 		var trErr error
 		outStatus, outHdr, outBody, usage, trErr = e.Bridge.TranslateResponse(cand, ingress, bridgeState, resp.StatusCode, resp.Header, respBytes)
 		if trErr != nil {
+			var refusalErr *ir.DecisionRefusalError
+			if errors.As(trErr, &refusalErr) {
+				return e.finishDecisionRefusal(a, latMs, respBytes, refusalErr)
+			}
 			fc := ClassifyHTTPFailure(http.StatusBadGateway, []byte(trErr.Error()), nil, cand.Plan.ID, e.health(), cand.CredentialRef)
 			e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts)
 			*attempts = append(*attempts, shared.GatewayAttempt{
@@ -516,6 +529,69 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 
 	e.recordSuccess(sel, cand, usage, ttftMs, time.Since(exStarted).Milliseconds(), 0, accountedAttempts, a.retry)
 	e.finalizeRecord(rec, cand, *attempts, usage, outStatus, outHdr, outBody, needBridge, scrubVals, exStarted, "")
+	return attemptOutcome{committed: true}
+}
+
+func (e *Executor) recordDecisionRefusal(
+	cand router.Candidate, routeID, sessionKey string, respBytes []byte,
+	latMs, ttftMs int64, accountedAttempts *int, attempts *[]shared.GatewayAttempt,
+	scrubVals []string, refusalErr *ir.DecisionRefusalError,
+) (string, shared.TokenUsage) {
+	msg := secret.ScrubText(refusalErr.Error(), scrubVals...)
+	*attempts = append(*attempts, shared.GatewayAttempt{
+		Plan:          cand.Plan.ID,
+		CredentialRef: cand.CredentialRef,
+		Model:         cand.Target.Model,
+		Protocol:      cand.EndpointProto,
+		Status:        http.StatusUnprocessableEntity,
+		ErrorKind:     ErrKindDecisionRefusal,
+		ErrorMessage:  msg,
+		LatencyMs:     latMs,
+	})
+	usage := codec.ExtractUsageJSON(cand.EndpointProto, respBytes)
+	if e.Ledger != nil {
+		_ = e.Ledger.Record(ledger.UsageEntry{
+			Timestamp:        time.Now().UTC(),
+			PlanID:           cand.Plan.ID,
+			Model:            cand.Target.Model,
+			Protocol:         cand.EndpointProto,
+			RouteID:          routeID,
+			SessionKey:       sessionKey,
+			Status:           http.StatusUnprocessableEntity,
+			ErrorKind:        ErrKindDecisionRefusal,
+			InputTokens:      usage.InputTokens,
+			OutputTokens:     usage.OutputTokens,
+			CacheReadTokens:  usage.CacheReadTokens,
+			CacheWriteTokens: usage.CacheWriteTokens,
+			ReasoningTokens:  usage.ReasoningTokens,
+			TotalTokens:      usage.Total(),
+			TTFTMs:           ttftMs,
+			DurationMs:       latMs,
+			IsRetry:          accountedAttempts != nil && *accountedAttempts > 0,
+		})
+	}
+	return msg, usage
+}
+
+func (e *Executor) finishDecisionRefusal(a *candidateAttempt, latMs int64, respBytes []byte, refusalErr *ir.DecisionRefusalError) attemptOutcome {
+	msg, usage := e.recordDecisionRefusal(
+		a.cand, a.sel.Route.ID, a.sel.Signals.SessionKey, respBytes,
+		latMs, a.ttftMs, a.accountedAttempts, a.attempts, a.scrubVals, refusalErr,
+	)
+	payload, _ := json.Marshal(map[string]any{
+		"error": map[string]any{
+			"type":    ErrKindDecisionRefusal,
+			"code":    ErrKindDecisionRefusal,
+			"message": msg,
+		},
+	})
+	a.w.Header().Set("Content-Type", "application/json")
+	setTraceHeaders(a.w.Header(), a.sel.Route.ID, a.cand, len(*a.attempts), a.needBridge)
+	a.w.Header().Del("Content-Length")
+	a.w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	a.w.WriteHeader(http.StatusUnprocessableEntity)
+	_, _ = a.w.Write(payload)
+	e.finalizeRecord(a.rec, a.cand, *a.attempts, usage, http.StatusUnprocessableEntity, a.w.Header(), payload, a.needBridge, a.scrubVals, a.exStarted, ErrKindDecisionRefusal)
 	return attemptOutcome{committed: true}
 }
 

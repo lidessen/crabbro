@@ -17,6 +17,7 @@ const (
 	ErrKindContextOverflow     = "context_overflow"
 	ErrKindVendorRejection     = "vendor_rejection"
 	ErrKindClientBadRequest    = "client_bad_request"
+	ErrKindDecisionRefusal     = "decision_refusal"
 	ErrKindUpstreamUnavailable = "upstream_unavailable"
 )
 

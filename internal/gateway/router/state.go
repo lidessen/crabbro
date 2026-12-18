@@ -338,7 +338,7 @@ func NewWarmHealthStore(db *ledger.Store, now time.Time) *HealthStore {
 		return h
 	}
 	for _, e := range entries {
-		if e.Model == "" || e.Status == 499 || e.ErrorKind == "client_canceled" || e.ErrorKind == "downstream_stream" || (e.Status == 0 && e.ErrorKind == "") {
+		if e.Model == "" || e.Status == 499 || e.ErrorKind == "client_canceled" || e.ErrorKind == "downstream_stream" || e.ErrorKind == "decision_refusal" || (e.Status == 0 && e.ErrorKind == "") {
 			continue
 		}
 		a := AttemptMetrics{
