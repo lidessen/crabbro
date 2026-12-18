@@ -3,11 +3,13 @@ package executor
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
@@ -159,6 +161,14 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	upReq.Header.Del(router.UrgencyHeader)
 	if needBridge {
 		stripSourceProtocolHeaders(upReq.Header, ingress.Protocol, cand.EndpointProto)
+		// The Anthropic bridge strips X-Claude-* even when the target accepts this ID.
+		if ingress.Protocol == config.ProtocolAnthropic && isCommandCodeGeneration(upReq) {
+			for key, values := range r.Header {
+				if strings.EqualFold(key, "X-Claude-Code-Session-Id") {
+					upReq.Header[key] = append([]string(nil), values...)
+				}
+			}
+		}
 	}
 	upReq.Header.Del("Accept-Encoding")
 	upReq.Header.Set("Content-Type", "application/json")
@@ -181,6 +191,7 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 		*attempts = append(*attempts, shared.GatewayAttempt{Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Model: cand.Target.Model, Protocol: cand.EndpointProto, Status: http.StatusBadRequest, ErrorKind: ErrKindClientBadRequest, ErrorMessage: secret.ScrubText(err.Error(), scrubVals...)})
 		return &attemptOutcome{retryable: false, errMsg: secret.ScrubText(err.Error(), scrubVals...)}
 	}
+	a.ensureCommandCodeSession(upReq)
 	upBody, err = auth.Prepare(upReq, upBody)
 	if err != nil {
 		ttftTimer.Stop()
@@ -191,6 +202,46 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	a.needBridge, a.bridgeState, a.upBody = needBridge, bridgeState, upBody
 	a.tr, a.upReq, a.ttftTimer = tr, upReq, ttftTimer
 	return nil
+}
+
+func isCommandCodeGeneration(req *http.Request) bool {
+	if req.Method != http.MethodPost || !strings.EqualFold(req.URL.Hostname(), "api.commandcode.ai") {
+		return false
+	}
+	switch req.URL.Path {
+	case "/v1/chat/completions", "/v1/responses", "/v1/messages":
+		return true
+	}
+	return false
+}
+
+func (a *candidateAttempt) ensureCommandCodeSession(req *http.Request) {
+	if !isCommandCodeGeneration(req) {
+		return
+	}
+	codec.DropInvalidAgentSessions(req.Header)
+	if codec.AgentSessionID(req.Header) != "" {
+		return
+	}
+
+	var id string
+	if a.sel != nil {
+		id = a.sel.Signals.SessionKey
+	}
+	if id == "" {
+		if a.retry != nil {
+			id = a.retry.commandCodeSessionID
+		}
+		if id == "" {
+			id = uuid.NewV4().String()
+			if a.retry != nil {
+				a.retry.commandCodeSessionID = id
+			}
+		}
+	} else if !codec.ValidSessionID(id) {
+		id = fmt.Sprintf("%x", sha256.Sum256([]byte(id)))
+	}
+	req.Header.Set("CommandCode-Session-Id", id)
 }
 
 func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {

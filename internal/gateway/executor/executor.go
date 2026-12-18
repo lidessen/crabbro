@@ -252,9 +252,10 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 // when another candidate later succeeds in the same request, so a malformed
 // client payload cannot cool every candidate at once.
 type vendorRetry struct {
-	rejected   map[string]struct{}
-	candidates []vendorRejection
-	index      map[[2]string]int
+	commandCodeSessionID string
+	rejected             map[string]struct{}
+	candidates           []vendorRejection
+	index                map[[2]string]int
 }
 
 type vendorRejection struct {
