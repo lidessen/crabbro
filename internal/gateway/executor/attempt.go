@@ -3,7 +3,6 @@ package executor
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"uuid"
 
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
@@ -36,6 +34,7 @@ type candidateAttempt struct {
 	attempts             *[]shared.GatewayAttempt
 	accountedAttempts    *int
 	retry                *vendorRetry
+	state                *provider.AttemptState
 	exStarted, attStart  time.Time
 	auth                 Authenticator
 	scrubVals            []string
@@ -104,16 +103,6 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	} else {
 		upBody, bridgeState, err = e.Bridge.BuildUpstreamBody(cand, ingress, rawBody)
 	}
-	if err == nil && e.Providers != nil {
-		upBody, err = e.Providers.AdaptRequest(provider.TargetContext{
-			ProviderID:    cand.Plan.Provider,
-			PlanID:        cand.Plan.ID,
-			CredentialRef: cand.CredentialRef,
-			Protocol:      cand.EndpointProto,
-			BaseURL:       cand.Endpoint.BaseURL,
-			Model:         cand.Target.Model,
-		}, upBody)
-	}
 	if err != nil {
 		*attempts = append(*attempts, shared.GatewayAttempt{
 			Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,
@@ -164,14 +153,6 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	upReq.Header.Del(router.UrgencyHeader)
 	if needBridge {
 		stripSourceProtocolHeaders(upReq.Header, ingress.Protocol, cand.EndpointProto)
-		// The Anthropic bridge strips X-Claude-* even when the target accepts this ID.
-		if ingress.Protocol == config.ProtocolAnthropic && isCommandCodeGeneration(upReq) {
-			for key, values := range r.Header {
-				if strings.EqualFold(key, "X-Claude-Code-Session-Id") {
-					upReq.Header[key] = append([]string(nil), values...)
-				}
-			}
-		}
 	}
 	upReq.Header.Del("Accept-Encoding")
 	upReq.Header.Set("Content-Type", "application/json")
@@ -179,8 +160,43 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	if upReq.Header.Get("User-Agent") == "" {
 		upReq.Header.Set("User-Agent", "crabbro-gateway/1.0")
 	}
-	upBody, err = e.transformUpstreamRequest(upReq, upBody, cand)
-	if err == nil && cand.EndpointProto == config.ProtocolAnthropic && !strings.EqualFold(upReq.URL.Hostname(), "api.anthropic.com") {
+	targetCtx := candidateTargetContext(cand)
+	var sessionKey string
+	if a.sel != nil {
+		sessionKey = a.sel.Signals.SessionKey
+	}
+	state := a.state
+	if state == nil && a.retry != nil {
+		state = &a.retry.state
+	}
+	if e.Providers != nil {
+		attemptIn := &provider.AttemptInput{
+			Headers: upReq.Header,
+			Body:    upBody,
+		}
+		err = e.Providers.AdaptAttempt(provider.AttemptContext{
+			Target:          targetCtx,
+			IngressProtocol: ingress.Protocol,
+			Action:          ingress.Action,
+			Method:          upReq.Method,
+			TargetPath:      upReq.URL.Path,
+			SessionKey:      sessionKey,
+			IngressHeaders:  r.Header,
+			State:           state,
+		}, attemptIn, cand.Endpoint.AuthHeader)
+		if err == nil {
+			if attemptIn.Headers == nil {
+				attemptIn.Headers = make(http.Header)
+			}
+			upReq.Header = attemptIn.Headers
+			upBody = attemptIn.Body
+			enforcePostAdapterHeaders(upReq.Header, cand.Endpoint, cand.EndpointProto)
+		}
+	}
+	if err == nil {
+		upBody, err = e.transformUpstreamRequest(upReq, upBody, cand)
+	}
+	if err == nil && cand.EndpointProto == config.ProtocolAnthropic && !e.isNativeAnthropic(targetCtx) {
 		upBody, err = codec.NormalizeAnthropicCompatibleMessages(upBody)
 		if err == nil {
 			upBody, err = codec.NormalizeAnthropicCompatibleTools(upBody)
@@ -194,7 +210,6 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 		*attempts = append(*attempts, shared.GatewayAttempt{Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Model: cand.Target.Model, Protocol: cand.EndpointProto, Status: http.StatusBadRequest, ErrorKind: ErrKindClientBadRequest, ErrorMessage: secret.ScrubText(err.Error(), scrubVals...)})
 		return &attemptOutcome{retryable: false, errMsg: secret.ScrubText(err.Error(), scrubVals...)}
 	}
-	a.ensureCommandCodeSession(upReq)
 	upBody, err = auth.Prepare(upReq, upBody)
 	if err != nil {
 		ttftTimer.Stop()
@@ -207,44 +222,46 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	return nil
 }
 
-func isCommandCodeGeneration(req *http.Request) bool {
-	if req.Method != http.MethodPost || !strings.EqualFold(req.URL.Hostname(), "api.commandcode.ai") {
-		return false
+func candidateTargetContext(cand router.Candidate) provider.TargetContext {
+	ctx := provider.TargetContext{
+		CredentialRef: cand.CredentialRef,
+		Protocol:      cand.EndpointProto,
+		Model:         cand.Target.Model,
 	}
-	switch req.URL.Path {
-	case "/v1/chat/completions", "/v1/responses", "/v1/messages":
-		return true
+	if cand.Endpoint != nil {
+		ctx.BaseURL = cand.Endpoint.BaseURL
 	}
-	return false
-}
-
-func (a *candidateAttempt) ensureCommandCodeSession(req *http.Request) {
-	if !isCommandCodeGeneration(req) {
-		return
-	}
-	codec.DropInvalidAgentSessions(req.Header)
-	if codec.AgentSessionID(req.Header) != "" {
-		return
-	}
-
-	var id string
-	if a.sel != nil {
-		id = a.sel.Signals.SessionKey
-	}
-	if id == "" {
-		if a.retry != nil {
-			id = a.retry.commandCodeSessionID
-		}
-		if id == "" {
-			id = uuid.NewV4().String()
-			if a.retry != nil {
-				a.retry.commandCodeSessionID = id
+	if cand.Plan != nil {
+		ctx.ProviderID = cand.Plan.Provider
+		ctx.PlanID = cand.Plan.ID
+		if len(cand.Plan.Endpoints) > 0 {
+			ctx.Endpoints = make(map[string]string, len(cand.Plan.Endpoints))
+			for proto, ep := range cand.Plan.Endpoints {
+				if ep != nil {
+					ctx.Endpoints[proto] = ep.BaseURL
+				}
 			}
 		}
-	} else if !codec.ValidSessionID(id) {
-		id = fmt.Sprintf("%x", sha256.Sum256([]byte(id)))
 	}
-	req.Header.Set("CommandCode-Session-Id", id)
+	return ctx
+}
+
+func enforcePostAdapterHeaders(h http.Header, ep codec.AuthEndpoint, proto string) {
+	if h == nil {
+		return
+	}
+	stripProxyHopHeaders(h)
+	h.Del("Host")
+	h.Del("Content-Length")
+	codec.InjectCredential(h, ep, proto, "")
+}
+
+func (e *Executor) isNativeAnthropic(target provider.TargetContext) bool {
+	if e == nil || e.Providers == nil {
+		return false
+	}
+	mod, ok := e.Providers.Resolve(target)
+	return ok && mod.Spec().Quirks.NativeAnthropic
 }
 
 func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {

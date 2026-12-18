@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -11,7 +12,7 @@ import (
 	"github.com/lidessen/crabbro/pkg/api"
 )
 
-func boolPtr(v bool) *bool       { return &v }
+func boolPtr(v bool) *bool          { return &v }
 func float64Ptr(v float64) *float64 { return &v }
 
 var openaiModule = SpecModule{ProviderSpec{
@@ -26,17 +27,27 @@ var openaiModule = SpecModule{ProviderSpec{
 	},
 }}
 
-var anthropicModule = SpecModule{ProviderSpec{
-	ID:                "anthropic",
-	DisplayName:       "Anthropic",
-	DefaultBaseURL:    "https://api.anthropic.com",
-	DefaultEndpoints:  []string{protocol.ProtocolAnthropic},
-	PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
-	Endpoints: map[string]EndpointDefault{
-		protocol.ProtocolAnthropic: {BaseURL: "https://api.anthropic.com", APIVersion: "2023-06-01"},
-	},
-	Quirks: ProviderQuirks{NativeAnthropic: true},
-}}
+type anthropicProvider struct{}
+
+func (anthropicProvider) Spec() ProviderSpec {
+	return ProviderSpec{
+		ID:                "anthropic",
+		DisplayName:       "Anthropic",
+		DefaultBaseURL:    "https://api.anthropic.com",
+		DefaultEndpoints:  []string{protocol.ProtocolAnthropic},
+		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+		Endpoints: map[string]EndpointDefault{
+			protocol.ProtocolAnthropic: {BaseURL: "https://api.anthropic.com", APIVersion: "2023-06-01"},
+		},
+		Quirks: ProviderQuirks{NativeAnthropic: true},
+	}
+}
+
+func (anthropicProvider) Match(t TargetContext) bool {
+	return hasEndpointHost(t, "api.anthropic.com")
+}
+
+var anthropicModule Module = anthropicProvider{}
 
 var googleModule = SpecModule{ProviderSpec{
 	ID:                "google",
@@ -72,6 +83,23 @@ var typesafeModule = SpecModule{ProviderSpec{
 
 func matchName(t TargetContext, name string) bool {
 	return strings.Contains(strings.ToLower(t.PlanID+" "+t.CredentialRef), name)
+}
+
+func hasEndpointHost(t TargetContext, host string) bool {
+	if t.BaseURL != "" {
+		return urlHostnameEqual(t.BaseURL, host)
+	}
+	for _, raw := range t.Endpoints {
+		if urlHostnameEqual(raw, host) {
+			return true
+		}
+	}
+	return false
+}
+
+func urlHostnameEqual(raw, host string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && strings.EqualFold(u.Hostname(), host)
 }
 
 type deepseekModule struct{}

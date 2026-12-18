@@ -252,10 +252,10 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 // when another candidate later succeeds in the same request, so a malformed
 // client payload cannot cool every candidate at once.
 type vendorRetry struct {
-	commandCodeSessionID string
-	rejected             map[string]struct{}
-	candidates           []vendorRejection
-	index                map[[2]string]int
+	state      provider.AttemptState
+	rejected   map[string]struct{}
+	candidates []vendorRejection
+	index      map[[2]string]int
 }
 
 type vendorRejection struct {
@@ -333,8 +333,12 @@ func (e *Executor) tryCandidate(
 	sel *router.Selection, ingress codec.IngressInfo, rawBody []byte,
 	attempts *[]shared.GatewayAttempt, accountedAttempts *int, retry *vendorRetry, exStarted time.Time,
 ) attemptOutcome {
+	var state *provider.AttemptState
+	if retry != nil {
+		state = &retry.state
+	}
 	a := &candidateAttempt{r: r, w: w, rec: rec, cand: cand, sel: sel, ingress: ingress,
-		rawBody: rawBody, attempts: attempts, accountedAttempts: accountedAttempts, retry: retry,
+		rawBody: rawBody, attempts: attempts, accountedAttempts: accountedAttempts, retry: retry, state: state,
 		exStarted: exStarted, attStart: time.Now()}
 	if outcome := e.prepareUpstreamRequest(a); outcome != nil {
 		if a.cancelReq != nil {

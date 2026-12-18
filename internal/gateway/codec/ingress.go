@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
@@ -19,66 +18,14 @@ import (
 
 var profilePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
-var agentSessionHeaders = []string{
-	"CommandCode-Session-Id",
-	"X-Claude-Code-Session-Id",
-	"session-id",
-	"session_id",
-	"x-session-affinity",
-	"x-deepseek-harness-session-id",
-	"agent-session-id",
-	"x-session-id",
-}
-
 // ValidSessionID checks the wire value before trimming any whitespace.
-func ValidSessionID(id string) bool {
-	if len(id) == 0 || len(id) > 256 {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		if id[i] < 0x20 || id[i] > 0x7e {
-			return false
-		}
-	}
-	return strings.TrimSpace(id) != ""
-}
-
-func sessionHeader(h http.Header, name string) string {
-	for key, values := range h {
-		if strings.EqualFold(key, name) {
-			for _, value := range values {
-				if ValidSessionID(value) {
-					return strings.TrimSpace(value)
-				}
-			}
-		}
-	}
-	return ""
-}
+func ValidSessionID(id string) bool { return protocol.ValidSessionID(id) }
 
 // AgentSessionID returns the first valid ID in Command Code priority order.
-func AgentSessionID(h http.Header) string {
-	for _, name := range agentSessionHeaders {
-		if id := sessionHeader(h, name); id != "" {
-			return id
-		}
-	}
-	return ""
-}
+func AgentSessionID(h http.Header) string { return protocol.AgentSessionID(h) }
 
 // DropInvalidAgentSessions prevents malformed values from masking valid fallbacks upstream.
-func DropInvalidAgentSessions(h http.Header) {
-	for key, values := range h {
-		if slices.ContainsFunc(agentSessionHeaders, func(name string) bool { return strings.EqualFold(key, name) }) {
-			values = slices.DeleteFunc(values, func(value string) bool { return !ValidSessionID(value) })
-			if len(values) == 0 {
-				delete(h, key)
-			} else {
-				h[key] = values
-			}
-		}
-	}
-}
+func DropInvalidAgentSessions(h http.Header) { protocol.DropInvalidAgentSessions(h) }
 
 // IngressInfo describes the normalized wire metadata of an incoming gateway call.
 type IngressInfo struct {
@@ -126,7 +73,7 @@ func ParseIngress(r *http.Request, body []byte) (IngressInfo, error) {
 		Profile:     profile,
 		CleanPath:   cleanPath,
 		CleanQuery:  cleanQuery,
-		SessionHint: sessionHeader(r.Header, "X-Crabbro-Session"),
+		SessionHint: protocol.SessionHeader(r.Header, "X-Crabbro-Session"),
 	}
 
 	if info.SessionHint == "" {

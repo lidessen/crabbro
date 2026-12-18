@@ -1,14 +1,18 @@
 package provider
 
 import (
-	"fmt"
-
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
+	"strings"
+	"uuid"
 
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/pkg/api"
 )
+
+const commandCodeSessionStateKey = "commandcode:session_id"
 
 type commandcodeModule struct{}
 
@@ -26,12 +30,62 @@ func (commandcodeModule) Spec() ProviderSpec {
 			protocol.ProtocolAnthropic:       {BaseURL: "https://api.commandcode.ai"},
 		},
 		Models: map[string]ModelDefault{
-			"glm-5.4":           {},
+			"glm-5.4":             {},
 			"deepseek-v4.1-flash": {},
 		},
 	}
 }
-func (commandcodeModule) Match(t TargetContext) bool { return matchName(t, "commandcode") }
+func (commandcodeModule) Match(t TargetContext) bool {
+	return matchName(t, "commandcode") || hasEndpointHost(t, "api.commandcode.ai")
+}
+
+func isCommandCodeGenerationPath(path string) bool {
+	switch path {
+	case "/v1/chat/completions", "/v1/responses", "/v1/messages":
+		return true
+	}
+	return false
+}
+
+// AdaptAttempt injects CommandCode-Session-Id for CommandCode generation calls,
+// preserving X-Claude-Code-Session-Id across Anthropic bridges and sharing
+// fallback UUIDs across retries via AttemptState.
+func (commandcodeModule) AdaptAttempt(ctx AttemptContext, req *AttemptInput) error {
+	if req == nil || ctx.Method != http.MethodPost || !isCommandCodeGenerationPath(ctx.TargetPath) {
+		return nil
+	}
+	if req.Headers == nil {
+		req.Headers = make(http.Header)
+	}
+	// The Anthropic bridge strips X-Claude-* even when the target accepts this ID.
+	if ctx.IngressProtocol == protocol.ProtocolAnthropic && ctx.Target.Protocol != protocol.ProtocolAnthropic {
+		for key, values := range ctx.IngressHeaders {
+			if strings.EqualFold(key, "X-Claude-Code-Session-Id") {
+				req.Headers[key] = append([]string(nil), values...)
+			}
+		}
+	}
+	protocol.DropInvalidAgentSessions(req.Headers)
+	if protocol.AgentSessionID(req.Headers) != "" {
+		return nil
+	}
+	id := ctx.SessionKey
+	if id == "" {
+		if ctx.State != nil {
+			id = ctx.State.GetString(commandCodeSessionStateKey)
+		}
+		if id == "" {
+			id = uuid.NewV4().String()
+			if ctx.State != nil {
+				ctx.State.SetString(commandCodeSessionStateKey, id)
+			}
+		}
+	} else if !protocol.ValidSessionID(id) {
+		id = fmt.Sprintf("%x", sha256.Sum256([]byte(id)))
+	}
+	req.Headers.Set("CommandCode-Session-Id", id)
+	return nil
+}
 func (commandcodeModule) ProbeQuota(c context.Context, h *http.Client, t TargetContext, k string) (api.RemoteQuotaJSON, error) {
 	return probeEndpoint(c, h, t, k, "https://api.commandcode.ai/alpha/billing/credits", true, false, parseCommandcodeQuota)
 }

@@ -658,3 +658,66 @@ func TestBuiltinCatalogsAndInvariants(t *testing.T) {
 		t.Fatalf("unexpected typesafe catalog: %+v", ts)
 	}
 }
+
+func TestBuiltinAnthropicAndCommandCodeHooks(t *testing.T) {
+	anthMod, ok := DefaultRegistry.LookupModule("anthropic")
+	if !ok {
+		t.Fatal("missing anthropic module")
+	}
+	anthMatcher, ok := anthMod.(Matcher)
+	if !ok {
+		t.Fatal("anthropic module must implement Matcher for legacy plans")
+	}
+	if !anthMatcher.Match(TargetContext{BaseURL: "https://api.anthropic.com"}) ||
+		!anthMatcher.Match(TargetContext{Endpoints: map[string]string{protocol.ProtocolAnthropic: "https://API.Anthropic.com:443"}}) ||
+		anthMatcher.Match(TargetContext{BaseURL: "https://api.anthropic.com.example"}) ||
+		anthMatcher.Match(TargetContext{PlanID: "anthropic", BaseURL: "https://mirror.example"}) {
+		t.Fatal("unexpected anthropic Matcher behavior")
+	}
+
+	ccMod, ok := DefaultRegistry.LookupModule("commandcode")
+	if !ok {
+		t.Fatal("missing commandcode module")
+	}
+	ccMatcher := ccMod.(Matcher)
+	if !ccMatcher.Match(TargetContext{BaseURL: "https://API.CommandCode.ai:443"}) ||
+		!ccMatcher.Match(TargetContext{PlanID: "my-commandcode", BaseURL: "https://custom.example"}) ||
+		ccMatcher.Match(TargetContext{BaseURL: "https://api.commandcode.ai.example"}) ||
+		ccMatcher.Match(TargetContext{BaseURL: "https://other.example", Endpoints: map[string]string{protocol.ProtocolAnthropic: "https://api.commandcode.ai"}}) {
+		t.Fatal("unexpected commandcode Matcher behavior")
+	}
+
+	state := &AttemptState{}
+	in := &AttemptInput{Headers: http.Header{}}
+	ctx := AttemptContext{
+		Target:          TargetContext{ProviderID: "commandcode", Protocol: protocol.ProtocolOpenAIChat, BaseURL: "https://mirror.commandcode.example"},
+		IngressProtocol: protocol.ProtocolAnthropic,
+		Method:          http.MethodPost,
+		TargetPath:      "/v1/chat/completions",
+		IngressHeaders:  http.Header{"X-Claude-Code-Session-Id": []string{"claude-sess"}},
+		State:           state,
+	}
+	if err := DefaultRegistry.AdaptAttempt(ctx, in); err != nil {
+		t.Fatalf("AdaptAttempt bridge preserve failed: %v", err)
+	}
+	if in.Headers.Get("X-Claude-Code-Session-Id") != "claude-sess" || in.Headers.Get("CommandCode-Session-Id") != "" {
+		t.Fatalf("unexpected bridge headers: %+v", in.Headers)
+	}
+
+	ctx.IngressHeaders = http.Header{}
+	inNoHdr := &AttemptInput{Headers: http.Header{}}
+	if err := DefaultRegistry.AdaptAttempt(ctx, inNoHdr); err != nil {
+		t.Fatalf("AdaptAttempt uuid generation failed: %v", err)
+	}
+	firstUUID := inNoHdr.Headers.Get("CommandCode-Session-Id")
+	if firstUUID == "" {
+		t.Fatal("expected generated CommandCode-Session-Id")
+	}
+	inRetry := &AttemptInput{Headers: http.Header{}}
+	if err := DefaultRegistry.AdaptAttempt(ctx, inRetry); err != nil {
+		t.Fatalf("AdaptAttempt retry failed: %v", err)
+	}
+	if inRetry.Headers.Get("CommandCode-Session-Id") != firstUUID {
+		t.Fatalf("retry UUID mismatch: got %q want %q", inRetry.Headers.Get("CommandCode-Session-Id"), firstUUID)
+	}
+}
