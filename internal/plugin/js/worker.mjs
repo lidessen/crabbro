@@ -101,6 +101,34 @@ parentPort.on("message", async (msg) => {
       parentPort.postMessage({ type: "result", id: msg.id, result });
       return;
     }
+    if (msg.type === "provider.adaptAttempt") {
+      const fn = plugin.providers?.[msg.providerId]?.adaptAttempt;
+      if (typeof fn !== "function") throw new Error("unknown provider adaptAttempt hook");
+      const result = await fn({
+        target: msg.target || {},
+        ingressProtocol: msg.ingressProtocol || "",
+        action: msg.action || "",
+        method: msg.method || "",
+        targetPath: msg.targetPath || "",
+        sessionKey: msg.sessionKey || "",
+        ingressHeaders: msg.ingressHeaders || {},
+        headers: msg.headers || {},
+        body: msg.body || "",
+        state: msg.state || {},
+      });
+      parentPort.postMessage({ type: "result", id: msg.id, result: result || null });
+      return;
+    }
+    if (msg.type === "provider.quota.probe") {
+      const fn = plugin.providers?.[msg.providerId]?.probeQuota;
+      if (typeof fn !== "function") throw new Error("unknown provider probeQuota hook");
+      const result = await fn({
+        target: msg.target || {},
+        fetch: (url, opts) => broker("quota.fetch", { quotaCallId: msg.quotaCallId, url, ...(opts || {}) }),
+      });
+      parentPort.postMessage({ type: "result", id: msg.id, result: result || null });
+      return;
+    }
     if (msg.type === "describe") {
       parentPort.postMessage({
         type: "result",

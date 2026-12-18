@@ -22,6 +22,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/executor"
 	"github.com/lidessen/crabbro/internal/gateway/ir"
 	"github.com/lidessen/crabbro/internal/gateway/ledger"
+	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/secret"
@@ -33,6 +34,7 @@ import (
 // Options configures the LLM & Decision Gateway daemon subsystem.
 type Options struct {
 	OnConfigChange func(*config.Snapshot)
+	Providers      *provider.Registry
 	ListenAddr     string
 	Token          string
 	CaptureMode    string // preview | metadata-only | off
@@ -46,6 +48,7 @@ type Options struct {
 type Gateway struct {
 	ListenAddr string
 	Token      string
+	Providers  *provider.Registry
 	Config     *config.Store
 	Ledger     *ledger.Store
 	Secrets    *secret.Store
@@ -83,7 +86,11 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 		opt.UsageRetention = shared.DefaultGatewayUsageRetention
 	}
 
-	cfg := config.Open(opt.RootDir)
+	reg := opt.Providers
+	if reg == nil {
+		reg = provider.DefaultRegistry
+	}
+	cfg := config.OpenWithRegistry(opt.RootDir, reg)
 	ldg, err := ledger.Open(filepath.Join(opt.RootDir, "usage.db"), opt.UsageRetention)
 	if err != nil {
 		return nil, err
@@ -93,8 +100,10 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 	health := router.NewWarmHealthStore(ldg, time.Now())
 	rtr := router.New(secrets, sess, health, ldg)
 	qs := quota.New(secrets, opt.RootDir)
+	qs.SetProviders(reg)
 	rtr.Quotas = qs
 	exec := executor.New(rtr, secrets, ldg, sink)
+	exec.Providers = reg
 	exec.Bridge = codec.NewBridge()
 	exec.CaptureMode = opt.CaptureMode
 	exec.MaxRequestBody = opt.MaxRequestBody
@@ -102,6 +111,7 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 	gw := &Gateway{
 		ListenAddr: opt.ListenAddr,
 		Token:      opt.Token,
+		Providers:  reg,
 		Config:     cfg,
 		Ledger:     ldg,
 		Secrets:    secrets,
@@ -749,6 +759,15 @@ func (g *Gateway) Preview(ctx context.Context, req shared.GatewayPreviewRequest)
 
 // Reload reloads plans and routes from disk.
 func (g *Gateway) Reload() ([]shared.Diagnostic, bool) {
+	if g == nil || g.Config == nil {
+		return nil, true
+	}
+	g.mu.Lock()
+	closed := g.closed
+	g.mu.Unlock()
+	if closed {
+		return nil, true
+	}
 	return g.Config.Reload()
 }
 

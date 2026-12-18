@@ -18,6 +18,7 @@ import (
 	"github.com/lidessen/crabbro/internal/decision"
 	"github.com/lidessen/crabbro/internal/fixture"
 	"github.com/lidessen/crabbro/internal/gateway"
+	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/history"
 	"github.com/lidessen/crabbro/internal/inspect"
 	"github.com/lidessen/crabbro/internal/mitm"
@@ -58,6 +59,8 @@ type Server struct {
 	Decision *decision.Client
 	// Plugins is the Node host supervisor. Nil disables plugin routes.
 	Plugins *plugin.Manager
+	// Providers is the unified built-in and plugin provider registry.
+	Providers *provider.Registry
 	// Secrets is the shared mode-0600 credential store.
 	Secrets *secret.Store
 	// Gateway is the multi-protocol LLM & Decision gateway. Nil disables it.
@@ -146,6 +149,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/v1/gateway/stop", s.handleGatewayStop)
 	s.mux.HandleFunc("/v1/gateway/status", s.handleGatewayStatus)
 	s.mux.HandleFunc("/v1/gateway/plans", s.handleGatewayPlans)
+	s.mux.HandleFunc("/v1/gateway/providers", s.handleGatewayProviders)
 	s.mux.HandleFunc("/v1/gateway/quotas/refresh", s.handleGatewayQuotaRefresh)
 	s.mux.HandleFunc("/v1/gateway/quotas/reset", s.handleGatewayQuotaReset)
 	s.mux.HandleFunc("/v1/gateway/plans/", s.handleGatewayPlanAction)

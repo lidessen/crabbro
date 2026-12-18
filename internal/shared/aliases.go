@@ -84,9 +84,13 @@ type (
 	GatewayRouteListResponse  = api.GatewayRouteListResponse
 	GatewayUsageBucket        = api.GatewayUsageBucket
 	GatewayUsageResponse      = api.GatewayUsageResponse
-	GatewayPreviewRequest     = api.GatewayPreviewRequest
-	GatewayPreviewResponse    = api.GatewayPreviewResponse
-	PlanAutoResetSpec         = api.PlanAutoResetSpec
+	GatewayPreviewRequest       = api.GatewayPreviewRequest
+	GatewayPreviewResponse      = api.GatewayPreviewResponse
+	GatewayProviderEndpoint     = api.GatewayProviderEndpoint
+	GatewayProviderModel        = api.GatewayProviderModel
+	GatewayProviderStatus       = api.GatewayProviderStatus
+	GatewayProviderListResponse = api.GatewayProviderListResponse
+	PlanAutoResetSpec           = api.PlanAutoResetSpec
 	GatewayQuotaResetRequest  = api.GatewayQuotaResetRequest
 	GatewayQuotaResetResponse = api.GatewayQuotaResetResponse
 )

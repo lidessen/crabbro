@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/lidessen/crabbro/internal/decision"
+	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
@@ -43,10 +44,14 @@ type Manager struct {
 	IdleGrace time.Duration
 	HeapMB    int
 
-	mu        sync.Mutex
-	pendingMu sync.Mutex
-	state     diskState
-	cmd       *exec.Cmd
+	mu             sync.Mutex
+	pendingMu      sync.Mutex
+	state          diskState
+	reg            *provider.Registry
+	onProviderSync func()
+	quotaMu        sync.Mutex
+	quotaSessions  map[string]*quotaProbeSession
+	cmd            *exec.Cmd
 	conn      net.Conn
 	pending   map[string]chan map[string]any
 	active    map[string]bool // packages the host has been told to start, this host run
@@ -108,9 +113,26 @@ func NewManager(dir string, secrets *secret.Store) (*Manager, error) {
 // Close stops the host process.
 func (m *Manager) Close() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
 	m.closed = true
+	reg := m.reg
+	pkgIDs := make([]string, 0, len(m.state.Packages))
+	for _, p := range m.state.Packages {
+		pkgIDs = append(pkgIDs, p.ID)
+	}
 	m.stopLocked()
+	m.mu.Unlock()
+	m.quotaMu.Lock()
+	m.quotaSessions = nil
+	m.quotaMu.Unlock()
+	if reg != nil {
+		for _, id := range pkgIDs {
+			reg.UnregisterPlugin(id)
+		}
+	}
 }
 
 func (m *Manager) stopLocked() {
@@ -333,16 +355,24 @@ func (m *Manager) Describe(id string) (map[string]any, error) {
 }
 
 func (m *Manager) activate(rec PackageRecord, cfg map[string]any) error {
+	return m.activateWithTimeout(context.Background(), rec, cfg, 5*time.Second)
+}
+
+func (m *Manager) activateWithTimeout(ctx context.Context, rec PackageRecord, cfg map[string]any, timeout time.Duration) error {
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return fmt.Errorf("plugin manager is closed")
+	}
 	known := m.active[rec.ID]
 	m.mu.Unlock()
 	if known {
 		return nil
 	}
-	_, err := m.roundTrip(context.Background(), map[string]any{
+	_, err := m.roundTrip(ctx, map[string]any{
 		"type": "activate", "package": rec.ID, "entry": filepath.Join(rec.Path, rec.Entry),
 		"isolation": rec.Isolation, "heapMb": m.HeapMB, "permissions": rec.Permissions, "config": cfg,
-	}, 5*time.Second)
+	}, timeout)
 	if err != nil {
 		return fmt.Errorf("activate: %w", err)
 	}
@@ -352,6 +382,18 @@ func (m *Manager) activate(rec PackageRecord, cfg map[string]any) error {
 	}
 	m.mu.Unlock()
 	return nil
+}
+
+// deactivateIfRunning stops an active worker without launching the Node host if idle.
+func (m *Manager) deactivateIfRunning(id string) {
+	m.mu.Lock()
+	running := m.conn != nil && m.cmd != nil && m.cmd.ProcessState == nil
+	delete(m.active, id)
+	m.mu.Unlock()
+	if !running {
+		return
+	}
+	_, _ = m.roundTrip(context.Background(), map[string]any{"type": "deactivate", "package": id}, time.Second)
 }
 
 // forget drops what the manager believes about a package being started.
@@ -370,6 +412,9 @@ func (m *Manager) terminate(id string) error {
 func (m *Manager) ensureHost() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return fmt.Errorf("plugin manager is closed")
+	}
 	if m.conn != nil && m.cmd != nil && m.cmd.ProcessState == nil {
 		return nil
 	}
@@ -540,7 +585,9 @@ func (m *Manager) handleBroker(conn net.Conn, msg map[string]any) {
 	delete(payload, "apiKey")
 	delete(payload, "endpoint")
 	delete(payload, "authorization")
-	delete(payload, "headers")
+	if op != "quota.fetch" {
+		delete(payload, "headers")
+	}
 	var body any
 	var err error
 	switch op {
@@ -550,6 +597,8 @@ func (m *Manager) handleBroker(conn net.Conn, msg map[string]any) {
 		err = fmt.Errorf("permission denied")
 	case "net.fetch":
 		err = fmt.Errorf("permission denied")
+	case "quota.fetch":
+		body, err = m.brokerQuotaFetch(pkg, payload)
 	case "fs.read", "fs.write":
 		body, err = m.brokerFS(pkg, op, payload)
 	case "secrets.get":
@@ -584,7 +633,11 @@ func (m *Manager) handleBroker(conn net.Conn, msg map[string]any) {
 	}
 	reply := map[string]any{"type": "brokerResult", "id": id, "package": pkg, "payload": body}
 	if err != nil {
-		reply["error"] = "broker failed"
+		if op == "quota.fetch" {
+			reply["error"] = err.Error()
+		} else {
+			reply["error"] = "broker failed"
+		}
 		reply["payload"] = nil
 	}
 	_ = m.writeTo(conn, reply)

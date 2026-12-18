@@ -10,6 +10,7 @@ import (
 
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/scrub"
 	"github.com/lidessen/crabbro/internal/siwc"
@@ -118,9 +119,84 @@ func (a *siwcAuthenticator) ProcessResponse(resp *http.Response, stream bool) er
 	}
 	return nil
 }
+type pluginAuthenticator struct {
+	executor  *Executor
+	candidate router.Candidate
+	plugin    provider.PluginAuthenticator
+	value     string
+	values    []string
+	refreshed bool
+}
+
+func (a *pluginAuthenticator) Load(ctx context.Context) error {
+	if a.executor == nil || a.executor.Secrets == nil {
+		return errors.New("secret store is not configured")
+	}
+	res, err := a.plugin.Prepare(ctx)
+	if err != nil {
+		return errors.New("plugin auth prepare failed")
+	}
+	val, err := a.executor.Secrets.Get(res.CredentialRef)
+	if err != nil {
+		return err
+	}
+	a.value = val
+	if val != "" {
+		a.values = append(a.values, val)
+	}
+	return nil
+}
+
+func (a *pluginAuthenticator) Prepare(req *http.Request, body []byte) ([]byte, error) {
+	codec.InjectCredential(req.Header, a.candidate.Endpoint, a.candidate.EndpointProto, a.value)
+	return body, nil
+}
+
+func (a *pluginAuthenticator) HandleUnauthorized(ctx context.Context, req *http.Request, body []byte) (bool, error) {
+	if a.refreshed {
+		return false, nil
+	}
+	res, err := a.plugin.Refresh(ctx)
+	if err != nil {
+		return false, errors.New("plugin auth refresh failed")
+	}
+	if !res.Retry {
+		return false, nil
+	}
+	val, err := a.executor.Secrets.Get(res.CredentialRef)
+	if err != nil {
+		return false, errors.New("plugin auth refresh failed")
+	}
+	a.value = val
+	if val != "" {
+		a.values = append(a.values, val)
+	}
+	a.refreshed = true
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	req.ContentLength = int64(len(body))
+	codec.InjectCredential(req.Header, a.candidate.Endpoint, a.candidate.EndpointProto, a.value)
+	return true, nil
+}
+
+func (a *pluginAuthenticator) ScrubValues() []string                      { return a.values }
+func (a *pluginAuthenticator) ProcessResponse(*http.Response, bool) error { return nil }
+func (a *pluginAuthenticator) DecisionAllowed() bool                      { return true }
+
 func (e *Executor) authenticator(c router.Candidate) Authenticator {
-	if a := c.Plan.SIWC; a != nil {
-		return &siwcAuthenticator{executor: e, candidate: c, ref: a.SessionRef}
+	if c.Plan != nil {
+		if a := c.Plan.SIWC; a != nil {
+			return &siwcAuthenticator{executor: e, candidate: c, ref: a.SessionRef}
+		}
+	}
+	if e != nil && e.Providers != nil {
+		target := candidateTargetContext(c)
+		if mod, ok := e.Providers.Resolve(target); ok {
+			if ap, ok := mod.(provider.AuthenticatorProvider); ok {
+				if pa, ok := ap.PluginAuthenticatorFor(target); ok && pa != nil {
+					return &pluginAuthenticator{executor: e, candidate: c, plugin: *pa}
+				}
+			}
+		}
 	}
 	return &keyAuthenticator{executor: e, candidate: c}
 }

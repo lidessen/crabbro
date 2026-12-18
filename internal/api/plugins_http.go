@@ -74,6 +74,15 @@ func (s *Server) handlePluginByID(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"removed": id})
 		return
 	}
+	if len(parts) == 2 && (parts[1] == "enable" || parts[1] == "disable") && r.Method == http.MethodPost {
+		enabled := parts[1] == "enable"
+		if err := s.Plugins.SetEnabled(id, enabled); err != nil {
+			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "enabled": enabled})
+		return
+	}
 	if len(parts) >= 2 && parts[1] == "tools" && r.Method == http.MethodGet {
 		desc, err := s.Plugins.Describe(id)
 		if err != nil {

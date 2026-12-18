@@ -15,10 +15,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/secret"
+	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/siwc"
 )
 
@@ -38,7 +41,7 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		fmt.Println(gatewayAuthUsage + "\n  providers [--pretty]\n  " + gatewayAuthLoginUsage + "\n  status [--pretty]\n  logout <plan-id>")
 		return nil
 	case "providers":
-		return gatewayAuthProviders(args[1:], os.Stdout)
+		return gatewayAuthProvidersFor(cfg, args[1:], os.Stdout)
 	case "status":
 		return gatewaySIWCStatus(cfg, args[1:])
 	case "login":
@@ -112,6 +115,10 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 }
 
 func gatewayAuthProviders(args []string, out io.Writer) error {
+	return gatewayAuthProvidersFor(nil, args, out)
+}
+
+func gatewayAuthProvidersFor(cfg *clientConfig, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("gateway auth providers", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	pretty := fs.Bool("pretty", false, "Human-readable output")
@@ -121,18 +128,32 @@ func gatewayAuthProviders(args []string, out io.Writer) error {
 	} else if err != nil || fs.NArg() != 0 {
 		return errors.New("usage: crabbro gateway auth providers [--pretty]")
 	}
+	providers, _ := resolveCLIProviders(cfg)
 	type entry struct {
 		ID               string   `json:"id"`
 		DisplayName      string   `json:"displayName"`
+		Source           string   `json:"source,omitempty"`
+		PluginID         string   `json:"pluginId,omitempty"`
 		AuthMethods      []string `json:"authMethods"`
 		DefaultBaseURL   string   `json:"defaultBaseUrl"`
 		DefaultEndpoints []string `json:"defaultEndpoints"`
 	}
-	list := make([]entry, 0)
-	for _, p := range provider.List() {
-		e := entry{ID: p.ID, DisplayName: p.DisplayName, AuthMethods: []string{}, DefaultBaseURL: p.DefaultBaseURL, DefaultEndpoints: append([]string{}, p.DefaultEndpoints...)}
-		for _, m := range gatewayLoginMethods(p) {
-			e.AuthMethods = append(e.AuthMethods, string(m))
+	list := make([]entry, 0, len(providers))
+	for _, p := range providers {
+		e := entry{
+			ID:               p.ID,
+			DisplayName:      p.DisplayName,
+			Source:           p.Source,
+			PluginID:         p.PluginID,
+			AuthMethods:      append([]string{}, p.AuthMethods...),
+			DefaultBaseURL:   p.DefaultBaseURL,
+			DefaultEndpoints: append([]string{}, p.DefaultEndpoints...),
+		}
+		if e.AuthMethods == nil {
+			e.AuthMethods = []string{}
+		}
+		if e.DefaultEndpoints == nil {
+			e.DefaultEndpoints = []string{}
 		}
 		list = append(list, e)
 	}
@@ -141,6 +162,180 @@ func gatewayAuthProviders(args []string, out io.Writer) error {
 		enc.SetIndent("", "  ")
 	}
 	return enc.Encode(list)
+}
+
+func gatewayProvidersCmd(cfg *clientConfig, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("gateway providers", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	pretty := fs.Bool("pretty", false, "Human-readable output")
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		_, err = fmt.Fprintln(out, "usage: crabbro gateway providers [--pretty]")
+		return err
+	} else if err != nil || fs.NArg() != 0 {
+		return errors.New("usage: crabbro gateway providers [--pretty]")
+	}
+	providers, _ := resolveCLIProviders(cfg)
+	if !*pretty {
+		return json.NewEncoder(out).Encode(shared.GatewayProviderListResponse{Providers: providers})
+	}
+	for _, p := range providers {
+		src := p.Source
+		if src == "" {
+			src = "builtin"
+		}
+		if p.PluginID != "" {
+			src = src + "(" + p.PluginID + ")"
+		}
+		eps := append([]string{}, p.DefaultEndpoints...)
+		if len(eps) == 0 && len(p.Endpoints) > 0 {
+			for k := range p.Endpoints {
+				eps = append(eps, k)
+			}
+			sort.Strings(eps)
+		}
+		fmt.Fprintf(out, "%-18s %-20s source=%-24s auth=%s endpoints=%s\n",
+			p.ID, p.DisplayName, src, strings.Join(p.AuthMethods, ","), strings.Join(eps, ","))
+	}
+	return nil
+}
+
+func resolveCLIProviders(cfg *clientConfig) ([]shared.GatewayProviderStatus, *provider.Registry) {
+	reg := offlineCLIProviderRegistry(cfg != nil)
+	if cfg != nil && (cfg.UDS != "" || cfg.TCP != "") {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		items, err := cfg.apiClient().ListGatewayProviders(ctx)
+		cancel()
+		if err == nil {
+			for _, item := range items {
+				if item.Source == "plugin" {
+					if _, exists := reg.LookupModule(item.ID); !exists {
+						spec := providerSpecFromStatus(item)
+						owner := item.PluginID
+						if owner == "" {
+							owner = item.ID
+						}
+						_ = reg.RegisterPluginProvider(owner, spec)
+					}
+				}
+			}
+			return items, reg
+		}
+	}
+	specs := reg.List()
+	out := make([]shared.GatewayProviderStatus, 0, len(specs))
+	for _, p := range specs {
+		methods := make([]string, 0, len(p.PluginAuthMethods))
+		for _, m := range gatewayLoginMethods(p) {
+			methods = append(methods, string(m))
+		}
+		if len(methods) == 0 {
+			for _, m := range p.PluginAuthMethods {
+				methods = append(methods, string(m.Kind))
+			}
+		}
+		defEndpoints := append([]string{}, p.DefaultEndpoints...)
+		if defEndpoints == nil {
+			defEndpoints = []string{}
+		}
+		item := shared.GatewayProviderStatus{
+			ID:               p.ID,
+			DisplayName:      p.DisplayName,
+			Source:           "builtin",
+			AuthMethods:      methods,
+			DefaultBaseURL:   p.DefaultBaseURL,
+			DefaultEndpoints: defEndpoints,
+			DefaultModels:    append([]string(nil), p.DefaultModels...),
+			NativeAnthropic:  p.Quirks.NativeAnthropic,
+		}
+		if owner, isPlugin := reg.Owner(p.ID); isPlugin {
+			item.Source = "plugin"
+			item.PluginID = owner
+		}
+		if len(p.Endpoints) > 0 {
+			eps := make(map[string]shared.GatewayProviderEndpoint, len(p.Endpoints))
+			for proto, ep := range p.Endpoints {
+				eps[proto] = shared.GatewayProviderEndpoint{
+					BaseURL:    ep.BaseURL,
+					AuthHeader: ep.AuthHeader,
+					AuthPrefix: ep.AuthPrefix,
+					APIVersion: ep.APIVersion,
+				}
+			}
+			item.Endpoints = eps
+		}
+		out = append(out, item)
+	}
+	return out, reg
+}
+
+func offlineCLIProviderRegistry(includeInstalled bool) *provider.Registry {
+	reg := provider.NewRegistry()
+	if !includeInstalled {
+		return reg
+	}
+	installedPath := filepath.Join(expandPath("~/.crabbro"), "plugins", "installed.json")
+	b, err := os.ReadFile(installedPath)
+	if err != nil {
+		return reg
+	}
+	var state struct {
+		Packages []struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		} `json:"packages"`
+		Providers map[string][]provider.ProviderSpec `json:"providers"`
+	}
+	if json.Unmarshal(b, &state) != nil {
+		return reg
+	}
+	for _, pkg := range state.Packages {
+		if !pkg.Enabled {
+			continue
+		}
+		if specs := state.Providers[pkg.ID]; len(specs) > 0 {
+			_ = reg.RegisterPluginProviders(pkg.ID, specs)
+		}
+	}
+	return reg
+}
+
+func providerSpecFromStatus(item shared.GatewayProviderStatus) provider.ProviderSpec {
+	spec := provider.ProviderSpec{
+		ID:               item.ID,
+		DisplayName:      item.DisplayName,
+		DefaultBaseURL:   item.DefaultBaseURL,
+		DefaultEndpoints: append([]string(nil), item.DefaultEndpoints...),
+		DefaultModels:    append([]string(nil), item.DefaultModels...),
+		Quirks:           provider.ProviderQuirks{NativeAnthropic: item.NativeAnthropic},
+	}
+	for _, k := range item.AuthMethods {
+		spec.PluginAuthMethods = append(spec.PluginAuthMethods, provider.AuthMethodSpec{Kind: provider.AuthKind(k)})
+	}
+	if len(item.Endpoints) > 0 {
+		spec.Endpoints = make(map[string]provider.EndpointDefault, len(item.Endpoints))
+		for proto, ep := range item.Endpoints {
+			spec.Endpoints[proto] = provider.EndpointDefault{
+				BaseURL:    ep.BaseURL,
+				AuthHeader: ep.AuthHeader,
+				AuthPrefix: ep.AuthPrefix,
+				APIVersion: ep.APIVersion,
+			}
+		}
+	}
+	if len(item.Models) > 0 {
+		spec.Models = make(map[string]provider.ModelDefault, len(item.Models))
+		for id, mod := range item.Models {
+			spec.Models[id] = provider.ModelDefault{
+				Endpoints:       append([]string(nil), mod.Endpoints...),
+				Tier:            mod.Tier,
+				CodingScore:     mod.CodingScore,
+				ContextWindow:   mod.ContextWindow,
+				MaxOutputTokens: mod.MaxOutputTokens,
+				CacheTTL:        mod.CacheTTL,
+			}
+		}
+	}
+	return spec
 }
 
 var (

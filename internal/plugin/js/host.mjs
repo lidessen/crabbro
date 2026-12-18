@@ -58,7 +58,7 @@ function post(msg) {
 
 function startWorker(msg) {
   const existing = workers.get(msg.package);
-  if (existing && !existing.poisoned && !existing.exited) {
+  if (existing && !existing.poisoned && !existing.exited && !existing.terminating) {
     send({ type: "result", id: msg.id, ok: true });
     return;
   }
@@ -167,6 +167,8 @@ function onDaemon(msg) {
     case "describe":
     case "provider.auth.prepare":
     case "provider.auth.refresh":
+    case "provider.adaptAttempt":
+    case "provider.quota.probe":
       post(msg);
       return;
     case "brokerResult": {
@@ -182,8 +184,9 @@ function onDaemon(msg) {
         return;
       }
       slot.terminating = true;
+      workers.delete(msg.package);
       if (slot.child) slot.child.kill("SIGKILL");
-      else slot.worker.terminate();
+      else void slot.worker.terminate();
       setTimeout(() => {
         if (slot.worker && !slot.exited) {
           slot.poisoned = true;

@@ -45,11 +45,12 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 		}()
 	}
 
+	_, reg := resolveCLIProviders(cfg)
 	if target == "" {
 		if fromStdin || !gatewayAuthIsTerminal(input) {
 			return errors.New(gatewayAuthLoginFullUsage)
 		}
-		target, err = selectGatewayAuthProvider(method, input, out, prompt)
+		target, err = selectGatewayAuthProviderFromRegistry(reg, method, input, out, prompt)
 		if err != nil {
 			return err
 		}
@@ -80,7 +81,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 		return nil
 	}
 
-	p, isProvider := provider.Lookup(target)
+	p, isProvider := reg.Lookup(target)
 	explicitPlan := planID != ""
 	if !explicitPlan {
 		if isProvider {
@@ -93,7 +94,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 				return err
 			}
 		} else {
-			local, found, err := readGatewayAuthPlan(target)
+			local, found, err := readGatewayAuthPlanWithRegistry(target, reg)
 			if err != nil {
 				return err
 			}
@@ -125,7 +126,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 	if !gatewayPlanID.MatchString(planID) {
 		return errors.New("invalid gateway plan ID")
 	}
-	existing, _, err := readGatewayAuthPlan(planID)
+	existing, _, err := readGatewayAuthPlanWithRegistry(planID, reg)
 	if err != nil {
 		return err
 	}
@@ -147,7 +148,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 	if existing != nil {
 		return loginLocal(existing, method)
 	}
-	if p.DefaultBaseURL == "" || len(p.DefaultEndpoints) == 0 {
+	if (p.DefaultBaseURL == "" || len(p.DefaultEndpoints) == 0) && len(p.Endpoints) == 0 {
 		return errors.New("provider has no default endpoint; configure a plan manually")
 	}
 	refs := gatewaySIWCStatusEntry{PlanID: planID, SessionRef: planID + "_siwc_session", HostIDRef: planID + "_siwc_host"}
@@ -156,14 +157,27 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 		return errors.New("plan ID is too long for generated secret references")
 	}
 	endpoints := map[string]any{}
-	for _, ep := range p.DefaultEndpoints {
-		if method != provider.OAuthSIWC || ep == config.ProtocolOpenAIResponses {
-			endpoints[ep] = map[string]string{"baseUrl": p.DefaultBaseURL}
+	if len(p.DefaultEndpoints) > 0 && p.DefaultBaseURL != "" {
+		for _, ep := range p.DefaultEndpoints {
+			if method != provider.OAuthSIWC || ep == config.ProtocolOpenAIResponses {
+				endpoints[ep] = map[string]string{"baseUrl": p.DefaultBaseURL}
+			}
+		}
+	} else {
+		for proto, ep := range p.Endpoints {
+			if method != provider.OAuthSIWC || proto == config.ProtocolOpenAIResponses {
+				endpoints[proto] = map[string]string{"baseUrl": ep.BaseURL}
+			}
 		}
 	}
 	models := map[string]any{}
 	for _, model := range p.DefaultModels {
 		models[model] = map[string]any{}
+	}
+	if len(models) == 0 {
+		for model := range p.Models {
+			models[model] = map[string]any{}
+		}
 	}
 	placeholder := len(models) == 0
 	if placeholder {
@@ -179,7 +193,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 	if err != nil {
 		return errors.New("prepare gateway plan failed")
 	}
-	if _, diags := config.ValidatePlanBytes(planID+".yaml", planID, body); len(diags) != 0 {
+	if _, diags := config.ValidatePlanBytesWithRegistry(planID+".yaml", planID, body, reg); len(diags) != 0 {
 		return errors.New("provider defaults cannot form a valid gateway plan")
 	}
 	newRefs := []string{keyRef}
@@ -264,10 +278,18 @@ func gatewayLoginMethods(p provider.ProviderSpec) []provider.AuthKind {
 }
 
 func selectGatewayAuthProvider(method provider.AuthKind, input io.Reader, out io.Writer, inline *tuiPrompt) (string, error) {
+	return selectGatewayAuthProviderFromRegistry(provider.DefaultRegistry, method, input, out, inline)
+}
+
+func selectGatewayAuthProviderFromRegistry(reg *provider.Registry, method provider.AuthKind, input io.Reader, out io.Writer, inline *tuiPrompt) (string, error) {
+	if reg == nil {
+		reg = provider.DefaultRegistry
+	}
 	var choices []provider.ProviderSpec
-	for _, p := range provider.List() {
+	for _, p := range reg.List() {
 		methods := gatewayLoginMethods(p)
-		if p.DefaultBaseURL != "" && len(p.DefaultEndpoints) > 0 && len(methods) > 0 &&
+		hasEndpoint := (p.DefaultBaseURL != "" && len(p.DefaultEndpoints) > 0) || len(p.Endpoints) > 0
+		if hasEndpoint && len(methods) > 0 &&
 			(method == "" || slices.Contains(methods, method)) {
 			choices = append(choices, p)
 		}
@@ -433,6 +455,10 @@ func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, 
 }
 
 func readGatewayAuthPlan(id string) (*config.Plan, bool, error) {
+	return readGatewayAuthPlanWithRegistry(id, offlineCLIProviderRegistry(true))
+}
+
+func readGatewayAuthPlanWithRegistry(id string, reg *provider.Registry) (*config.Plan, bool, error) {
 	path := gatewayAuthPlanPath(id)
 	fi, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -445,7 +471,7 @@ func readGatewayAuthPlan(id string) (*config.Plan, bool, error) {
 	if err != nil {
 		return nil, false, errors.New("cannot read gateway plan")
 	}
-	p, diags := config.ValidatePlanBytes(id+".yaml", id, b)
+	p, diags := config.ValidatePlanBytesWithRegistry(id+".yaml", id, b, reg)
 	if len(diags) != 0 {
 		return nil, false, errors.New("existing gateway plan is invalid")
 	}

@@ -84,6 +84,16 @@ func (c *Client) ListGatewayRoutes(ctx context.Context) ([]api.GatewayRouteStatu
 	return out.Routes, err
 }
 
+// ListGatewayProviders is GET /v1/gateway/providers.
+func (c *Client) ListGatewayProviders(ctx context.Context) ([]api.GatewayProviderStatus, error) {
+	var out api.GatewayProviderListResponse
+	err := c.getJSON(ctx, "/v1/gateway/providers", &out)
+	if out.Providers == nil {
+		out.Providers = []api.GatewayProviderStatus{}
+	}
+	return out.Providers, err
+}
+
 // GatewayUsage is GET /v1/gateway/usage.
 func (c *Client) GatewayUsage(ctx context.Context, window, plan string) (api.GatewayUsageResponse, error) {
 	q := url.Values{}

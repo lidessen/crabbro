@@ -417,3 +417,43 @@ type GatewayPreviewResponse struct {
 	Decision *RouteDecision `json:"decision,omitempty"`
 	Error    string         `json:"error,omitempty"`
 }
+
+// GatewayProviderEndpoint describes a sanitized catalog endpoint on a provider.
+type GatewayProviderEndpoint struct {
+	BaseURL    string `json:"baseUrl"`
+	AuthHeader string `json:"authHeader,omitempty"`
+	AuthPrefix string `json:"authPrefix,omitempty"`
+	APIVersion string `json:"apiVersion,omitempty"`
+}
+
+// GatewayProviderModel describes a sanitized catalog model default on a provider.
+type GatewayProviderModel struct {
+	Endpoints       []string `json:"endpoints,omitempty"`
+	Tier            string   `json:"tier,omitempty"`
+	CodingScore     *float64 `json:"codingScore,omitempty"`
+	ContextWindow   int      `json:"contextWindow,omitempty"`
+	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
+	CacheTTL        string   `json:"cacheTtl,omitempty"`
+}
+
+// GatewayProviderStatus describes one registered built-in or plugin gateway provider.
+type GatewayProviderStatus struct {
+	ID               string                             `json:"id"`
+	DisplayName      string                             `json:"displayName"`
+	Source           string                             `json:"source,omitempty"`
+	PluginID         string                             `json:"pluginId,omitempty"`
+	AuthMethods      []string                           `json:"authMethods"`
+	DefaultBaseURL   string                             `json:"defaultBaseUrl"`
+	DefaultEndpoints []string                           `json:"defaultEndpoints"`
+	DefaultModels    []string                           `json:"defaultModels,omitempty"`
+	Endpoints        map[string]GatewayProviderEndpoint `json:"endpoints,omitempty"`
+	Models           map[string]GatewayProviderModel    `json:"models,omitempty"`
+	NativeAnthropic  bool                               `json:"nativeAnthropic,omitempty"`
+	HasAttemptHook   bool                               `json:"hasAttemptHook,omitempty"`
+	HasQuotaProbe    bool                               `json:"hasQuotaProbe,omitempty"`
+}
+
+// GatewayProviderListResponse is returned by GET /v1/gateway/providers.
+type GatewayProviderListResponse struct {
+	Providers []GatewayProviderStatus `json:"providers"`
+}

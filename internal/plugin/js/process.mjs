@@ -6,11 +6,22 @@ import { pathToFileURL } from "node:url";
 const chunks = [];
 let buffered = Buffer.alloc(0);
 
+const pending = new Map();
+let seq = 1;
+
 function send(obj) {
   const body = Buffer.from(JSON.stringify(obj));
   const head = Buffer.alloc(4);
   head.writeUInt32BE(body.length);
   process.stdout.write(Buffer.concat([head, body]));
+}
+
+function broker(op, payload) {
+  const id = "b" + seq++;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    send({ type: "broker", id, op, payload });
+  });
 }
 
 const entry = process.env.CRABBRO_PLUGIN_ENTRY;
@@ -24,6 +35,14 @@ function normalize(result) {
 }
 
 async function onMessage(msg) {
+  if (msg.type === "brokerResult") {
+    const waiter = pending.get(msg.id);
+    if (!waiter) return;
+    pending.delete(msg.id);
+    if (msg.error) waiter.reject(new Error(msg.error));
+    else waiter.resolve(msg.payload);
+    return;
+  }
   try {
     if (msg.type === "provider.auth.prepare" || msg.type === "provider.auth.refresh") {
       const auth = plugin.providers?.[msg.providerId]?.auth?.[msg.kind];
@@ -31,6 +50,34 @@ async function onMessage(msg) {
       if (typeof fn !== "function") throw new Error("unknown provider auth method");
       const result = await fn({ credentialRef: msg.credentialRef, instance: msg.instance });
       send({ type: "result", id: msg.id, result });
+      return;
+    }
+    if (msg.type === "provider.adaptAttempt") {
+      const fn = plugin.providers?.[msg.providerId]?.adaptAttempt;
+      if (typeof fn !== "function") throw new Error("unknown provider adaptAttempt hook");
+      const result = await fn({
+        target: msg.target || {},
+        ingressProtocol: msg.ingressProtocol || "",
+        action: msg.action || "",
+        method: msg.method || "",
+        targetPath: msg.targetPath || "",
+        sessionKey: msg.sessionKey || "",
+        ingressHeaders: msg.ingressHeaders || {},
+        headers: msg.headers || {},
+        body: msg.body || "",
+        state: msg.state || {},
+      });
+      send({ type: "result", id: msg.id, result: result || null });
+      return;
+    }
+    if (msg.type === "provider.quota.probe") {
+      const fn = plugin.providers?.[msg.providerId]?.probeQuota;
+      if (typeof fn !== "function") throw new Error("unknown provider probeQuota hook");
+      const result = await fn({
+        target: msg.target || {},
+        fetch: (url, opts) => broker("quota.fetch", { quotaCallId: msg.quotaCallId, url, ...(opts || {}) }),
+      });
+      send({ type: "result", id: msg.id, result: result || null });
       return;
     }
     if (msg.type === "describe") {

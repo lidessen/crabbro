@@ -24,6 +24,12 @@ type AuthRPC interface {
 	CallProviderAuth(context.Context, string, AuthRequest) (AuthResult, error)
 }
 
+// AuthenticatorProvider is an optional Module capability that resolves a
+// PluginAuthenticator for a target when plugin-managed authentication applies.
+type AuthenticatorProvider interface {
+	PluginAuthenticatorFor(TargetContext) (*PluginAuthenticator, bool)
+}
+
 // PluginAuthenticator bridges authentication lifecycle calls to a plugin host.
 type PluginAuthenticator struct {
 	RPC     AuthRPC

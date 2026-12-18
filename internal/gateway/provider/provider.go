@@ -626,6 +626,16 @@ func (r *Registry) RegisterPluginModule(pluginID string, m Module) error {
 
 // RegisterPluginModules registers a plugin's modules atomically into the unified store.
 func (r *Registry) RegisterPluginModules(pluginID string, mods []Module) error {
+	return r.registerPluginModules(pluginID, mods, false)
+}
+
+// ReplacePluginModules atomically replaces all modules owned by pluginID without
+// touching built-in providers or modules owned by other plugins.
+func (r *Registry) ReplacePluginModules(pluginID string, mods []Module) error {
+	return r.registerPluginModules(pluginID, mods, true)
+}
+
+func (r *Registry) registerPluginModules(pluginID string, mods []Module, replace bool) error {
 	if strings.TrimSpace(pluginID) == "" {
 		return fmt.Errorf("plugin id is required")
 	}
@@ -656,9 +666,20 @@ func (r *Registry) RegisterPluginModules(pluginID string, mods []Module) error {
 	for _, p := range specs {
 		if _, ok := r.modules[p.ID]; ok {
 			if owner, isPlugin := r.owner[p.ID]; isPlugin {
+				if replace && owner == pluginID {
+					continue
+				}
 				return fmt.Errorf("provider id %q already registered by plugin %q", p.ID, owner)
 			}
 			return fmt.Errorf("provider id %q collides with built-in provider", p.ID)
+		}
+	}
+	if replace {
+		for id, owner := range r.owner {
+			if owner == pluginID {
+				delete(r.owner, id)
+				delete(r.modules, id)
+			}
 		}
 	}
 	for i, p := range specs {
@@ -666,6 +687,18 @@ func (r *Registry) RegisterPluginModules(pluginID string, mods []Module) error {
 		r.owner[p.ID] = pluginID
 	}
 	return nil
+}
+
+// Owner returns the owning plugin ID for a plugin-registered provider, or false
+// for built-in and unknown providers.
+func (r *Registry) Owner(providerID string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	owner, ok := r.owner[providerID]
+	return owner, ok
 }
 
 func (r *Registry) UnregisterPlugin(pluginID string) {

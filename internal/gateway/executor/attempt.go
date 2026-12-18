@@ -279,8 +279,12 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 		if authErr != nil {
 			resp.Body.Close()
 			ttftTimer.Stop()
-			*attempts = append(*attempts, shared.GatewayAttempt{Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Status: http.StatusUnauthorized, ErrorKind: ErrKindAuthError, ErrorMessage: "SIWC refresh failed"})
-			return &attemptOutcome{status: http.StatusUnauthorized, errMsg: "SIWC refresh failed"}
+			msg := secret.ScrubText(authErr.Error(), scrubVals...)
+			if msg == "" {
+				msg = "authentication refresh failed"
+			}
+			*attempts = append(*attempts, shared.GatewayAttempt{Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Status: http.StatusUnauthorized, ErrorKind: ErrKindAuthError, ErrorMessage: msg})
+			return &attemptOutcome{status: http.StatusUnauthorized, errMsg: msg}
 		}
 		if retry {
 			resp.Body.Close()

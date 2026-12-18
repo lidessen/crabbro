@@ -12,7 +12,7 @@ import (
 
 func cmdPlugin(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro plugin <install|list|inspect|tools|invoke|uninstall|instance|host>")
+		return fmt.Errorf("usage: crabbro plugin <install|list|inspect|tools|invoke|enable|disable|uninstall|instance|host>")
 	}
 	switch args[0] {
 	case "list":
@@ -36,6 +36,11 @@ func cmdPlugin(cfg *clientConfig, args []string) error {
 			return fmt.Errorf("usage: crabbro plugin tools <id>")
 		}
 		return printAPI(cfg, http.MethodGet, "/v1/plugins/"+args[1]+"/tools", nil)
+	case "enable", "disable":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: crabbro plugin %s <id>", args[0])
+		}
+		return printAPI(cfg, http.MethodPost, "/v1/plugins/"+args[1]+"/"+args[0], nil)
 	case "uninstall":
 		if len(args) < 2 {
 			return fmt.Errorf("usage: crabbro plugin uninstall <id>")

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,10 +35,31 @@ type InstanceRecord struct {
 	Credentials map[string]string `json:"credentials,omitempty"`
 }
 
+// QuotaProbeSpec declares a Go-executed HTTP quota probe for a plugin provider.
+type QuotaProbeSpec struct {
+	Endpoint      string `json:"endpoint"`
+	Method        string `json:"method,omitempty"`
+	AuthHeader    string `json:"authHeader,omitempty"`
+	AuthPrefix    string `json:"authPrefix,omitempty"`
+	PlanTierField string `json:"planTierField,omitempty"`
+	BalanceField  string `json:"balanceField,omitempty"`
+	UsagePctField string `json:"usagePctField,omitempty"`
+	ResetAtField  string `json:"resetAtField,omitempty"`
+}
+
+// ProviderRuntime declares optional JS hook flags and declarative quota probe metadata.
+type ProviderRuntime struct {
+	HasAttemptHook bool            `json:"hasAttemptHook,omitempty"`
+	HasQuotaProbe  bool            `json:"hasQuotaProbe,omitempty"`
+	HasAuthHook    bool            `json:"hasAuthHook,omitempty"`
+	QuotaProbe     *QuotaProbeSpec `json:"quotaProbe,omitempty"`
+}
+
 type diskState struct {
-	Packages  []PackageRecord                    `json:"packages"`
-	Instances []InstanceRecord                   `json:"instances"`
-	Providers map[string][]provider.ProviderSpec `json:"providers,omitempty"`
+	Packages        []PackageRecord                      `json:"packages"`
+	Instances       []InstanceRecord                     `json:"instances"`
+	Providers       map[string][]provider.ProviderSpec   `json:"providers,omitempty"`
+	ProviderRuntime map[string]map[string]ProviderRuntime `json:"providerRuntime,omitempty"`
 }
 
 func (m *Manager) load() error {
@@ -119,11 +141,21 @@ func (m *Manager) Install(src string, enable bool) (PackageRecord, error) {
 		rec.Isolation = "process"
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	prevPackages := append([]PackageRecord(nil), m.state.Packages...)
+	prevProviders, hadPrevProviders := m.state.Providers[rec.ID]
+	prevRuntime, hadPrevRuntime := m.state.ProviderRuntime[rec.ID]
 	if m.state.Providers == nil {
 		m.state.Providers = make(map[string][]provider.ProviderSpec)
 	}
+	if m.state.ProviderRuntime == nil {
+		m.state.ProviderRuntime = make(map[string]map[string]ProviderRuntime)
+	}
 	m.state.Providers[rec.ID] = meta.Providers
+	if len(meta.ProviderRuntime) > 0 {
+		m.state.ProviderRuntime[rec.ID] = meta.ProviderRuntime
+	} else {
+		delete(m.state.ProviderRuntime, rec.ID)
+	}
 	replaced := false
 	for i := range m.state.Packages {
 		if m.state.Packages[i].ID == rec.ID {
@@ -134,18 +166,104 @@ func (m *Manager) Install(src string, enable bool) (PackageRecord, error) {
 	if !replaced {
 		m.state.Packages = append(m.state.Packages, rec)
 	}
+	restoreState := func() {
+		m.state.Packages = prevPackages
+		if hadPrevProviders {
+			m.state.Providers[rec.ID] = prevProviders
+		} else {
+			delete(m.state.Providers, rec.ID)
+		}
+		if hadPrevRuntime {
+			m.state.ProviderRuntime[rec.ID] = prevRuntime
+		} else {
+			delete(m.state.ProviderRuntime, rec.ID)
+		}
+	}
+	reg := m.reg
+	if reg != nil {
+		if enable {
+			if err := reg.ReplacePluginModules(rec.ID, m.buildModulesLocked(rec.ID)); err != nil {
+				restoreState()
+				m.mu.Unlock()
+				return PackageRecord{}, err
+			}
+		} else {
+			reg.UnregisterPlugin(rec.ID)
+		}
+	}
 	if err := m.save(); err != nil {
+		restoreState()
+		if reg != nil {
+			prevPkg := m.packageByID(rec.ID)
+			if prevPkg != nil && prevPkg.Enabled {
+				_ = reg.ReplacePluginModules(rec.ID, m.buildModulesLocked(rec.ID))
+			} else {
+				reg.UnregisterPlugin(rec.ID)
+			}
+		}
+		m.mu.Unlock()
 		return PackageRecord{}, err
 	}
+	m.mu.Unlock()
+	if !enable {
+		m.deactivateIfRunning(rec.ID)
+	}
+	m.notifyProviderSync()
 	return rec, nil
+}
+
+// SetEnabled enables or disables an installed plugin, syncing its providers and
+// terminating its worker when disabled.
+func (m *Manager) SetEnabled(id string, enabled bool) error {
+	m.mu.Lock()
+	pkg := m.packageByID(id)
+	if pkg == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("plugin %q is not installed", id)
+	}
+	prevEnabled := pkg.Enabled
+	pkg.Enabled = enabled
+	reg := m.reg
+	if reg != nil {
+		if enabled {
+			if err := reg.ReplacePluginModules(id, m.buildModulesLocked(id)); err != nil {
+				pkg.Enabled = prevEnabled
+				m.mu.Unlock()
+				return err
+			}
+		} else {
+			reg.UnregisterPlugin(id)
+		}
+	}
+	if err := m.save(); err != nil {
+		pkg.Enabled = prevEnabled
+		if reg != nil {
+			if prevEnabled {
+				_ = reg.ReplacePluginModules(id, m.buildModulesLocked(id))
+			} else {
+				reg.UnregisterPlugin(id)
+			}
+		}
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
+	if !enabled {
+		m.deactivateIfRunning(id)
+	}
+	m.notifyProviderSync()
+	return nil
 }
 
 // Uninstall removes a package and its instances.
 func (m *Manager) Uninstall(id string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	prevPackages := append([]PackageRecord(nil), m.state.Packages...)
+	prevInstances := append([]InstanceRecord(nil), m.state.Instances...)
+	prevProviders, hadPrevProviders := m.state.Providers[id]
+	prevRuntime, hadPrevRuntime := m.state.ProviderRuntime[id]
 	var path string
-	next := m.state.Packages[:0]
+	next := make([]PackageRecord, 0, len(m.state.Packages))
 	for _, p := range m.state.Packages {
 		if p.ID == id {
 			path = p.Path
@@ -155,7 +273,8 @@ func (m *Manager) Uninstall(id string) error {
 	}
 	m.state.Packages = next
 	delete(m.state.Providers, id)
-	inst := m.state.Instances[:0]
+	delete(m.state.ProviderRuntime, id)
+	inst := make([]InstanceRecord, 0, len(m.state.Instances))
 	for _, in := range m.state.Instances {
 		if in.Plugin != id {
 			inst = append(inst, in)
@@ -163,11 +282,27 @@ func (m *Manager) Uninstall(id string) error {
 	}
 	m.state.Instances = inst
 	if err := m.save(); err != nil {
+		m.state.Packages = prevPackages
+		m.state.Instances = prevInstances
+		if hadPrevProviders {
+			m.state.Providers[id] = prevProviders
+		}
+		if hadPrevRuntime {
+			m.state.ProviderRuntime[id] = prevRuntime
+		}
+		m.mu.Unlock()
 		return err
 	}
+	reg := m.reg
+	m.mu.Unlock()
+	if reg != nil {
+		reg.UnregisterPlugin(id)
+	}
+	m.deactivateIfRunning(id)
 	if path != "" {
 		_ = os.RemoveAll(path)
 	}
+	m.notifyProviderSync()
 	return nil
 }
 
@@ -247,16 +382,55 @@ func (m *Manager) instanceByName(pluginID, name string) *InstanceRecord {
 }
 
 type packageMeta struct {
-	ID          string
-	Name        string
-	Version     string
-	Entry       string
-	API         string
-	Isolation   string
-	Permissions []string
-	Activation  []string
-	Match       Match
-	Providers   []provider.ProviderSpec
+	ID              string
+	Name            string
+	Version         string
+	Entry           string
+	API             string
+	Isolation       string
+	Permissions     []string
+	Activation      []string
+	Match           Match
+	Providers       []provider.ProviderSpec
+	ProviderRuntime map[string]ProviderRuntime
+}
+
+type rawProviderDecl struct {
+	provider.ProviderSpec
+	ProviderRuntime
+}
+
+func validateQuotaProbeSpec(providerID string, qp *QuotaProbeSpec) error {
+	if qp == nil {
+		return nil
+	}
+	u, err := url.Parse(strings.TrimSpace(qp.Endpoint))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("provider %q has invalid quotaProbe.endpoint", providerID)
+	}
+	if qp.Method != "" {
+		m := strings.ToUpper(strings.TrimSpace(qp.Method))
+		if m != "GET" && m != "POST" {
+			return fmt.Errorf("provider %q has invalid quotaProbe.method %q", providerID, qp.Method)
+		}
+		qp.Method = m
+	}
+	if qp.AuthHeader != "" && !validHeaderName(qp.AuthHeader) {
+		return fmt.Errorf("provider %q has invalid quotaProbe.authHeader %q", providerID, qp.AuthHeader)
+	}
+	return nil
+}
+
+func validHeaderName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", c)) {
+			return false
+		}
+	}
+	return true
 }
 
 func readPackage(dir string) (packageMeta, error) {
@@ -268,14 +442,14 @@ func readPackage(dir string) (packageMeta, error) {
 		Name    string `json:"name"`
 		Version string `json:"version"`
 		Crabbro struct {
-			ID          string                  `json:"id"`
-			API         string                  `json:"api"`
-			Entry       string                  `json:"entry"`
-			Isolation   string                  `json:"isolation"`
-			Permissions []string                `json:"permissions"`
-			Activation  []string                `json:"activation"`
-			Match       Match                   `json:"match"`
-			Providers   []provider.ProviderSpec `json:"providers"`
+			ID          string            `json:"id"`
+			API         string            `json:"api"`
+			Entry       string            `json:"entry"`
+			Isolation   string            `json:"isolation"`
+			Permissions []string          `json:"permissions"`
+			Activation  []string          `json:"activation"`
+			Match       Match             `json:"match"`
+			Providers   []rawProviderDecl `json:"providers"`
 		} `json:"crabbro"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
@@ -294,9 +468,20 @@ func readPackage(dir string) (packageMeta, error) {
 		}
 	}
 	registry := provider.NewRegistry()
-	for _, p := range raw.Crabbro.Providers {
+	specs := make([]provider.ProviderSpec, 0, len(raw.Crabbro.Providers))
+	runtimes := make(map[string]ProviderRuntime, len(raw.Crabbro.Providers))
+	for _, decl := range raw.Crabbro.Providers {
+		p := decl.ProviderSpec
 		if err := registry.RegisterPluginProvider(id, p); err != nil {
 			return packageMeta{}, fmt.Errorf("invalid provider declaration: %w", err)
+		}
+		rt := decl.ProviderRuntime
+		if err := validateQuotaProbeSpec(p.ID, rt.QuotaProbe); err != nil {
+			return packageMeta{}, fmt.Errorf("invalid provider declaration: %w", err)
+		}
+		specs = append(specs, p)
+		if rt.HasAttemptHook || rt.HasQuotaProbe || rt.HasAuthHook || rt.QuotaProbe != nil {
+			runtimes[p.ID] = rt
 		}
 	}
 	entry := raw.Crabbro.Entry
@@ -316,7 +501,8 @@ func readPackage(dir string) (packageMeta, error) {
 	}
 	return packageMeta{
 		ID: id, Name: raw.Name, Version: raw.Version, Entry: entry, API: raw.Crabbro.API,
-		Isolation: iso, Permissions: raw.Crabbro.Permissions, Activation: act, Match: raw.Crabbro.Match, Providers: raw.Crabbro.Providers,
+		Isolation: iso, Permissions: raw.Crabbro.Permissions, Activation: act, Match: raw.Crabbro.Match,
+		Providers: specs, ProviderRuntime: runtimes,
 	}, nil
 }
 

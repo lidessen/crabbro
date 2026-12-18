@@ -29,6 +29,7 @@ import (
 	"github.com/lidessen/crabbro/internal/fixture"
 	"github.com/lidessen/crabbro/internal/gateway"
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/history"
 	"github.com/lidessen/crabbro/internal/inspect"
 	"github.com/lidessen/crabbro/internal/mitm"
@@ -181,6 +182,8 @@ func run() error {
 	inspectRT.Scopes = sessions
 	pxy.Inspect = inspectRT
 	apiSrv.Inspect = inspectRT
+	providerRegistry := provider.NewRegistry()
+	apiSrv.Providers = providerRegistry
 	if pluginMgr != nil {
 		apiSrv.Plugins = pluginMgr
 	}
@@ -206,9 +209,14 @@ func run() error {
 
 	bridge := &offloadBridge{}
 	pxy.GatewayOffloader = bridge
-	gwCtrl := &gatewayController{addr: strings.TrimSpace(*gatewayAddr), bridge: bridge, api: apiSrv,
+	gwCtrl := &gatewayController{addr: strings.TrimSpace(*gatewayAddr), bridge: bridge, api: apiSrv, providers: providerRegistry,
 		options: gateway.Options{Token: *gatewayToken, CaptureMode: *gatewayCapture, MaxRequestBody: *gatewayMaxBody, UsageRetention: *gatewayUsageRetention, RootDir: filepath.Join(homeDir, "gateway")},
 		secrets: secretStore, sink: sink, rules: ruleStore,
+	}
+	if pluginMgr != nil {
+		if err := pluginMgr.BindProviderRegistry(providerRegistry, gwCtrl.reloadGateway); err != nil {
+			log.Printf("plugin providers: %v", err)
+		}
 	}
 	apiSrv.StartGateway = gwCtrl.Start
 	apiSrv.StopGateway = gwCtrl.Stop
@@ -368,15 +376,28 @@ func (b *offloadBridge) MaxRequestBody() int64 {
 }
 
 type gatewayController struct {
-	rules   *rule.RuleStore
-	mu      sync.Mutex
-	addr    string
-	gw      *gateway.Gateway
-	bridge  *offloadBridge
-	api     *api.Server
-	options gateway.Options
-	secrets *secret.Store
-	sink    capture.ExchangeSink
+	rules         *rule.RuleStore
+	mu            sync.Mutex
+	addr          string
+	gw            *gateway.Gateway
+	bridge        *offloadBridge
+	api           *api.Server
+	providers     *provider.Registry
+	options       gateway.Options
+	secrets       *secret.Store
+	sink          capture.ExchangeSink
+	reloadPending atomic.Bool
+}
+
+func (c *gatewayController) reloadGateway() {
+	if c == nil {
+		return
+	}
+	c.reloadPending.Store(true)
+	if gw := c.bridge.ptr.Load(); gw != nil {
+		c.reloadPending.Store(false)
+		gw.Reload()
+	}
 }
 
 func (c *gatewayController) Start(ctx context.Context, addr string) (shared.GatewayStatusResponse, error) {
@@ -410,6 +431,7 @@ func (c *gatewayController) Start(ctx context.Context, addr string) (shared.Gate
 	}
 	opts := c.options
 	opts.ListenAddr = addr
+	opts.Providers = c.providers
 	opts.OnConfigChange = c.syncOffloadRules
 	gw, err := gateway.New(opts, c.secrets, c.sink)
 	if err != nil {
@@ -426,6 +448,9 @@ func (c *gatewayController) Start(ctx context.Context, addr string) (shared.Gate
 	c.addr = addr
 	c.bridge.ptr.Store(gw)
 	c.api.SetGateway(gw)
+	if c.reloadPending.Swap(false) {
+		gw.Reload()
+	}
 	return gw.Status(), nil
 }
 func (c *gatewayController) Stop(ctx context.Context) (shared.GatewayStatusResponse, error) {

@@ -24,6 +24,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/secret"
+	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/siwc"
 )
 
@@ -838,5 +839,111 @@ models:
 	afterHostID, err := store.HostID(legacy.HostIDRef)
 	if err != nil || afterHostID != hostID {
 		t.Fatal("legacy host ID changed")
+	}
+}
+
+func TestGatewayProvidersOnlineAndOfflinePluginParity(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// 1. Offline fallback reads enabled plugin declarations from ~/.crabbro/plugins/installed.json.
+	plugDir := filepath.Join(home, ".crabbro", "plugins")
+	if err := os.MkdirAll(plugDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	installedJSON := `{
+		"packages": [
+			{"id": "p-enabled", "enabled": true},
+			{"id": "p-disabled", "enabled": false}
+		],
+		"providers": {
+			"p-enabled": [{
+				"id": "offline-partner",
+				"displayName": "Offline Partner",
+				"authMethods": [{"kind": "api-key"}],
+				"endpoints": {"openai-chat": {"baseUrl": "https://offline.example/v1"}},
+				"models": {"off-1": {"tier": "fast", "contextWindow": 65536}}
+			}],
+			"p-disabled": [{
+				"id": "hidden-partner",
+				"displayName": "Hidden Partner",
+				"authMethods": [{"kind": "api-key"}]
+			}]
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(plugDir, "installed.json"), []byte(installedJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	offlineCfg := &clientConfig{UDS: filepath.Join(home, "missing.sock")}
+	var offOut bytes.Buffer
+	if err := gatewayProvidersCmd(offlineCfg, nil, &offOut); err != nil {
+		t.Fatalf("offline gatewayProvidersCmd failed: %v", err)
+	}
+	var offResp shared.GatewayProviderListResponse
+	if err := json.Unmarshal(offOut.Bytes(), &offResp); err != nil {
+		t.Fatal(err)
+	}
+	var foundOffline, foundHidden bool
+	for _, p := range offResp.Providers {
+		if p.ID == "offline-partner" && p.Source == "plugin" && p.PluginID == "p-enabled" {
+			foundOffline = true
+		}
+		if p.ID == "hidden-partner" {
+			foundHidden = true
+		}
+	}
+	if !foundOffline || foundHidden {
+		t.Fatalf("unexpected offline providers: foundOffline=%v foundHidden=%v", foundOffline, foundHidden)
+	}
+
+	// Offline `gateway auth login` provisions a plan for the plugin provider cleanly.
+	if err := gatewayAuthProvision(context.Background(), offlineCfg, "offline-partner", "offline-plan", provider.APIKey, true, strings.NewReader("sk-offline-key\n"), io.Discard, fakeGatewayOAuthLogin); err != nil {
+		t.Fatalf("offline plugin auth provision failed: %v", err)
+	}
+	planBytes, err := os.ReadFile(filepath.Join(home, ".crabbro", "gateway", "plans", "offline-plan.yaml"))
+	if err != nil || !strings.Contains(string(planBytes), "provider: offline-partner") {
+		t.Fatalf("unexpected provisioned plan: err=%v body=%s", err, planBytes)
+	}
+
+	// 2. Online mode queries GET /v1/gateway/providers.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/gateway/providers" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(shared.GatewayProviderListResponse{
+			Providers: []shared.GatewayProviderStatus{
+				{
+					ID:               "live-partner",
+					DisplayName:      "Live Partner",
+					Source:           "plugin",
+					PluginID:         "p-live",
+					AuthMethods:      []string{"plugin-token"},
+					DefaultBaseURL:   "https://live.example/v1",
+					DefaultEndpoints: []string{"openai-chat"},
+					HasAttemptHook:   true,
+					HasQuotaProbe:    true,
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	liveCfg := &clientConfig{TCP: strings.TrimPrefix(srv.URL, "http://")}
+	var liveAuthOut bytes.Buffer
+	if err := gatewayAuthProvidersFor(liveCfg, []string{"--pretty"}, &liveAuthOut); err != nil {
+		t.Fatalf("live gatewayAuthProvidersFor failed: %v", err)
+	}
+	if !strings.Contains(liveAuthOut.String(), `"live-partner"`) || !strings.Contains(liveAuthOut.String(), `"plugin-token"`) {
+		t.Fatalf("unexpected live auth providers output: %s", liveAuthOut.String())
+	}
+
+	var livePrettyOut bytes.Buffer
+	if err := gatewayProvidersCmd(liveCfg, []string{"--pretty"}, &livePrettyOut); err != nil {
+		t.Fatalf("live gatewayProvidersCmd --pretty failed: %v", err)
+	}
+	if !strings.Contains(livePrettyOut.String(), "live-partner") || !strings.Contains(livePrettyOut.String(), "plugin(p-live)") {
+		t.Fatalf("unexpected live pretty providers output: %s", livePrettyOut.String())
 	}
 }

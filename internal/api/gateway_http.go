@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
 	"github.com/lidessen/crabbro/internal/shared"
 )
@@ -35,6 +36,83 @@ func (s *Server) handleGatewayPlans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, gw.Plans())
+}
+
+func (s *Server) handleGatewayProviders(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, shared.ErrCodeBadRequest, "method not allowed")
+		return
+	}
+	reg := s.Providers
+	if gw := s.currentGateway(); gw != nil && gw.Providers != nil {
+		reg = gw.Providers
+	}
+	if reg == nil {
+		reg = provider.DefaultRegistry
+	}
+	specs := reg.List()
+	out := make([]shared.GatewayProviderStatus, 0, len(specs))
+	for _, p := range specs {
+		methods := make([]string, 0, len(p.PluginAuthMethods))
+		for _, m := range p.PluginAuthMethods {
+			methods = append(methods, string(m.Kind))
+		}
+		if len(methods) == 0 {
+			methods = append(methods, string(provider.APIKey))
+		}
+		defEndpoints := append([]string{}, p.DefaultEndpoints...)
+		if defEndpoints == nil {
+			defEndpoints = []string{}
+		}
+		item := shared.GatewayProviderStatus{
+			ID:               p.ID,
+			DisplayName:      p.DisplayName,
+			Source:           "builtin",
+			AuthMethods:      methods,
+			DefaultBaseURL:   p.DefaultBaseURL,
+			DefaultEndpoints: defEndpoints,
+			DefaultModels:    append([]string(nil), p.DefaultModels...),
+			NativeAnthropic:  p.Quirks.NativeAnthropic,
+		}
+		if owner, isPlugin := reg.Owner(p.ID); isPlugin {
+			item.Source = "plugin"
+			item.PluginID = owner
+			if s.Plugins != nil {
+				if rt, ok := s.Plugins.ProviderRuntimeInfo(p.ID); ok {
+					item.HasAttemptHook = rt.HasAttemptHook
+					item.HasQuotaProbe = rt.HasQuotaProbe || rt.QuotaProbe != nil
+				}
+			}
+		}
+		if len(p.Endpoints) > 0 {
+			eps := make(map[string]shared.GatewayProviderEndpoint, len(p.Endpoints))
+			for proto, ep := range p.Endpoints {
+				eps[proto] = shared.GatewayProviderEndpoint{
+					BaseURL:    ep.BaseURL,
+					AuthHeader: ep.AuthHeader,
+					AuthPrefix: ep.AuthPrefix,
+					APIVersion: ep.APIVersion,
+				}
+			}
+			item.Endpoints = eps
+		}
+		if len(p.Models) > 0 {
+			mods := make(map[string]shared.GatewayProviderModel, len(p.Models))
+			for modelID, mod := range p.Models {
+				mods[modelID] = shared.GatewayProviderModel{
+					Endpoints:       append([]string(nil), mod.Endpoints...),
+					Tier:            mod.Tier,
+					CodingScore:     mod.CodingScore,
+					ContextWindow:   mod.ContextWindow,
+					MaxOutputTokens: mod.MaxOutputTokens,
+					CacheTTL:        mod.CacheTTL,
+				}
+			}
+			item.Models = mods
+		}
+		out = append(out, item)
+	}
+	writeJSON(w, http.StatusOK, shared.GatewayProviderListResponse{Providers: out})
 }
 
 func (s *Server) handleGatewayPlanAction(w http.ResponseWriter, r *http.Request) {
