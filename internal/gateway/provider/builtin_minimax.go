@@ -18,6 +18,25 @@ func (minimaxModule) Spec() ProviderSpec {
 		ID:                "minimax-cn",
 		DisplayName:       "MiniMax China",
 		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+		Endpoints: map[string]EndpointDefault{
+			protocol.ProtocolAnthropic:  {BaseURL: "https://api.minimaxi.com/anthropic"},
+			protocol.ProtocolOpenAIChat: {BaseURL: "https://api.minimaxi.com/v1"},
+		},
+		Models: map[string]ModelDefault{
+			"MiniMax-M4": {
+				Tier:            "frontier",
+				CodingScore:     float64Ptr(0.91),
+				ContextWindow:   1000000,
+				MaxOutputTokens: 32768,
+				Capabilities:    fullCapabilities(),
+			},
+			"DeepSeek-Flash": {
+				Tier:          "strong",
+				CodingScore:   float64Ptr(0.89),
+				ContextWindow: 1000000,
+				Capabilities:  fullCapabilities(),
+			},
+		},
 	}
 }
 func (minimaxModule) Match(t TargetContext) bool {

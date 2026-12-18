@@ -48,7 +48,19 @@ func (zcodeModule) Spec() ProviderSpec {
 					PromptCache:      boolPtr(true),
 				},
 			},
-			"glm-5.4": {},
+			"glm-5.4": {
+				Tier:            "frontier",
+				CodingScore:     float64Ptr(0.89),
+				ContextWindow:   200000,
+				MaxOutputTokens: 16384,
+				Capabilities:    fullCapabilities(),
+			},
+			"glm-5.3-flash": {
+				Tier:          "strong",
+				CodingScore:   float64Ptr(0.87),
+				ContextWindow: 200000,
+				Capabilities:  fullCapabilities(),
+			},
 		},
 	}
 }

@@ -947,3 +947,37 @@ func TestGatewayProvidersOnlineAndOfflinePluginParity(t *testing.T) {
 		t.Fatalf("unexpected live pretty providers output: %s", livePrettyOut.String())
 	}
 }
+
+func TestGatewayAuthProvisionAllUpdatedBuiltins(t *testing.T) {
+	isolateGatewayAuthProvision(t)
+	providers := []string{"commandcode", "deepseek", "google", "kimi-code-cn", "minimax-cn", "openai", "opencode-go", "typesafe", "vercel", "xiaomi", "zcode", "zenmux"}
+	for _, pid := range providers {
+		planID := "prov-" + pid
+		if err := gatewayAuthProvision(context.Background(), &clientConfig{}, pid, planID, provider.APIKey, true, strings.NewReader("sk-test-value\n"), io.Discard, fakeGatewayOAuthLogin); err != nil {
+			t.Fatalf("provision %s failed: %v", pid, err)
+		}
+		plan, found, err := readGatewayAuthPlan(planID)
+		if err != nil || !found {
+			t.Fatalf("read provisioned plan %s failed: found=%v err=%v", planID, found, err)
+		}
+		if pid == "openai" {
+			if _, ok := plan.Models["gpt-6-luna"]; ok {
+				t.Fatalf("openai api-key provision without openai-decisions should exclude gpt-6-luna")
+			}
+			if _, ok := plan.Models["gpt-6.1-terra"]; !ok {
+				t.Fatalf("openai api-key provision should include gpt-6.1-terra")
+			}
+		}
+		if pid == "vercel" || pid == "opencode-go" || pid == "zenmux" {
+			if plan.Endpoints[config.ProtocolAnthropic] == nil || plan.Endpoints[config.ProtocolAnthropic].Headers["User-Agent"] == "" {
+				t.Fatalf("%s provisioned plan missing inherited User-Agent header: %+v", pid, plan.Endpoints)
+			}
+		}
+		if pid == "commandcode" {
+			if plan.Endpoints[config.ProtocolAnthropic] == nil || plan.Endpoints[config.ProtocolAnthropic].BaseURL != "https://api.commandcode.ai" ||
+				plan.Endpoints[config.ProtocolAnthropic].Headers["User-Agent"] != "crabbro-gateway/1.0" {
+				t.Fatalf("commandcode default endpoint compat broken: %+v", plan.Endpoints[config.ProtocolAnthropic])
+			}
+		}
+	}
+}

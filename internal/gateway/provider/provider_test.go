@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -612,10 +613,12 @@ func TestBuiltinCatalogsAndInvariants(t *testing.T) {
 	}
 
 	zcode, ok := Lookup("zcode")
-	if !ok || zcode.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://open.bigmodel.cn/api/anthropic" ||
+	if !ok || !slices.Equal(zcode.DefaultEndpoints, []string{protocol.ProtocolAnthropic, protocol.ProtocolOpenAIChat}) ||
+		!slices.Equal(zcode.DefaultModels, []string{"glm-4.7", "glm-5.4"}) ||
+		zcode.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://open.bigmodel.cn/api/anthropic" ||
 		zcode.Endpoints[protocol.ProtocolAnthropic].APIVersion != "2023-06-01" ||
 		zcode.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://open.bigmodel.cn/api/coding/paas/v4" {
-		t.Fatalf("unexpected zcode endpoints: %+v", zcode.Endpoints)
+		t.Fatalf("unexpected zcode endpoints: %+v", zcode)
 	}
 	glm47, ok := zcode.Models["glm-4.7"]
 	if !ok || !slices.Equal(glm47.Endpoints, []string{protocol.ProtocolAnthropic, protocol.ProtocolOpenAIChat}) ||
@@ -625,38 +628,213 @@ func TestBuiltinCatalogsAndInvariants(t *testing.T) {
 		glm47.Capabilities.Vision == nil || *glm47.Capabilities.Vision {
 		t.Fatalf("unexpected zcode glm-4.7 catalog: %+v", glm47)
 	}
+	assertModelMeta(t, zcode, "glm-5.4", nil, "frontier", 0.89, 200000, 16384, true, true, true, true, true)
+	assertModelMeta(t, zcode, "glm-5.3-flash", nil, "strong", 0.87, 200000, 0, true, true, true, true, true)
 
 	deepseek, _ := Lookup("deepseek")
-	if deepseek.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://api.deepseek.com" ||
-		deepseek.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://api.deepseek.com/anthropic" {
-		t.Fatalf("unexpected deepseek endpoints: %+v", deepseek.Endpoints)
+	if deepseek.DefaultBaseURL != "https://api.deepseek.com" ||
+		!slices.Equal(deepseek.DefaultEndpoints, []string{protocol.ProtocolOpenAIChat}) ||
+		deepseek.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://api.deepseek.com/anthropic" ||
+		deepseek.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://api.deepseek.com/v1" ||
+		deepseek.Endpoints[protocol.ProtocolOpenAIResponses].BaseURL != "https://api.deepseek.com/v1" {
+		t.Fatalf("unexpected deepseek endpoints: %+v", deepseek)
 	}
+	assertModelMeta(t, deepseek, "deepseek-flash", nil, "strong", 0.88, 1048576, 0, true, true, true, true, true)
 
 	kimi, _ := Lookup("kimi-code-cn")
 	if kimi.DefaultBaseURL != "https://api.kimi.com/coding" ||
+		!slices.Equal(kimi.DefaultEndpoints, []string{protocol.ProtocolAnthropic}) ||
+		!slices.Equal(kimi.DefaultModels, []string{"kimi-k2.5"}) ||
 		kimi.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://api.kimi.com/coding" ||
+		kimi.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://api.kimi.com/coding/v1" ||
 		!slices.Equal(kimi.Models["kimi-k2.5"].Endpoints, []string{protocol.ProtocolAnthropic}) {
 		t.Fatalf("unexpected kimi-code-cn catalog: %+v", kimi)
 	}
+	assertModelMeta(t, kimi, "k3.1-pro", nil, "strong", 0.89, 1000000, 16384, true, true, true, true, true)
+	assertModelMeta(t, kimi, "kimi-for-coding", nil, "strong", 0.85, 262144, 0, true, true, true, true, true)
 
 	xiaomi, _ := Lookup("xiaomi")
 	if xiaomi.DefaultBaseURL != "https://token-plan-cn.xiaomimimo.com/v1" ||
+		!slices.Equal(xiaomi.DefaultEndpoints, []string{protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses}) ||
+		xiaomi.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://token-plan-cn.xiaomimimo.com/anthropic" ||
 		xiaomi.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://token-plan-cn.xiaomimimo.com/v1" ||
 		xiaomi.Endpoints[protocol.ProtocolOpenAIResponses].BaseURL != "https://token-plan-cn.xiaomimimo.com/v1" {
 		t.Fatalf("unexpected xiaomi catalog: %+v", xiaomi)
 	}
+	assertModelMeta(t, xiaomi, "mimo-v2.6-flash", nil, "strong", 0.82, 256000, 0, true, true, true, true, true)
+	assertModelMeta(t, xiaomi, "mimo-v2.6-pro", nil, "strong", 0.86, 256000, 0, true, true, true, true, true)
 
 	cc, _ := Lookup("commandcode")
+	wantUA := map[string]string{"User-Agent": "crabbro-gateway/1.0"}
 	if cc.DefaultBaseURL != "https://api.commandcode.ai" ||
+		!slices.Equal(cc.DefaultEndpoints, []string{protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses, protocol.ProtocolAnthropic}) ||
+		!slices.Equal(cc.DefaultModels, []string{"glm-5.4", "deepseek-v4.1-flash"}) ||
 		len(cc.Endpoints) != 3 ||
-		cc.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://api.commandcode.ai" {
+		cc.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://api.commandcode.ai/provider" ||
+		cc.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://api.commandcode.ai/provider/v1" ||
+		cc.Endpoints[protocol.ProtocolOpenAIResponses].BaseURL != "https://api.commandcode.ai/provider/v1" ||
+		!reflect.DeepEqual(cc.Endpoints[protocol.ProtocolAnthropic].Headers, wantUA) ||
+		!reflect.DeepEqual(cc.Endpoints[protocol.ProtocolOpenAIChat].Headers, wantUA) ||
+		!reflect.DeepEqual(cc.Endpoints[protocol.ProtocolOpenAIResponses].Headers, wantUA) {
 		t.Fatalf("unexpected commandcode catalog: %+v", cc)
 	}
+	// Legacy unprefixed entries preserved alongside full curated models.
+	if _, hasLegacy := cc.Models["glm-5.4"]; !hasLegacy {
+		t.Fatal("commandcode legacy glm-5.4 entry removed")
+	}
+	if _, hasLegacy := cc.Models["deepseek-v4.1-flash"]; !hasLegacy {
+		t.Fatal("commandcode legacy deepseek-v4.1-flash entry removed")
+	}
+	assertModelMeta(t, cc, "zai-org/GLM-5.4", []string{protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses}, "frontier", 0.9, 200000, 32768, true, true, true, true, true)
+	assertModelMeta(t, cc, "moonshotai/Kimi-K3.1-Pro", []string{protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses}, "frontier", 0.9, 1000000, 32768, true, true, true, true, true)
+	assertModelMeta(t, cc, "minimax/minimax-m4", []string{protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses}, "strong", 0.91, 1000000, 32768, true, true, true, true, true)
+	assertModelMeta(t, cc, "Qwen/Qwen4-Max", []string{protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses}, "frontier", 0.9, 1000000, 32768, true, true, true, true, true)
+	assertModelMeta(t, cc, "deepseek/deepseek-v4.1-flash", []string{protocol.ProtocolAnthropic, protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses}, "strong", 0.9, 1000000, 0, true, true, true, true, true)
+	assertModelMeta(t, cc, "z-ai/glm-5.3-flash", []string{protocol.ProtocolAnthropic, protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses}, "strong", 0.87, 1048576, 0, true, true, true, true, true)
+	assertModelMeta(t, cc, "claude-sonnet-5-5", []string{protocol.ProtocolAnthropic}, "frontier", 0.93, 1000000, 64000, true, true, true, true, true)
 
 	ts, _ := Lookup("typesafe")
-	if ts.Models["jev-latest"].ContextWindow != 65536 || ts.Models["jev-latest"].Capabilities.StructuredOutput == nil || !*ts.Models["jev-latest"].Capabilities.StructuredOutput {
+	if ts.DefaultBaseURL != "https://api.typesafe.ai" ||
+		!slices.Equal(ts.DefaultEndpoints, []string{protocol.ProtocolTypeSafeJev}) ||
+		ts.Endpoints[protocol.ProtocolTypeSafeJev].BaseURL != "https://api.typesafe.ai/v1" ||
+		!slices.Equal(ts.Models["jev-latest"].Endpoints, []string{protocol.ProtocolTypeSafeJev}) ||
+		ts.Models["jev-latest"].ContextWindow != 65536 || ts.Models["jev-latest"].Capabilities.StructuredOutput == nil || !*ts.Models["jev-latest"].Capabilities.StructuredOutput {
 		t.Fatalf("unexpected typesafe catalog: %+v", ts)
 	}
+
+	google, _ := Lookup("google")
+	if google.DefaultBaseURL != "https://generativelanguage.googleapis.com" ||
+		!slices.Equal(google.DefaultEndpoints, []string{protocol.ProtocolGemini}) ||
+		google.Endpoints[protocol.ProtocolGemini].BaseURL != "https://generativelanguage.googleapis.com/v1beta" ||
+		google.Endpoints[protocol.ProtocolGeminiDecisions].BaseURL != "https://generativelanguage.googleapis.com/v1beta" {
+		t.Fatalf("unexpected google catalog: %+v", google)
+	}
+	if m := google.Models["gemini-decision-2"]; m.Tier != "fast" || m.CodingScore != nil || m.ContextWindow != 262144 || m.MaxOutputTokens != 0 ||
+		m.Capabilities.Tools != nil || m.Capabilities.StructuredOutput == nil || !*m.Capabilities.StructuredOutput || m.Capabilities.Vision == nil || !*m.Capabilities.Vision {
+		t.Fatalf("unexpected gemini-decision-2 catalog: %+v", m)
+	}
+	if m := google.Models["gemini-decision-1"]; m.Tier != "fast" || m.CodingScore != nil || m.ContextWindow != 262144 || m.MaxOutputTokens != 0 ||
+		m.Capabilities.Tools != nil || m.Capabilities.StructuredOutput == nil || !*m.Capabilities.StructuredOutput || m.Capabilities.Vision == nil || !*m.Capabilities.Vision {
+		t.Fatalf("unexpected gemini-decision-1 catalog: %+v", m)
+	}
+	if m := google.Models["gemini-2.5-flash"]; m.Tier != "fast" || m.CodingScore == nil || *m.CodingScore != 0.7 || m.ContextWindow != 1000000 ||
+		m.Capabilities.Tools == nil || !*m.Capabilities.Tools || m.Capabilities.StructuredOutput == nil || !*m.Capabilities.StructuredOutput || m.Capabilities.Vision == nil || !*m.Capabilities.Vision {
+		t.Fatalf("unexpected gemini-2.5-flash catalog: %+v", m)
+	}
+	if m := google.Models["gemini-3.5-flash"]; m.Tier != "fast" || m.CodingScore == nil || *m.CodingScore != 0.72 || m.ContextWindow != 1000000 ||
+		m.Capabilities.Tools == nil || !*m.Capabilities.Tools || m.Capabilities.StructuredOutput == nil || !*m.Capabilities.StructuredOutput || m.Capabilities.Vision == nil || !*m.Capabilities.Vision {
+		t.Fatalf("unexpected gemini-3.5-flash catalog: %+v", m)
+	}
+
+	minimax, _ := Lookup("minimax-cn")
+	if minimax.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://api.minimaxi.com/anthropic" ||
+		minimax.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://api.minimaxi.com/v1" {
+		t.Fatalf("unexpected minimax-cn endpoints: %+v", minimax.Endpoints)
+	}
+	assertModelMeta(t, minimax, "MiniMax-M4", nil, "frontier", 0.91, 1000000, 32768, true, true, true, true, true)
+	assertModelMeta(t, minimax, "DeepSeek-Flash", nil, "strong", 0.89, 1000000, 0, true, true, true, true, true)
+
+	openai, _ := Lookup("openai")
+	if openai.DefaultBaseURL != "https://api.openai.com/v1" ||
+		!slices.Equal(openai.DefaultEndpoints, []string{protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses}) ||
+		openai.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://api.openai.com/v1" ||
+		openai.Endpoints[protocol.ProtocolOpenAIResponses].BaseURL != "https://api.openai.com/v1" ||
+		openai.Endpoints[protocol.ProtocolOpenAIDecisions].BaseURL != "https://api.openai.com/v1" {
+		t.Fatalf("unexpected openai catalog: %+v", openai)
+	}
+	if m := openai.Models["gpt-6-luna"]; !slices.Equal(m.Endpoints, []string{protocol.ProtocolOpenAIDecisions}) ||
+		m.Tier != "fast" || m.CodingScore == nil || *m.CodingScore != 0.8 || m.ContextWindow != 272000 || m.MaxOutputTokens != 16384 ||
+		m.Capabilities.Tools != nil || m.Capabilities.StructuredOutput == nil || !*m.Capabilities.StructuredOutput || m.Capabilities.Vision == nil || !*m.Capabilities.Vision {
+		t.Fatalf("unexpected gpt-6-luna catalog: %+v", m)
+	}
+	assertModelMeta(t, openai, "gpt-6.1-terra", []string{protocol.ProtocolOpenAIResponses}, "strong", 0.89, 272000, 32768, true, true, true, true, true)
+
+	oc, _ := Lookup("opencode-go")
+	wantOCHeaders := map[string]string{
+		"User-Agent":         "opencode/latest/2.2.5/cli",
+		"x-opencode-client":  "cli",
+		"x-opencode-project": "0123456789abcdef0123456789abcdef01234567",
+		"x-opencode-session": "ses_crabbro_workcells_main",
+		"x-session-id":       "ses_crabbro_workcells_main",
+		"x-session-affinity": "ses_crabbro_workcells_main",
+	}
+	if !slices.Equal(oc.DefaultModels, []string{"glm-5.4", "deepseek-v4.1-flash"}) ||
+		oc.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://opencode.ai/inference/go/anthropic" ||
+		oc.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://opencode.ai/inference/go/openai/v1" ||
+		oc.Endpoints[protocol.ProtocolOpenAIResponses].BaseURL != "https://opencode.ai/inference/go/openai/v1" ||
+		oc.Endpoints[protocol.ProtocolGemini].BaseURL != "https://opencode.ai/inference/go/google/v1beta" {
+		t.Fatalf("unexpected opencode-go endpoints: %+v", oc)
+	}
+	for _, proto := range []string{protocol.ProtocolAnthropic, protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses, protocol.ProtocolGemini} {
+		if !reflect.DeepEqual(oc.Endpoints[proto].Headers, wantOCHeaders) {
+			t.Fatalf("opencode-go %s headers = %+v, want %+v", proto, oc.Endpoints[proto].Headers, wantOCHeaders)
+		}
+	}
+	// Verify opencode-go header map isolation across lookups.
+	oc.Endpoints[protocol.ProtocolAnthropic].Headers["User-Agent"] = "mutated"
+	ocAgain, _ := Lookup("opencode-go")
+	if ocAgain.Endpoints[protocol.ProtocolAnthropic].Headers["User-Agent"] != "opencode/latest/2.2.5/cli" {
+		t.Fatal("opencode-go lookup leaked shared header map")
+	}
+	assertModelMeta(t, oc, "glm-5.4", nil, "frontier", 0.9, 200000, 32768, true, true, true, true, true)
+	assertModelMeta(t, oc, "kimi-k3.1-pro", nil, "frontier", 0.9, 1000000, 32768, true, true, true, true, true)
+	assertModelMeta(t, oc, "minimax-m4", nil, "strong", 0.91, 1000000, 32768, true, true, true, true, true)
+	assertModelMeta(t, oc, "qwen4-max", nil, "frontier", 0.9, 1000000, 32768, true, true, true, true, true)
+	assertModelMeta(t, oc, "deepseek-v4.1-flash", nil, "strong", 0.9, 1000000, 0, true, true, true, true, true)
+	assertModelMeta(t, oc, "glm-5.3-flash", nil, "strong", 0.87, 1000000, 0, true, true, true, true, true)
+	assertModelMeta(t, oc, "mimo-v2.6-flash", nil, "strong", 0.82, 256000, 0, true, true, true, true, true)
+
+	vercel, _ := Lookup("vercel")
+	if vercel.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://ai-gateway.vercel.sh" ||
+		vercel.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://ai-gateway.vercel.sh/v1" ||
+		vercel.Endpoints[protocol.ProtocolOpenAIResponses].BaseURL != "https://ai-gateway.vercel.sh/v1" ||
+		!reflect.DeepEqual(vercel.Endpoints[protocol.ProtocolAnthropic].Headers, wantUA) ||
+		!reflect.DeepEqual(vercel.Endpoints[protocol.ProtocolOpenAIChat].Headers, wantUA) ||
+		!reflect.DeepEqual(vercel.Endpoints[protocol.ProtocolOpenAIResponses].Headers, wantUA) {
+		t.Fatalf("unexpected vercel endpoints: %+v", vercel.Endpoints)
+	}
+	assertModelMeta(t, vercel, "deepseek/deepseek-v4.1-flash", nil, "strong", 0.9, 1000000, 0, true, true, true, true, true)
+	assertModelMeta(t, vercel, "moonshotai/kimi-k3.1-pro", nil, "frontier", 0.89, 1000000, 16384, true, true, true, true, true)
+	assertModelMeta(t, vercel, "zai/glm-5.4", nil, "frontier", 0.89, 1000000, 16384, true, true, true, true, true)
+	assertModelMeta(t, vercel, "zai/glm-5.3-flash", nil, "strong", 0.87, 1000000, 0, true, true, true, true, true)
+
+	zenmux, _ := Lookup("zenmux")
+	if !slices.Equal(zenmux.DefaultModels, []string{"deepseek-v4.1-flash"}) ||
+		zenmux.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://zenmux.ai/api/anthropic" ||
+		zenmux.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://zenmux.ai/api/v1" ||
+		!reflect.DeepEqual(zenmux.Endpoints[protocol.ProtocolAnthropic].Headers, wantUA) ||
+		!reflect.DeepEqual(zenmux.Endpoints[protocol.ProtocolOpenAIChat].Headers, wantUA) {
+		t.Fatalf("unexpected zenmux endpoints: %+v", zenmux)
+	}
+	if _, hasLegacy := zenmux.Models["deepseek-v4.1-flash"]; !hasLegacy {
+		t.Fatal("zenmux legacy deepseek-v4.1-flash entry removed")
+	}
+	assertModelMeta(t, zenmux, "z-ai/glm-5.4", []string{protocol.ProtocolOpenAIChat}, "frontier", 0.9, 200000, 32768, true, true, true, true, true)
+	assertModelMeta(t, zenmux, "minimax/minimax-m4-highspeed", []string{protocol.ProtocolOpenAIChat}, "strong", 0.91, 1000000, 0, true, true, true, true, true)
+	assertModelMeta(t, zenmux, "deepseek/deepseek-v4.1-flash", nil, "strong", 0.89, 1048576, 0, true, true, true, true, true)
+}
+
+func assertModelMeta(t *testing.T, p ProviderSpec, id string, endpoints []string, tier string, score float64, ctxWin, maxOut int, tools, vision, thinking, structured, cache bool) {
+	t.Helper()
+	m, ok := p.Models[id]
+	if !ok {
+		t.Fatalf("%s missing model %q", p.ID, id)
+	}
+	if !slices.Equal(m.Endpoints, endpoints) || m.Tier != tier ||
+		m.CodingScore == nil || *m.CodingScore != score ||
+		m.ContextWindow != ctxWin || m.MaxOutputTokens != maxOut {
+		t.Fatalf("%s model %q meta mismatch: got %+v", p.ID, id, m)
+	}
+	checkCap := func(name string, got *bool, want bool) {
+		if got == nil || *got != want {
+			t.Fatalf("%s model %q capability %s = %v, want %v", p.ID, id, name, got, want)
+		}
+	}
+	checkCap("tools", m.Capabilities.Tools, tools)
+	checkCap("vision", m.Capabilities.Vision, vision)
+	checkCap("thinking", m.Capabilities.Thinking, thinking)
+	checkCap("structuredOutput", m.Capabilities.StructuredOutput, structured)
+	checkCap("promptCache", m.Capabilities.PromptCache, cache)
 }
 
 func TestBuiltinAnthropicAndCommandCodeHooks(t *testing.T) {

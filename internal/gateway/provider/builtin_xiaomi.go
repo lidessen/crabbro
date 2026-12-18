@@ -23,8 +23,23 @@ func (xiaomiModule) Spec() ProviderSpec {
 		DefaultEndpoints:  []string{protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses},
 		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
 		Endpoints: map[string]EndpointDefault{
+			protocol.ProtocolAnthropic:       {BaseURL: "https://token-plan-cn.xiaomimimo.com/anthropic"},
 			protocol.ProtocolOpenAIChat:      {BaseURL: "https://token-plan-cn.xiaomimimo.com/v1"},
 			protocol.ProtocolOpenAIResponses: {BaseURL: "https://token-plan-cn.xiaomimimo.com/v1"},
+		},
+		Models: map[string]ModelDefault{
+			"mimo-v2.6-flash": {
+				Tier:          "strong",
+				CodingScore:   float64Ptr(0.82),
+				ContextWindow: 256000,
+				Capabilities:  fullCapabilities(),
+			},
+			"mimo-v2.6-pro": {
+				Tier:          "strong",
+				CodingScore:   float64Ptr(0.86),
+				ContextWindow: 256000,
+				Capabilities:  fullCapabilities(),
+			},
 		},
 	}
 }

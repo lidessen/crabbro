@@ -3,9 +3,11 @@ package provider
 import (
 	"context"
 	"errors"
-	"github.com/lidessen/crabbro/pkg/api"
 	"net/http"
 	"strings"
+
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 type zenmuxModule struct{}
@@ -16,8 +18,34 @@ func (zenmuxModule) Spec() ProviderSpec {
 		DisplayName:       "ZenMux",
 		DefaultModels:     []string{"deepseek-v4.1-flash"},
 		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+		Endpoints: map[string]EndpointDefault{
+			protocol.ProtocolAnthropic:  {BaseURL: "https://zenmux.ai/api/anthropic", Headers: crabbroUserAgentHeaders()},
+			protocol.ProtocolOpenAIChat: {BaseURL: "https://zenmux.ai/api/v1", Headers: crabbroUserAgentHeaders()},
+		},
 		Models: map[string]ModelDefault{
+			// Legacy unprefixed entry retained for existing plan compatibility.
 			"deepseek-v4.1-flash": {},
+			"z-ai/glm-5.4": {
+				Endpoints:       []string{protocol.ProtocolOpenAIChat},
+				Tier:            "frontier",
+				CodingScore:     float64Ptr(0.9),
+				ContextWindow:   200000,
+				MaxOutputTokens: 32768,
+				Capabilities:    fullCapabilities(),
+			},
+			"minimax/minimax-m4-highspeed": {
+				Endpoints:     []string{protocol.ProtocolOpenAIChat},
+				Tier:          "strong",
+				CodingScore:   float64Ptr(0.91),
+				ContextWindow: 1000000,
+				Capabilities:  fullCapabilities(),
+			},
+			"deepseek/deepseek-v4.1-flash": {
+				Tier:          "strong",
+				CodingScore:   float64Ptr(0.89),
+				ContextWindow: 1048576,
+				Capabilities:  fullCapabilities(),
+			},
 		},
 	}
 }

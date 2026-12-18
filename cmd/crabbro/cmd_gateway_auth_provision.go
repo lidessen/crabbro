@@ -170,13 +170,29 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 			}
 		}
 	}
+	modelSupportsEndpoints := func(model string) bool {
+		def, ok := p.Models[model]
+		if !ok || len(def.Endpoints) == 0 {
+			return true
+		}
+		for _, ep := range def.Endpoints {
+			if _, ok := endpoints[ep]; ok {
+				return true
+			}
+		}
+		return false
+	}
 	models := map[string]any{}
 	for _, model := range p.DefaultModels {
-		models[model] = map[string]any{}
+		if modelSupportsEndpoints(model) {
+			models[model] = map[string]any{}
+		}
 	}
 	if len(models) == 0 {
 		for model := range p.Models {
-			models[model] = map[string]any{}
+			if modelSupportsEndpoints(model) {
+				models[model] = map[string]any{}
+			}
 		}
 	}
 	placeholder := len(models) == 0
