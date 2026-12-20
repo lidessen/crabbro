@@ -815,6 +815,13 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		if planQuota != nil && !planQuota.Stale && (r.Health == nil || r.Health.Snapshot(plan.ID, now).Healthy) {
 			quotaScore += expiringQuotaBoost(planQuota, now)
 		}
+		if r.Health == nil || r.Health.Snapshot(plan.ID, now).Healthy {
+			activeQuota := planQuota
+			if keyQuota != nil && !keyQuota.Stale {
+				activeQuota = keyQuota
+			}
+			quotaScore += billingQuotaAdjustment(plan, activeQuota, now)
+		}
 
 		var cacheRaw, continuity float64
 		if hasWarm && (warm.LastProtocol == "" || warm.LastProtocol == epProto) && (warm.LastCredentialRef == "" || warm.LastCredentialRef == ref) {

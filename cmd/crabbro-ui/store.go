@@ -134,8 +134,15 @@ type app struct {
 	gwSelectedUsage    string
 	gwUsageRevision    uint64
 	gwUsageWinIdx      int // 0: 1h, 1: 24h, 2: 7d
-	gwSecretName       string
-	gwSecretVal        string
+	gwSecretName        string
+	gwSecretVal         string
+	gwEditPlanID        string
+	gwEditPlanDesc      string
+	gwEditPlanKind      string
+	gwEditPlanCycle     string
+	gwEditPlanAllowance string
+	gwEditPlanExpires   string
+	gwEditPlanErr       string
 
 	// mirror* are the view thread's search, hidden switch and page as of the
 	// last frame, under mu: the sync goroutine reads these, never the fields

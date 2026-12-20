@@ -82,6 +82,7 @@ type ProviderSpec struct {
 	PluginAuthMethods []AuthMethodSpec           `json:"authMethods,omitempty"`
 	Endpoints         map[string]EndpointDefault `json:"endpoints,omitempty"`
 	Models            map[string]ModelDefault    `json:"models,omitempty"`
+	Billing           *api.PlanBilling           `json:"billing,omitempty"`
 	Quirks            ProviderQuirks             `json:"quirks,omitempty"`
 }
 
@@ -169,6 +170,9 @@ func validateProviderBase(p ProviderSpec) error {
 			return fmt.Errorf("provider %q model %q responseTransform: %w", p.ID, modelID, err)
 		}
 	}
+	if err := p.Billing.Validate(); err != nil {
+		return fmt.Errorf("provider %q billing: %w", p.ID, err)
+	}
 	return nil
 }
 
@@ -208,6 +212,7 @@ func clone(p ProviderSpec) ProviderSpec {
 		}
 		p.Models = models
 	}
+	p.Billing = p.Billing.Clone()
 	return p
 }
 

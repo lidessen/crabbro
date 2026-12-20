@@ -207,6 +207,9 @@ func ValidatePlanBytesWithRegistry(filename, expectedID string, data []byte, reg
 			diags = append(diags, shared.Diagnostic{File: filename, Path: "$.quotaReminder.leadTime", Message: "invalid quota reminder lead time"})
 		}
 	}
+	if err := plan.Billing.Validate(); err != nil {
+		diags = append(diags, shared.Diagnostic{File: filename, Path: "$.billing", Message: err.Error()})
+	}
 	validationPlan := plan
 	validationEnabled := true
 	validationPlan.Enabled = &validationEnabled

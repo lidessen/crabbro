@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -54,9 +55,31 @@ func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			gwGlyph(c, p, iconServer, p.accent)
 			ui.Text(c, pl.ID).Grow(1).MinWidth(0).FontSize(15).FontWeight(600).Font(mono()).TextColor(p.text)
+			editing := a.gwEditPlanID == pl.ID
+			label := "Edit details"
+			if editing {
+				label = "Close"
+			}
+			btn := a.compactButton(c, "gw-plan-edit:"+pl.ID, label, nil, editing)
+			ui.Element(btn).Label(label + " for " + pl.ID)
+			btn.Clicked(func() {
+				if editing {
+					a.gwEditPlanID = ""
+					a.gwEditPlanErr = ""
+					return
+				}
+				a.openPlanEditor(pl)
+			})
 		})
 		label, tone := gwPlanState(p, pl)
 		gwPlanStatusDot(c, tone, label)
+		if desc := strings.TrimSpace(pl.Description); desc != "" {
+			ui.Text(c.Key("gw-plan-desc:"+pl.ID), desc).FontSize(12).TextColor(p.muted).FillWidth()
+		}
+		gwPlanBillingRow(c, p, pl)
+		if a.gwEditPlanID == pl.ID {
+			a.gwPlanEditor(c, p, pl)
+		}
 		if len(pl.Windows) > 0 || pl.RemoteQuota != nil {
 			hairline(c, p)
 		}
@@ -271,5 +294,120 @@ func (a *app) gwWindowBar(c *ui.Context, p *palette, key string, w api.GatewayWi
 func gwProgress(c *ui.Context, p *palette, pct float32, tone ui.Color) {
 	ui.Row(c).FillWidth().Height(5).Radius(3).Background(p.text.Alpha(0.08)).Clip().Children(func() {
 		ui.Box(c).WidthPercent(max(0, min(100, pct))).Height(5).Radius(3).Background(tone)
+	})
+}
+
+func (a *app) openPlanEditor(pl api.GatewayPlanStatus) {
+	a.gwEditPlanID = pl.ID
+	a.gwEditPlanDesc = pl.Description
+	a.gwEditPlanKind = ""
+	a.gwEditPlanCycle = ""
+	a.gwEditPlanAllowance = ""
+	a.gwEditPlanExpires = ""
+	a.gwEditPlanErr = ""
+	if b := pl.Billing.Normalized(); b != nil {
+		a.gwEditPlanKind = b.Kind
+		a.gwEditPlanCycle = b.Cycle
+		a.gwEditPlanAllowance = b.Allowance
+		a.gwEditPlanExpires = b.ExpiresAt
+	}
+}
+
+func gwPlanBillingRow(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
+	b := pl.Billing.Normalized()
+	ui.Row(c.Key("gw-plan-billing:"+pl.ID)).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+		if b == nil {
+			wordTag(c, p, "Billing: Unspecified")
+			return
+		}
+		if summary := b.Summary(); summary != "" {
+			wordTag(c, p, summary)
+		}
+		if expiry, ok := b.ParseExpiresAt(); ok {
+			if expiry.After(time.Now()) {
+				badge(c, p, p.accent, "Expires "+expiry.Local().Format("Jan 2, 2006"))
+			} else {
+				badge(c, p, p.warning(), "Expired "+expiry.Local().Format("Jan 2, 2006"))
+			}
+		}
+	})
+}
+
+func (a *app) gwPlanEditor(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
+	ui.Column(c.Key("gw-plan-editor:"+pl.ID)).FillWidth().MinWidth(0).
+		Padding(12).Gap(10).Radius(8).Background(p.text.Alpha(0.035)).Border(1, p.border).Children(func() {
+		caption(c, p, "Plan details")
+		ui.TextInput(c.Key("gw-plan-desc-in:"+pl.ID), &a.gwEditPlanDesc).
+			Placeholder("Description (optional, e.g. Monthly coding plan)").FillWidth()
+		a.gwBillingOptionRow(c, p, pl.ID+":kind", "Subscription type", &a.gwEditPlanKind, api.BillingKinds)
+		a.gwBillingOptionRow(c, p, pl.ID+":cycle", "Billing cycle", &a.gwEditPlanCycle, api.BillingCycles)
+		a.gwBillingOptionRow(c, p, pl.ID+":allowance", "Allowance nature", &a.gwEditPlanAllowance, api.BillingAllowances)
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			caption(c, p, "Expires at (RFC3339)")
+			ui.TextInput(c.Key("gw-plan-exp-in:"+pl.ID), &a.gwEditPlanExpires).
+				Placeholder("Optional, e.g. 2026-12-31T23:59:59Z").FillWidth()
+		})
+		ui.Text(c, "Leave fields unspecified to keep them neutral. Expiring credits and recurring allowances gently affect routing only when explicitly set.").
+			FontSize(11).TextColor(p.muted).FillWidth()
+		if a.gwEditPlanErr != "" {
+			ui.Text(c, a.gwEditPlanErr).FontSize(11.5).TextColor(p.removed).FillWidth()
+		}
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			save := a.fillButton(c, "gw-plan-save:"+pl.ID, "Save", iconSave, a.busy != "")
+			ui.Element(save).Label("Save details for " + pl.ID)
+			save.Clicked(func() {
+				desc := strings.TrimSpace(a.gwEditPlanDesc)
+				billing := &api.PlanBilling{
+					Kind:      a.gwEditPlanKind,
+					Cycle:     a.gwEditPlanCycle,
+					Allowance: a.gwEditPlanAllowance,
+					ExpiresAt: strings.TrimSpace(a.gwEditPlanExpires),
+				}
+				a.actSavePlanMetadata(pl.ID, api.GatewayPlanMetadataRequest{
+					Description: &desc,
+					Billing:     billing,
+				})
+			})
+			cancel := a.ghostButton(c, "gw-plan-cancel:"+pl.ID, "Cancel", nil)
+			ui.Element(cancel).Label("Cancel editing " + pl.ID)
+			cancel.Clicked(func() {
+				a.gwEditPlanID = ""
+				a.gwEditPlanErr = ""
+			})
+		})
+	})
+}
+
+func (a *app) gwBillingOptionRow(c *ui.Context, p *palette, key, title string, selected *string, options []api.BillingOption) {
+	ui.Column(c).FillWidth().Gap(5).Children(func() {
+		caption(c, p, title)
+		ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+			draw := func(value, label, tip string) {
+				active := *selected == value
+				btn := ui.ButtonBase(c.Key("gw-bill:"+key+":"+value)).Label(title+": "+label).
+					Padding(4, 9).Radius(6).Border(1, p.border)
+				bg, fg := p.editor, p.muted
+				if active {
+					bg, fg = p.accent.Alpha(p.wash()), p.accent
+					btn.Border(1, p.accent.Alpha(0.4))
+				} else if btn.Hovered() {
+					bg, fg = p.text.Alpha(0.05), p.text
+				}
+				btn.Background(bg)
+				if tip != "" {
+					btn.Tooltip(tip)
+				}
+				btn.Children(func() {
+					ui.Text(c, label).FontSize(11).FontWeight(500).TextColor(fg).SingleLine()
+				})
+				if btn.Clicked() {
+					*selected = value
+				}
+			}
+			draw("", "Unspecified", "Leave unset")
+			for _, opt := range options {
+				draw(opt.Value, opt.Label, opt.Description)
+			}
+		})
 	})
 }

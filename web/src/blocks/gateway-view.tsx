@@ -63,6 +63,10 @@ function Plans({ data, actions, busy }: { data: GatewaySnapshot; actions: Gatewa
     {plans.length === 0 && <p>{emptyAnswer("Plans", data.plansFreshness, gatewayOff, "~/.crabbro/gateway/plans/")}</p>}
     <div class="grid gateway-plans">{plans.map(({ keyState, ...plan }) => <WorkbenchPanel title={plan.name}>
         <strong>{planLabels[plan.state]}</strong>
+        {plan.description && <p class="muted">{plan.description}</p>}
+        <p class="muted">Billing: {plan.billingSummary || "Unspecified"}
+          {plan.billing?.expiresAt ? ` · ${new Date(plan.billing.expiresAt).getTime() > Date.now() ? "Expires" : "Expired"} ${new Date(plan.billing.expiresAt).toLocaleString()}` : ""}
+        </p>
         <div class="gateway-actions">
           <button disabled={disabled} onClick={() => { void actions.onAction("resetPlanCooldown", { plan: plan.id }); }}>Reset plan cooldown</button>
         </div>

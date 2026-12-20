@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/gateway/provider"
@@ -72,6 +73,7 @@ func (s *Server) handleGatewayProviders(w http.ResponseWriter, r *http.Request) 
 			DefaultBaseURL:   p.DefaultBaseURL,
 			DefaultEndpoints: defEndpoints,
 			DefaultModels:    append([]string(nil), p.DefaultModels...),
+			Billing:          p.Billing.Clone(),
 			NativeAnthropic:  p.Quirks.NativeAnthropic,
 		}
 		if owner, isPlugin := reg.Owner(p.ID); isPlugin {
@@ -118,8 +120,9 @@ func (s *Server) handleGatewayProviders(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleGatewayPlanAction(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/gateway/plans/"), "/")
 	reset := len(parts) == 2 && parts[1] == "reset-cooldown"
+	metadata := len(parts) == 2 && parts[1] == "metadata"
 	keyAction := len(parts) == 3 && parts[1] == "keys" && (parts[2] == "disable" || parts[2] == "enable")
-	if len(parts) == 0 || parts[0] == "" || (!reset && !keyAction) {
+	if len(parts) == 0 || parts[0] == "" || (!reset && !metadata && !keyAction) {
 		writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, "unknown gateway plan action")
 		return
 	}
@@ -130,6 +133,33 @@ func (s *Server) handleGatewayPlanAction(w http.ResponseWriter, r *http.Request)
 	gw := s.currentGateway()
 	if gw == nil {
 		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "gateway is not enabled")
+		return
+	}
+	if metadata {
+		var req shared.GatewayPlanMetadataRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "invalid JSON body")
+			return
+		}
+		var extra any
+		if decoder.Decode(&extra) != io.EOF {
+			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "invalid JSON body")
+			return
+		}
+		status, err := gw.UpdatePlanMetadata(parts[0], req)
+		if err != nil {
+			code := http.StatusBadRequest
+			if errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "not found") {
+				code = http.StatusNotFound
+				writeError(w, code, shared.ErrCodeNotFound, err.Error())
+				return
+			}
+			writeError(w, code, shared.ErrCodeBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
 		return
 	}
 	var body struct {

@@ -10,6 +10,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/transform"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 type rawPlan struct {
@@ -18,6 +19,7 @@ type rawPlan struct {
 	Enabled           *bool                       `yaml:"enabled,omitempty"`
 	Direct            *DirectSpec                 `yaml:"direct,omitempty"`
 	Description       string                      `yaml:"description,omitempty"`
+	Billing           *api.PlanBilling            `yaml:"billing,omitempty"`
 	Provider          string                      `yaml:"provider,omitempty"`
 	Credential        string                      `yaml:"credential,omitempty"`
 	SIWC              *SIWCSpec                   `yaml:"siwc,omitempty"`
@@ -153,6 +155,12 @@ func materializePlan(raw *rawPlan, reg *provider.Registry, filename string) (*Pl
 			spec = mod.Spec()
 			hasProvider = true
 		}
+	}
+
+	if hasProvider {
+		plan.Billing = mergeBilling(spec.Billing, raw.Billing)
+	} else {
+		plan.Billing = mergeBilling(nil, raw.Billing)
 	}
 
 	endpointsResolved := true
@@ -735,6 +743,33 @@ func cloneAnyValue(v any) any {
 	default:
 		return v
 	}
+}
+
+func mergeBilling(def, user *api.PlanBilling) *api.PlanBilling {
+	d := def.Normalized()
+	u := user.Normalized()
+	if d == nil && u == nil {
+		return nil
+	}
+	var out api.PlanBilling
+	if d != nil {
+		out = *d
+	}
+	if u != nil {
+		if u.Kind != "" {
+			out.Kind = u.Kind
+		}
+		if u.Cycle != "" {
+			out.Cycle = u.Cycle
+		}
+		if u.Allowance != "" {
+			out.Allowance = u.Allowance
+		}
+		if u.ExpiresAt != "" {
+			out.ExpiresAt = u.ExpiresAt
+		}
+	}
+	return out.Normalized()
 }
 
 func sortedKeys[V any](m map[string]V) []string {

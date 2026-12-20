@@ -307,3 +307,40 @@ func (a *app) actRefreshGatewayQuotas() {
 		})
 	}()
 }
+
+func (a *app) actSavePlanMetadata(planID string, req api.GatewayPlanMetadataRequest) {
+	if req.Billing != nil {
+		if err := req.Billing.Validate(); err != nil {
+			a.gwEditPlanErr = err.Error()
+			return
+		}
+	}
+	a.gwEditPlanErr = ""
+	a.setBusy("saving plan details")
+	go func() {
+		updated, err := a.c.UpdateGatewayPlanMetadata(a.ctx, planID, req)
+		if err == nil {
+			a.mu.Lock()
+			for i := range a.st.gwPlans {
+				if a.st.gwPlans[i].ID == planID {
+					a.st.gwPlans[i] = updated
+					break
+				}
+			}
+			a.mu.Unlock()
+			a.refreshNow(a.ctx)
+		}
+		a.post(func() {
+			a.setBusy("")
+			if err != nil {
+				a.gwEditPlanErr = err.Error()
+				a.note("save plan details: %v", err)
+			} else {
+				a.gwEditPlanID = ""
+				a.gwEditPlanErr = ""
+				a.note("saved details for %s", planID)
+			}
+			a.nudge("")
+		})
+	}()
+}

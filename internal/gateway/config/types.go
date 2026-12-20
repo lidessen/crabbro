@@ -11,6 +11,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/transform"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 const (
@@ -109,6 +110,7 @@ type Plan struct {
 	Enabled           *bool                    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Direct            *DirectSpec              `yaml:"direct,omitempty" json:"direct,omitempty"`
 	Description       string                   `yaml:"description,omitempty" json:"description,omitempty"`
+	Billing           *api.PlanBilling         `yaml:"billing,omitempty" json:"billing,omitempty"`
 	Provider          string                   `yaml:"provider,omitempty" json:"provider,omitempty"`
 	Credential        string                   `yaml:"credential,omitempty" json:"credential,omitempty"`
 	SIWC              *SIWCSpec                `yaml:"siwc,omitempty" json:"siwc,omitempty"`

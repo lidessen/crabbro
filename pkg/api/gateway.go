@@ -281,6 +281,7 @@ type GatewayPlanStatus struct {
 	ID                  string               `json:"id"`
 	Enabled             bool                 `json:"enabled"`
 	Description         string               `json:"description,omitempty"`
+	Billing             *PlanBilling         `json:"billing,omitempty"`
 	TransformSummary    string               `json:"transformSummary,omitempty"`
 	OffloadCount        int                  `json:"offloadCount,omitempty"`
 	Credential          string               `json:"credential"`
@@ -448,6 +449,7 @@ type GatewayProviderStatus struct {
 	DefaultModels    []string                           `json:"defaultModels,omitempty"`
 	Endpoints        map[string]GatewayProviderEndpoint `json:"endpoints,omitempty"`
 	Models           map[string]GatewayProviderModel    `json:"models,omitempty"`
+	Billing          *PlanBilling                       `json:"billing,omitempty"`
 	NativeAnthropic  bool                               `json:"nativeAnthropic,omitempty"`
 	HasAttemptHook   bool                               `json:"hasAttemptHook,omitempty"`
 	HasQuotaProbe    bool                               `json:"hasQuotaProbe,omitempty"`

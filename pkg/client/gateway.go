@@ -60,6 +60,13 @@ func (c *Client) ResetGatewayPlanCooldown(ctx context.Context, planID string) er
 	return c.postJSON(ctx, "/v1/gateway/plans/"+url.PathEscape(planID)+"/reset-cooldown", nil, nil)
 }
 
+// UpdateGatewayPlanMetadata is POST /v1/gateway/plans/{plan}/metadata.
+func (c *Client) UpdateGatewayPlanMetadata(ctx context.Context, planID string, req api.GatewayPlanMetadataRequest) (api.GatewayPlanStatus, error) {
+	var out api.GatewayPlanStatus
+	err := c.postJSON(ctx, "/v1/gateway/plans/"+url.PathEscape(planID)+"/metadata", req, &out)
+	return out, err
+}
+
 // ResetGatewayKeyCooldown clears a credential's cooldown, optionally for one model.
 func (c *Client) ResetGatewayKeyCooldown(ctx context.Context, planID, ref, model string) error {
 	return c.postJSON(ctx, "/v1/gateway/plans/"+url.PathEscape(planID)+"/reset-cooldown", map[string]string{"credentialRef": ref, "model": model}, nil)

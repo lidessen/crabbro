@@ -99,6 +99,10 @@ const (
 	// boundaries (e.g. 90% used must count as exactly 10% remaining).
 	navRemainingEpsilon = 1e-9
 	navExpiryHorizon    = 24 * time.Hour
+	// Conservative floors derived only from explicit plan billing metadata.
+	// Unspecified plans contribute 0 so existing routes are unaffected.
+	navBillingMeteredPressureFloor = 0.20
+	navBillingRecurringSpareFloor  = 0.10
 )
 
 // navCost is the in-memory accumulator for one candidate; wire() renders the
@@ -237,6 +241,7 @@ func navTierGuardSec(ms *config.ModelSpec, demandTier string) float64 {
 // rebates for windows resetting soon with usable headroom; the ledger's
 // declared windows back plans without quota sync.
 func (r *Router) navQuotaPace(plan *config.Plan, ref string, now time.Time) (pressure, spare float64) {
+	var activeQuota *quota.RemoteQuota
 	if r.Quotas != nil {
 		q, _ := r.Quotas.Get(plan.ID + "/" + ref)
 		if q == nil || len(q.Windows) == 0 {
@@ -245,6 +250,7 @@ func (r *Router) navQuotaPace(plan *config.Plan, ref string, now time.Time) (pre
 			}
 		}
 		if q != nil && !q.Stale {
+			activeQuota = q
 			pressure, spare = remoteQuotaPace(q, now)
 		}
 	}
@@ -262,6 +268,36 @@ func (r *Router) navQuotaPace(plan *config.Plan, ref string, now time.Time) (pre
 				if factor := expiryTimeFactor(resetAt, now, navExpiryHorizon); factor > 0 {
 					spare = max(spare, factor*w.RemainingRatio)
 				}
+			}
+		}
+	}
+	return applyBillingNavPace(plan, activeQuota, pressure, spare, now)
+}
+
+// applyBillingNavPace folds optional structured plan billing metadata into
+// (pressure, spare). Omitted or rollover metadata leaves both unchanged.
+func applyBillingNavPace(plan *config.Plan, q *quota.RemoteQuota, pressure, spare float64, now time.Time) (float64, float64) {
+	if plan == nil || plan.Billing == nil {
+		return pressure, spare
+	}
+	b := plan.Billing
+	if b.IsMetered() {
+		return max(pressure, navBillingMeteredPressureFloor), spare
+	}
+	if b.IsRollover() {
+		return pressure, spare
+	}
+	if q != nil && !q.Stale && (fiveHourExhausted(q) || remoteQuotaExhausted(q)) {
+		return pressure, spare
+	}
+	if b.IsRecurring() && pressure == 0 {
+		spare = max(spare, navBillingRecurringSpareFloor)
+	}
+	if expiry, ok := b.ExpiringDeadline(); ok {
+		ratio := remainingUsableRatio(q)
+		if ratio+navRemainingEpsilon >= navExpiryMinRemaining {
+			if factor := expiryTimeFactor(expiry, now, navExpiryHorizon); factor > 0 {
+				spare = max(spare, factor*ratio)
 			}
 		}
 	}

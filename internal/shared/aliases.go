@@ -76,8 +76,10 @@ type (
 	SecretListResponse        = api.SecretListResponse
 	GatewayStatusResponse     = api.GatewayStatusResponse
 	GatewayWindowUsage        = api.GatewayWindowUsage
-	GatewayPlanStatus         = api.GatewayPlanStatus
-	GatewaySIWCRefs           = api.GatewaySIWCRefs
+	GatewayPlanStatus          = api.GatewayPlanStatus
+	PlanBilling                = api.PlanBilling
+	GatewayPlanMetadataRequest = api.GatewayPlanMetadataRequest
+	GatewaySIWCRefs            = api.GatewaySIWCRefs
 	GatewayPlanListResponse   = api.GatewayPlanListResponse
 	GatewayRouteTargetStatus  = api.GatewayRouteTargetStatus
 	GatewayRouteStatus        = api.GatewayRouteStatus

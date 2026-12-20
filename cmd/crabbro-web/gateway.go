@@ -22,6 +22,9 @@ type GatewayPayload struct {
 type PlanView struct {
 	ID             string            `json:"id"`
 	Name           string            `json:"name"`
+	Description    string            `json:"description,omitempty"`
+	Billing        *api.PlanBilling  `json:"billing,omitempty"`
+	BillingSummary string            `json:"billingSummary,omitempty"`
 	State          api.PlanState     `json:"state"`
 	Endpoints      []string          `json:"endpoints,omitempty"`
 	KeyState       *KeyView          `json:"keyState,omitempty"`
@@ -55,7 +58,9 @@ type RouteView struct {
 
 func planView(plan api.GatewayPlanStatus, now time.Time) PlanView {
 	view := PlanView{
-		ID: plan.ID, Name: plan.ID, State: plan.StateAt(now), Endpoints: plan.Endpoints,
+		ID: plan.ID, Name: plan.ID, Description: plan.Description,
+		Billing: plan.Billing.Clone(), BillingSummary: plan.Billing.Summary(),
+		State: plan.StateAt(now), Endpoints: plan.Endpoints,
 		QuotaWindows: make([]QuotaWindowView, 0),
 	}
 	if key := plan.KeyState; key != nil {

@@ -545,6 +545,7 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 				return p.Direct.Profiles
 			}(),
 			Description:      p.Description,
+			Billing:          p.Billing.Clone(),
 			TransformSummary: planTransformSummary(p),
 			OffloadCount:     len(p.Offload),
 			Credential:       p.Credential,
@@ -660,6 +661,20 @@ func (g *Gateway) ResetKeyCooldown(planID, ref, model string) error {
 	}
 	g.Health.ResetKeyCooldown(planID, ref, model)
 	return nil
+}
+
+// UpdatePlanMetadata atomically updates a plan's optional description and
+// billing metadata and returns its refreshed redacted status.
+func (g *Gateway) UpdatePlanMetadata(planID string, req wire.GatewayPlanMetadataRequest) (shared.GatewayPlanStatus, error) {
+	if err := g.Config.UpdatePlanMetadata(planID, req); err != nil {
+		return shared.GatewayPlanStatus{}, err
+	}
+	for _, st := range g.Plans().Plans {
+		if st.ID == planID {
+			return st, nil
+		}
+	}
+	return shared.GatewayPlanStatus{}, fmt.Errorf("plan %q not found", planID)
 }
 
 // SetKeyDisabled changes the availability of a configured credential.

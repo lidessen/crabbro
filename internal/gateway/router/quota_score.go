@@ -66,11 +66,67 @@ func remoteQuotaExhausted(q *quota.RemoteQuota) bool {
 }
 
 const (
-	expiryBoostMax         = 0.2
-	expiryBoostHorizon     = 24 * time.Hour
-	expiryBoostWeekHorizon = 48 * time.Hour
-	quotaExhaustedUsagePct = 99.0
+	expiryBoostMax            = 0.2
+	expiryBoostHorizon        = 24 * time.Hour
+	expiryBoostWeekHorizon    = 48 * time.Hour
+	quotaExhaustedUsagePct    = 99.0
+	billingRecurringScoreBias = 0.05
+	billingMeteredScoreBias   = -0.05
 )
+
+func quotaIsHotOrExhausted(q *quota.RemoteQuota) bool {
+	if q == nil || q.Stale {
+		return false
+	}
+	if remoteQuotaExhausted(q) || fiveHourExhausted(q) {
+		return true
+	}
+	if q.UsagePct != nil && *q.UsagePct >= navHotUsagePct {
+		return true
+	}
+	for _, w := range q.Windows {
+		if (w.Trend != nil && w.Trend.Status == "hot") || (w.UsagePct != nil && *w.UsagePct >= navHotUsagePct) {
+			return true
+		}
+	}
+	return false
+}
+
+// billingQuotaAdjustment returns a conservative score adjustment derived from
+// optional plan billing metadata. It returns 0 when metadata is absent so
+// legacy plans keep identical scores.
+func billingQuotaAdjustment(plan *config.Plan, q *quota.RemoteQuota, now time.Time) float64 {
+	if plan == nil || plan.Billing == nil {
+		return 0
+	}
+	b := plan.Billing
+	if b.IsMetered() {
+		return billingMeteredScoreBias
+	}
+	if b.IsRollover() {
+		return 0
+	}
+	fresh := q
+	if fresh != nil && fresh.Stale {
+		fresh = nil
+	}
+	if fresh != nil && (remoteQuotaExhausted(fresh) || fiveHourExhausted(fresh)) {
+		return 0
+	}
+	adj := 0.0
+	if b.IsRecurring() && !quotaIsHotOrExhausted(fresh) {
+		adj = billingRecurringScoreBias
+	}
+	if expiry, ok := b.ExpiringDeadline(); ok {
+		if factor := expiryTimeFactor(expiry, now, expiryBoostHorizon); factor > 0 {
+			boost := expiryBoostMax * factor * remainingUsableRatio(fresh)
+			if boost > adj {
+				adj = boost
+			}
+		}
+	}
+	return adj
+}
 
 // expiringQuotaBoost scores burnable quota that is about to disappear. It is
 // additive on top of QuotaUrgency and scales both by time-to-expiry (closer

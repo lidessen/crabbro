@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import type { ReadableSignal, VNode } from "meowjsx";
+import { GatewayView } from "../src/blocks/gateway-view";
 import { OffloadView } from "../src/blocks/offload-view";
 import { demo, snapshot } from "../src/data";
 import { emptyAnswer, mergeGateway, type GatewaySnapshot } from "../src/gateway-contract";
-import { parseView } from "../src/navigation";
+import { gatewaySnapshot } from "../src/gateway-store";
+import { gatewaySection, parseView } from "../src/navigation";
 
 const fresh: GatewaySnapshot = {
   status: { enabled: true, planCount: 1, healthyPlans: 1, routeCount: 1 },
@@ -82,5 +84,47 @@ test("Offload renders plan-managed rules read-only and lets file-backed rules be
     });
   } finally {
     snapshot.value = previous;
+  }
+});
+
+function collectText(node: unknown): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (!node || typeof node !== "object") return "";
+  if (Array.isArray(node)) return node.map(collectText).join(" ");
+  if ("value" in node) return collectText((node as { value: unknown }).value);
+  if ("props" in node) {
+    const props = (node as { props?: { children?: unknown; title?: unknown } }).props;
+    return [collectText(props?.title), collectText(props?.children)].join(" ");
+  }
+  return "";
+}
+
+test("Gateway plans view renders billing summary and honest Unspecified fallback", () => {
+  const previousSnapshot = gatewaySnapshot.value;
+  const previousSection = gatewaySection.value;
+  gatewaySection.value = "plans";
+  gatewaySnapshot.value = {
+    ...fresh,
+    plans: [
+      { id: "legacy", name: "legacy", state: "ready", quotaWindows: [], quotaFreshness: "unknown" },
+      {
+        id: "pass", name: "pass", state: "ready",
+        description: "One-month coding pass",
+        billingSummary: "Token pass · One-time · Expiring",
+        billing: { kind: "token-pass", cycle: "one-time", allowance: "expiring", expiresAt: "2099-01-01T00:00:00Z" },
+        quotaWindows: [], quotaFreshness: "unknown",
+      },
+    ],
+  };
+  try {
+    const view = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const text = collectText(view);
+    expect(text).toContain("Billing: Unspecified");
+    expect(text).toContain("One-month coding pass");
+    expect(text).toContain("Token pass · One-time · Expiring");
+    expect(text).toContain("Expires");
+  } finally {
+    gatewaySnapshot.value = previousSnapshot;
+    gatewaySection.value = previousSection;
   }
 });

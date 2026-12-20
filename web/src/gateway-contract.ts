@@ -16,9 +16,19 @@ export interface QuotaWindowView {
   source: string;
 }
 
+export interface PlanBilling {
+  kind?: string;
+  cycle?: string;
+  allowance?: string;
+  expiresAt?: string;
+}
+
 export interface PlanView {
   id: string;
   name: string;
+  description?: string;
+  billing?: PlanBilling;
+  billingSummary?: string;
   state: PlanState;
   endpoints?: readonly string[];
   keyState?: { readonly id: string; readonly state: KeyState };
