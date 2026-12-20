@@ -99,6 +99,7 @@ const (
 	// boundaries (e.g. 90% used must count as exactly 10% remaining).
 	navRemainingEpsilon = 1e-9
 	navExpiryHorizon    = 24 * time.Hour
+	navExpiryBoostMax   = 1.0
 	// Conservative floors derived only from explicit plan billing metadata.
 	// Unspecified plans contribute 0 so existing routes are unaffected.
 	navBillingMeteredPressureFloor = 0.20
@@ -296,8 +297,10 @@ func applyBillingNavPace(plan *config.Plan, q *quota.RemoteQuota, pressure, spar
 	if expiry, ok := b.ExpiringDeadline(); ok {
 		ratio := remainingUsableRatio(q)
 		if ratio+navRemainingEpsilon >= navExpiryMinRemaining {
-			if factor := expiryTimeFactor(expiry, now, navExpiryHorizon); factor > 0 {
-				spare = max(spare, factor*ratio)
+			sprint := expiryTimeFactor(expiry, now, navExpiryHorizon)
+			mild := billingExpiryMildBoost(expiry, now)
+			if combined := min(navExpiryBoostMax, sprint+mild); combined > 0 {
+				spare = max(spare, combined*ratio)
 			}
 		}
 	}

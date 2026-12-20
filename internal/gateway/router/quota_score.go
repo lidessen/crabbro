@@ -69,6 +69,8 @@ const (
 	expiryBoostMax            = 0.2
 	expiryBoostHorizon        = 24 * time.Hour
 	expiryBoostWeekHorizon    = 48 * time.Hour
+	billingExpiryMildMax      = 0.05
+	billingExpiryMildHorizon  = 30 * 24 * time.Hour
 	quotaExhaustedUsagePct    = 99.0
 	billingRecurringScoreBias = 0.05
 	billingMeteredScoreBias   = -0.05
@@ -118,8 +120,10 @@ func billingQuotaAdjustment(plan *config.Plan, q *quota.RemoteQuota, now time.Ti
 		adj = billingRecurringScoreBias
 	}
 	if expiry, ok := b.ExpiringDeadline(); ok {
-		if factor := expiryTimeFactor(expiry, now, expiryBoostHorizon); factor > 0 {
-			boost := expiryBoostMax * factor * remainingUsableRatio(fresh)
+		sprint := expiryBoostMax * expiryTimeFactor(expiry, now, expiryBoostHorizon)
+		mild := billingExpiryMildBoost(expiry, now)
+		if combined := min(expiryBoostMax, sprint+mild); combined > 0 {
+			boost := combined * remainingUsableRatio(fresh)
 			if boost > adj {
 				adj = boost
 			}
@@ -180,6 +184,13 @@ func expiryTimeFactor(expiry, now time.Time, horizon time.Duration) float64 {
 		return 0
 	}
 	return clamp01(1 - float64(left)/float64(horizon))
+}
+
+// billingExpiryMildBoost returns the shared mild 30-day rebate for billing
+// deadlines: strictly 0 at >= 30 days (and when already expired), ramping
+// linearly to billingExpiryMildMax as remaining time approaches 0.
+func billingExpiryMildBoost(expiry, now time.Time) float64 {
+	return billingExpiryMildMax * expiryTimeFactor(expiry, now, billingExpiryMildHorizon)
 }
 
 func isFiveHourWindow(name string) bool {
