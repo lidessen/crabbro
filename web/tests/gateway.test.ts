@@ -90,8 +90,12 @@ test("Offload renders plan-managed rules read-only and lets file-backed rules be
 function collectText(node: unknown): string {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!node || typeof node !== "object") return "";
-  if (Array.isArray(node)) return node.map(collectText).join(" ");
+  if (Array.isArray(node)) return node.map(collectText).join("");
   if ("value" in node) return collectText((node as { value: unknown }).value);
+  if ("type" in node && typeof (node as { type?: unknown }).type === "function") {
+    const vnode = node as { type: (props?: unknown) => unknown; props?: unknown };
+    return collectText(vnode.type(vnode.props ?? {}));
+  }
   if ("props" in node) {
     const props = (node as { props?: { children?: unknown; title?: unknown } }).props;
     return [collectText(props?.title), collectText(props?.children)].join(" ");
