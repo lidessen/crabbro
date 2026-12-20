@@ -16,11 +16,12 @@ At any point in time, **only a small handful of models meet the bar for agentic 
 
 ## Step 0 · Inspect Live Quotas, Telemetry, and Release Facts
 
-1. **Run the gateway quota and telemetry auditor**:
+1. **Run the gateway quota and telemetry auditor** and inspect live plan billing/lane state:
    ```sh
    python3 ./scripts/audit-models.py
+   crabbro gateway plans --pretty
    ```
-   (Run from `skills/crabbro-model-curation/`, or pass `--db ~/.crabbro/gateway/usage.db`.)
+   (Run `audit-models.py` from `skills/crabbro-model-curation/`, or pass `--db ~/.crabbro/gateway/usage.db`.)
 2. **Verify release generation and agentic benchmarks (web search required for new/unfamiliar IDs)**:
    Confirm official release date, architecture revision, parallel tool-calling support, and standing on **Coding Agent Index** / **Decision Index** / **SWE** evaluations. Never infer capability from training-cutoff memory or `-pro` / `-max` / `-flash` name suffixes.
 
@@ -65,6 +66,31 @@ Even inside flat-rate subscriptions, providers meter 5-hour and weekly windows b
   3. **Low-cost native direct APIs** — primary where no subscription covers the family (e.g., native `gemini-decisions` at `$0.10/1M input, $0 output`); **emergency last-resort anchor** on `balanced` generative routes (`priority: 200, weight: 0.01`, which applies maximum positive `priorityBiasSec` toll so pay-per-token balance is untouched while subscriptions are healthy).
   4. **High-markup third-party pay-per-token relays** — **BAN** whenever flat-rate subscriptions already cover the same model family.
 
+- **Per-Provider Selection Playbook**:
+  - **Treat each provider as a wallet with its own exchange rate.** Spend shared quota or credit pools (`commandcode`, Token Pass, gifted subscription monthly allowances) on the globally scarcest or strongest upper-tier model available at that price—not on cheaper models you already cover elsewhere. For example:
+    - `commandcode`: spend the pool on `claude-sonnet-5-5` rather than burning it on `GLM-5.4`.
+    - OpenAI gifted monthly allowance: spend on `gpt-6.2-sol` rather than `gpt-6.1-terra`.
+  - **Optimize cost per accepted change / successful delivery**, never raw `$/1M` tokens. Prefer a higher-tier model at `medium`/`high` effort over a weaker model pushed to `max`/`xhigh`.
+  - **Benchmark the `(Provider, Model)` pair**, not the model name: verify prompt-cache hit behavior, native protocol support, TTFT, and task success rate per provider endpoint.
+  - **Keep pay-as-you-go plans lean**: retain only necessary current models and remove stale or idle placeholders (such as `gemini-2.5-flash`).
+
+- **Structured Billing Metadata (`billing`)**:
+  Record commercial terms in `~/.crabbro/gateway/plans/<id>.yaml` (or via CLI) so audits and the router distinguish plan economics without guessing. All four fields are optional (`schemas/gateway-plan.v1.json`):
+  - `kind`: `subscription` | `token-pass` | `credit` | `pay-as-you-go` | `custom`
+  - `cycle`: `hourly` | `daily` | `weekly` | `monthly` | `quarterly` | `annual` | `one-time` | `usage` | `custom`
+  - `allowance`: `recurring` | `expiring` | `rollover` | `metered`
+  - `expiresAt`: RFC3339 timestamp string
+
+  ```sh
+  crabbro gateway plans set <plan> --kind token-pass --cycle one-time --allowance expiring --expires-at 2026-12-31T00:00:00Z
+  crabbro gateway plans set <plan> --kind credit --allowance expiring --expires-at 2026-12-31T00:00:00Z   # or --allowance rollover
+  crabbro gateway plans set <plan> --kind subscription --cycle monthly --allowance recurring
+  crabbro gateway plans set <plan> --kind pay-as-you-go --cycle usage --allowance metered
+  crabbro gateway plans show <plan> --pretty
+  ```
+
+  Omitted flags preserve existing billing fields; an empty string (e.g., `--expires-at ""`) clears that field, and `--clear-billing` removes the entire `billing` block (mutually exclusive with individual billing flags). Common shapes: expiring `token-pass`, gifted `credit` (`expiring` with `expiresAt` or `rollover`), recurring `subscription`, and `pay-as-you-go`. In routing, omitted or `rollover` metadata stays neutral; `metered` (or `pay-as-you-go` without `allowance`) applies a conservative pressure floor (`0.20` nav pressure / `-0.05` legacy); `recurring` (or `subscription` without `allowance`) adds a spare floor when not hot/exhausted (`0.10` nav spare / `+0.05` legacy); and non-rollover, non-metered plans with `expiresAt` inside 24h earn an expiry rebate/boost scaled by remaining usable capacity (zero when exhausted).
+
 ### 5. Gateway Route Specialization
 
 Keep each Crabbro route focused on its contract:
@@ -74,6 +100,13 @@ Keep each Crabbro route focused on its contract:
 - **`ui-design`**: Visual and frontend-specialized frontier models—isolated into `ui-design` so they do not crowd general systems `advisor` traffic.
 - **`review-<family>`**: Strict model-family isolation (`review-deepseek`, `review-glm`, `review-moonshot`, etc.) with **≥2 independent subscription plans per family** so single-plan 5-hour exhaustion never breaks cross-family review availability.
 - **`decision`**: Native zero-output-token Decisions APIs (`gemini-decisions` `gemini-decision-2` -> `openai-decisions` -> `typesafe-jev`) ahead of generative emulation.
+
+- **Background Workloads (`:background` / `economy` Profile)**:
+  Route latency-insensitive jobs on the same base route using the `:background` suffix on virtual model names (e.g., `worker:background`, `advisor:background`—stripped before matching; literal `plan/model` addresses stay intact), the `X-Crabbro-Urgency: background` header, or Workcells `urgency: "background"`. On `balanced` routes this selects the `economy` navigation profile:
+  - Compresses `etaWeight` from `1.0` (`fastest`) to `0.4` (`economy`);
+  - Raises `rebateScale` from `1.0` to `7.0` (`tollScale` remains `2.0`), strongly favoring spare and expiring-allowance quota;
+  - Adds a negative `ReservationSec` discount (`-0.5 * max(0, BaseETASec - minBaseETA)`) so slower eligible lanes absorb background traffic while low-TTFT fast lanes stay clear for interactive foreground work.
+  - Shares the exact same route, tier guard, capability checks, cooldowns, and hard-quota filters—letting high-quota, slightly slower qualified elite lanes take long background jobs without duplicating routes or relaxing quality thresholds. (On non-`balanced` legacy presets, background urgency scales quota score by `1.15`, widens TTFT tolerance to `1.5×`, and gives slower peers up to `+0.25`; `strict-failover` ignores speed and quota pace.)
 
 ### 6. Live Entitlement Probe, Group Encapsulation & `usage.db` Telemetry
 
@@ -89,10 +122,12 @@ Keep each Crabbro route focused on its contract:
 
 ```sh
 crabbro gateway reload
+crabbro gateway plans --pretty
 crabbro gateway preview -model advisor -protocol anthropic -tools -pretty
 crabbro gateway preview -model worker -protocol anthropic -tools -pretty
+crabbro gateway preview -model worker:background -protocol anthropic -tools -pretty
 crabbro gateway preview -model ui-design -protocol anthropic -tools -pretty
 crabbro gateway preview -model decision -protocol typesafe-jev -pretty
 ```
 
-Confirm `{"complete":true,"diagnostics":null}`, zero filler or superseded models, proper `endpoints:` scoping, emergency pay-per-token anchors ranked last (`W < 0`), and ≥2 healthy plans per active route.
+Confirm `{"complete":true,"diagnostics":null}`, populated `billing:` metadata where known, `profile=economy` on the `:background` preview, zero filler or superseded models, proper `endpoints:` scoping, emergency pay-per-token anchors ranked last (`W < 0`), and ≥2 healthy plans per active route.
