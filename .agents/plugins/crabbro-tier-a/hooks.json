@@ -1,15 +1,10 @@
 {
-  "english-only-guard": {
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json",
+  "hooks": {
     "PostToolUse": [
       {
-        "matcher": "edit_file|write_file|replace_file_content|write_to_file|multi_replace_file_content",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ./hooks/check-english-only.py",
-            "timeout": 5
-          }
-        ]
+        "command": "python3",
+        "args": ["${PLUGIN_ROOT}/hooks/check-english-only.py"]
       }
     ]
   }
