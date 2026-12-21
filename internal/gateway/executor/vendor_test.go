@@ -46,7 +46,7 @@ func TestVendorHistoryOnFailoverAndReturn(t *testing.T) {
 		body := string(raw)
 		switch len(hosts) {
 		case 1:
-			return vendorResponse(200, strings.Replace(anthropicOK, `{"type":"text","text":"ok"}`, block, 1)), nil
+			return vendorResponse(200, strings.Replace(anthropicOK, `{"type":"text","text":"ok"}`, block+`,{"type":"text","text":"answer"}`, 1)), nil
 		case 2, 4:
 			if !strings.Contains(body, block) {
 				t.Errorf("lost signed block on same vendor: %s", body)

@@ -66,6 +66,34 @@ func codecFor(proto string) (protocolCodec, error) {
 	}
 }
 
+// HasGenerationOutput checks the canonical response content for visible text or a tool call.
+func HasGenerationOutput(proto string, body []byte) (bool, error) {
+	c, err := codecFor(proto)
+	if err != nil {
+		return false, err
+	}
+	var resp *ir.GenResponse
+	// Fast-path responses can contain multiple choices. The bridge encodes
+	// only the first choice, while validation must consider every choice.
+	switch c := c.(type) {
+	case oaChatCodec:
+		resp, err = c.decodeResponse(body, true)
+	case geminiCodec:
+		resp, err = c.decodeResponse(body, true)
+	default:
+		resp, err = c.DecodeResponse(body)
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, part := range resp.Content {
+		if part.Kind == ir.PartToolUse || (part.Kind == ir.PartText && strings.TrimSpace(part.Text) != "") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // BuildUpstreamBody converts an incoming HTTP or Decision request into the upstream
 // target's native protocol JSON payload, stripping cross-provider vendor signatures.
 func (b *Bridge) BuildUpstreamBody(cand Target, ingress IngressInfo, rawBody []byte) ([]byte, any, error) {

@@ -107,7 +107,7 @@ func TestGatewayAutoResetClearsCooldown(t *testing.T) {
 			mu.Unlock()
 			if available {
 				fmt.Fprintf(w, `{"code":200,"success":true,"data":{"fiveHourResets":[{"recordId":4242,"grantType":"DIRECT","expireTime":%q,"available":true}]}}`,
-					time.Now().Add(time.Hour).Format("2006-01-02 15:04:05"))
+					time.Now().In(time.FixedZone("Asia/Shanghai", 8*60*60)).Add(time.Hour).Format("2006-01-02 15:04:05"))
 				return
 			}
 			fmt.Fprint(w, `{"code":200,"success":true,"data":{}}`)
@@ -187,7 +187,7 @@ func TestGatewayQuotaExpiryReminderEvent(t *testing.T) {
 			fmt.Fprint(w, `{"code":0,"data":{"level":"lite","limits":[{"unit":3,"usage":100,"remaining":90},{"unit":6,"usage":100,"remaining":90}]}}`)
 		case "/api/biz/customer-package-reset/list":
 			fmt.Fprintf(w, `{"code":200,"success":true,"data":{"fiveHourResets":[{"recordId":4242,"grantType":"DIRECT","expireTime":%q,"available":true}]}}`,
-				time.Now().Add(90*time.Minute).Format("2006-01-02 15:04:05"))
+				time.Now().In(time.FixedZone("Asia/Shanghai", 8*60*60)).Add(90*time.Minute).Format("2006-01-02 15:04:05"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -251,7 +251,7 @@ func TestGatewayResetQuotaControlPath(t *testing.T) {
 				return
 			}
 			fmt.Fprintf(w, `{"code":200,"success":true,"data":{"weekResets":[{"recordId":7,"grantType":"DIRECT","expireTime":%q,"available":true}]}}`,
-				time.Now().Add(2*time.Hour).Format("2006-01-02 15:04:05"))
+				time.Now().In(time.FixedZone("Asia/Shanghai", 8*60*60)).Add(2*time.Hour).Format("2006-01-02 15:04:05"))
 		case "/api/biz/customer-package-reset/use":
 			var body map[string]any
 			dec := json.NewDecoder(r.Body)

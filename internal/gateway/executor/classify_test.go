@@ -171,3 +171,41 @@ func TestPrecommitVendorRejectionClassification(t *testing.T) {
 		assertSafeSummary(t, fc.Summary)
 	}
 }
+
+func TestClassifyGenerationResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, proto, body string
+		fail              bool
+	}{
+		{"anthropic empty", "anthropic", `{"content":[]}`, true},
+		{"anthropic thinking", "anthropic", `{"content":[{"type":"thinking","thinking":"working"}]}`, true},
+		{"anthropic redacted", "anthropic", `{"content":[{"type":"redacted_thinking","data":"opaque"}]}`, true},
+		{"anthropic whitespace", "anthropic", `{"content":[{"type":"text","text":"  "}]}`, true},
+		{"anthropic text", "anthropic", anthropicOK, false},
+		{"anthropic tool", "anthropic", `{"content":[{"type":"tool_use","id":"call","name":"lookup","input":{}}]}`, false},
+		{"chat empty", "openai-chat", `{"choices":[]}`, true},
+		{"chat thinking", "openai-chat", `{"choices":[{"message":{"reasoning_content":"working","content":null}}]}`, true},
+		{"chat later choice", "openai-chat", `{"choices":[{"message":{"content":""}},{"message":{"content":"ok"}}]}`, false},
+		{"chat text", "openai-chat", `{"choices":[{"message":{"content":"ok"}}]}`, false},
+		{"chat tool", "openai-chat", `{"choices":[{"message":{"tool_calls":[{"id":"call","function":{"name":"lookup","arguments":"{}"}}]}}]}`, false},
+		{"responses empty", "openai-responses", `{"output":[]}`, true},
+		{"responses thinking", "openai-responses", `{"output":[{"type":"reasoning","summary":[{"text":"working"}]}]}`, true},
+		{"responses text", "openai-responses", `{"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}`, false},
+		{"responses tool", "openai-responses", `{"output":[{"type":"function_call","call_id":"call","name":"lookup","arguments":"{}"}]}`, false},
+		{"gemini empty", "gemini", `{"candidates":[]}`, true},
+		{"gemini thinking", "gemini", `{"candidates":[{"content":{"parts":[{"thought":true,"text":"working"}]}}]}`, true},
+		{"gemini later candidate", "gemini", `{"candidates":[{"content":{"parts":[]}},{"content":{"parts":[{"text":"ok"}]}}]}`, false},
+		{"gemini text", "gemini", `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`, false},
+		{"gemini tool", "gemini", `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{}}}]}}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc, failed := classifyGenerationResponse(tc.proto, []byte(tc.body))
+			if failed != tc.fail {
+				t.Fatalf("failed=%v, classification=%+v", failed, fc)
+			}
+			if failed && (!fc.Retryable || fc.Kind != ErrKindUpstreamUnavailable || fc.CooldownLabel != "plan:15s") {
+				t.Fatalf("unexpected classification: %+v", fc)
+			}
+		})
+	}
+}

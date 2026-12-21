@@ -418,3 +418,30 @@ func TestGenuineUpstreamUnavailableRemainsIntact(t *testing.T) {
 		t.Fatalf("cooled direct:openai status = %d, want 502", chatRec.Code)
 	}
 }
+
+func TestNativeDecisionResponseSkipsGenerationOutputValidation(t *testing.T) {
+	const result = `{"model":"gpt-6-luna","answers":[{"name":"x","type":"predicate","probability":0.9}]}`
+	exec, snap, _, _ := newDecisionRefusalFixture(t, siwcRoundTripper(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(result)),
+		}, nil
+	}))
+	const body = `{"model":"openai/gpt-6-luna","input":"hello","questions":[{"type":"predicate","name":"x","instructions":"x?"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/decisions", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	exec.ServeHTTP(rec, req, snap, codec.IngressInfo{
+		Protocol:       config.ProtocolOpenAIDecisions,
+		Family:         config.FamilyDecision,
+		Action:         "decisions",
+		RequestedModel: "openai/gpt-6-luna",
+		CleanPath:      "/v1/decisions",
+	}, []byte(body))
+	if rec.Code != http.StatusOK || rec.Body.String() != result {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if cooling, _, _ := exec.health().IsPlanCooling("openai", time.Now()); cooling {
+		t.Fatal("valid decision cooled upstream")
+	}
+}

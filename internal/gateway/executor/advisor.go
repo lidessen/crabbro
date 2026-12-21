@@ -3,9 +3,7 @@ package executor
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"strconv"
-	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/router"
@@ -29,18 +27,4 @@ func advisorCandidateBody(cand router.Candidate, body []byte, requested int) ([]
 	}
 	fields["max_tokens"] = strconv.AppendInt(nil, int64(limit), 10)
 	return json.Marshal(fields)
-}
-
-type advisorIdleBody struct {
-	io.ReadCloser
-	timer *time.Timer
-	idle  time.Duration
-}
-
-func (r *advisorIdleBody) Read(p []byte) (int, error) {
-	n, err := r.ReadCloser.Read(p)
-	if n > 0 {
-		r.timer.Reset(r.idle)
-	}
-	return n, err
 }

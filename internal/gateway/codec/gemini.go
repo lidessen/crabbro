@@ -322,7 +322,11 @@ func (geminiCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 	return json.Marshal(payload)
 }
 
-func (geminiCodec) DecodeResponse(body []byte) (*ir.GenResponse, error) {
+func (c geminiCodec) DecodeResponse(body []byte) (*ir.GenResponse, error) {
+	return c.decodeResponse(body, false)
+}
+
+func (geminiCodec) decodeResponse(body []byte, allCandidates bool) (*ir.GenResponse, error) {
 	var doc struct {
 		ModelVersion string `json:"modelVersion"`
 		Candidates   []struct {
@@ -344,8 +348,10 @@ func (geminiCodec) DecodeResponse(body []byte) (*ir.GenResponse, error) {
 		out.Usage = doc.UsageMetadata.toTokenUsage()
 	}
 	hasTools := false
-	if len(doc.Candidates) > 0 {
-		c := doc.Candidates[0]
+	if !allCandidates && len(doc.Candidates) > 1 {
+		doc.Candidates = doc.Candidates[:1]
+	}
+	for _, c := range doc.Candidates {
 		if c.Content != nil {
 			for i, p := range c.Content.Parts {
 				switch {

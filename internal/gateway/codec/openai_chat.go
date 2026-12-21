@@ -377,7 +377,11 @@ func encodeOAUserContent(parts []ir.ContentPart) any {
 	return arr
 }
 
-func (oaChatCodec) DecodeResponse(body []byte) (*ir.GenResponse, error) {
+func (c oaChatCodec) DecodeResponse(body []byte) (*ir.GenResponse, error) {
+	return c.decodeResponse(body, false)
+}
+
+func (oaChatCodec) decodeResponse(body []byte, allCandidates bool) (*ir.GenResponse, error) {
 	var doc struct {
 		ID      string `json:"id"`
 		Model   string `json:"model"`
@@ -398,8 +402,10 @@ func (oaChatCodec) DecodeResponse(body []byte) (*ir.GenResponse, error) {
 	if doc.Usage != nil {
 		out.Usage = doc.Usage.toTokenUsage()
 	}
-	if len(doc.Choices) > 0 {
-		ch := doc.Choices[0]
+	if !allCandidates && len(doc.Choices) > 1 {
+		doc.Choices = doc.Choices[:1]
+	}
+	for _, ch := range doc.Choices {
 		out.StopReason = fromOAChatStop(ch.FinishReason)
 		if rtxt := firstNonEmpty(ch.Message.ReasoningContent, ch.Message.Reasoning); rtxt != "" {
 			out.Content = append(out.Content, ir.ContentPart{Kind: ir.PartThinking, Text: rtxt})

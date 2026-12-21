@@ -457,3 +457,18 @@ func (l *limitedPreviewWriter) Write(p []byte) (int, error) {
 	}
 	return l.w.Write(p)
 }
+
+// streamIdleBody refreshes the upstream cancellation timer on byte-level progress.
+type streamIdleBody struct {
+	io.ReadCloser
+	timer *time.Timer
+	idle  time.Duration
+}
+
+func (r *streamIdleBody) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if n > 0 {
+		r.timer.Reset(r.idle)
+	}
+	return n, err
+}

@@ -267,7 +267,7 @@ func TestExecutorRecordsResponseSignatureProvenance(t *testing.T) {
 	up := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if turn.Add(1) == 1 {
-			fmt.Fprint(w, `{"id":"m1","model":"claude-0","content":[{"type":"thinking","thinking":"step","signature":"sig-minted"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+			fmt.Fprint(w, `{"id":"m1","model":"claude-0","content":[{"type":"thinking","thinking":"step","signature":"sig-minted"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
 			return
 		}
 		fmt.Fprint(w, anthropicOK)
@@ -852,6 +852,32 @@ func TestStrictRejectionRecovery(t *testing.T) {
 			check("plan-1")
 			now = now.Add(recovery)
 			check("plan-0")
+		})
+	}
+}
+
+func TestEmptyGenerationFailover(t *testing.T) {
+	for _, body := range []string{
+		`{"content":[]}`,
+		`{"content":[{"type":"thinking","thinking":"working"}]}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			first := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, body)
+			})
+			second := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, anthropicOK)
+			})
+			exec, snap := newExecutorFixture(t, first, second)
+			rec := serveAnthropic(t, exec, snap, `{"model":"coding-main","messages":[]}`)
+			if rec.Code != http.StatusOK || rec.Body.String() != anthropicOK || first.hits.Load() != 1 || second.hits.Load() != 1 {
+				t.Fatalf("status=%d body=%q hits=%d/%d", rec.Code, rec.Body.String(), first.hits.Load(), second.hits.Load())
+			}
+			if cooling, _, _ := exec.Router.Health.IsPlanCooling("plan-0", time.Now()); !cooling {
+				t.Fatal("empty generation did not cool upstream")
+			}
 		})
 	}
 }

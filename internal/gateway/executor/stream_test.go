@@ -281,3 +281,47 @@ func TestStreamIDNormalizationProtocol(t *testing.T) {
 		})
 	}
 }
+
+func TestChatStreamIdleTimeout(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		name := "before first event"
+		if committed {
+			name = "after commit"
+		}
+		t.Run(name, func(t *testing.T) {
+			exec, snap := newChatStreamFixture(t)
+			snap.Plans["plan-0"].Timeout.Idle = "50ms"
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			rec := httptest.NewRecorder()
+			exec.roundTrip = func(r *http.Request) (*http.Response, error) {
+				var prefix string
+				if committed {
+					prefix = chatStreamDelta
+				}
+				return chatStreamResponse(io.MultiReader(strings.NewReader(prefix),
+					streamReaderFunc(func([]byte) (int, error) {
+						if committed && (!rec.Flushed || !strings.Contains(rec.Body.String(), chatStreamDelta)) {
+							t.Error("first delta was not flushed before waiting for more upstream bytes")
+						}
+						<-r.Context().Done()
+						return 0, r.Context().Err()
+					}),
+				)), nil
+			}
+			serveChatStream(exec, snap, ctx, rec)
+			if ctx.Err() != nil {
+				t.Fatal("stream stalled until client deadline")
+			}
+			if cooling, _, _ := exec.Router.Health.IsPlanCooling("plan-0", time.Now()); !cooling {
+				t.Fatal("idle stream did not cool upstream")
+			}
+			if committed && (rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "upstream_stream_error")) {
+				t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+			}
+			if !committed && rec.Code < 500 {
+				t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}

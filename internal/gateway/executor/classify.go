@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 )
 
@@ -111,6 +112,15 @@ func ClassifyHTTPFailure(status int, body []byte, h http.Header, planID string, 
 		}
 		return classifiedFailure(ErrKindClientBadRequest, false, false, "", 0, "", "upstream rejected request ("+strconv.Itoa(status)+")")
 	}
+}
+
+// classifyGenerationResponse validates a buffered generative success before commit.
+func classifyGenerationResponse(proto string, body []byte) (FailureClass, bool) {
+	hasOutput, err := codec.HasGenerationOutput(proto, body)
+	if err == nil && hasOutput {
+		return FailureClass{}, false
+	}
+	return ClassifyHTTPFailure(http.StatusBadGateway, nil, nil, "", nil), true
 }
 
 // ClassifySSEFailure maps a fake-200 SSE error code/message onto FailureClass.

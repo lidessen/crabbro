@@ -124,7 +124,7 @@ func TestResponseTransformsGenerationAndDecision(t *testing.T) {
 				if decision {
 					fmt.Fprint(w, `{"data":{"model":"ok","answers":{"ok":{"type":"noul","noul":0.8}}}}`)
 				} else {
-					fmt.Fprint(w, `{"data":{"id":"x","type":"message","role":"assistant","model":"x","content":[],"usage":{"in":7,"out":2}}}`)
+					fmt.Fprint(w, `{"data":{"id":"x","type":"message","role":"assistant","model":"x","content":[{"type":"text","text":"ok"}],"usage":{"in":7,"out":2}}}`)
 				}
 			})
 			exec, snap := newExecutorFixture(t, up)

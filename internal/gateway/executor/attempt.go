@@ -319,11 +319,11 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 	if e.Ledger != nil && e.Ledger.Calibrator != nil {
 		e.Ledger.Calibrator.UpdateHeaders(cand.Plan.ID, resp.Header, time.Now().UTC())
 	}
-	if ingress.AdvisorMaxTokens != nil {
+	if ingress.Stream {
 		idle := cand.Plan.Timeout.IdleDuration()
 		timer := time.AfterFunc(idle, cancelReq)
 		a.idleTimer = timer
-		resp.Body = &advisorIdleBody{ReadCloser: resp.Body, timer: timer, idle: idle}
+		resp.Body = &streamIdleBody{ReadCloser: resp.Body, timer: timer, idle: idle}
 	}
 
 	// Non-2xx response -> read bounded body, classify, cooldown, failover if retryable.
@@ -478,9 +478,6 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 	outBody := respBytes
 	var usage shared.TokenUsage
 	if !needBridge {
-		// Remember which upstream minted each thinking signature so the
-		// next same-protocol turn can preserve it only for that target.
-		e.Signatures.RecordResponse(cand.EndpointProto, codec.CandidateSignatureOrigin(cand), respBytes)
 		var decErr error
 		switch cand.EndpointProto {
 		case config.ProtocolOpenAIDecisions:
@@ -527,6 +524,25 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 			})
 			return attemptOutcome{retryable: true, errMsg: secret.ScrubText(trErr.Error(), scrubVals...)}
 		}
+	}
+
+	if !ingress.Stream && ingress.Family == config.FamilyGenerative && ingress.Action != "count_tokens" {
+		if fc, failed := classifyGenerationResponse(ingress.Protocol, outBody); failed {
+			e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts)
+			*attempts = append(*attempts, shared.GatewayAttempt{
+				Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,
+				Model: cand.Target.Model, Protocol: cand.EndpointProto,
+				Status: http.StatusBadGateway, ErrorKind: fc.Kind,
+				ErrorMessage: fc.Summary, LatencyMs: latMs, CooldownApplied: fc.CooldownLabel,
+			})
+			return attemptOutcome{retryable: fc.Retryable, errMsg: fc.Summary}
+		}
+	}
+
+	if !needBridge {
+		// Remember which upstream minted each thinking signature so the
+		// next same-protocol turn can preserve it only for that target.
+		e.Signatures.RecordResponse(cand.EndpointProto, codec.CandidateSignatureOrigin(cand), respBytes)
 	}
 
 	*attempts = append(*attempts, shared.GatewayAttempt{
