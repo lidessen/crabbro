@@ -1,0 +1,5 @@
+{
+  "name": "crabbro-tier-a",
+  "version": "1.0.0",
+  "description": "Warn about Han characters in repository edits to uphold Crabbro's Tier A English-only policy."
+}

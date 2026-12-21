@@ -1,0 +1,16 @@
+{
+  "english-only-guard": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/check-english-only.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
