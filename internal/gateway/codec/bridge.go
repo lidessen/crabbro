@@ -68,6 +68,13 @@ func codecFor(proto string) (protocolCodec, error) {
 
 // HasGenerationOutput checks the canonical response content for visible text or a tool call.
 func HasGenerationOutput(proto string, body []byte) (bool, error) {
+	// The canonical Responses decoder only models text and function_call items.
+	// Same-protocol validation must still recognize every other non-reasoning
+	// output item (custom_tool_call, computer_call, web_search_call, ...),
+	// otherwise valid tool/action responses are rejected as empty generations.
+	if proto == protocol.ProtocolOpenAIResponses {
+		return hasResponsesGenerationOutput(body)
+	}
 	c, err := codecFor(proto)
 	if err != nil {
 		return false, err
@@ -88,6 +95,40 @@ func HasGenerationOutput(proto string, body []byte) (bool, error) {
 	}
 	for _, part := range resp.Content {
 		if part.Kind == ir.PartToolUse || (part.Kind == ir.PartText && strings.TrimSpace(part.Text) != "") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func hasResponsesGenerationOutput(body []byte) (bool, error) {
+	var doc struct {
+		Output []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Text    string `json:"text"`
+				Refusal string `json:"refusal"`
+			} `json:"content"`
+		} `json:"output"`
+		OutputText string `json:"output_text"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return false, fmt.Errorf("decode openai-responses response: %w", err)
+	}
+	if strings.TrimSpace(doc.OutputText) != "" {
+		return true, nil
+	}
+	for _, item := range doc.Output {
+		switch item.Type {
+		case "", "reasoning":
+			continue
+		case "message":
+			for _, c := range item.Content {
+				if strings.TrimSpace(c.Text) != "" || strings.TrimSpace(c.Refusal) != "" {
+					return true, nil
+				}
+			}
+		default:
 			return true, nil
 		}
 	}

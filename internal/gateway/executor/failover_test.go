@@ -106,6 +106,33 @@ func serveAnthropicAs(t *testing.T, exec *Executor, snap *config.Snapshot, model
 
 const anthropicOK = `{"id":"msg_1","type":"message","role":"assistant","model":"claude","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":1}}`
 
+func newResponsesExecutorFixture(t *testing.T, upstreams ...*testUpstream) (*Executor, *config.Snapshot) {
+	t.Helper()
+	exec, snap := newExecutorFixture(t, upstreams...)
+	for _, plan := range snap.Plans {
+		plan.Endpoints = map[string]*config.EndpointSpec{
+			config.ProtocolOpenAIResponses: plan.Endpoints[config.ProtocolAnthropic],
+		}
+	}
+	route := snap.Routes[0]
+	route.Match = config.RouteMatch{Protocols: []string{config.ProtocolOpenAIResponses}, Models: []string{"coding-main"}}
+	return exec, snap
+}
+
+func serveResponses(t *testing.T, exec *Executor, snap *config.Snapshot, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	exec.ServeHTTP(rec, req, snap, codec.IngressInfo{
+		Protocol:       config.ProtocolOpenAIResponses,
+		Family:         config.FamilyGenerative,
+		Action:         "responses",
+		RequestedModel: "coding-main",
+	}, []byte(body))
+	return rec
+}
+
 func TestAnthropicReviewReminderOnCompatibleEndpoint(t *testing.T) {
 	up := &testUpstream{server: &httptest.Server{URL: "https://review.example"}}
 	exec, snap := newExecutorFixture(t, up)
@@ -877,6 +904,65 @@ func TestEmptyGenerationFailover(t *testing.T) {
 			}
 			if cooling, _, _ := exec.Router.Health.IsPlanCooling("plan-0", time.Now()); !cooling {
 				t.Fatal("empty generation did not cool upstream")
+			}
+		})
+	}
+}
+
+func TestResponsesActionOutputPassesThrough(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"custom_tool_call", `{"id":"resp_1","output":[{"type":"custom_tool_call","call_id":"call_1","name":"apply_patch","input":"{}"}]}`},
+		{"computer_call", `{"id":"resp_1","output":[{"type":"computer_call","call_id":"call_1","action":{"type":"click"}}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, tc.body)
+			})
+			second := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"id":"resp_2","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}`)
+			})
+			exec, snap := newResponsesExecutorFixture(t, first, second)
+			rec := serveResponses(t, exec, snap, `{"model":"coding-main","input":"hello"}`)
+			if rec.Code != http.StatusOK || rec.Body.String() != tc.body || first.hits.Load() != 1 || second.hits.Load() != 0 {
+				t.Fatalf("status=%d body=%q hits=%d/%d", rec.Code, rec.Body.String(), first.hits.Load(), second.hits.Load())
+			}
+			if cooling, _, _ := exec.Router.Health.IsPlanCooling("plan-0", time.Now()); cooling {
+				t.Fatal("valid Responses action output cooled upstream")
+			}
+		})
+	}
+}
+
+func TestResponsesEmptyGenerationFailover(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"empty", `{"id":"resp_1","output":[]}`},
+		{"reasoning_only", `{"id":"resp_1","output":[{"type":"reasoning","summary":[{"text":"working"}]}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, tc.body)
+			})
+			ok := `{"id":"resp_2","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}`
+			second := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, ok)
+			})
+			exec, snap := newResponsesExecutorFixture(t, first, second)
+			rec := serveResponses(t, exec, snap, `{"model":"coding-main","input":"hello"}`)
+			if rec.Code != http.StatusOK || rec.Body.String() != ok || first.hits.Load() != 1 || second.hits.Load() != 1 {
+				t.Fatalf("status=%d body=%q hits=%d/%d", rec.Code, rec.Body.String(), first.hits.Load(), second.hits.Load())
+			}
+			if cooling, _, _ := exec.Router.Health.IsPlanCooling("plan-0", time.Now()); !cooling {
+				t.Fatal("empty Responses generation did not cool upstream")
 			}
 		})
 	}
