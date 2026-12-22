@@ -27,27 +27,13 @@ func (zcodeModule) Spec() ProviderSpec {
 		ID:                "zcode",
 		DisplayName:       "Zcode",
 		DefaultEndpoints:  []string{protocol.ProtocolAnthropic, protocol.ProtocolOpenAIChat},
-		DefaultModels:     []string{"glm-4.7", "glm-5.4"},
+		DefaultModels:     []string{"glm-5.4", "glm-5.3-flash"},
 		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
 		Endpoints: map[string]EndpointDefault{
 			protocol.ProtocolAnthropic:  {BaseURL: "https://open.bigmodel.cn/api/anthropic", APIVersion: "2023-06-01"},
 			protocol.ProtocolOpenAIChat: {BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4"},
 		},
 		Models: map[string]ModelDefault{
-			"glm-4.7": {
-				Endpoints:       []string{protocol.ProtocolAnthropic, protocol.ProtocolOpenAIChat},
-				Tier:            "strong",
-				CodingScore:     float64Ptr(0.85),
-				ContextWindow:   200000,
-				MaxOutputTokens: 16384,
-				Capabilities: CapabilitiesPatch{
-					Tools:            boolPtr(true),
-					Vision:           boolPtr(false),
-					Thinking:         boolPtr(true),
-					StructuredOutput: boolPtr(true),
-					PromptCache:      boolPtr(true),
-				},
-			},
 			"glm-5.4": {
 				Tier:            "frontier",
 				CodingScore:     float64Ptr(0.89),

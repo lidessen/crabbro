@@ -115,12 +115,12 @@ func newRichTestRegistry() *provider.Registry {
 }
 
 func TestMinimalDeclarativePlansBuiltins(t *testing.T) {
-	// Zcode plan omitting endpoints and baseUrl, using list-form models (including legacy, merged, and uncataloged models).
+	// Zcode plan omitting endpoints and baseUrl, using list-form models (including merged and uncataloged models).
 	zcodeYAML := `version: 1
 id: my-zcode
 provider: zcode
 credential: zcode_key
-models: [glm-4.7, glm-5.4, uncataloged-zcode]
+models: [glm-5.4, glm-5.3-flash, uncataloged-zcode]
 `
 	p, diags := ValidatePlanBytes("my-zcode.yaml", "my-zcode", []byte(zcodeYAML))
 	if len(diags) != 0 {
@@ -132,20 +132,19 @@ models: [glm-4.7, glm-5.4, uncataloged-zcode]
 		p.Endpoints[ProtocolOpenAIChat] == nil || p.Endpoints[ProtocolOpenAIChat].BaseURL != "https://open.bigmodel.cn/api/coding/paas/v4" {
 		t.Fatalf("unexpected materialized endpoints: %+v", p.Endpoints)
 	}
-	glm47 := p.Models["glm-4.7"]
-	if glm47 == nil || glm47.Tier != TierStrong || glm47.EffectiveCodingScore() != 0.85 ||
-		glm47.ContextWindow != 200000 || glm47.MaxOutputTokens != 16384 ||
-		!glm47.Capabilities.Tools || glm47.Capabilities.Vision || !glm47.Capabilities.Thinking ||
-		!glm47.Capabilities.StructuredOutput || !glm47.AllowsPromptCache() ||
-		!slices.Equal(glm47.Endpoints, []string{ProtocolAnthropic, ProtocolOpenAIChat}) {
-		t.Fatalf("unexpected materialized glm-4.7: %+v", glm47)
-	}
 	glm54 := p.Models["glm-5.4"]
 	if glm54 == nil || len(glm54.Endpoints) != 0 || glm54.Tier != TierFrontier ||
 		glm54.EffectiveCodingScore() != 0.89 || glm54.ContextWindow != 200000 || glm54.MaxOutputTokens != 16384 ||
 		!glm54.Capabilities.Tools || !glm54.Capabilities.Vision || !glm54.Capabilities.Thinking ||
 		!glm54.Capabilities.StructuredOutput || !glm54.AllowsPromptCache() {
 		t.Fatalf("unexpected materialized glm-5.4: %+v", glm54)
+	}
+	glm53 := p.Models["glm-5.3-flash"]
+	if glm53 == nil || len(glm53.Endpoints) != 0 || glm53.Tier != TierStrong ||
+		glm53.EffectiveCodingScore() != 0.87 || glm53.ContextWindow != 200000 || glm53.MaxOutputTokens != 0 ||
+		!glm53.Capabilities.Tools || !glm53.Capabilities.Vision || !glm53.Capabilities.Thinking ||
+		!glm53.Capabilities.StructuredOutput || !glm53.AllowsPromptCache() {
+		t.Fatalf("unexpected materialized glm-5.3-flash: %+v", glm53)
 	}
 	uncat := p.Models["uncataloged-zcode"]
 	if uncat == nil || len(uncat.Endpoints) != 0 || uncat.Capabilities != (Capabilities{}) {
@@ -237,7 +236,7 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 		},
 		{
 			provider:   "google",
-			modelsYAML: `[gemini-decision-2, gemini-decision-1, gemini-2.5-flash, gemini-3.5-flash]`,
+			modelsYAML: `[gemini-decision-2, gemini-decision-1]`,
 			wantEndpoints: map[string]string{
 				ProtocolGemini:          "https://generativelanguage.googleapis.com/v1beta",
 				ProtocolGeminiDecisions: "https://generativelanguage.googleapis.com/v1beta",
@@ -247,23 +246,20 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				if d.Tier != TierFast || d.ContextWindow != 262144 || d.CodingScore != nil || !d.Capabilities.StructuredOutput || !d.Capabilities.Vision || d.Capabilities.Tools {
 					t.Fatalf("unexpected gemini-decision-2: %+v", d)
 				}
-				f := p.Models["gemini-3.5-flash"]
-				if f.Tier != TierFast || f.EffectiveCodingScore() != 0.72 || f.ContextWindow != 1000000 || !f.Capabilities.Tools {
-					t.Fatalf("unexpected gemini-3.5-flash: %+v", f)
+				d1 := p.Models["gemini-decision-1"]
+				if d1.Tier != TierFast || d1.ContextWindow != 262144 || d1.CodingScore != nil || !d1.Capabilities.StructuredOutput || !d1.Capabilities.Vision || d1.Capabilities.Tools {
+					t.Fatalf("unexpected gemini-decision-1: %+v", d1)
 				}
 			},
 		},
 		{
 			provider:   "kimi-code-cn",
-			modelsYAML: `[kimi-k2.5, k3.1-pro, kimi-for-coding]`,
+			modelsYAML: `[k3.1-pro, kimi-for-coding]`,
 			wantEndpoints: map[string]string{
 				ProtocolAnthropic:  "https://api.kimi.com/coding",
 				ProtocolOpenAIChat: "https://api.kimi.com/coding/v1",
 			},
 			check: func(t *testing.T, p *Plan) {
-				if !slices.Equal(p.Models["kimi-k2.5"].Endpoints, []string{ProtocolAnthropic}) {
-					t.Fatalf("legacy kimi-k2.5 endpoints lost: %+v", p.Models["kimi-k2.5"])
-				}
 				k31 := p.Models["k3.1-pro"]
 				if k31.Tier != TierStrong || k31.EffectiveCodingScore() != 0.89 || k31.ContextWindow != 1000000 || k31.MaxOutputTokens != 16384 {
 					t.Fatalf("unexpected k3.1-pro: %+v", k31)
@@ -286,7 +282,7 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 		},
 		{
 			provider:   "openai",
-			modelsYAML: `[gpt-6-luna, gpt-6.1-terra]`,
+			modelsYAML: `[gpt-6-luna, gpt-6.2-sol]`,
 			wantEndpoints: map[string]string{
 				ProtocolOpenAIChat:      "https://api.openai.com/v1",
 				ProtocolOpenAIResponses: "https://api.openai.com/v1",
@@ -297,9 +293,9 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				if !slices.Equal(luna.Endpoints, []string{ProtocolOpenAIDecisions}) || luna.Tier != TierFast || luna.EffectiveCodingScore() != 0.8 || luna.ContextWindow != 272000 || luna.MaxOutputTokens != 16384 {
 					t.Fatalf("unexpected gpt-6-luna: %+v", luna)
 				}
-				terra := p.Models["gpt-6.1-terra"]
-				if !slices.Equal(terra.Endpoints, []string{ProtocolOpenAIResponses}) || terra.Tier != TierStrong || terra.EffectiveCodingScore() != 0.89 || terra.MaxOutputTokens != 32768 {
-					t.Fatalf("unexpected gpt-6.1-terra: %+v", terra)
+				sol := p.Models["gpt-6.2-sol"]
+				if !slices.Equal(sol.Endpoints, []string{ProtocolOpenAIResponses}) || sol.Tier != TierStrong || sol.EffectiveCodingScore() != 0.89 || sol.MaxOutputTokens != 32768 {
+					t.Fatalf("unexpected gpt-6.2-sol: %+v", sol)
 				}
 			},
 		},
@@ -372,13 +368,13 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 		},
 		{
 			provider:   "zcode",
-			modelsYAML: `[glm-4.7, glm-5.4, glm-5.3-flash]`,
+			modelsYAML: `[glm-5.4, glm-5.3-flash]`,
 			wantEndpoints: map[string]string{
 				ProtocolAnthropic:  "https://open.bigmodel.cn/api/anthropic",
 				ProtocolOpenAIChat: "https://open.bigmodel.cn/api/coding/paas/v4",
 			},
 			check: func(t *testing.T, p *Plan) {
-				if p.Models["glm-5.3-flash"].EffectiveCodingScore() != 0.87 || p.Models["glm-5.4"].Tier != TierFrontier || p.Models["glm-4.7"].EffectiveCodingScore() != 0.85 {
+				if p.Models["glm-5.3-flash"].EffectiveCodingScore() != 0.87 || p.Models["glm-5.4"].Tier != TierFrontier {
 					t.Fatalf("unexpected zcode models: %+v", p.Models)
 				}
 			},
@@ -439,25 +435,25 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 
 func TestEndpointsUserKeySetWins(t *testing.T) {
 	y := `version: 1
-id: zcode-anth
-provider: zcode
-credential: zcode_key
+id: openai-decisions-only
+provider: openai
+credential: openai_key
 endpoints:
-  anthropic: {}
-models: [glm-4.7]
+  openai-decisions: {}
+models: [gpt-6-luna]
 `
-	p, diags := ValidatePlanBytes("zcode-anth.yaml", "zcode-anth", []byte(y))
+	p, diags := ValidatePlanBytes("openai-decisions-only.yaml", "openai-decisions-only", []byte(y))
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
-	if len(p.Endpoints) != 1 || p.Endpoints[ProtocolAnthropic] == nil || p.Endpoints[ProtocolOpenAIChat] != nil {
+	if len(p.Endpoints) != 1 || p.Endpoints[ProtocolOpenAIDecisions] == nil || p.Endpoints[ProtocolOpenAIChat] != nil {
 		t.Fatalf("user key-set must win without adding openai-chat: %+v", p.Endpoints)
 	}
-	if p.Endpoints[ProtocolAnthropic].BaseURL != "https://open.bigmodel.cn/api/anthropic" {
-		t.Fatalf("expected inherited baseUrl, got %q", p.Endpoints[ProtocolAnthropic].BaseURL)
+	if p.Endpoints[ProtocolOpenAIDecisions].BaseURL != "https://api.openai.com/v1" {
+		t.Fatalf("expected inherited baseUrl, got %q", p.Endpoints[ProtocolOpenAIDecisions].BaseURL)
 	}
-	if !slices.Equal(p.Models["glm-4.7"].Endpoints, []string{ProtocolAnthropic}) {
-		t.Fatalf("expected glm-4.7 endpoints intersected to [anthropic], got %v", p.Models["glm-4.7"].Endpoints)
+	if !slices.Equal(p.Models["gpt-6-luna"].Endpoints, []string{ProtocolOpenAIDecisions}) {
+		t.Fatalf("expected gpt-6-luna endpoints intersected to [openai-decisions], got %v", p.Models["gpt-6-luna"].Endpoints)
 	}
 }
 
@@ -662,7 +658,7 @@ func TestValidationRejectionsAndEdgeCases(t *testing.T) {
 id: zcode
 provider: nonexistent
 credential: key
-models: [glm-4.7]
+models: [glm-5.4]
 `,
 			wantPath: "$.provider",
 		},
@@ -885,7 +881,7 @@ func TestStoreOpenUsesDefaultRegistryAndCustomRegistryReloadPreservesLastValid(t
 id: zcode-min
 provider: zcode
 credential: zcode_key
-models: [glm-4.7]
+models: [glm-5.4]
 `
 	if err := st.Draft(KindPlan, "zcode-min", []byte(minPlan)); err != nil {
 		t.Fatal(err)
@@ -903,7 +899,7 @@ match:
   models: ["*"]
 targets:
   - plan: zcode-min
-    model: glm-4.7
+    model: glm-5.4
 `
 	if err := st.Draft(KindRoute, "main", []byte(routeYAML)); err != nil {
 		t.Fatal(err)
@@ -983,12 +979,12 @@ limits:
       maxRequests: 100
 offload:
   - protocol: anthropic-messages
-    model: glm-4.7
+    model: glm-5.4
 endpoints:
   anthropic:
     baseUrl: https://custom-zcode-mirror.example.com/anthropic
 models:
-  glm-4.7:
+  glm-5.4:
     tier: frontier
     endpoints: []
   custom-alias:
@@ -1001,8 +997,8 @@ models:
 	if len(p.Endpoints) != 1 || p.Endpoints[ProtocolAnthropic].BaseURL != "https://custom-zcode-mirror.example.com/anthropic" {
 		t.Fatalf("explicit mirror baseUrl/key-set not preserved: %+v", p.Endpoints)
 	}
-	if p.Models["glm-4.7"].Tier != TierFrontier || len(p.Models["glm-4.7"].Endpoints) != 0 {
-		t.Fatalf("explicit tier/endpoints=[] not honored: %+v", p.Models["glm-4.7"])
+	if p.Models["glm-5.4"].Tier != TierFrontier || len(p.Models["glm-5.4"].Endpoints) != 0 {
+		t.Fatalf("explicit tier/endpoints=[] not honored: %+v", p.Models["glm-5.4"])
 	}
 	if p.Models["custom-alias"].Capabilities != (Capabilities{}) || p.Models["custom-alias"].ContextWindow != 32768 {
 		t.Fatalf("uncataloged legacy model altered: %+v", p.Models["custom-alias"])

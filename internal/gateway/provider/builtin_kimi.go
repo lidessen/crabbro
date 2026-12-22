@@ -16,16 +16,13 @@ func (kimiModule) Spec() ProviderSpec {
 		DisplayName:       "Kimi Code China",
 		DefaultBaseURL:    "https://api.kimi.com/coding",
 		DefaultEndpoints:  []string{protocol.ProtocolAnthropic},
-		DefaultModels:     []string{"kimi-k2.5"},
+		DefaultModels:     []string{"k3.1-pro"},
 		PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
 		Endpoints: map[string]EndpointDefault{
 			protocol.ProtocolAnthropic:  {BaseURL: "https://api.kimi.com/coding"},
 			protocol.ProtocolOpenAIChat: {BaseURL: "https://api.kimi.com/coding/v1"},
 		},
 		Models: map[string]ModelDefault{
-			"kimi-k2.5": {
-				Endpoints: []string{protocol.ProtocolAnthropic},
-			},
 			"k3.1-pro": {
 				Tier:            "strong",
 				CodingScore:     float64Ptr(0.89),

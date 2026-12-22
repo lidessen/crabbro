@@ -56,7 +56,7 @@ endpoints:
   openai-chat:
     baseUrl: https://open.bigmodel.cn/api/coding/paas/v4
 models:
-  glm-4.7:
+  glm-5.4:
     tier: strong
     codingScore: 0.85
     contextWindow: 200000
@@ -87,7 +87,7 @@ policy:
   preset: balanced
 targets:
   - plan: glm-coding
-    model: glm-4.7
+    model: glm-5.4
     priority: 10
 `
 	if err := st.Draft(KindRoute, "coding-main", []byte(routeYAML)); err != nil {
@@ -110,7 +110,7 @@ match:
   models: ["*"]
 targets:
   - plan: glm-coding
-    model: glm-4.7
+    model: glm-5.4
     endpointProtocol: typesafe-jev
 `
 	if err := st.Draft(KindRoute, "bad-gen", []byte(badRoute)); err != nil {

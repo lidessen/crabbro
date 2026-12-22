@@ -614,19 +614,11 @@ func TestBuiltinCatalogsAndInvariants(t *testing.T) {
 
 	zcode, ok := Lookup("zcode")
 	if !ok || !slices.Equal(zcode.DefaultEndpoints, []string{protocol.ProtocolAnthropic, protocol.ProtocolOpenAIChat}) ||
-		!slices.Equal(zcode.DefaultModels, []string{"glm-4.7", "glm-5.4"}) ||
+		!slices.Equal(zcode.DefaultModels, []string{"glm-5.4", "glm-5.3-flash"}) ||
 		zcode.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://open.bigmodel.cn/api/anthropic" ||
 		zcode.Endpoints[protocol.ProtocolAnthropic].APIVersion != "2023-06-01" ||
 		zcode.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://open.bigmodel.cn/api/coding/paas/v4" {
 		t.Fatalf("unexpected zcode endpoints: %+v", zcode)
-	}
-	glm47, ok := zcode.Models["glm-4.7"]
-	if !ok || !slices.Equal(glm47.Endpoints, []string{protocol.ProtocolAnthropic, protocol.ProtocolOpenAIChat}) ||
-		glm47.Tier != "strong" || glm47.CodingScore == nil || *glm47.CodingScore != 0.85 ||
-		glm47.ContextWindow != 200000 || glm47.MaxOutputTokens != 16384 ||
-		glm47.Capabilities.Tools == nil || !*glm47.Capabilities.Tools ||
-		glm47.Capabilities.Vision == nil || *glm47.Capabilities.Vision {
-		t.Fatalf("unexpected zcode glm-4.7 catalog: %+v", glm47)
 	}
 	assertModelMeta(t, zcode, "glm-5.4", nil, "frontier", 0.89, 200000, 16384, true, true, true, true, true)
 	assertModelMeta(t, zcode, "glm-5.3-flash", nil, "strong", 0.87, 200000, 0, true, true, true, true, true)
@@ -644,10 +636,9 @@ func TestBuiltinCatalogsAndInvariants(t *testing.T) {
 	kimi, _ := Lookup("kimi-code-cn")
 	if kimi.DefaultBaseURL != "https://api.kimi.com/coding" ||
 		!slices.Equal(kimi.DefaultEndpoints, []string{protocol.ProtocolAnthropic}) ||
-		!slices.Equal(kimi.DefaultModels, []string{"kimi-k2.5"}) ||
+		!slices.Equal(kimi.DefaultModels, []string{"k3.1-pro"}) ||
 		kimi.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://api.kimi.com/coding" ||
-		kimi.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://api.kimi.com/coding/v1" ||
-		!slices.Equal(kimi.Models["kimi-k2.5"].Endpoints, []string{protocol.ProtocolAnthropic}) {
+		kimi.Endpoints[protocol.ProtocolOpenAIChat].BaseURL != "https://api.kimi.com/coding/v1" {
 		t.Fatalf("unexpected kimi-code-cn catalog: %+v", kimi)
 	}
 	assertModelMeta(t, kimi, "k3.1-pro", nil, "strong", 0.89, 1000000, 16384, true, true, true, true, true)
@@ -717,14 +708,6 @@ func TestBuiltinCatalogsAndInvariants(t *testing.T) {
 		m.Capabilities.Tools != nil || m.Capabilities.StructuredOutput == nil || !*m.Capabilities.StructuredOutput || m.Capabilities.Vision == nil || !*m.Capabilities.Vision {
 		t.Fatalf("unexpected gemini-decision-1 catalog: %+v", m)
 	}
-	if m := google.Models["gemini-2.5-flash"]; m.Tier != "fast" || m.CodingScore == nil || *m.CodingScore != 0.7 || m.ContextWindow != 1000000 ||
-		m.Capabilities.Tools == nil || !*m.Capabilities.Tools || m.Capabilities.StructuredOutput == nil || !*m.Capabilities.StructuredOutput || m.Capabilities.Vision == nil || !*m.Capabilities.Vision {
-		t.Fatalf("unexpected gemini-2.5-flash catalog: %+v", m)
-	}
-	if m := google.Models["gemini-3.5-flash"]; m.Tier != "fast" || m.CodingScore == nil || *m.CodingScore != 0.72 || m.ContextWindow != 1000000 ||
-		m.Capabilities.Tools == nil || !*m.Capabilities.Tools || m.Capabilities.StructuredOutput == nil || !*m.Capabilities.StructuredOutput || m.Capabilities.Vision == nil || !*m.Capabilities.Vision {
-		t.Fatalf("unexpected gemini-3.5-flash catalog: %+v", m)
-	}
 
 	minimax, _ := Lookup("minimax-cn")
 	if minimax.Endpoints[protocol.ProtocolAnthropic].BaseURL != "https://api.minimaxi.com/anthropic" ||
@@ -747,7 +730,7 @@ func TestBuiltinCatalogsAndInvariants(t *testing.T) {
 		m.Capabilities.Tools != nil || m.Capabilities.StructuredOutput == nil || !*m.Capabilities.StructuredOutput || m.Capabilities.Vision == nil || !*m.Capabilities.Vision {
 		t.Fatalf("unexpected gpt-6-luna catalog: %+v", m)
 	}
-	assertModelMeta(t, openai, "gpt-6.1-terra", []string{protocol.ProtocolOpenAIResponses}, "strong", 0.89, 272000, 32768, true, true, true, true, true)
+	assertModelMeta(t, openai, "gpt-6.2-sol", []string{protocol.ProtocolOpenAIResponses}, "strong", 0.89, 272000, 32768, true, true, true, true, true)
 
 	oc, _ := Lookup("opencode-go")
 	wantOCHeaders := map[string]string{

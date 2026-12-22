@@ -964,8 +964,8 @@ func TestGatewayAuthProvisionAllUpdatedBuiltins(t *testing.T) {
 			if _, ok := plan.Models["gpt-6-luna"]; ok {
 				t.Fatalf("openai api-key provision without openai-decisions should exclude gpt-6-luna")
 			}
-			if _, ok := plan.Models["gpt-6.1-terra"]; !ok {
-				t.Fatalf("openai api-key provision should include gpt-6.1-terra")
+			if _, ok := plan.Models["gpt-6.2-sol"]; !ok {
+				t.Fatalf("openai api-key provision should include gpt-6.2-sol")
 			}
 		}
 		if pid == "vercel" || pid == "opencode-go" || pid == "zenmux" {

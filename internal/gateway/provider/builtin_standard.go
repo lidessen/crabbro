@@ -52,7 +52,7 @@ var openaiModule = SpecModule{ProviderSpec{
 				Vision:           boolPtr(true),
 			},
 		},
-		"gpt-6.1-terra": {
+		"gpt-6.2-sol": {
 			Endpoints:       []string{protocol.ProtocolOpenAIResponses},
 			Tier:            "strong",
 			CodingScore:     float64Ptr(0.89),
@@ -110,26 +110,6 @@ var googleModule = SpecModule{ProviderSpec{
 			Capabilities: CapabilitiesPatch{
 				StructuredOutput: boolPtr(true),
 				Vision:           boolPtr(true),
-			},
-		},
-		"gemini-2.5-flash": {
-			Tier:          "fast",
-			CodingScore:   float64Ptr(0.7),
-			ContextWindow: 1000000,
-			Capabilities: CapabilitiesPatch{
-				StructuredOutput: boolPtr(true),
-				Vision:           boolPtr(true),
-				Tools:            boolPtr(true),
-			},
-		},
-		"gemini-3.5-flash": {
-			Tier:          "fast",
-			CodingScore:   float64Ptr(0.72),
-			ContextWindow: 1000000,
-			Capabilities: CapabilitiesPatch{
-				StructuredOutput: boolPtr(true),
-				Vision:           boolPtr(true),
-				Tools:            boolPtr(true),
 			},
 		},
 	},

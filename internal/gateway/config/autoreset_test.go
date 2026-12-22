@@ -18,7 +18,7 @@ endpoints:
   anthropic:
     baseUrl: https://open.bigmodel.cn/api/anthropic
 models:
-  glm-4.7:
+  glm-5.4:
     tier: strong
 `
 
