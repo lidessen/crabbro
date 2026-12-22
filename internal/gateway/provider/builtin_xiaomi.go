@@ -27,20 +27,6 @@ func (xiaomiModule) Spec() ProviderSpec {
 			protocol.ProtocolOpenAIChat:      {BaseURL: "https://token-plan-cn.xiaomimimo.com/v1"},
 			protocol.ProtocolOpenAIResponses: {BaseURL: "https://token-plan-cn.xiaomimimo.com/v1"},
 		},
-		Models: map[string]ModelDefault{
-			"mimo-v2.6-flash": {
-				Tier:          "strong",
-				CodingScore:   float64Ptr(0.82),
-				ContextWindow: 256000,
-				Capabilities:  fullCapabilities(),
-			},
-			"mimo-v2.6-pro": {
-				Tier:          "strong",
-				CodingScore:   float64Ptr(0.86),
-				ContextWindow: 256000,
-				Capabilities:  fullCapabilities(),
-			},
-		},
 	}
 }
 func (xiaomiModule) Match(t TargetContext) bool { return matchName(t, "xiaomi") }

@@ -14,18 +14,19 @@ import (
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
-// Store manages ~/.crabbro/gateway/{plans,routes}/*.yaml and publishes
+// Store manages ~/.crabbro/gateway/{models.yaml,{plans,routes}/*.yaml} and publishes
 // immutable snapshots atomically.
 type Store struct {
 	RootDir  string
 	Registry *provider.Registry
 	OnChange func(*Snapshot)
 
-	mu              sync.Mutex
-	gen             uint64
-	lastValidPlans  map[string]*Plan
-	lastValidRoutes map[string]*Route
-	snap            atomic.Pointer[Snapshot]
+	mu               sync.Mutex
+	gen              uint64
+	lastValidCatalog *ModelCatalog
+	lastValidPlans   map[string]*Plan
+	lastValidRoutes  map[string]*Route
+	snap             atomic.Pointer[Snapshot]
 }
 
 // Open opens or initializes a gateway config Store at rootDir (~/.crabbro/gateway)
@@ -150,7 +151,7 @@ func (s *Store) Status() ([]FileStatus, bool, error) {
 					continue
 				}
 				if kind == KindPlan {
-					p, diags := ValidatePlanBytesWithRegistry(name, id, b, s.registry())
+					p, diags := ValidatePlanBytesWithCatalog(name, id, b, s.registry(), snap.ModelsCatalog)
 					if len(diags) > 0 {
 						complete = false
 						st.Diagnostics = append(st.Diagnostics, diags...)
@@ -187,9 +188,9 @@ func (s *Store) Status() ([]FileStatus, bool, error) {
 	return out, complete && len(snap.Diagnostics) == 0, nil
 }
 
-// Reload scans plans/ and routes/, validates each file + cross-file links,
-// preserves last-known-good definitions on broken edits, and publishes a new
-// Snapshot atomically when valid.
+// Reload reads optional models.yaml, scans plans/ and routes/, validates each
+// file + cross-file links, preserves last-known-good definitions on broken edits,
+// and publishes a new Snapshot atomically when valid.
 func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 	if s == nil || s.RootDir == "" {
 		return nil, true
@@ -200,7 +201,14 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 	var diags []shared.Diagnostic
 	complete := true
 
-	nextPlans, planBroken, pDiags, pOK := s.loadPlansLocked()
+	nextCatalog, cDiags, cOK := LoadModelCatalog(s.RootDir)
+	diags = append(diags, cDiags...)
+	if !cOK {
+		complete = false
+		nextCatalog = s.lastValidCatalog
+	}
+
+	nextPlans, planBroken, pDiags, pOK := s.loadPlansLocked(nextCatalog)
 	diags = append(diags, pDiags...)
 	if !pOK {
 		complete = false
@@ -238,6 +246,7 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 		}
 	}
 
+	s.lastValidCatalog = nextCatalog
 	s.lastValidPlans = nextPlans
 	s.lastValidRoutes = nextRoutes
 	s.gen++
@@ -263,12 +272,13 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 	sortRoutes(enabledRoutes)
 
 	snap := &Snapshot{
-		Generation:  s.gen,
-		Plans:       enabledPlans,
-		AllPlans:    allPlans,
-		Routes:      enabledRoutes,
-		AllRoutes:   allRoutes,
-		Diagnostics: append([]shared.Diagnostic(nil), diags...),
+		Generation:    s.gen,
+		Plans:         enabledPlans,
+		AllPlans:      allPlans,
+		Routes:        enabledRoutes,
+		AllRoutes:     allRoutes,
+		ModelsCatalog: nextCatalog,
+		Diagnostics:   append([]shared.Diagnostic(nil), diags...),
 	}
 	s.snap.Store(snap)
 	if s.OnChange != nil {
@@ -277,7 +287,7 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 	return diags, complete
 }
 
-func (s *Store) loadPlansLocked() (plans map[string]*Plan, broken []string, diags []shared.Diagnostic, complete bool) {
+func (s *Store) loadPlansLocked(catalog *ModelCatalog) (plans map[string]*Plan, broken []string, diags []shared.Diagnostic, complete bool) {
 	plans = map[string]*Plan{}
 	complete = true
 	dir, _ := s.dirForKind(KindPlan)
@@ -316,7 +326,7 @@ func (s *Store) loadPlansLocked() (plans map[string]*Plan, broken []string, diag
 			broken = append(broken, id)
 			continue
 		}
-		p, pDiags := ValidatePlanBytesWithRegistry(name, id, b, s.registry())
+		p, pDiags := ValidatePlanBytesWithCatalog(name, id, b, s.registry(), catalog)
 		if len(pDiags) > 0 {
 			complete = false
 			diags = append(diags, pDiags...)
@@ -425,7 +435,7 @@ func (s *Store) validateBytes(kind, id, name string, b []byte) []shared.Diagnost
 
 	switch kind {
 	case KindPlan:
-		p, diags := ValidatePlanBytesWithRegistry(name, id, b, s.registry())
+		p, diags := ValidatePlanBytesWithCatalog(name, id, b, s.registry(), snap.ModelsCatalog)
 		if len(diags) > 0 {
 			return diags
 		}

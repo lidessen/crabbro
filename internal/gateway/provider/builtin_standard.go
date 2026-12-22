@@ -12,19 +12,6 @@ import (
 	"github.com/lidessen/crabbro/pkg/api"
 )
 
-func boolPtr(v bool) *bool          { return &v }
-func float64Ptr(v float64) *float64 { return &v }
-
-func fullCapabilities() CapabilitiesPatch {
-	return CapabilitiesPatch{
-		Tools:            boolPtr(true),
-		Vision:           boolPtr(true),
-		Thinking:         boolPtr(true),
-		StructuredOutput: boolPtr(true),
-		PromptCache:      boolPtr(true),
-	}
-}
-
 func crabbroUserAgentHeaders() map[string]string {
 	return map[string]string{"User-Agent": "crabbro-gateway/1.0"}
 }
@@ -39,27 +26,6 @@ var openaiModule = SpecModule{ProviderSpec{
 		protocol.ProtocolOpenAIChat:      {BaseURL: "https://api.openai.com/v1"},
 		protocol.ProtocolOpenAIResponses: {BaseURL: "https://api.openai.com/v1"},
 		protocol.ProtocolOpenAIDecisions: {BaseURL: "https://api.openai.com/v1"},
-	},
-	Models: map[string]ModelDefault{
-		"gpt-6-luna": {
-			Endpoints:       []string{protocol.ProtocolOpenAIDecisions},
-			Tier:            "fast",
-			CodingScore:     float64Ptr(0.8),
-			ContextWindow:   272000,
-			MaxOutputTokens: 16384,
-			Capabilities: CapabilitiesPatch{
-				StructuredOutput: boolPtr(true),
-				Vision:           boolPtr(true),
-			},
-		},
-		"gpt-6.2-sol": {
-			Endpoints:       []string{protocol.ProtocolOpenAIResponses},
-			Tier:            "strong",
-			CodingScore:     float64Ptr(0.89),
-			ContextWindow:   272000,
-			MaxOutputTokens: 32768,
-			Capabilities:    fullCapabilities(),
-		},
 	},
 }}
 
@@ -95,24 +61,6 @@ var googleModule = SpecModule{ProviderSpec{
 		protocol.ProtocolGemini:          {BaseURL: "https://generativelanguage.googleapis.com/v1beta"},
 		protocol.ProtocolGeminiDecisions: {BaseURL: "https://generativelanguage.googleapis.com/v1beta"},
 	},
-	Models: map[string]ModelDefault{
-		"gemini-decision-2": {
-			Tier:          "fast",
-			ContextWindow: 262144,
-			Capabilities: CapabilitiesPatch{
-				StructuredOutput: boolPtr(true),
-				Vision:           boolPtr(true),
-			},
-		},
-		"gemini-decision-1": {
-			Tier:          "fast",
-			ContextWindow: 262144,
-			Capabilities: CapabilitiesPatch{
-				StructuredOutput: boolPtr(true),
-				Vision:           boolPtr(true),
-			},
-		},
-	},
 }}
 
 var typesafeModule = SpecModule{ProviderSpec{
@@ -120,19 +68,9 @@ var typesafeModule = SpecModule{ProviderSpec{
 	DisplayName:       "TypeSafe",
 	DefaultBaseURL:    "https://api.typesafe.ai",
 	DefaultEndpoints:  []string{protocol.ProtocolTypeSafeJev},
-	DefaultModels:     []string{"jev-latest"},
 	PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
 	Endpoints: map[string]EndpointDefault{
 		protocol.ProtocolTypeSafeJev: {BaseURL: "https://api.typesafe.ai/v1"},
-	},
-	Models: map[string]ModelDefault{
-		"jev-latest": {
-			Endpoints:     []string{protocol.ProtocolTypeSafeJev},
-			Tier:          "fast",
-			CodingScore:   float64Ptr(0.50),
-			ContextWindow: 65536,
-			Capabilities:  CapabilitiesPatch{StructuredOutput: boolPtr(true)},
-		},
 	},
 }}
 
@@ -171,14 +109,6 @@ func (deepseekModule) Spec() ProviderSpec {
 			protocol.ProtocolOpenAIChat:      {BaseURL: "https://api.deepseek.com/v1"},
 			protocol.ProtocolOpenAIResponses: {BaseURL: "https://api.deepseek.com/v1"},
 		},
-		Models: map[string]ModelDefault{
-			"deepseek-flash": {
-				Tier:          "strong",
-				CodingScore:   float64Ptr(0.88),
-				ContextWindow: 1048576,
-				Capabilities:  fullCapabilities(),
-			},
-		},
 	}
 }
 func (deepseekModule) Match(t TargetContext) bool { return matchName(t, "deepseek") }
@@ -197,34 +127,6 @@ func (vercelModule) Spec() ProviderSpec {
 			protocol.ProtocolAnthropic:       {BaseURL: "https://ai-gateway.vercel.sh", Headers: crabbroUserAgentHeaders()},
 			protocol.ProtocolOpenAIChat:      {BaseURL: "https://ai-gateway.vercel.sh/v1", Headers: crabbroUserAgentHeaders()},
 			protocol.ProtocolOpenAIResponses: {BaseURL: "https://ai-gateway.vercel.sh/v1", Headers: crabbroUserAgentHeaders()},
-		},
-		Models: map[string]ModelDefault{
-			"deepseek/deepseek-v4.1-flash": {
-				Tier:          "strong",
-				CodingScore:   float64Ptr(0.9),
-				ContextWindow: 1000000,
-				Capabilities:  fullCapabilities(),
-			},
-			"moonshotai/kimi-k3.1-pro": {
-				Tier:            "frontier",
-				CodingScore:     float64Ptr(0.89),
-				ContextWindow:   1000000,
-				MaxOutputTokens: 16384,
-				Capabilities:    fullCapabilities(),
-			},
-			"zai/glm-5.4": {
-				Tier:            "frontier",
-				CodingScore:     float64Ptr(0.89),
-				ContextWindow:   1000000,
-				MaxOutputTokens: 16384,
-				Capabilities:    fullCapabilities(),
-			},
-			"zai/glm-5.3-flash": {
-				Tier:          "strong",
-				CodingScore:   float64Ptr(0.87),
-				ContextWindow: 1000000,
-				Capabilities:  fullCapabilities(),
-			},
 		},
 	}
 }

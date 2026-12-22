@@ -54,6 +54,41 @@ type CapabilitiesPatch struct {
 	PromptCache      *bool `json:"promptCache,omitempty"`
 }
 
+// DefaultModelContextWindow and DefaultModelMaxOutputTokens provide sensible
+// fallback limits for models without explicit metadata in models.yaml or plan YAML.
+const (
+	DefaultModelContextWindow   = 200000
+	DefaultModelMaxOutputTokens = 32768
+)
+
+// FullCapabilities returns the default capability patch enabling standard
+// model features (tools, vision, thinking, structured output, prompt cache).
+func FullCapabilities() CapabilitiesPatch {
+	t := true
+	tools := t
+	vision := t
+	thinking := t
+	structured := t
+	cache := t
+	return CapabilitiesPatch{
+		Tools:            &tools,
+		Vision:           &vision,
+		Thinking:         &thinking,
+		StructuredOutput: &structured,
+		PromptCache:      &cache,
+	}
+}
+
+// DefaultModelDefaults returns universal fallback metadata applied to any model
+// before provider catalog, models.yaml, and plan-level overrides.
+func DefaultModelDefaults() ModelDefault {
+	return ModelDefault{
+		ContextWindow:   DefaultModelContextWindow,
+		MaxOutputTokens: DefaultModelMaxOutputTokens,
+		Capabilities:    FullCapabilities(),
+	}
+}
+
 // ModelDefault declares catalog defaults for one model offered by a provider.
 type ModelDefault struct {
 	Endpoints         []string               `json:"endpoints,omitempty"`

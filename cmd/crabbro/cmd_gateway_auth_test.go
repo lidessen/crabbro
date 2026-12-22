@@ -960,12 +960,12 @@ func TestGatewayAuthProvisionAllUpdatedBuiltins(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("read provisioned plan %s failed: found=%v err=%v", planID, found, err)
 		}
+		if _, ok := plan.Models["replace-with-model-id"]; !ok || len(plan.Models) != 1 {
+			t.Fatalf("%s provisioned plan should use placeholder model when provider has no hardcoded models: %+v", pid, plan.Models)
+		}
 		if pid == "openai" {
-			if _, ok := plan.Models["gpt-6-luna"]; ok {
-				t.Fatalf("openai api-key provision without openai-decisions should exclude gpt-6-luna")
-			}
-			if _, ok := plan.Models["gpt-6.2-sol"]; !ok {
-				t.Fatalf("openai api-key provision should include gpt-6.2-sol")
+			if plan.Endpoints[config.ProtocolOpenAIChat] == nil || plan.Endpoints[config.ProtocolOpenAIResponses] == nil {
+				t.Fatalf("openai api-key provision missing default endpoints: %+v", plan.Endpoints)
 			}
 		}
 		if pid == "vercel" || pid == "opencode-go" || pid == "zenmux" {

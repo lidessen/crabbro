@@ -114,8 +114,29 @@ func newRichTestRegistry() *provider.Registry {
 	return reg
 }
 
+func assertUniversalModelDefaults(t *testing.T, id string, m *ModelSpec) {
+	t.Helper()
+	if m == nil {
+		t.Fatalf("missing model %q", id)
+	}
+	if len(m.Endpoints) != 0 {
+		t.Fatalf("%s: expected unrestricted endpoints, got %v", id, m.Endpoints)
+	}
+	if m.ContextWindow != provider.DefaultModelContextWindow || m.MaxOutputTokens != provider.DefaultModelMaxOutputTokens {
+		t.Fatalf("%s: unexpected default limits ctx=%d out=%d", id, m.ContextWindow, m.MaxOutputTokens)
+	}
+	if !m.Capabilities.Tools || !m.Capabilities.Vision || !m.Capabilities.Thinking ||
+		!m.Capabilities.StructuredOutput || !m.AllowsPromptCache() || m.Capabilities.WebSearch {
+		t.Fatalf("%s: unexpected default capabilities: %+v", id, m.Capabilities)
+	}
+	if m.EffectiveTier() != TierStrong || m.EffectiveCodingScore() != 0.7 {
+		t.Fatalf("%s: unexpected default tier/score: %q / %v", id, m.EffectiveTier(), m.EffectiveCodingScore())
+	}
+}
+
 func TestMinimalDeclarativePlansBuiltins(t *testing.T) {
-	// Zcode plan omitting endpoints and baseUrl, using list-form models (including merged and uncataloged models).
+	// Zcode plan omitting endpoints and baseUrl, using list-form models.
+	// Builtin providers ship as protocol shells, so models inherit universal defaults.
 	zcodeYAML := `version: 1
 id: my-zcode
 provider: zcode
@@ -132,24 +153,9 @@ models: [glm-5.4, glm-5.3-flash, uncataloged-zcode]
 		p.Endpoints[ProtocolOpenAIChat] == nil || p.Endpoints[ProtocolOpenAIChat].BaseURL != "https://open.bigmodel.cn/api/coding/paas/v4" {
 		t.Fatalf("unexpected materialized endpoints: %+v", p.Endpoints)
 	}
-	glm54 := p.Models["glm-5.4"]
-	if glm54 == nil || len(glm54.Endpoints) != 0 || glm54.Tier != TierFrontier ||
-		glm54.EffectiveCodingScore() != 0.89 || glm54.ContextWindow != 200000 || glm54.MaxOutputTokens != 16384 ||
-		!glm54.Capabilities.Tools || !glm54.Capabilities.Vision || !glm54.Capabilities.Thinking ||
-		!glm54.Capabilities.StructuredOutput || !glm54.AllowsPromptCache() {
-		t.Fatalf("unexpected materialized glm-5.4: %+v", glm54)
-	}
-	glm53 := p.Models["glm-5.3-flash"]
-	if glm53 == nil || len(glm53.Endpoints) != 0 || glm53.Tier != TierStrong ||
-		glm53.EffectiveCodingScore() != 0.87 || glm53.ContextWindow != 200000 || glm53.MaxOutputTokens != 0 ||
-		!glm53.Capabilities.Tools || !glm53.Capabilities.Vision || !glm53.Capabilities.Thinking ||
-		!glm53.Capabilities.StructuredOutput || !glm53.AllowsPromptCache() {
-		t.Fatalf("unexpected materialized glm-5.3-flash: %+v", glm53)
-	}
-	uncat := p.Models["uncataloged-zcode"]
-	if uncat == nil || len(uncat.Endpoints) != 0 || uncat.Capabilities != (Capabilities{}) {
-		t.Fatalf("unexpected materialized uncataloged-zcode: %+v", uncat)
-	}
+	assertUniversalModelDefaults(t, "glm-5.4", p.Models["glm-5.4"])
+	assertUniversalModelDefaults(t, "glm-5.3-flash", p.Models["glm-5.3-flash"])
+	assertUniversalModelDefaults(t, "uncataloged-zcode", p.Models["uncataloged-zcode"])
 
 	// OpenAI SIWC minimal plan omitting endpoints filters to openai-responses.
 	siwcYAML := `version: 1
@@ -168,9 +174,7 @@ models: [gpt-5]
 		sp.Endpoints[ProtocolOpenAIResponses].BaseURL != "https://api.openai.com/v1" {
 		t.Fatalf("expected SIWC endpoints filtered to openai-responses, got %+v", sp.Endpoints)
 	}
-	if sp.Models["gpt-5"] == nil || sp.Models["gpt-5"].Capabilities != (Capabilities{}) {
-		t.Fatalf("uncataloged SIWC model should remain zero-capabilities: %+v", sp.Models["gpt-5"])
-	}
+	assertUniversalModelDefaults(t, "gpt-5", sp.Models["gpt-5"])
 }
 
 func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
@@ -205,17 +209,8 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				ProtocolOpenAIResponses: wantUA,
 			},
 			check: func(t *testing.T, p *Plan) {
-				if p.Models["glm-5.4"].Capabilities != (Capabilities{}) || p.Models["deepseek-v4.1-flash"].Capabilities != (Capabilities{}) {
-					t.Fatal("legacy commandcode models altered unexpectedly")
-				}
-				glm := p.Models["zai-org/GLM-5.4"]
-				if !slices.Equal(glm.Endpoints, []string{ProtocolOpenAIChat, ProtocolOpenAIResponses}) ||
-					glm.Tier != TierFrontier || glm.EffectiveCodingScore() != 0.9 || glm.ContextWindow != 200000 || glm.MaxOutputTokens != 32768 {
-					t.Fatalf("unexpected materialized commandcode zai-org/GLM-5.4: %+v", glm)
-				}
-				sonnet := p.Models["claude-sonnet-5-5"]
-				if !slices.Equal(sonnet.Endpoints, []string{ProtocolAnthropic}) || sonnet.MaxOutputTokens != 64000 || sonnet.EffectiveCodingScore() != 0.93 {
-					t.Fatalf("unexpected materialized commandcode claude-sonnet-5-5: %+v", sonnet)
+				for _, id := range []string{"glm-5.4", "deepseek-v4.1-flash", "zai-org/GLM-5.4", "claude-sonnet-5-5"} {
+					assertUniversalModelDefaults(t, id, p.Models[id])
 				}
 			},
 		},
@@ -228,10 +223,7 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				ProtocolOpenAIResponses: "https://api.deepseek.com/v1",
 			},
 			check: func(t *testing.T, p *Plan) {
-				m := p.Models["deepseek-flash"]
-				if m.Tier != TierStrong || m.EffectiveCodingScore() != 0.88 || m.ContextWindow != 1048576 || !m.Capabilities.Thinking || !m.AllowsPromptCache() {
-					t.Fatalf("unexpected deepseek-flash: %+v", m)
-				}
+				assertUniversalModelDefaults(t, "deepseek-flash", p.Models["deepseek-flash"])
 			},
 		},
 		{
@@ -242,14 +234,8 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				ProtocolGeminiDecisions: "https://generativelanguage.googleapis.com/v1beta",
 			},
 			check: func(t *testing.T, p *Plan) {
-				d := p.Models["gemini-decision-2"]
-				if d.Tier != TierFast || d.ContextWindow != 262144 || d.CodingScore != nil || !d.Capabilities.StructuredOutput || !d.Capabilities.Vision || d.Capabilities.Tools {
-					t.Fatalf("unexpected gemini-decision-2: %+v", d)
-				}
-				d1 := p.Models["gemini-decision-1"]
-				if d1.Tier != TierFast || d1.ContextWindow != 262144 || d1.CodingScore != nil || !d1.Capabilities.StructuredOutput || !d1.Capabilities.Vision || d1.Capabilities.Tools {
-					t.Fatalf("unexpected gemini-decision-1: %+v", d1)
-				}
+				assertUniversalModelDefaults(t, "gemini-decision-2", p.Models["gemini-decision-2"])
+				assertUniversalModelDefaults(t, "gemini-decision-1", p.Models["gemini-decision-1"])
 			},
 		},
 		{
@@ -260,10 +246,8 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				ProtocolOpenAIChat: "https://api.kimi.com/coding/v1",
 			},
 			check: func(t *testing.T, p *Plan) {
-				k31 := p.Models["k3.1-pro"]
-				if k31.Tier != TierStrong || k31.EffectiveCodingScore() != 0.89 || k31.ContextWindow != 1000000 || k31.MaxOutputTokens != 16384 {
-					t.Fatalf("unexpected k3.1-pro: %+v", k31)
-				}
+				assertUniversalModelDefaults(t, "k3.1-pro", p.Models["k3.1-pro"])
+				assertUniversalModelDefaults(t, "kimi-for-coding", p.Models["kimi-for-coding"])
 			},
 		},
 		{
@@ -274,10 +258,8 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				ProtocolOpenAIChat: "https://api.minimaxi.com/v1",
 			},
 			check: func(t *testing.T, p *Plan) {
-				m4 := p.Models["MiniMax-M4"]
-				if m4.Tier != TierFrontier || m4.EffectiveCodingScore() != 0.91 || m4.ContextWindow != 1000000 || m4.MaxOutputTokens != 32768 {
-					t.Fatalf("unexpected MiniMax-M4: %+v", m4)
-				}
+				assertUniversalModelDefaults(t, "MiniMax-M4", p.Models["MiniMax-M4"])
+				assertUniversalModelDefaults(t, "DeepSeek-Flash", p.Models["DeepSeek-Flash"])
 			},
 		},
 		{
@@ -289,14 +271,8 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				ProtocolOpenAIDecisions: "https://api.openai.com/v1",
 			},
 			check: func(t *testing.T, p *Plan) {
-				luna := p.Models["gpt-6-luna"]
-				if !slices.Equal(luna.Endpoints, []string{ProtocolOpenAIDecisions}) || luna.Tier != TierFast || luna.EffectiveCodingScore() != 0.8 || luna.ContextWindow != 272000 || luna.MaxOutputTokens != 16384 {
-					t.Fatalf("unexpected gpt-6-luna: %+v", luna)
-				}
-				sol := p.Models["gpt-6.2-sol"]
-				if !slices.Equal(sol.Endpoints, []string{ProtocolOpenAIResponses}) || sol.Tier != TierStrong || sol.EffectiveCodingScore() != 0.89 || sol.MaxOutputTokens != 32768 {
-					t.Fatalf("unexpected gpt-6.2-sol: %+v", sol)
-				}
+				assertUniversalModelDefaults(t, "gpt-6-luna", p.Models["gpt-6-luna"])
+				assertUniversalModelDefaults(t, "gpt-6.2-sol", p.Models["gpt-6.2-sol"])
 			},
 		},
 		{
@@ -315,9 +291,8 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				ProtocolGemini:          wantOCHeaders,
 			},
 			check: func(t *testing.T, p *Plan) {
-				if p.Models["glm-5.4"].MaxOutputTokens != 32768 || p.Models["mimo-v2.6-flash"].EffectiveCodingScore() != 0.82 {
-					t.Fatalf("unexpected opencode-go models: %+v", p.Models)
-				}
+				assertUniversalModelDefaults(t, "glm-5.4", p.Models["glm-5.4"])
+				assertUniversalModelDefaults(t, "mimo-v2.6-flash", p.Models["mimo-v2.6-flash"])
 			},
 		},
 		{
@@ -327,10 +302,7 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				ProtocolTypeSafeJev: "https://api.typesafe.ai/v1",
 			},
 			check: func(t *testing.T, p *Plan) {
-				jev := p.Models["jev-latest"]
-				if !slices.Equal(jev.Endpoints, []string{ProtocolTypeSafeJev}) || jev.ContextWindow != 65536 || !jev.Capabilities.StructuredOutput {
-					t.Fatalf("unexpected jev-latest: %+v", jev)
-				}
+				assertUniversalModelDefaults(t, "jev-latest", p.Models["jev-latest"])
 			},
 		},
 		{
@@ -347,9 +319,8 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				ProtocolOpenAIResponses: wantUA,
 			},
 			check: func(t *testing.T, p *Plan) {
-				if p.Models["zai/glm-5.4"].MaxOutputTokens != 16384 || p.Models["zai/glm-5.3-flash"].EffectiveCodingScore() != 0.87 {
-					t.Fatalf("unexpected vercel models: %+v", p.Models)
-				}
+				assertUniversalModelDefaults(t, "zai/glm-5.4", p.Models["zai/glm-5.4"])
+				assertUniversalModelDefaults(t, "zai/glm-5.3-flash", p.Models["zai/glm-5.3-flash"])
 			},
 		},
 		{
@@ -361,9 +332,8 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				ProtocolOpenAIResponses: "https://token-plan-cn.xiaomimimo.com/v1",
 			},
 			check: func(t *testing.T, p *Plan) {
-				if p.Models["mimo-v2.6-pro"].EffectiveCodingScore() != 0.86 || p.Models["mimo-v2.6-flash"].ContextWindow != 256000 {
-					t.Fatalf("unexpected xiaomi models: %+v", p.Models)
-				}
+				assertUniversalModelDefaults(t, "mimo-v2.6-pro", p.Models["mimo-v2.6-pro"])
+				assertUniversalModelDefaults(t, "mimo-v2.6-flash", p.Models["mimo-v2.6-flash"])
 			},
 		},
 		{
@@ -374,9 +344,8 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				ProtocolOpenAIChat: "https://open.bigmodel.cn/api/coding/paas/v4",
 			},
 			check: func(t *testing.T, p *Plan) {
-				if p.Models["glm-5.3-flash"].EffectiveCodingScore() != 0.87 || p.Models["glm-5.4"].Tier != TierFrontier {
-					t.Fatalf("unexpected zcode models: %+v", p.Models)
-				}
+				assertUniversalModelDefaults(t, "glm-5.3-flash", p.Models["glm-5.3-flash"])
+				assertUniversalModelDefaults(t, "glm-5.4", p.Models["glm-5.4"])
 			},
 		},
 		{
@@ -391,17 +360,9 @@ func TestMinimalDeclarativePlansAllBuiltinsMaterialize(t *testing.T) {
 				ProtocolOpenAIChat: wantUA,
 			},
 			check: func(t *testing.T, p *Plan) {
-				if p.Models["deepseek-v4.1-flash"].Capabilities != (Capabilities{}) {
-					t.Fatal("legacy zenmux deepseek-v4.1-flash altered unexpectedly")
-				}
-				glm := p.Models["z-ai/glm-5.4"]
-				if !slices.Equal(glm.Endpoints, []string{ProtocolOpenAIChat}) || glm.MaxOutputTokens != 32768 {
-					t.Fatalf("unexpected zenmux z-ai/glm-5.4: %+v", glm)
-				}
-				mm := p.Models["minimax/minimax-m4-highspeed"]
-				if !slices.Equal(mm.Endpoints, []string{ProtocolOpenAIChat}) || mm.EffectiveCodingScore() != 0.91 || mm.ContextWindow != 1000000 {
-					t.Fatalf("unexpected zenmux minimax-m4-highspeed: %+v", mm)
-				}
+				assertUniversalModelDefaults(t, "deepseek-v4.1-flash", p.Models["deepseek-v4.1-flash"])
+				assertUniversalModelDefaults(t, "z-ai/glm-5.4", p.Models["z-ai/glm-5.4"])
+				assertUniversalModelDefaults(t, "minimax/minimax-m4-highspeed", p.Models["minimax/minimax-m4-highspeed"])
 			},
 		},
 	}
@@ -452,9 +413,7 @@ models: [gpt-6-luna]
 	if p.Endpoints[ProtocolOpenAIDecisions].BaseURL != "https://api.openai.com/v1" {
 		t.Fatalf("expected inherited baseUrl, got %q", p.Endpoints[ProtocolOpenAIDecisions].BaseURL)
 	}
-	if !slices.Equal(p.Models["gpt-6-luna"].Endpoints, []string{ProtocolOpenAIDecisions}) {
-		t.Fatalf("expected gpt-6-luna endpoints intersected to [openai-decisions], got %v", p.Models["gpt-6-luna"].Endpoints)
-	}
+	assertUniversalModelDefaults(t, "gpt-6-luna", p.Models["gpt-6-luna"])
 }
 
 func TestDeepMergeMatrixPresenceAware(t *testing.T) {
@@ -638,10 +597,7 @@ modelOverrides:
 		t.Fatalf("unexpected model responseTransform merge: %+v", ms.ResponseTransform)
 	}
 
-	uncat := p.Models["acme-uncataloged"]
-	if uncat == nil || uncat.Capabilities != (Capabilities{}) || len(uncat.Endpoints) != 0 {
-		t.Fatalf("uncataloged model should materialize zero capabilities and all endpoints: %+v", uncat)
-	}
+	assertUniversalModelDefaults(t, "acme-uncataloged", p.Models["acme-uncataloged"])
 }
 
 func TestValidationRejectionsAndEdgeCases(t *testing.T) {
@@ -1000,8 +956,11 @@ models:
 	if p.Models["glm-5.4"].Tier != TierFrontier || len(p.Models["glm-5.4"].Endpoints) != 0 {
 		t.Fatalf("explicit tier/endpoints=[] not honored: %+v", p.Models["glm-5.4"])
 	}
-	if p.Models["custom-alias"].Capabilities != (Capabilities{}) || p.Models["custom-alias"].ContextWindow != 32768 {
-		t.Fatalf("uncataloged legacy model altered: %+v", p.Models["custom-alias"])
+	alias := p.Models["custom-alias"]
+	if alias == nil || alias.ContextWindow != 32768 || alias.MaxOutputTokens != provider.DefaultModelMaxOutputTokens ||
+		!alias.Capabilities.Tools || !alias.Capabilities.Vision || !alias.Capabilities.Thinking ||
+		!alias.Capabilities.StructuredOutput || !alias.AllowsPromptCache() {
+		t.Fatalf("uncataloged legacy model should keep explicit contextWindow and inherit universal defaults: %+v", alias)
 	}
 	rules, err := BuildOffloadRules(p)
 	if err != nil || len(rules) != 1 {

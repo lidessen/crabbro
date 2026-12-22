@@ -64,12 +64,18 @@ func loadSchemas() (*jsonschema.Schema, *jsonschema.Schema, error) {
 // ValidatePlanBytes parses, validates, and materializes one plan YAML document
 // against provider.DefaultRegistry.
 func ValidatePlanBytes(filename, expectedID string, data []byte) (*Plan, []shared.Diagnostic) {
-	return ValidatePlanBytesWithRegistry(filename, expectedID, data, provider.DefaultRegistry)
+	return ValidatePlanBytesWithCatalog(filename, expectedID, data, provider.DefaultRegistry, nil)
 }
 
 // ValidatePlanBytesWithRegistry parses, schema-validates, materializes, and
 // validates one plan YAML document against reg (defaulting to provider.DefaultRegistry when nil).
 func ValidatePlanBytesWithRegistry(filename, expectedID string, data []byte, reg *provider.Registry) (*Plan, []shared.Diagnostic) {
+	return ValidatePlanBytesWithCatalog(filename, expectedID, data, reg, nil)
+}
+
+// ValidatePlanBytesWithCatalog parses, schema-validates, materializes, and
+// validates one plan YAML document against reg and an optional models.yaml catalog.
+func ValidatePlanBytesWithCatalog(filename, expectedID string, data []byte, reg *provider.Registry, catalog *ModelCatalog) (*Plan, []shared.Diagnostic) {
 	if int64(len(data)) > MaxFileBytes {
 		return nil, []shared.Diagnostic{{File: filename, Path: "$", Message: "file exceeds 256 KiB"}}
 	}
@@ -88,7 +94,7 @@ func ValidatePlanBytesWithRegistry(filename, expectedID string, data []byte, reg
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return nil, []shared.Diagnostic{{File: filename, Path: "$", Message: "invalid YAML"}}
 	}
-	planPtr, endpointsResolved, diags := materializePlan(&raw, reg, filename)
+	planPtr, endpointsResolved, diags := materializePlan(&raw, reg, catalog, filename)
 	plan := *planPtr
 	if expectedID != "" && plan.ID != expectedID {
 		diags = append(diags, shared.Diagnostic{File: filename, Path: "$.id", Message: "id does not match the filename"})

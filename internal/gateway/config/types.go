@@ -646,12 +646,13 @@ func (t Target) IsEnabled() bool {
 
 // Snapshot is an immutable, validated view of all loaded gateway plans and routes.
 type Snapshot struct {
-	Generation  uint64
-	Plans       map[string]*Plan // enabled plans
-	AllPlans    map[string]*Plan // all parsed plans (enabled and disabled)
-	Routes      []*Route         // enabled routes sorted ascending by Priority, ID
-	AllRoutes   []*Route         // all parsed routes
-	Diagnostics []shared.Diagnostic
+	Generation    uint64
+	Plans         map[string]*Plan // enabled plans
+	AllPlans      map[string]*Plan // all parsed plans (enabled and disabled)
+	Routes        []*Route         // enabled routes sorted ascending by Priority, ID
+	AllRoutes     []*Route         // all parsed routes
+	ModelsCatalog *ModelCatalog    // optional declarative models.yaml catalog
+	Diagnostics   []shared.Diagnostic
 }
 
 // FileStatus reports live/draft status and diagnostics for one gateway config file.

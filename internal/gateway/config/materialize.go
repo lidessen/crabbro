@@ -111,7 +111,7 @@ type rawResponseTransformSpec struct {
 	SetBodyFields    map[string]any    `yaml:"setBodyFields,omitempty"`
 }
 
-func materializePlan(raw *rawPlan, reg *provider.Registry, filename string) (*Plan, bool, []shared.Diagnostic) {
+func materializePlan(raw *rawPlan, reg *provider.Registry, catalog *ModelCatalog, filename string) (*Plan, bool, []shared.Diagnostic) {
 	var diags []shared.Diagnostic
 
 	plan := &Plan{
@@ -286,10 +286,13 @@ func materializePlan(raw *rawPlan, reg *provider.Registry, filename string) (*Pl
 		if hasProvider {
 			defMs, hasCatalogModel = spec.Models[entry.id]
 		}
+		catDefault, catProvider := catalog.lookup(raw.Provider, entry.id)
 		plan.Models[entry.id] = materializeModel(
 			entry.id,
 			defMs,
 			hasCatalogModel,
+			catDefault,
+			catProvider,
 			entry.spec,
 			plan.Endpoints,
 			endpointsResolved,
@@ -336,60 +339,65 @@ func materializeModel(
 	modelID string,
 	def provider.ModelDefault,
 	hasCatalogModel bool,
+	catDefault *rawModelSpec,
+	catProvider *rawModelSpec,
 	user *rawModelSpec,
 	planEndpoints map[string]*EndpointSpec,
 	endpointsResolved bool,
 	filename string,
 	diags *[]shared.Diagnostic,
 ) *ModelSpec {
+	base := provider.DefaultModelDefaults()
 	ms := &ModelSpec{
-		Tier:            def.Tier,
-		CodingScore:     cloneFloat64Ptr(def.CodingScore),
-		ContextWindow:   def.ContextWindow,
-		MaxOutputTokens: def.MaxOutputTokens,
-		CacheTTL:        def.CacheTTL,
+		Tier:            base.Tier,
+		CodingScore:     cloneFloat64Ptr(base.CodingScore),
+		ContextWindow:   base.ContextWindow,
+		MaxOutputTokens: base.MaxOutputTokens,
+		CacheTTL:        base.CacheTTL,
+	}
+	capPatch := cloneCapabilitiesPatch(base.Capabilities)
+	var endpointsOverride *[]string
+
+	if hasCatalogModel {
+		if def.Tier != "" {
+			ms.Tier = def.Tier
+		}
+		if def.CodingScore != nil {
+			ms.CodingScore = cloneFloat64Ptr(def.CodingScore)
+		}
+		if def.ContextWindow > 0 {
+			ms.ContextWindow = def.ContextWindow
+		}
+		if def.MaxOutputTokens > 0 {
+			ms.MaxOutputTokens = def.MaxOutputTokens
+		}
+		if def.CacheTTL != "" {
+			ms.CacheTTL = def.CacheTTL
+		}
+		applyProviderCapabilitiesPatch(&capPatch, def.Capabilities)
+		ms.ExtraBody = mergeExtraBody(ms.ExtraBody, def.ExtraBody)
+		ms.RequestTransform = mergeRequestTransform(def.RequestTransform, nil)
+		ms.ResponseTransform = mergeResponseTransform(def.ResponseTransform, nil)
+		if len(def.Endpoints) > 0 {
+			cp := append([]string(nil), def.Endpoints...)
+			endpointsOverride = &cp
+		}
 	}
 
-	capPatch := cloneCapabilitiesPatch(def.Capabilities)
-	var userExtra map[string]any
-	var userReqTransform *rawRequestTransformSpec
-	var userRespTransform *rawResponseTransformSpec
-
-	if user != nil {
-		if user.Tier != "" {
-			ms.Tier = user.Tier
-		}
-		if user.CodingScore != nil {
-			ms.CodingScore = cloneFloat64Ptr(user.CodingScore)
-		}
-		if user.ContextWindow > 0 {
-			ms.ContextWindow = user.ContextWindow
-		}
-		if user.MaxOutputTokens > 0 {
-			ms.MaxOutputTokens = user.MaxOutputTokens
-		}
-		if user.CacheTTL != "" {
-			ms.CacheTTL = user.CacheTTL
-		}
-		applyCapabilitiesPatch(&capPatch, user.Capabilities)
-		userExtra = user.ExtraBody
-		userReqTransform = user.RequestTransform
-		userRespTransform = user.ResponseTransform
-	}
+	applyRawModelOverride(ms, &capPatch, &endpointsOverride, catDefault)
+	applyRawModelOverride(ms, &capPatch, &endpointsOverride, catProvider)
+	applyRawModelOverride(ms, &capPatch, nil, user)
 
 	ms.Capabilities = materializeCapabilities(capPatch)
-	ms.ExtraBody = mergeExtraBody(def.ExtraBody, userExtra)
-	ms.RequestTransform = mergeRequestTransform(def.RequestTransform, userReqTransform)
-	ms.ResponseTransform = mergeResponseTransform(def.ResponseTransform, userRespTransform)
 
 	if user != nil && user.Endpoints != nil {
 		if len(*user.Endpoints) > 0 {
 			ms.Endpoints = append([]string(nil), (*user.Endpoints)...)
 		}
 		// Explicit empty [] leaves ms.Endpoints nil ("all Plan.Endpoints").
-	} else if hasCatalogModel && len(def.Endpoints) > 0 && endpointsResolved {
+	} else if endpointsOverride != nil && len(*endpointsOverride) > 0 && endpointsResolved {
 		var intersection []string
-		for _, proto := range def.Endpoints {
+		for _, proto := range *endpointsOverride {
 			if planEndpoints[proto] != nil {
 				intersection = append(intersection, proto)
 			}
@@ -406,6 +414,67 @@ func materializeModel(
 	}
 
 	return ms
+}
+
+func applyRawModelOverride(
+	ms *ModelSpec,
+	capPatch *provider.CapabilitiesPatch,
+	endpointsOverride **[]string,
+	override *rawModelSpec,
+) {
+	if override == nil {
+		return
+	}
+	if override.Tier != "" {
+		ms.Tier = override.Tier
+	}
+	if override.CodingScore != nil {
+		ms.CodingScore = cloneFloat64Ptr(override.CodingScore)
+	}
+	if override.ContextWindow > 0 {
+		ms.ContextWindow = override.ContextWindow
+	}
+	if override.MaxOutputTokens > 0 {
+		ms.MaxOutputTokens = override.MaxOutputTokens
+	}
+	if override.CacheTTL != "" {
+		ms.CacheTTL = override.CacheTTL
+	}
+	applyCapabilitiesPatch(capPatch, override.Capabilities)
+	ms.ExtraBody = mergeExtraBody(ms.ExtraBody, override.ExtraBody)
+	ms.RequestTransform = mergeRequestTransform(ms.RequestTransform, override.RequestTransform)
+	ms.ResponseTransform = mergeResponseTransform(ms.ResponseTransform, override.ResponseTransform)
+	if endpointsOverride != nil && override.Endpoints != nil {
+		cp := append([]string(nil), (*override.Endpoints)...)
+		*endpointsOverride = &cp
+	}
+}
+
+func defaultTransformSpec() transform.Spec         { return transform.Spec{} }
+func defaultResponseTransformSpec() transform.ResponseSpec { return transform.ResponseSpec{} }
+
+func applyProviderCapabilitiesPatch(dst *provider.CapabilitiesPatch, src provider.CapabilitiesPatch) {
+	if src.Tools != nil {
+		dst.Tools = cloneBoolPtr(src.Tools)
+	}
+	if src.CountTokens != nil {
+		dst.CountTokens = cloneBoolPtr(src.CountTokens)
+	}
+	if src.WebSearch != nil {
+		dst.WebSearch = cloneBoolPtr(src.WebSearch)
+	}
+	if src.Vision != nil {
+		dst.Vision = cloneBoolPtr(src.Vision)
+	}
+	if src.Thinking != nil {
+		dst.Thinking = cloneBoolPtr(src.Thinking)
+	}
+	if src.StructuredOutput != nil {
+		dst.StructuredOutput = cloneBoolPtr(src.StructuredOutput)
+	}
+	if src.PromptCache != nil {
+		dst.PromptCache = cloneBoolPtr(src.PromptCache)
+	}
 }
 
 func cloneCapabilitiesPatch(c provider.CapabilitiesPatch) provider.CapabilitiesPatch {
