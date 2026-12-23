@@ -76,7 +76,7 @@ models:
 }
 
 func TestRouteSchemaAcceptsSixProtocols(t *testing.T) {
-	_, schema, err := loadSchemas()
+	_, schema, _, err := loadSchemas()
 	if err != nil {
 		t.Fatal(err)
 	}

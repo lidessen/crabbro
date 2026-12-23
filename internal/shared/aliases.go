@@ -86,6 +86,8 @@ type (
 	GatewayRouteListResponse  = api.GatewayRouteListResponse
 	GatewayUsageBucket        = api.GatewayUsageBucket
 	GatewayUsageResponse      = api.GatewayUsageResponse
+	GatewayPolicyUsageBucket  = api.GatewayPolicyUsageBucket
+	GatewayPolicyUsageResponse = api.GatewayPolicyUsageResponse
 	GatewayPreviewRequest       = api.GatewayPreviewRequest
 	GatewayPreviewResponse      = api.GatewayPreviewResponse
 	GatewayProviderEndpoint     = api.GatewayProviderEndpoint
@@ -129,6 +131,7 @@ const (
 	EventGatewayPlanHealthChanged = api.EventGatewayPlanHealthChanged
 	EventGatewayQuotaReset        = api.EventGatewayQuotaReset
 	EventGatewayQuotaExpiring     = api.EventGatewayQuotaExpiring
+	EventGatewayPolicyWarning     = api.EventGatewayPolicyWarning
 
 	ActionGatewayOffload       = api.ActionGatewayOffload
 	ActionAbort                = api.ActionAbort

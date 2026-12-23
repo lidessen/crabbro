@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -259,7 +260,7 @@ func TestVendorRejectionCooldownRespectsLaterSuccess(t *testing.T) {
 	<-reachedBeta
 	// Request B succeeds on the rejected pair, clearing its demotion and
 	// advancing its epoch before request A finishes.
-	e.recordSuccess(sel, rejected, shared.TokenUsage{}, 0, 1, 0, nil, nil)
+	e.recordSuccess(context.Background(), sel, rejected, shared.TokenUsage{}, 0, 1, 0, nil, nil)
 	close(releaseBeta)
 	rec := <-recCh
 	if rec.Code != http.StatusOK {
@@ -380,7 +381,7 @@ func TestSuccessfulAttemptClearsVendorRejectionCooldown(t *testing.T) {
 	if !e.Router.Health.IsModelCooling(cand.Plan.ID, cand.Target.Model, now) {
 		t.Fatal("precondition: model should be cooling")
 	}
-	e.recordSuccess(sel, cand, shared.TokenUsage{}, 0, 1, 0, nil, nil)
+	e.recordSuccess(context.Background(), sel, cand, shared.TokenUsage{}, 0, 1, 0, nil, nil)
 	if e.Router.Health.IsModelCooling(cand.Plan.ID, cand.Target.Model, now.Add(time.Second)) {
 		t.Fatal("a success must clear the vendor_rejection cooldown")
 	}
@@ -396,7 +397,7 @@ func TestSuccessfulAttemptDoesNotClearHardModelCooldown(t *testing.T) {
 	cand := sel.Candidates[0]
 	now := time.Now().UTC()
 	e.Router.Health.EnterModelCooldown(cand.Plan.ID, cand.Target.Model, "model or endpoint not found (404)", 10*time.Minute, now)
-	e.recordSuccess(sel, cand, shared.TokenUsage{}, 0, 1, 0, nil, nil)
+	e.recordSuccess(context.Background(), sel, cand, shared.TokenUsage{}, 0, 1, 0, nil, nil)
 	if !e.Router.Health.IsModelCooling(cand.Plan.ID, cand.Target.Model, now.Add(time.Second)) {
 		t.Fatal("a success must not clear a non-vendor hard model cooldown")
 	}

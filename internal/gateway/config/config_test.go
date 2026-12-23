@@ -25,6 +25,13 @@ func TestEmbeddedSchemasMatchTopLevelSchemas(t *testing.T) {
 	if !bytes.Equal(rootRoute, routeSchemaJSON) {
 		t.Fatal("embedded gateway-route.v1.json differs from schemas/gateway-route.v1.json")
 	}
+	rootPolicies, err := os.ReadFile(filepath.Join("..", "..", "..", "schemas", "gateway-policies.v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(rootPolicies, policySchemaJSON) {
+		t.Fatal("embedded gateway-policies.v1.json differs from schemas/gateway-policies.v1.json")
+	}
 }
 
 func TestParseDurationDays(t *testing.T) {

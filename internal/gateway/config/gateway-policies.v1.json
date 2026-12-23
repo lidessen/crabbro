@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crabbro.dev/schemas/gateway-policies.v1.json",
+  "title": "Crabbro gateway policies",
+  "description": "Schema for declarative request policies under ~/.crabbro/gateway/policies.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "policies"],
+  "properties": {
+    "version": { "const": 1 },
+    "policies": {
+      "type": "array",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/policy" }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+    },
+    "duration": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m|h|d)$"
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "limit"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "enabled": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 1024 },
+        "match": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/match" }
+        },
+        "group_by": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "limit": { "$ref": "#/$defs/limit" },
+        "pricing": { "$ref": "#/$defs/pricing" }
+      }
+    },
+    "match": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "op"],
+      "properties": {
+        "field": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "op": { "enum": ["exact", "string", "list", "bool", "cidr"] },
+        "value": {},
+        "values": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {}
+        }
+      }
+    },
+    "limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metric", "amount", "window", "action"],
+      "properties": {
+        "metric": { "enum": ["requests", "tokens", "cost_usd"] },
+        "amount": { "type": "number", "exclusiveMinimum": 0 },
+        "window": { "$ref": "#/$defs/duration" },
+        "window_mode": { "enum": ["sliding", "fixed"] },
+        "dynamic": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["static", "fair_share", "elastic"] }
+          }
+        },
+        "action": { "enum": ["reject", "throttle", "warn"] },
+        "status": { "type": "integer", "minimum": 400, "maximum": 599 },
+        "max_wait": { "$ref": "#/$defs/duration" },
+        "warn_header": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "pricing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "input_per_million": { "type": "number", "minimum": 0 },
+        "output_per_million": { "type": "number", "minimum": 0 },
+        "cache_read_per_million": { "type": "number", "minimum": 0 },
+        "cache_write_per_million": { "type": "number", "minimum": 0 },
+        "reasoning_per_million": { "type": "number", "minimum": 0 }
+      }
+    }
+  }
+}

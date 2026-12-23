@@ -394,6 +394,28 @@ type GatewayUsageResponse struct {
 	Buckets []GatewayUsageBucket `json:"buckets"`
 }
 
+// GatewayPolicyUsageBucket reports one abstract (policy_id, bucket_key) bucket
+// in GET /v1/gateway/policies/usage.
+type GatewayPolicyUsageBucket struct {
+	PolicyID       string  `json:"policy_id"`
+	BucketKey      string  `json:"bucket_key"`
+	Metric         string  `json:"metric"`
+	Action         string  `json:"action"`
+	Window         string  `json:"window"`
+	WindowMode     string  `json:"window_mode"`
+	Used           float64 `json:"used"`
+	Limit          float64 `json:"limit"`
+	EffectiveLimit float64 `json:"effective_limit"`
+	Remaining      float64 `json:"remaining"`
+	ActiveBuckets  int     `json:"active_buckets"`
+	Status         string  `json:"status"`
+}
+
+// GatewayPolicyUsageResponse is returned by GET /v1/gateway/policies/usage.
+type GatewayPolicyUsageResponse struct {
+	Buckets []GatewayPolicyUsageBucket `json:"buckets"`
+}
+
 // GatewayPreviewRequest is the body for POST /v1/gateway/preview.
 type GatewayPreviewRequest struct {
 	Operation            string `json:"operation,omitempty"`

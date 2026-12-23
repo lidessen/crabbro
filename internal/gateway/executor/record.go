@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -68,8 +69,11 @@ func (e *Executor) applyFailure(cand router.Candidate, fc FailureClass, latencyM
 	return epoch
 }
 
-func (e *Executor) recordSuccess(sel *router.Selection, cand router.Candidate, usage shared.TokenUsage, ttftMs, totalMs, genMs int64, accountedAttempts *int, retry *vendorRetry) {
+func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, cand router.Candidate, usage shared.TokenUsage, ttftMs, totalMs, genMs int64, accountedAttempts *int, retry *vendorRetry) {
 	now := time.Now().UTC()
+	if e.Policy != nil {
+		e.Policy.Settle(ctx, usage)
+	}
 	// Keep token-count probes out of both live and replayed generation metrics.
 	if sel.Signals.Operation == "count_tokens" {
 		ttftMs, genMs = 0, 0

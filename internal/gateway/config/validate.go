@@ -24,22 +24,30 @@ var planSchemaJSON []byte
 //go:embed gateway-route.v1.json
 var routeSchemaJSON []byte
 
+//go:embed gateway-policies.v1.json
+var policySchemaJSON []byte
+
 var (
-	idPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
-	schemaOnce  sync.Once
-	planSchema  *jsonschema.Schema
-	routeSchema *jsonschema.Schema
-	schemaErr   error
+	idPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	schemaOnce   sync.Once
+	planSchema   *jsonschema.Schema
+	routeSchema  *jsonschema.Schema
+	policySchema *jsonschema.Schema
+	schemaErr    error
 )
 
-func loadSchemas() (*jsonschema.Schema, *jsonschema.Schema, error) {
+func loadSchemas() (*jsonschema.Schema, *jsonschema.Schema, *jsonschema.Schema, error) {
 	schemaOnce.Do(func() {
-		var pDoc, rDoc any
+		var pDoc, rDoc, polDoc any
 		if err := json.Unmarshal(planSchemaJSON, &pDoc); err != nil {
 			schemaErr = err
 			return
 		}
 		if err := json.Unmarshal(routeSchemaJSON, &rDoc); err != nil {
+			schemaErr = err
+			return
+		}
+		if err := json.Unmarshal(policySchemaJSON, &polDoc); err != nil {
 			schemaErr = err
 			return
 		}
@@ -52,13 +60,21 @@ func loadSchemas() (*jsonschema.Schema, *jsonschema.Schema, error) {
 			schemaErr = err
 			return
 		}
+		if err := c.AddResource("https://crabbro.dev/schemas/gateway-policies.v1.json", polDoc); err != nil {
+			schemaErr = err
+			return
+		}
 		planSchema, schemaErr = c.Compile("https://crabbro.dev/schemas/gateway-plan.v1.json")
 		if schemaErr != nil {
 			return
 		}
 		routeSchema, schemaErr = c.Compile("https://crabbro.dev/schemas/gateway-route.v1.json")
+		if schemaErr != nil {
+			return
+		}
+		policySchema, schemaErr = c.Compile("https://crabbro.dev/schemas/gateway-policies.v1.json")
 	})
-	return planSchema, routeSchema, schemaErr
+	return planSchema, routeSchema, policySchema, schemaErr
 }
 
 // ValidatePlanBytes parses, validates, and materializes one plan YAML document
@@ -83,7 +99,7 @@ func ValidatePlanBytesWithCatalog(filename, expectedID string, data []byte, reg 
 	if err != nil {
 		return nil, []shared.Diagnostic{{File: filename, Path: "$", Message: "invalid YAML"}}
 	}
-	ps, _, err := loadSchemas()
+	ps, _, _, err := loadSchemas()
 	if err != nil {
 		return nil, []shared.Diagnostic{{File: filename, Path: "$", Message: "schema unavailable"}}
 	}
@@ -237,7 +253,7 @@ func ValidateRouteBytes(filename, expectedID string, data []byte) (*Route, []sha
 	if err != nil {
 		return nil, []shared.Diagnostic{{File: filename, Path: "$", Message: "invalid YAML"}}
 	}
-	_, rs, err := loadSchemas()
+	_, rs, _, err := loadSchemas()
 	if err != nil {
 		return nil, []shared.Diagnostic{{File: filename, Path: "$", Message: "schema unavailable"}}
 	}

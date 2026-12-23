@@ -264,7 +264,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 			Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Model: cand.Target.Model, Protocol: cand.EndpointProto,
 			Status: resp.StatusCode, LatencyMs: latMs, TTFTMs: latMs,
 		})
-		e.recordSuccess(sel, cand, dresp.Usage, latMs, time.Since(started).Milliseconds(), 0, &accountedAttempts, &retry)
+		e.recordSuccess(ctx, sel, cand, dresp.Usage, latMs, time.Since(started).Milliseconds(), 0, &accountedAttempts, &retry)
 		e.finalizeRecord(rec, cand, attempts, dresp.Usage, resp.StatusCode, resp.Header, respBytes, needBridge, scrubVals, started, "")
 		return dresp, nil
 	}

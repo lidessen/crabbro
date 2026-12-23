@@ -159,11 +159,14 @@ func (e *Executor) commitStream(
 				IsRetry:    *accountedAttempts > 0,
 			})
 		}
+		if e.Policy != nil {
+			e.Policy.Settle(r.Context(), usage)
+		}
 		e.finalizeRecord(rec, cand, attempts, usage, http.StatusOK, w.Header(), preview.Bytes(), needBridge, scrubVals, exStarted, failureStage)
 		return
 	}
 
-	e.recordSuccess(sel, cand, usage, ttftMs, totalDur, genMs, accountedAttempts, retry)
+	e.recordSuccess(r.Context(), sel, cand, usage, ttftMs, totalDur, genMs, accountedAttempts, retry)
 	e.finalizeRecord(rec, cand, attempts, usage, http.StatusOK, w.Header(), preview.Bytes(), needBridge, scrubVals, exStarted, "")
 }
 

@@ -219,7 +219,7 @@ func TestGatewayQuotaResetEndpoint(t *testing.T) {
 				return
 			}
 			fmt.Fprintf(w, `{"code":200,"success":true,"data":{"fiveHourResets":[{"recordId":4242,"grantType":"DIRECT","expireTime":%q,"available":true}]}}`,
-				time.Now().Add(time.Hour).Format("2006-01-02 15:04:05"))
+				time.Now().In(time.FixedZone("CST", 8*3600)).Add(time.Hour).Format("2006-01-02 15:04:05"))
 		case "/api/biz/customer-package-reset/use":
 			mu.Lock()
 			useCalls++

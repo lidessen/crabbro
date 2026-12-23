@@ -652,6 +652,7 @@ type Snapshot struct {
 	Routes        []*Route         // enabled routes sorted ascending by Priority, ID
 	AllRoutes     []*Route         // all parsed routes
 	ModelsCatalog *ModelCatalog    // optional declarative models.yaml catalog
+	Policies      *PolicySet       // optional declarative policies.yaml policies
 	Diagnostics   []shared.Diagnostic
 }
 

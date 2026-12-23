@@ -58,7 +58,7 @@ func (s *Server) handleRulesReload(w http.ResponseWriter, r *http.Request) {
 }
 
 func isGatewayConfigKind(kind string) bool {
-	return kind == gwconfig.KindPlan || kind == gwconfig.KindRoute
+	return kind == gwconfig.KindPlan || kind == gwconfig.KindRoute || kind == gwconfig.KindPolicy
 }
 
 // resolveConfigKind validates configuration dispatch before any store is accessed.
@@ -72,7 +72,7 @@ func (s *Server) resolveConfigKind(w http.ResponseWriter, kind string) (string, 
 			return "", false
 		}
 		return kind, true
-	case gwconfig.KindPlan, gwconfig.KindRoute:
+	case gwconfig.KindPlan, gwconfig.KindRoute, gwconfig.KindPolicy:
 		return kind, true
 	default:
 		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "unknown config kind")

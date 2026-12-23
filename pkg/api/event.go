@@ -50,6 +50,8 @@ const (
 	// EventGatewayQuotaExpiring is emitted once per coupon (or underutilized
 	// window) when its expiry enters the configured reminder lead time.
 	EventGatewayQuotaExpiring EventType = "gateway_quota_expiring"
+	// EventGatewayPolicyWarning is emitted when a warn-action policy limit is reached.
+	EventGatewayPolicyWarning EventType = "gateway_policy_warning"
 )
 
 // Event is a structured observation emitted by the daemon. Events are

@@ -243,6 +243,19 @@ func (s *Server) handleGatewayUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handleGatewayPoliciesUsage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, shared.ErrCodeBadRequest, "method not allowed")
+		return
+	}
+	gw := s.currentGateway()
+	if gw == nil {
+		writeJSON(w, http.StatusOK, shared.GatewayPolicyUsageResponse{Buckets: []shared.GatewayPolicyUsageBucket{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, gw.PolicyUsage())
+}
+
 func (s *Server) handleGatewayPreview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, shared.ErrCodeBadRequest, "method not allowed")

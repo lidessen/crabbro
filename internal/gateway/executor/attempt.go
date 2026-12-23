@@ -564,7 +564,7 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 	w.WriteHeader(outStatus)
 	_, _ = w.Write(outBody)
 
-	e.recordSuccess(sel, cand, usage, ttftMs, time.Since(exStarted).Milliseconds(), 0, accountedAttempts, a.retry)
+	e.recordSuccess(r.Context(), sel, cand, usage, ttftMs, time.Since(exStarted).Milliseconds(), 0, accountedAttempts, a.retry)
 	e.finalizeRecord(rec, cand, *attempts, usage, outStatus, outHdr, outBody, needBridge, scrubVals, exStarted, "")
 	return attemptOutcome{committed: true}
 }

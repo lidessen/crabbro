@@ -22,6 +22,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/executor"
 	"github.com/lidessen/crabbro/internal/gateway/ir"
 	"github.com/lidessen/crabbro/internal/gateway/ledger"
+	"github.com/lidessen/crabbro/internal/gateway/policy"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
 	"github.com/lidessen/crabbro/internal/gateway/reqattr"
@@ -60,6 +61,7 @@ type Gateway struct {
 	Router         *router.Router
 	Quotas         *quota.Syncer
 	Executor       *executor.Executor
+	Policy         *policy.Engine
 	Sink           capture.ExchangeSink
 
 	maxBody     int64
@@ -114,6 +116,8 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 	exec.Bridge = codec.NewBridge()
 	exec.CaptureMode = opt.CaptureMode
 	exec.MaxRequestBody = opt.MaxRequestBody
+	policyEngine := policy.NewEngine()
+	exec.Policy = policyEngine
 
 	gw := &Gateway{
 		ListenAddr:     opt.ListenAddr,
@@ -128,6 +132,7 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 		Router:         rtr,
 		Quotas:         qs,
 		Executor:       exec,
+		Policy:         policyEngine,
 		Sink:           sink,
 		maxBody:        opt.MaxRequestBody,
 	}
@@ -165,17 +170,26 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 		gw.Quotas.AutoResetAsync(func() map[string]*config.Plan { return gw.Config.Snapshot().AllPlans }, planID, true)
 	}
 	cfg.OnChange = func(snap *config.Snapshot) {
+		if gw != nil && gw.Policy != nil {
+			gw.Policy.Sync(snap.Policies)
+		}
 		if opt.OnConfigChange != nil {
 			opt.OnConfigChange(snap)
 		}
 		if sink != nil {
+			policyCount := 0
+			if snap.Policies != nil {
+				policyCount = len(snap.Policies.All())
+			}
 			sink.Emit(shared.EventGatewayConfigChanged, "", map[string]any{
 				"generation": snap.Generation,
 				"plans":      len(snap.Plans),
 				"routes":     len(snap.Routes),
+				"policies":   policyCount,
 			})
 		}
 	}
+	policyEngine.Sync(cfg.Snapshot().Policies)
 	if opt.OnConfigChange != nil {
 		opt.OnConfigChange(cfg.Snapshot())
 	}
@@ -779,6 +793,32 @@ func (g *Gateway) Usage(window, planFilter string) (shared.GatewayUsageResponse,
 	until := time.Now().UTC()
 	since := until.Add(-dur)
 	return g.Ledger.Aggregate(window, since, until, planFilter)
+}
+
+// PolicyUsage returns the read-only abstract (policy_id, bucket_key) usage view.
+func (g *Gateway) PolicyUsage() shared.GatewayPolicyUsageResponse {
+	out := shared.GatewayPolicyUsageResponse{Buckets: []shared.GatewayPolicyUsageBucket{}}
+	if g == nil || g.Policy == nil || g.Config == nil {
+		return out
+	}
+	set := g.Config.Snapshot().Policies
+	for _, snap := range g.Policy.Usage(set, time.Now().UTC()) {
+		out.Buckets = append(out.Buckets, shared.GatewayPolicyUsageBucket{
+			PolicyID:       snap.PolicyID,
+			BucketKey:      snap.BucketKey,
+			Metric:         snap.Metric,
+			Action:         snap.Action,
+			Window:         snap.WindowSpec,
+			WindowMode:     snap.WindowMode,
+			Used:           snap.Used,
+			Limit:          snap.Limit,
+			EffectiveLimit: snap.EffectiveLimit,
+			Remaining:      snap.Remaining,
+			ActiveBuckets:  snap.ActiveBuckets,
+			Status:         snap.Status,
+		})
+	}
+	return out
 }
 
 // Preview runs router candidate selection without sending upstream bytes.

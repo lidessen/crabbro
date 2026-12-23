@@ -6,7 +6,9 @@ package executor
 import (
 	"errors"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,7 +17,9 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/ir"
 	"github.com/lidessen/crabbro/internal/gateway/ledger"
+	"github.com/lidessen/crabbro/internal/gateway/policy"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
+	"github.com/lidessen/crabbro/internal/gateway/reqattr"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
@@ -74,6 +78,10 @@ type Executor struct {
 	// gateway uses it to raise the opt-in reset-coupon evaluation off the
 	// request path.
 	AutoResetSignal func(planID string)
+
+	// Policy evaluates declarative pre-check and post-settle rules. Nil or an
+	// empty policy snapshot has no effect on request flow.
+	Policy *policy.Engine
 }
 
 // New constructs an Executor with sane defaults.
@@ -161,6 +169,52 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		rec.Gateway.SessionKey = secret.ScrubText(sig.SessionKey, siwcValues(snap, e.Secrets)...)
 		rec.Gateway.CacheGravity = sel.CacheGravityMax
 		rec.Gateway.RouteDecision = sel.Decision.Wire()
+	}
+
+	attrs := reqattr.FromContext(r.Context())
+	if attrs != nil {
+		attrs = attrs.WithRouteMeta(sel.Route.ID, ingress.RequestedModel, "")
+		r = r.WithContext(reqattr.WithContext(r.Context(), attrs))
+	}
+	if e.Policy != nil {
+		adm := e.Policy.PreCheck(r.Context(), snap.Policies, attrs)
+		if r.Context().Err() != nil {
+			e.finalizeCanceledRequest(rec, nil, started)
+			return
+		}
+		if adm == nil {
+			adm = &policy.Admission{Allowed: true}
+		}
+		if !adm.Allowed {
+			if adm.RetryAfter > 0 {
+				secs := int(math.Ceil(adm.RetryAfter.Seconds()))
+				if secs < 1 {
+					secs = 1
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(secs))
+			}
+			if adm.PolicyID != "" {
+				w.Header().Set("X-Crabbro-Policy", adm.PolicyID)
+			}
+			status := adm.Status
+			if status == 0 {
+				status = http.StatusTooManyRequests
+			}
+			e.writeFailure(w, rec, ingress.Protocol, status, "policy_rejected", adm.Message, started)
+			return
+		}
+		for _, warn := range adm.Warnings {
+			w.Header().Add(warn.Header, warn.Value)
+			if e.Sink != nil {
+				e.Sink.Emit(shared.EventGatewayPolicyWarning, "", map[string]any{
+					"policy": warn.PolicyID,
+					"metric": warn.Metric,
+					"used":   warn.Used,
+					"limit":  warn.Limit,
+				})
+			}
+		}
+		r = r.WithContext(policy.WithAdmission(r.Context(), adm))
 	}
 
 	maxAttempts := sel.Route.Policy.EffectiveMaxAttempts()

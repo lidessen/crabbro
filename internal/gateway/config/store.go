@@ -21,12 +21,13 @@ type Store struct {
 	Registry *provider.Registry
 	OnChange func(*Snapshot)
 
-	mu               sync.Mutex
-	gen              uint64
-	lastValidCatalog *ModelCatalog
-	lastValidPlans   map[string]*Plan
-	lastValidRoutes  map[string]*Route
-	snap             atomic.Pointer[Snapshot]
+	mu                sync.Mutex
+	gen               uint64
+	lastValidCatalog  *ModelCatalog
+	lastValidPlans    map[string]*Plan
+	lastValidRoutes   map[string]*Route
+	lastValidPolicies *PolicySet
+	snap              atomic.Pointer[Snapshot]
 }
 
 // Open opens or initializes a gateway config Store at rootDir (~/.crabbro/gateway)
@@ -50,6 +51,7 @@ func OpenWithRegistry(rootDir string, reg *provider.Registry) *Store {
 	empty := &Snapshot{
 		Plans:    map[string]*Plan{},
 		AllPlans: map[string]*Plan{},
+		Policies: emptyPolicySet(),
 	}
 	s.snap.Store(empty)
 	_, _ = s.Reload()
@@ -66,12 +68,12 @@ func (s *Store) registry() *provider.Registry {
 // Snapshot returns the current immutable configuration snapshot without locking.
 func (s *Store) Snapshot() *Snapshot {
 	if s == nil {
-		return &Snapshot{Plans: map[string]*Plan{}, AllPlans: map[string]*Plan{}}
+		return &Snapshot{Plans: map[string]*Plan{}, AllPlans: map[string]*Plan{}, Policies: emptyPolicySet()}
 	}
 	if cur := s.snap.Load(); cur != nil {
 		return cur
 	}
-	return &Snapshot{Plans: map[string]*Plan{}, AllPlans: map[string]*Plan{}}
+	return &Snapshot{Plans: map[string]*Plan{}, AllPlans: map[string]*Plan{}, Policies: emptyPolicySet()}
 }
 
 func (s *Store) dirForKind(kind string) (string, error) {
@@ -83,6 +85,8 @@ func (s *Store) dirForKind(kind string) (string, error) {
 		return filepath.Join(s.RootDir, "plans"), nil
 	case KindRoute:
 		return filepath.Join(s.RootDir, "routes"), nil
+	case KindPolicy:
+		return s.RootDir, nil
 	default:
 		return "", fmt.Errorf("unknown gateway config kind %q", kind)
 	}
@@ -185,7 +189,66 @@ func (s *Store) Status() ([]FileStatus, bool, error) {
 			out = append(out, *byID[id])
 		}
 	}
+	if st, ok, completeOK := s.policyStatus(snap); ok {
+		if !completeOK {
+			complete = false
+		}
+		out = append(out, *st)
+	}
 	return out, complete && len(snap.Diagnostics) == 0, nil
+}
+
+func (s *Store) policyStatus(snap *Snapshot) (*FileStatus, bool, bool) {
+	dir := s.RootDir
+	livePath := filepath.Join(dir, PoliciesFile)
+	draftPath := livePath + ".draft"
+	_, liveErr := os.Lstat(livePath)
+	_, draftErr := os.Lstat(draftPath)
+	live := liveErr == nil
+	draft := draftErr == nil
+	if !live && !draft {
+		return nil, false, true
+	}
+	st := &FileStatus{Kind: KindPolicy, ID: PoliciesID, Live: live, Draft: draft}
+	ok := true
+	for _, item := range []struct {
+		path   string
+		isLive bool
+	}{{draftPath, false}, {livePath, true}} {
+		if _, err := os.Lstat(item.path); err != nil {
+			continue
+		}
+		info, err := os.Lstat(item.path)
+		if err != nil {
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			ok = false
+			st.Diagnostics = append(st.Diagnostics, shared.Diagnostic{File: filepath.Base(item.path), Path: "$", Message: "symlink"})
+			continue
+		}
+		data, err := os.ReadFile(item.path)
+		if err != nil {
+			ok = false
+			st.Diagnostics = append(st.Diagnostics, shared.Diagnostic{File: filepath.Base(item.path), Path: "$", Message: "unreadable"})
+			continue
+		}
+		set, diags := ValidatePoliciesBytes(filepath.Base(item.path), data)
+		if len(diags) > 0 {
+			ok = false
+			st.Diagnostics = append(st.Diagnostics, diags...)
+			continue
+		}
+		if item.isLive {
+			st.Enabled = len(set.Enabled()) > 0
+		}
+	}
+	for _, d := range snap.Diagnostics {
+		if d.File == PoliciesFile && live {
+			st.Diagnostics = append(st.Diagnostics, d)
+		}
+	}
+	return st, true, ok
 }
 
 // Reload reads optional models.yaml, scans plans/ and routes/, validates each
@@ -231,6 +294,17 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 		}
 	}
 
+	nextPolicies, polDiags, polOK := LoadPoliciesFile(s.RootDir)
+	diags = append(diags, polDiags...)
+	if !polOK {
+		complete = false
+		if s.lastValidPolicies != nil {
+			nextPolicies = s.lastValidPolicies
+		} else {
+			nextPolicies = emptyPolicySet()
+		}
+	}
+
 	crossDiags := ValidateCrossFile(nextPlans, nextRoutes)
 	if len(crossDiags) > 0 {
 		complete = false
@@ -249,6 +323,7 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 	s.lastValidCatalog = nextCatalog
 	s.lastValidPlans = nextPlans
 	s.lastValidRoutes = nextRoutes
+	s.lastValidPolicies = nextPolicies
 	s.gen++
 
 	enabledPlans := make(map[string]*Plan, len(nextPlans))
@@ -278,6 +353,7 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 		Routes:        enabledRoutes,
 		AllRoutes:     allRoutes,
 		ModelsCatalog: nextCatalog,
+		Policies:      nextPolicies,
 		Diagnostics:   append([]shared.Diagnostic(nil), diags...),
 	}
 	s.snap.Store(snap)
@@ -393,6 +469,9 @@ func (s *Store) loadRoutesLocked() (routes map[string]*Route, broken []string, d
 
 // Draft writes a staged .yaml.draft file without affecting the live Snapshot.
 func (s *Store) Draft(kind, id string, body []byte) error {
+	if kind == KindPolicy && id != PoliciesID {
+		return fmt.Errorf("policy config id must be %q", PoliciesID)
+	}
 	if !idPattern.MatchString(id) {
 		return fmt.Errorf("invalid id %q", id)
 	}
@@ -408,6 +487,9 @@ func (s *Store) Draft(kind, id string, body []byte) error {
 
 // ValidateFile checks the draft if present, otherwise the live file, including cross-file checks.
 func (s *Store) ValidateFile(kind, id string) []shared.Diagnostic {
+	if kind == KindPolicy && id != PoliciesID {
+		return []shared.Diagnostic{{Path: "$.id", Message: fmt.Sprintf("policy config id must be %q", PoliciesID)}}
+	}
 	if !idPattern.MatchString(id) {
 		return []shared.Diagnostic{{Path: "$.id", Message: "invalid id"}}
 	}
@@ -448,6 +530,12 @@ func (s *Store) validateBytes(kind, id, name string, b []byte) []shared.Diagnost
 		}
 		routesCopy[id] = r
 		return filterDiagsByFile(ValidateCrossFile(plansCopy, routesCopy), id+".yaml")
+	case KindPolicy:
+		if id != PoliciesID {
+			return []shared.Diagnostic{{File: name, Path: "$.id", Message: fmt.Sprintf("policy config id must be %q", PoliciesID)}}
+		}
+		_, diags := ValidatePoliciesBytes(name, b)
+		return diags
 	default:
 		return []shared.Diagnostic{{Path: "$", Message: "unknown config kind"}}
 	}
@@ -468,6 +556,9 @@ func filterDiagsByFile(diags []shared.Diagnostic, file string) []shared.Diagnost
 
 // Commit validates the draft, promotes it atomically over the live file, and reloads Snapshot.
 func (s *Store) Commit(kind, id string) error {
+	if kind == KindPolicy && id != PoliciesID {
+		return fmt.Errorf("policy config id must be %q", PoliciesID)
+	}
 	if !idPattern.MatchString(id) {
 		return fmt.Errorf("invalid id %q", id)
 	}
@@ -498,6 +589,9 @@ func (s *Store) Commit(kind, id string) error {
 
 // Discard removes a staged draft without altering live config.
 func (s *Store) Discard(kind, id string) error {
+	if kind == KindPolicy && id != PoliciesID {
+		return fmt.Errorf("policy config id must be %q", PoliciesID)
+	}
 	if !idPattern.MatchString(id) {
 		return fmt.Errorf("invalid id %q", id)
 	}

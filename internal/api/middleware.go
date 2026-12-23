@@ -62,7 +62,7 @@ func logAccess(method, path string, status int, elapsed time.Duration) bool {
 	}
 	switch path {
 	case "/v1/status", "/v1/scope", "/v1/requests", "/v1/sessions/current", "/v1/rules", "/v1/mitm/status",
-		"/v1/gateway/status", "/v1/gateway/plans", "/v1/gateway/routes", "/v1/gateway/usage":
+		"/v1/gateway/status", "/v1/gateway/plans", "/v1/gateway/routes", "/v1/gateway/usage", "/v1/gateway/policies/usage":
 		return false
 	}
 	return true
