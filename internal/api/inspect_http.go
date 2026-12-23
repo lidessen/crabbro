@@ -57,12 +57,11 @@ func (s *Server) handleScope(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		sess, _, implicit := s.Sessions.EnsureScope()
 		id := ""
-		if sess != nil {
+		if sess := s.Sessions.Current(); sess != nil {
 			id = sess.ID
 		}
-		writeJSON(w, http.StatusOK, s.Inspect.Status(id, implicit))
+		writeJSON(w, http.StatusOK, s.Inspect.Status(id, false))
 		return
 	}
 	if r.Method != http.MethodPost {

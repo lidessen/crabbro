@@ -438,7 +438,7 @@ func (a *app) refreshNow(ctx context.Context) error {
 	requests.Go(func() { rules, rulesErr = a.c.ListRules(ctx) })
 	requests.Go(func() {
 		sess, sessErr = a.c.CurrentSession(ctx)
-		// Scope can create an implicit session, so read the session first.
+		// Fetch scope only when on the daemon page or an active session is open.
 		scope, hasScope, scopeErr = a.scopeIfNeeded(ctx, page, sess)
 	})
 	var mitm api.MITMStatusResponse

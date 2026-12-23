@@ -78,8 +78,8 @@ func (a *app) listTraceRequests(ctx context.Context) ([]api.RequestSummary, erro
 }
 
 // scopeIfNeeded fetches the scope when something can show it: the daemon
-// page, or a session to classify. GET /v1/scope starts an implicit session
-// when none is recording, so a passive window does not ask for it.
+// page, or an active session. GET /v1/scope is read-only; skipping it on
+// other passive pages avoids an unnecessary poll request.
 func (a *app) scopeIfNeeded(ctx context.Context, page string, sess *api.Session) (api.ScopeState, bool, error) {
 	if page == pageDaemon || sess != nil {
 		sc, err := a.c.Scope(ctx)

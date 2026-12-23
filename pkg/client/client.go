@@ -349,8 +349,8 @@ func (c *Client) GetSource(ctx context.Context, id string) (api.SourceDetail, er
 	return out, err
 }
 
-// Scope is GET /v1/scope. The daemon opens an implicit recording session when
-// none is active.
+// Scope is GET /v1/scope. It reads the active session scope and durable lists
+// without starting a recording session.
 func (c *Client) Scope(ctx context.Context) (api.ScopeState, error) {
 	var out api.ScopeState
 	err := c.getJSON(ctx, "/v1/scope", &out)

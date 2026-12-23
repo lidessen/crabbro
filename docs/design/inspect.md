@@ -106,7 +106,7 @@ The reserved `Request.Attribution` struct is the on-exchange hook: `sourceId`, `
 
 Session scope is the REPL. It is attached to the open recording session in `internal/session`. It is not written to disk. `record stop` drops it. A daemon restart drops it. Closing a CLI process does not drop it, because the CLI is a client and the next command must see the same scope. "Forgotten on exit" means the recording session ended, not that one short-lived `crabbro` process exited.
 
-If the operator has not run `record start`, the first `scope` command opens an implicit recording session named `scope`. `record stop` forgets that too. There is no second, hidden scope store.
+If the operator has not run `record start`, the first mutating `scope` command (`pick`, `omit`, `off`, `on`, `reset`, `bypass`) opens an implicit recording session named `scope`. `scope status` (`GET /v1/scope`) is strictly read-only and does not start a session. `record stop` forgets that too. There is no second, hidden scope store.
 
 State:
 
@@ -326,7 +326,7 @@ The UI does not keep a private filter. It reads `GET /v1/scope` and `GET /v1/sou
 
 ## Decisions
 
-- Any `scope` command with no recording session opens an implicit session named `scope`. The JSON includes `implicitSession: true`. `record stop` forgets the session scope.
+- Any mutating `scope` command (`POST /v1/scope`) with no recording session opens an implicit session named `scope`. The JSON includes `implicitSession: true`. `scope status` (`GET /v1/scope`) is read-only and never opens a session. `record stop` forgets the session scope.
 - `Sec-Fetch-Dest: empty` is resource type `xhr`. A request with no Sec-Fetch-Dest header at all is `unknown`.
 - A failed PID lookup is `kind: unknown`. The exchange is still proxied and recorded.
 - Empty durable allow does not narrow. `scope status` reports `restricting: false` in that case.

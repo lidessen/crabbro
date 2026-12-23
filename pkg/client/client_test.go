@@ -132,6 +132,17 @@ func TestClientAgainstDaemon(t *testing.T) {
 		t.Fatal("expected replay to be absent")
 	}
 
+	initialScope, err := c.Scope(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initialScope.SessionID != "" || initialScope.ImplicitSession {
+		t.Fatalf("initial scope = %+v", initialScope)
+	}
+	if cur, err := c.CurrentSession(ctx); err != nil || cur != nil {
+		t.Fatalf("GET /v1/scope opened session: %v %+v", err, cur)
+	}
+
 	scope, err := c.ScopePick(ctx, []string{"host:app.example"})
 	if err != nil {
 		t.Fatal(err)
