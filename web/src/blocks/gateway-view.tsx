@@ -1,3 +1,4 @@
+import { Icon } from "./workbench-icons";
 import { mapSignal, signal } from "meowjsx/signal";
 import { WorkbenchPanel } from "./workbench-panel";
 import {
@@ -36,17 +37,17 @@ function Overview({ data, actions, busy }: { data: GatewaySnapshot; actions: Gat
         <div class="gateway-actions">
           <button disabled={busy || data.statusFreshness !== "fresh"} onClick={() => {
             void actions.onAction(data.status.enabled ? "stop" : "start", undefined);
-          }}>{data.status.enabled ? "Stop gateway" : "Start gateway"}</button>
+          }}><Icon name={data.status.enabled ? "stop" : "play"}/>{data.status.enabled ? "Stop gateway" : "Start gateway"}</button>
           <button disabled={busy || data.statusFreshness !== "fresh" || !data.status.enabled} onClick={() => {
             void actions.onAction("reload", undefined);
-          }}>Reload configuration</button>
+          }}><Icon name="replay"/>Reload configuration</button>
         </div>
       </WorkbenchPanel>
     <WorkbenchPanel title="Traffic">
         <FreshnessNote freshness={data.usageFreshness}/>
         {data.usage.window ? <><p>{data.usage.window}</p><UsageTotals totals={data.usage.totals}/></> :
           <p>{emptyAnswer("Usage", data.usageFreshness, data.statusFreshness === "fresh" && !data.status.enabled)}</p>}
-        <button onClick={() => actions.onSelect("usage")}>View usage</button>
+        <button onClick={() => actions.onSelect("usage")}><Icon name="chart"/>View usage</button>
       </WorkbenchPanel>
   </div>;
 }
@@ -57,7 +58,7 @@ function Plans({ data, actions, busy }: { data: GatewaySnapshot; actions: Gatewa
   const disabled = busy || data.plansFreshness !== "fresh" || data.statusFreshness !== "fresh" || gatewayOff;
   return <>
     <div class="gateway-actions">
-      <button disabled={disabled} onClick={() => { void actions.onAction("refreshQuotas", undefined); }}>Refresh quotas</button>
+      <button disabled={disabled} onClick={() => { void actions.onAction("refreshQuotas", undefined); }}><Icon name="replay"/>Refresh quotas</button>
     </div>
     <FreshnessNote freshness={data.plansFreshness}/>
     {plans.length === 0 && <p>{emptyAnswer("Plans", data.plansFreshness, gatewayOff, "~/.crabbro/gateway/plans/")}</p>}
@@ -68,7 +69,7 @@ function Plans({ data, actions, busy }: { data: GatewaySnapshot; actions: Gatewa
           {plan.billing?.expiresAt ? ` · ${new Date(plan.billing.expiresAt).getTime() > Date.now() ? "Expires" : "Expired"} ${new Date(plan.billing.expiresAt).toLocaleString()}` : ""}
         </p>
         <div class="gateway-actions">
-          <button disabled={disabled} onClick={() => { void actions.onAction("resetPlanCooldown", { plan: plan.id }); }}>Reset plan cooldown</button>
+          <button disabled={disabled} onClick={() => { void actions.onAction("resetPlanCooldown", { plan: plan.id }); }}><Icon name="undo"/>Reset plan cooldown</button>
         </div>
         {plan.quotaFreshness === "stale" && <p class="gateway-stale">Provider quota is stale</p>}
         {plan.lastQuotaError && <p>{plan.lastQuotaError}</p>}
@@ -95,7 +96,7 @@ function Plans({ data, actions, busy }: { data: GatewaySnapshot; actions: Gatewa
             }}>{keyState.state === "disabled" ? "Enable key" : "Disable key"}</button>
             <button disabled={disabled} onClick={() => {
               void actions.onAction("resetKeyCooldown", { plan: plan.id, key: keyState.id });
-            }}>Reset key cooldown</button>
+            }}><Icon name="undo"/>Reset key cooldown</button>
           </div>
         </div> : null}
       </WorkbenchPanel>)}</div>
@@ -113,7 +114,7 @@ function Routes({ data }: { data: GatewaySnapshot }) {
           {route.fallback ? " · Fallback candidates configured" : ""}</p>
         <button type="button" aria-expanded={expanded === route.id ? "true" : "false"} onClick={() => {
           expandedRoute.value = expanded === route.id ? "" : route.id;
-        }}>{expanded === route.id ? "Hide targets" : "Show targets"}</button>
+        }}><Icon name={expanded === route.id ? "chevron" : "chevron-right"}/>{expanded === route.id ? "Hide targets" : "Show targets"}</button>
         {expanded === route.id && <>
           {route.preset && <p>Routing policy {route.preset}</p>}
           {route.protocols?.length ? <p>Protocols {route.protocols.join(", ")}</p> : null}
@@ -161,6 +162,8 @@ function Usage({ data, actions, busy }: { data: GatewaySnapshot; actions: Gatewa
   </>);
 }
 
+const sectionIcons = { overview: "server", plans: "sliders", routes: "route", usage: "chart" };
+
 export function GatewayView(actions: GatewayCallbacks) {
   return <div class="gateway-workspace">
     {mapSignal(gatewaySection, section => <nav class="gateway-sections" aria-label="Gateway sections">
@@ -168,13 +171,13 @@ export function GatewayView(actions: GatewayCallbacks) {
         <a href={`#gateway/${id}`} aria-current={section === id ? "page" : undefined} onClick={(event: MouseEvent) => {
           event.preventDefault();
           actions.onSelect(id);
-        }}>{label}</a>)}
+        }}><Icon name={sectionIcons[id]}/>{label}</a>)}
     </nav>)}
     <div class="gateway-content">
       <div class="gateway-toolbar">
         <h2>{mapSignal(gatewaySection, section => gatewaySections.find(([id]) => id === section)?.[1] ?? "Overview")}</h2>
         {mapSignal(gatewayLoading, loading => <button disabled={loading} onClick={() => { void actions.onRefresh(); }}>
-          {loading ? "Refreshing…" : "Refresh"}
+          <Icon name="replay"/>{loading ? "Refreshing…" : "Refresh"}
         </button>)}
       </div>
       {mapSignal(gatewayFeedback, message => <div role="status">{message}</div>)}

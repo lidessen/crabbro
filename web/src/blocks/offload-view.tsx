@@ -1,3 +1,4 @@
+import { Icon } from "./workbench-icons";
 import { mapSignal, signal } from "meowjsx/signal";
 import { WorkbenchPanel } from "./workbench-panel";
 import { loadSnapshot, setRuleEnabled } from "../bridge";
@@ -15,7 +16,7 @@ export function OffloadView() {
   return <div>
     <div class="gateway-actions">
       <a href="#rules">Open Rules</a>
-      <button onClick={() => { void refreshOffload(); }}>Refresh</button>
+      <button onClick={() => { void refreshOffload(); }}><Icon name="replay"/>Refresh</button>
     </div>
     {mapSignal(feedback, message => <p role="status">{message}</p>)}
     {mapSignal(snapshot, data => mapSignal(busy, pending => {
@@ -43,7 +44,7 @@ export function OffloadView() {
               } finally {
                 busy.value = false;
               }
-            }}>{rule.enabled ? "Disable rule" : "Enable rule"}</button>}
+            }}><Icon name="switch"/>{rule.enabled ? "Disable rule" : "Enable rule"}</button>}
           </WorkbenchPanel>;
       })}</div>;
     }))}

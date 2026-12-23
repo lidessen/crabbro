@@ -1,3 +1,4 @@
+import { Crab, Sprite, ViewIcon } from "./workbench-icons";
 import { mapSignal } from "meowjsx/signal";
 import {
   AppBar, AppBarIdentity, AppBarTitle, Card, CardContent, PageFrame, PageFrameHeader,
@@ -18,7 +19,7 @@ const labels: Record<View, string> = {
 };
 
 function destinations(views: View[], selected: View) {
-  return views.map(view => <a href={`#${view}`} aria-current={view === selected ? "page" : undefined}>{labels[view]}</a>);
+  return views.map(view => <a href={`#${view}`} aria-current={view === selected ? "page" : undefined}><ViewIcon view={view}/>{labels[view]}</a>);
 }
 
 function destination(view: View) {
@@ -34,8 +35,9 @@ function destination(view: View) {
 
 export function Shell() {
   return <div class="shell">
+    <Sprite/>
     <Sidebar aria-label="Crabbro navigation">
-      <SidebarHeader><div class="brand">Crabbro <small>CONTROL PLANE</small></div></SidebarHeader>
+      <SidebarHeader><div class="brand"><Crab/>Crabbro <small>CONTROL PLANE</small></div></SidebarHeader>
       {mapSignal(activeView, selected => <nav aria-label="Workbench">
         <p>Work</p>
         {destinations(["requests", "gateway", "offload", "rules"], selected)}
@@ -52,7 +54,7 @@ export function Shell() {
     </Sidebar>
     <PageFrame variant="inset" scrollOwner="layout" headerPlacement="panel" bodyInset="panel">
       <PageFrameHeader><AppBar surface="none"><AppBarIdentity>
-        <AppBarTitle>{mapSignal(activeView, view => labels[view])}</AppBarTitle>
+        <AppBarTitle><Crab/>{mapSignal(activeView, view => labels[view])}</AppBarTitle>
       </AppBarIdentity></AppBar></PageFrameHeader>
       <main>{mapSignal(activeView, destination)}</main>
     </PageFrame>

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ReadableSignal, VNode } from "meowjsx";
+import { Icon } from "../src/blocks/workbench-icons";
 import { GatewayView } from "../src/blocks/gateway-view";
 import { OffloadView } from "../src/blocks/offload-view";
 import { emptySnapshot, snapshot } from "../src/data";
@@ -77,10 +78,10 @@ test("Offload renders plan-managed rules read-only and lets file-backed rules be
 
     expect(controls(plan)).toEqual({ label: "Enabled · Managed by plan", toggle: false });
     expect(controls(file)).toMatchObject({
-      label: "Disabled", toggle: { type: "button", props: { disabled: false, children: "Enable rule" } },
+      label: "Disabled", toggle: { type: "button", props: { disabled: false, children: [{ type: Icon, props: { name: "switch" } }, "Enable rule"] } },
     });
     expect(controls(legacy)).toMatchObject({
-      label: "Enabled", toggle: { type: "button", props: { disabled: false, children: "Disable rule" } },
+      label: "Enabled", toggle: { type: "button", props: { disabled: false, children: [{ type: Icon, props: { name: "switch" } }, "Disable rule"] } },
     });
   } finally {
     snapshot.value = previous;

@@ -81,3 +81,9 @@ button:disabled { cursor: default; opacity: .55; }
   font-size: 15px;
 }
 .workbench-panel > div { padding: 16px; }
+
+.shell .pearl-sprite { position: absolute; }
+.shell .brand { position: relative; }
+.shell .crab { width: 20px; height: 20px; border-radius: 28%; vertical-align: middle; margin-right: 8px; }
+.shell .brand .crab { position: absolute; left: 26px; width: 28px; height: 28px; }
+.shell .ico { width: 1em; height: 1em; vertical-align: middle; margin-right: 6px; }

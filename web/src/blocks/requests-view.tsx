@@ -10,7 +10,7 @@ import {
   type RequestDetail,
 } from "../bridge";
 import { buildInvestigationDraft, duration, seconds, trafficFromRequest, type Traffic } from "../traffic";
-import { Crab, Icon, SelectChevron, Sprite } from "./workbench-icons";
+import { Crab, Icon, SelectChevron, Sprite, ViewIcon } from "./workbench-icons";
 import "../workbench.css";
 
 export type FilterKey = "all" | "proxy" | "gateway" | "offload";
@@ -20,11 +20,11 @@ export interface HostChrome {
   hiddenMacTitlebar: boolean;
 }
 
-const FILTER_META: Record<FilterKey, { label: string; origin: string }> = {
-  all: { label: "All traffic", origin: "Proxy :23880 · Gateway :23881" },
-  proxy: { label: "Proxy", origin: "Proxy :23880" },
-  gateway: { label: "Gateway", origin: "Gateway :23881" },
-  offload: { label: "Offload", origin: "Offload · :23880 → :23881" },
+const FILTER_META: Record<FilterKey, { icon: string; label: string; origin: string }> = {
+  all: { icon: "list", label: "All traffic", origin: "Proxy :23880 · Gateway :23881" },
+  proxy: { icon: "route", label: "Proxy", origin: "Proxy :23880" },
+  gateway: { icon: "server", label: "Gateway", origin: "Gateway :23881" },
+  offload: { icon: "route", label: "Offload", origin: "Offload · :23880 → :23881" },
 };
 
 const NAV_VIEWS: readonly (readonly [View, string])[] = [
@@ -507,7 +507,7 @@ function Header() {
                     navOpenSignal.value = false;
                   }}
                 >
-                  {label}
+                  <ViewIcon view={id} />{label}
                 </a>
               ))}
               <button
@@ -927,7 +927,7 @@ function Inspector({ r }: { r: Traffic }) {
                       }
                     }}
                   >
-                    Replay
+                    <Icon name="replay" /> Replay
                   </button>
                 ))}
                 <p role="status">{replayResult}</p>
@@ -1020,6 +1020,7 @@ function Workbench() {
                   aria-pressed={mapSignal(activeFilter, f => ariaBool(key === f))}
                   onClick={() => setFilter(key)}
                 >
+                  <Icon name={FILTER_META[key].icon} />
                   {key === "proxy" || key === "gateway" ? (
                     <span class="peer-top">
                       <span class="peer-name">{FILTER_META[key].label}</span>
@@ -1113,10 +1114,10 @@ function Workbench() {
           <div class="list-foot">
             <span class="foot-hint">
               <span class="foot-arrow" aria-hidden="true">
-                ↑
+                <Icon name="up" />
               </span>
               <span class="foot-arrow" aria-hidden="true">
-                ↓
+                <Icon name="down" />
               </span>{" "}
               select
             </span>

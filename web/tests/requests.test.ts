@@ -270,7 +270,7 @@ describe("?reference mode isolation & reference parity", () => {
     expect(okHtml).toContain("1 attempt");
   });
 
-  test("live mode renders only real daemon fields with zero hardcoded reference copy", () => {
+  test("live mode renders only real daemon fields with zero hardcoded reference copy", async () => {
     const row = trafficFromRequest({
       id: "req_live_1",
       method: "POST",
@@ -310,8 +310,16 @@ describe("?reference mode isolation & reference parity", () => {
         },
       ],
     };
-    selectedRequestId.value = "req_live_1";
+    installMockMyGo(async () => ({ request: {} }));
+    await selectRequest("req_live_1");
     const html = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
+    for (const [filter, icon] of Object.entries({ all: "list", proxy: "route", gateway: "server", offload: "route" })) {
+      expect(html.split(`data-filter="${filter}"`)[1].split("</button>")[0]).toContain(`href="#pearl-ico-${icon}"`);
+    }
+    for (const icon of ["terminal", "chevron", "up", "down", "replay"]) {
+      expect(html).toContain(`href="#pearl-ico-${icon}"`);
+    }
+    expect(row.icon).toBe("list");
     expect(html).not.toContain("offload enabled");
     expect(html).not.toContain("Secrets redacted");
     expect(html).not.toContain("Sanitized · secrets redacted");

@@ -98,7 +98,7 @@ export function trafficFromRequest(r: Request, detail?: RequestDetail): Traffic 
     client,
     method: r.method,
     path,
-    icon: gateway ? "chat" : "layers",
+    icon: "list",
     source,
     proxy,
     gateway,

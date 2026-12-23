@@ -37,12 +37,12 @@ func (h *desktopHost) quit() {
 }
 
 func (h *desktopHost) setup(w *mygo.Window) {
-	_ = w.SetIcon(logoPNG)
 	w.OnClosed(func() { mygo.App.Quit() })
+	// macOS uses the app bundle’s .icns for the Dock.
 	if runtime.GOOS != "darwin" {
+		_ = w.SetIcon(logoPNG)
 		return
 	}
-	_ = mygo.App.Dock.SetIcon(logoPNG)
 	tray, err := mygo.NewTray(mygo.TrayOptions{ID: "crabbro.status", Icon: trayPNG, ToolTip: "Crabbro"})
 	if err != nil {
 		log.Printf("menu bar: %v", err)

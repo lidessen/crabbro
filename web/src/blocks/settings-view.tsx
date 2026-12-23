@@ -1,3 +1,4 @@
+import { Icon } from "./workbench-icons";
 import { mapSignal, signal } from "meowjsx/signal";
 import { WorkbenchPanel } from "./workbench-panel";
 import { deleteSecret, listSecrets, saveSecret, type SecretSummary } from "../bridge";
@@ -49,8 +50,8 @@ export function SettingsView() {
       }}>
         <label>Credential name <input name="name" required disabled={pending}/></label>
         <label>API key value <input name="value" type="password" autocomplete="new-password" required disabled={pending}/></label>
-        <button type="submit" disabled={pending}>Save</button>
-        <button type="button" disabled={pending} onClick={() => { void refreshSettings(); }}>Refresh</button>
+        <button type="submit" disabled={pending}><Icon name="save"/>Save</button>
+        <button type="button" disabled={pending} onClick={() => { void refreshSettings(); }}><Icon name="replay"/>Refresh</button>
       </form>)}
       {mapSignal(feedback, message => <p role="status">{message}</p>)}
       {mapSignal(stored, ({ records, freshness }) => mapSignal(busy, pending => <>
@@ -63,7 +64,7 @@ export function SettingsView() {
               if (window.confirm(`Delete credential ${record.name}?`)) {
                 void updateCredential(() => deleteSecret(record.name), "Credential deleted.", "Could not delete credential.");
               }
-            }}>Delete</button>
+            }}><Icon name="trash"/>Delete</button>
           </li>)}</ul>}
       </>))}
     </WorkbenchPanel>;
