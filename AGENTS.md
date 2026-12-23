@@ -22,6 +22,11 @@ go run ./cmd/crabbro-ui
 
 Go version is `1.27.3` (`go.mod`). Note `scripts/install.sh` updates `/Applications/Crabbro.app` (unless `--app-dir` is given) and `~/.local/bin/crabbro`; use `--dry-run` when verifying packaging without installing globally.
 
+## Fast Iteration vs Pre-Commit Verification
+
+- **Fast iteration / debugging**: Prefer targeted tests without `-race`, e.g. `go test -run <Test> ./internal/<pkg>`.
+- **Pre-commit verification**: Run `go vet ./...` and `go test -race` on affected packages once right before the final commit.
+
 ## Conventions
 
 - **English only**: Keep all repository prose, documentation, `AGENTS.md`, `PROJECT-MAP.md`, comments, UI text, tests, and commit messages in English.
