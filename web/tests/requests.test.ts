@@ -131,13 +131,14 @@ describe("navigation & search without extra default chrome", () => {
 
     const defaultHtml = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
     expect(defaultHtml).not.toContain('id="pearl-search-input"');
-    expect(defaultHtml).toContain('class="foot-hint search-toggle" aria-expanded="false"');
+    expect(defaultHtml).not.toContain('class="foot-hint search-toggle"');
 
+    navOpenSignal.value = true;
     searchOpenSignal.value = true;
     searchQuery.value = "cart";
     const openHtml = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
     expect(openHtml).toContain('id="pearl-search-input"');
-    expect(openHtml).toContain('class="foot-hint search-toggle" aria-expanded="true"');
+    expect(openHtml).toContain('role="menuitem" aria-expanded="true" aria-controls="pearl-search-input"');
     expect(visibleRows.value.map(r => r.id)).toEqual(["req_01J9K3ZQ7A6V"]);
   });
 });
@@ -162,9 +163,9 @@ describe("MeowJSX explicit string ARIA attributes", () => {
     // Traffic rows
     expect(html).toContain('data-id="req_01J9K4M8X2P7" aria-selected="true"');
     expect(html).toContain('data-id="req_01J9K3ZQ7A6V" aria-selected="false"');
-    // Ask toggle & search toggle
+    // Ask toggle & list-foot hint without a Search button
     expect(html).toContain('id="pearl-ask-toggle" aria-expanded="false"');
-    expect(html).toContain('class="foot-hint search-toggle" aria-expanded="false"');
+    expect(html).not.toContain('class="foot-hint search-toggle"');
 
     // No valueless boolean aria-* attributes anywhere in rendered HTML
     expect(html).not.toMatch(/\baria-(?:pressed|checked|selected|expanded)(?=[\s>])/);

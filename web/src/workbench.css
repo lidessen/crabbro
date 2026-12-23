@@ -958,6 +958,7 @@
 #cb-pearl .brand { padding: 0; font-weight: 600; --app-region: initial; }
 #cb-pearl .brand-nav { position: relative; z-index: 20; }
 #cb-pearl .brand-trigger {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -969,11 +970,15 @@
   border-radius: 6px;
 }
 #cb-pearl .bar .brand-trigger svg.brand-chev {
+  position: absolute;
+  left: 100%;
+  top: 50%;
   width: 12px;
   height: 12px;
-  margin-left: -3px;
+  transform: translateY(-50%);
   color: var(--muted);
-  opacity: 0.65;
+  opacity: 0;
+  pointer-events: none;
   transition: transform 0.16s ease, color 0.16s ease, opacity 0.16s ease;
 }
 #cb-pearl .bar .brand-trigger:hover svg.brand-chev,
@@ -982,7 +987,7 @@
   color: var(--ink);
   opacity: 1;
 }
-#cb-pearl .bar .brand-trigger[aria-expanded="true"] svg.brand-chev { transform: rotate(180deg); }
+#cb-pearl .bar .brand-trigger[aria-expanded="true"] svg.brand-chev { transform: translateY(-50%) rotate(180deg); }
 #cb-pearl .brand-menu {
   position: absolute;
   top: calc(100% + 6px);
@@ -998,17 +1003,25 @@
   flex-direction: column;
   gap: 1px;
 }
-#cb-pearl .brand-menu a {
+#cb-pearl .brand-menu a,
+#cb-pearl .brand-menu button {
   display: flex;
   align-items: center;
+  width: 100%;
   padding: 6px 10px;
+  border: 0;
   border-radius: 6px;
+  background: none;
   color: var(--soft);
   text-decoration: none;
+  text-align: left;
   font: 500 12px/16px var(--font);
+  cursor: pointer;
 }
 #cb-pearl .brand-menu a:hover,
-#cb-pearl .brand-menu a:focus-visible {
+#cb-pearl .brand-menu a:focus-visible,
+#cb-pearl .brand-menu button:hover,
+#cb-pearl .brand-menu button:focus-visible {
   background: var(--sel);
   color: var(--ink);
   outline: none;
@@ -1038,8 +1051,5 @@
 #cb-pearl .empty { padding: 14px; color: var(--muted); }
 #cb-pearl .inspection { margin-bottom: 12px; }
 #cb-pearl .inspection pre { min-height: 0; }
-#cb-pearl .search-toggle { border: 0; background: none; color: var(--muted); padding: 0; font-size: 11px; cursor: pointer; }
-#cb-pearl .search-toggle:hover,
-#cb-pearl .search-toggle[aria-expanded="true"] { color: var(--ink); }
 #cb-pearl .list-foot .foot-origin { margin-left: auto; }
 @media (max-width: 700px) { #cb-pearl .list-foot { display: flex; } }

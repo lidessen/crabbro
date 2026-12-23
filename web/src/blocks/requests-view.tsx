@@ -176,6 +176,24 @@ export function setFilter(next: FilterKey) {
   }
 }
 
+export function openSearch() {
+  searchOpenSignal.value = true;
+  if (typeof requestAnimationFrame === "function" && typeof document !== "undefined") {
+    requestAnimationFrame(() => {
+      document.getElementById("pearl-search-input")?.focus();
+    });
+  }
+}
+
+export function toggleSearch() {
+  if (searchOpenSignal.value) {
+    searchOpenSignal.value = false;
+    searchQuery.value = "";
+  } else {
+    openSearch();
+  }
+}
+
 export function nextSelectedId(items: readonly Traffic[], currentId: string, key: string): string | undefined {
   if (!items.length) return undefined;
   const index = items.findIndex(r => r.id === currentId);
@@ -310,18 +328,29 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
   });
   document.addEventListener("keydown", event => {
+    if (!document.getElementById("cb-pearl")) return;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      openSearch();
+      return;
+    }
+    if (event.key === "Escape" && searchOpenSignal.value && !navOpenSignal.value) {
+      event.preventDefault();
+      if (searchQuery.value) {
+        searchQuery.value = "";
+      } else {
+        searchOpenSignal.value = false;
+      }
+      return;
+    }
     const target = event.target as HTMLElement | null;
     const tag = target?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
       return;
     }
     if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      if (!document.getElementById("cb-pearl")) return;
       event.preventDefault();
-      searchOpenSignal.value = true;
-      requestAnimationFrame(() => {
-        document.getElementById("pearl-search-input")?.focus();
-      });
+      openSearch();
     }
   });
 }
@@ -479,6 +508,15 @@ function Header() {
                   {label}
                 </a>
               ))}
+              <button
+                type="button"
+                role="menuitem"
+                aria-expanded={mapSignal(searchOpenSignal, open => ariaBool(open))}
+                aria-controls="pearl-search-input"
+                onClick={() => toggleSearch()}
+              >
+                Search
+              </button>
             </div>
           ) : null,
         )}
@@ -745,7 +783,7 @@ function Inspector({ r }: { r: Traffic }) {
             <figcaption class="wf-head">
               <span class="section-label">Timing waterfall</span>
               <span class="wf-total" id="pearl-wf-total">
-                0 → {seconds(r.totalMs)}
+                {`0 → ${seconds(r.totalMs)}`}
               </span>
             </figcaption>
             <div class="wf-track" id="pearl-wf-track" role="img" aria-label={waterfallAria}>
@@ -765,7 +803,7 @@ function Inspector({ r }: { r: Traffic }) {
                   <span class="wf-key">
                     <span class={`wf-swatch ${h.ok ? "is-ok" : "is-fail"}`} aria-hidden="true" />
                     <span class="wf-key-name">
-                      {h.name} {h.code}
+                      {[h.name, h.code].filter(Boolean).join(" ")}
                     </span>
                     <span class="wf-key-ms">{duration(h.ms)}</span>
                   </span>
@@ -980,7 +1018,13 @@ function Workbench() {
                   aria-pressed={mapSignal(activeFilter, f => ariaBool(key === f))}
                   onClick={() => setFilter(key)}
                 >
-                  {FILTER_META[key].label}
+                  {key === "proxy" || key === "gateway" ? (
+                    <span class="peer-top">
+                      <span class="peer-name">{FILTER_META[key].label}</span>
+                    </span>
+                  ) : (
+                    FILTER_META[key].label
+                  )}
                   {key === "all" && <span class="nav-count">{mapSignal(rows, items => items.length)}</span>}
                 </button>
               );
@@ -998,16 +1042,6 @@ function Workbench() {
                 value={searchQuery}
                 onInput={(e: Event) => {
                   searchQuery.value = (e.target as HTMLInputElement).value;
-                }}
-                onKeyDown={(e: KeyboardEvent) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    if (searchQuery.value) {
-                      searchQuery.value = "";
-                    } else {
-                      searchOpenSignal.value = false;
-                    }
-                  }
                 }}
               />
             ) : null,
@@ -1075,25 +1109,6 @@ function Workbench() {
           </div>
 
           <div class="list-foot">
-            <button
-              type="button"
-              class="foot-hint search-toggle"
-              aria-expanded={mapSignal(searchOpenSignal, open => ariaBool(open))}
-              aria-controls="pearl-search-input"
-              onClick={() => {
-                const next = !searchOpenSignal.value;
-                searchOpenSignal.value = next;
-                if (next && typeof requestAnimationFrame === "function" && typeof document !== "undefined") {
-                  requestAnimationFrame(() => {
-                    document.getElementById("pearl-search-input")?.focus();
-                  });
-                } else if (!next) {
-                  searchQuery.value = "";
-                }
-              }}
-            >
-              Search
-            </button>
             <span class="foot-hint">
               <span class="foot-arrow" aria-hidden="true">
                 ↑

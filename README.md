@@ -483,9 +483,8 @@ the CLI, through UI-free `pkg/api` and `pkg/client`.
 The approved Meowland-based desktop traffic workbench design is documented in
 [docs/design/desktop-ui-reference.md](docs/design/desktop-ui-reference.md) and as a
 standalone, self-contained [HTML reference](docs/design/desktop-ui-reference.html).
-It covers both the Light (Porcelain / 白瓷) and Dark (Night Sail / Night / 夜航)
-themes — named Light and Dark in the reference document, with `day`/`night` modes
-in the HTML reference.
+It covers both the Porcelain (Light) and Night Sail (Dark) themes — named Light
+and Dark in the reference document, with `day`/`night` modes in the HTML reference.
 
 To compare the running workbench against the reference's request dataset, start the
 Vite development preview:
