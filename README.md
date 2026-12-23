@@ -478,6 +478,28 @@ The default desktop host is `cmd/crabbro-web`, which embeds the `web/` meowtail 
 in a MyGo window. Both desktop implementations use the same control API as
 the CLI, through UI-free `pkg/api` and `pkg/client`.
 
+### Design reference and comparison preview
+
+The approved Meowland-based desktop traffic workbench design is documented in
+[docs/design/desktop-ui-reference.md](docs/design/desktop-ui-reference.md) and as a
+standalone, self-contained [HTML reference](docs/design/desktop-ui-reference.html).
+It covers both the Light (Porcelain / 白瓷) and Dark (Night Sail / Night / 夜航)
+themes — named Light and Dark in the reference document, with `day`/`night` modes
+in the HTML reference.
+
+To compare the running workbench against the reference's request dataset, start the
+Vite development preview:
+
+```sh
+cd web
+bun install --frozen-lockfile
+bun run dev
+```
+
+Open `http://localhost:5173/?reference` for the side-by-side comparison preview, or
+`http://localhost:5173/` for the normal disconnected preview. The reference dataset
+is imported only in Vite development and is not embedded in the desktop binary.
+
 ```sh
 ./scripts/dev-desktop.sh
 ./scripts/dev-desktop.sh --open-view gateway/plans
