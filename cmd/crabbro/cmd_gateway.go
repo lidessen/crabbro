@@ -16,6 +16,16 @@ import (
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
+func splitTrustedProxies(raw string) []string {
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		if s := strings.TrimSpace(item); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func cmdGateway(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
 		return fmt.Errorf("usage: crabbro gateway <start|stop|status|plans|providers|auth|routes|quotas|usage|why|cooldown-clear|preview|reload|client-env|offload>")
@@ -35,9 +45,10 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 	case "start", "stop":
 		fs := flag.NewFlagSet("gateway "+args[0], flag.ContinueOnError)
 		pretty := fs.Bool("pretty", false, "Human-readable output")
-		var addr *string
+		var addr, trustedProxies *string
 		if args[0] == "start" {
 			addr = fs.String("addr", "", "Gateway listen address")
+			trustedProxies = fs.String("trusted-proxies", "", "Comma-separated trusted proxy IPs/CIDRs")
 		}
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -48,8 +59,9 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		var body io.Reader
 		if addr != nil {
 			encoded, err := json.Marshal(struct {
-				ListenAddr string `json:"listenAddr"`
-			}{ListenAddr: *addr})
+				ListenAddr     string   `json:"listenAddr"`
+				TrustedProxies []string `json:"trustedProxies,omitempty"`
+			}{ListenAddr: *addr, TrustedProxies: splitTrustedProxies(*trustedProxies)})
 			if err != nil {
 				return err
 			}

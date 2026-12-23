@@ -464,14 +464,16 @@ func TestGatewayLifecycleHandlers(t *testing.T) {
 	if got := start("").Code; got != 501 {
 		t.Fatalf("unavailable: %d", got)
 	}
-	s.StartGateway = func(ctx context.Context, addr string) (shared.GatewayStatusResponse, error) {
-		if addr == "bad" {
+	var lastReq GatewayStartRequest
+	s.StartGateway = func(ctx context.Context, req GatewayStartRequest) (shared.GatewayStatusResponse, error) {
+		lastReq = req
+		if req.ListenAddr == "bad" {
 			return shared.GatewayStatusResponse{}, ErrInvalidGatewayAddress
 		}
-		if addr == "running" {
+		if req.ListenAddr == "running" {
 			return shared.GatewayStatusResponse{}, ErrGatewayRunning
 		}
-		return shared.GatewayStatusResponse{Enabled: true, ListenAddr: addr}, nil
+		return shared.GatewayStatusResponse{Enabled: true, ListenAddr: req.ListenAddr}, nil
 	}
 	for _, tc := range []struct {
 		body string
@@ -480,6 +482,12 @@ func TestGatewayLifecycleHandlers(t *testing.T) {
 		if got := start(tc.body).Code; got != tc.code {
 			t.Fatalf("%q: got %d want %d", tc.body, got, tc.code)
 		}
+	}
+	if got := start(`{"listenAddr":"127.0.0.1:0","trustedProxies":["127.0.0.1","10.0.0.0/8"]}`); got.Code != 200 {
+		t.Fatalf("trustedProxies start: %d", got.Code)
+	}
+	if len(lastReq.TrustedProxies) != 2 || lastReq.TrustedProxies[0] != "127.0.0.1" || lastReq.TrustedProxies[1] != "10.0.0.0/8" {
+		t.Fatalf("trustedProxies not forwarded: %+v", lastReq)
 	}
 	s.StopGateway = func(context.Context) (shared.GatewayStatusResponse, error) {
 		return shared.GatewayStatusResponse{}, nil

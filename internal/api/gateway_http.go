@@ -330,6 +330,14 @@ var ErrGatewayRunning = errors.New("gateway already running")
 // ErrInvalidGatewayAddress identifies a malformed listen address.
 var ErrInvalidGatewayAddress = errors.New("invalid gateway listen address")
 
+// GatewayStartRequest is the /v1/gateway/start payload. The gateway bearer
+// token is always inherited from the daemon's --gateway-token configuration
+// and is never supplied over the control API.
+type GatewayStartRequest struct {
+	ListenAddr     string   `json:"listenAddr"`
+	TrustedProxies []string `json:"trustedProxies,omitempty"`
+}
+
 func (s *Server) handleGatewayStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, 405, shared.ErrCodeBadRequest, "method not allowed")
@@ -339,14 +347,12 @@ func (s *Server) handleGatewayStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 501, shared.ErrCodeInternal, "gateway start unavailable")
 		return
 	}
-	var req struct {
-		ListenAddr string `json:"listenAddr"`
-	}
+	var req GatewayStartRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, 400, shared.ErrCodeBadRequest, "invalid JSON body")
 		return
 	}
-	status, err := s.StartGateway(r.Context(), req.ListenAddr)
+	status, err := s.StartGateway(r.Context(), req)
 	if err != nil {
 		code := 500
 		if errors.Is(err, ErrGatewayRunning) {

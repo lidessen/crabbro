@@ -66,7 +66,7 @@ type Server struct {
 	// Gateway is the multi-protocol LLM & Decision gateway. Nil disables it.
 	Gateway      *gateway.Gateway
 	gatewayMu    sync.RWMutex
-	StartGateway func(context.Context, string) (shared.GatewayStatusResponse, error)
+	StartGateway func(context.Context, GatewayStartRequest) (shared.GatewayStatusResponse, error)
 	StopGateway  func(context.Context) (shared.GatewayStatusResponse, error)
 	shutdownMu   sync.Mutex
 	shutdownCh   chan struct{}

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -226,6 +228,82 @@ func TestNonLoopbackRequiresToken(t *testing.T) {
 	defer gw.Stop()
 	if err := gw.Start(); err == nil {
 		t.Fatal("expected non-loopback listener without token to be rejected")
+	}
+}
+
+func TestIsLoopbackListenStrict(t *testing.T) {
+	for _, tc := range []struct {
+		addr string
+		want bool
+	}{
+		{"127.0.0.1:23881", true},
+		{"[::1]:23881", true},
+		{"localhost:23881", true},
+		{"0.0.0.0:23881", false},
+		{"[::]:23881", false},
+		{":23881", false},
+		{"192.168.1.5:23881", false},
+		{"10.0.0.1:23881", false},
+		{"", false},
+	} {
+		if got := isLoopbackListen(tc.addr); got != tc.want {
+			t.Fatalf("isLoopbackListen(%q) = %t, want %t", tc.addr, got, tc.want)
+		}
+	}
+}
+
+func TestNonLoopbackWithTokenAndRequestAttrs(t *testing.T) {
+	dir := t.TempDir()
+	sec := secret.New(filepath.Join(dir, "secrets"))
+	gw, err := New(Options{
+		ListenAddr:     "0.0.0.0:0",
+		Token:          "gateway-secret-token",
+		TrustedProxies: []string{"127.0.0.1/32", "10.0.0.0/8"},
+		RootDir:        dir,
+	}, sec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Stop()
+	if err := gw.Start(); err != nil {
+		t.Fatal(err)
+	}
+	addr := gw.Addr()
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || (host != "0.0.0.0" && host != "::") {
+		t.Fatalf("unexpected bound addr %q", addr)
+	}
+	if !gw.trustedProxies.Contains(netip.MustParseAddr("10.1.2.3")) || gw.trustedProxies.Contains(netip.MustParseAddr("11.0.0.1")) {
+		t.Fatal("gateway trusted proxies not compiled from Options")
+	}
+	url := "http://127.0.0.1:" + port
+	req, err := http.NewRequest(http.MethodGet, url+"/v1/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer gateway-secret-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated request status = %d", resp.StatusCode)
+	}
+	unauth, err := http.Get(url + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauth.Body.Close()
+	if unauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated request status = %d", unauth.StatusCode)
+	}
+}
+
+func TestInvalidTrustedProxiesRejected(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := New(Options{ListenAddr: "127.0.0.1:0", TrustedProxies: []string{"not-an-ip"}, RootDir: dir}, secret.New(filepath.Join(dir, "secrets")), nil); err == nil {
+		t.Fatal("expected invalid trusted proxy to be rejected")
 	}
 }
 

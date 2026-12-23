@@ -24,6 +24,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/ledger"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
+	"github.com/lidessen/crabbro/internal/gateway/reqattr"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
@@ -37,7 +38,8 @@ type Options struct {
 	Providers      *provider.Registry
 	ListenAddr     string
 	Token          string
-	CaptureMode    string // preview | metadata-only | off
+	TrustedProxies []string // IPs/CIDRs allowed to supply X-Forwarded-For / X-Real-IP
+	CaptureMode    string   // preview | metadata-only | off
 	MaxRequestBody int64
 	UsageRetention time.Duration
 	RootDir        string // ~/.crabbro/gateway
@@ -46,18 +48,19 @@ type Options struct {
 // Gateway owns the HTTP reverse-gateway listener, immutable config snapshots,
 // quota ledger, router, and failover executor.
 type Gateway struct {
-	ListenAddr string
-	Token      string
-	Providers  *provider.Registry
-	Config     *config.Store
-	Ledger     *ledger.Store
-	Secrets    *secret.Store
-	Sessions   *router.SessionCacheStore
-	Health     *router.HealthStore
-	Router     *router.Router
-	Quotas     *quota.Syncer
-	Executor   *executor.Executor
-	Sink       capture.ExchangeSink
+	ListenAddr     string
+	Token          string
+	trustedProxies *reqattr.TrustedProxies
+	Providers      *provider.Registry
+	Config         *config.Store
+	Ledger         *ledger.Store
+	Secrets        *secret.Store
+	Sessions       *router.SessionCacheStore
+	Health         *router.HealthStore
+	Router         *router.Router
+	Quotas         *quota.Syncer
+	Executor       *executor.Executor
+	Sink           capture.ExchangeSink
 
 	maxBody     int64
 	server      *http.Server
@@ -85,6 +88,10 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 	if opt.UsageRetention <= 0 {
 		opt.UsageRetention = shared.DefaultGatewayUsageRetention
 	}
+	trustedProxies, err := reqattr.ParseTrustedProxies(opt.TrustedProxies)
+	if err != nil {
+		return nil, fmt.Errorf("invalid gateway trusted_proxies: %w", err)
+	}
 
 	reg := opt.Providers
 	if reg == nil {
@@ -109,19 +116,20 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 	exec.MaxRequestBody = opt.MaxRequestBody
 
 	gw := &Gateway{
-		ListenAddr: opt.ListenAddr,
-		Token:      opt.Token,
-		Providers:  reg,
-		Config:     cfg,
-		Ledger:     ldg,
-		Secrets:    secrets,
-		Sessions:   sess,
-		Health:     health,
-		Router:     rtr,
-		Quotas:     qs,
-		Executor:   exec,
-		Sink:       sink,
-		maxBody:    opt.MaxRequestBody,
+		ListenAddr:     opt.ListenAddr,
+		Token:          opt.Token,
+		trustedProxies: trustedProxies,
+		Providers:      reg,
+		Config:         cfg,
+		Ledger:         ldg,
+		Secrets:        secrets,
+		Sessions:       sess,
+		Health:         health,
+		Router:         rtr,
+		Quotas:         qs,
+		Executor:       exec,
+		Sink:           sink,
+		maxBody:        opt.MaxRequestBody,
 	}
 
 	rtr.DecisionCaller = gw.InvokeDecision
@@ -263,7 +271,13 @@ func (g *Gateway) Addr() string {
 }
 
 // ServeHTTP handles incoming gateway requests across all 6 protocols and /p/{profile}/...
+// Every request passes through reqattr.Middleware so downstream layers can read
+// standardized attributes via reqattr.FromContext(r.Context()).
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	reqattr.Middleware(g.trustedProxies, http.HandlerFunc(g.serveAuthenticated)).ServeHTTP(w, r)
+}
+
+func (g *Gateway) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
 	if g.Token != "" && !g.checkAuth(r) {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid gateway token")
 		return

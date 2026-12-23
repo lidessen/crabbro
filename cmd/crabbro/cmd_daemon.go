@@ -37,19 +37,13 @@ func cmdDaemon(cfg *clientConfig, args []string) error {
 }
 
 func cmdDaemonStart(cfg *clientConfig, args []string) error {
-	fs := flag.NewFlagSet("daemon start", flag.ContinueOnError)
-	fs.Bool("mitm", false, "Override the saved HTTPS MITM enabled setting")
-	fs.String("mitm-allow", "", "Override the saved MITM allow patterns with a comma-separated list")
-	fs.String("mitm-deny", "", "Override the saved MITM deny patterns with a comma-separated list")
-	proxyAddr := fs.String("proxy-addr", shared.DefaultProxyAddr, "Proxy listen address")
-	gatewayAddr := fs.String("gateway-addr", shared.DefaultGatewayAddr, "Gateway listen address ('off' disables)")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
 	if _, err := mitm.LoadStartupPolicy(filepath.Dir(expandPath(cfg.UDS))); err != nil {
 		return err
 	}
-
+	argv, err := daemonStartArgs(cfg, args)
+	if err != nil {
+		return err
+	}
 	if err := stopDaemon(cfg); err != nil {
 		return fmt.Errorf("stop existing daemon: %w", err)
 	}
@@ -57,16 +51,6 @@ func cmdDaemonStart(cfg *clientConfig, args []string) error {
 	if err != nil {
 		return err
 	}
-	argv := []string{"--proxy-addr", *proxyAddr, "--uds-path", cfg.UDS, "--tcp-addr", cfg.TCP}
-	if *gatewayAddr != "" && *gatewayAddr != shared.DefaultGatewayAddr {
-		argv = append(argv, "--gateway-addr", *gatewayAddr)
-	}
-	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "mitm", "mitm-allow", "mitm-deny":
-			argv = append(argv, "--"+f.Name+"="+f.Value.String())
-		}
-	})
 	logPath := filepath.Join(filepath.Dir(cfg.UDS), "crabbrod.log")
 	if err := os.MkdirAll(filepath.Dir(cfg.UDS), 0700); err != nil {
 		return err
@@ -136,6 +120,38 @@ func cmdDaemonStart(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("daemon did not become ready: %w", last)
 	}
 	return fmt.Errorf("daemon did not become ready")
+}
+
+// daemonStartArgs parses `daemon start` flags into crabbrod arguments.
+func daemonStartArgs(cfg *clientConfig, args []string) ([]string, error) {
+	fs := flag.NewFlagSet("daemon start", flag.ContinueOnError)
+	fs.Bool("mitm", false, "Override the saved HTTPS MITM enabled setting")
+	fs.String("mitm-allow", "", "Override the saved MITM allow patterns with a comma-separated list")
+	fs.String("mitm-deny", "", "Override the saved MITM deny patterns with a comma-separated list")
+	proxyAddr := fs.String("proxy-addr", shared.DefaultProxyAddr, "Proxy listen address")
+	gatewayAddr := fs.String("gateway-addr", shared.DefaultGatewayAddr, "Gateway listen address ('off' disables)")
+	gatewayToken := fs.String("gateway-token", "", "Gateway bearer/API token (required for non-loopback listen)")
+	gatewayTrustedProxies := fs.String("gateway-trusted-proxies", "", "Comma-separated trusted proxy IPs/CIDRs for gateway client IP extraction")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	argv := []string{"--proxy-addr", *proxyAddr, "--uds-path", cfg.UDS, "--tcp-addr", cfg.TCP}
+	if *gatewayAddr != "" && *gatewayAddr != shared.DefaultGatewayAddr {
+		argv = append(argv, "--gateway-addr", *gatewayAddr)
+	}
+	if *gatewayToken != "" {
+		argv = append(argv, "--gateway-token", *gatewayToken)
+	}
+	if *gatewayTrustedProxies != "" {
+		argv = append(argv, "--gateway-trusted-proxies", *gatewayTrustedProxies)
+	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "mitm", "mitm-allow", "mitm-deny":
+			argv = append(argv, "--"+f.Name+"="+f.Value.String())
+		}
+	})
+	return argv, nil
 }
 
 func cmdDaemonStop(cfg *clientConfig) error {

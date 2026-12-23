@@ -40,7 +40,7 @@ offload:
 	}
 	store := rule.NewRuleStore()
 	c := &gatewayController{addr: "127.0.0.1:0", bridge: &offloadBridge{}, api: &api.Server{}, rules: store, options: gateway.Options{RootDir: root, CaptureMode: "off"}}
-	if _, err := c.Start(context.Background(), ""); err != nil {
+	if _, err := c.Start(context.Background(), api.GatewayStartRequest{}); err != nil {
 		if strings.Contains(err.Error(), "operation not permitted") {
 			t.Logf("listener unavailable; checking initialization without listener: %v", err)
 			opts := c.options
@@ -148,7 +148,7 @@ models: [plug-m1]
 		t.Fatal(err)
 	}
 
-	st, err := c.Start(context.Background(), "")
+	st, err := c.Start(context.Background(), api.GatewayStartRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}

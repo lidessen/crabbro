@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/lidessen/crabbro/internal/gateway/inproc"
+	"github.com/lidessen/crabbro/internal/gateway/reqattr"
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
@@ -18,5 +19,7 @@ func (g *Gateway) MaxRequestBody() int64 {
 // Offload invokes the gateway without passing through its external listener or
 // token authentication. The request must already be isolated by the caller.
 func (g *Gateway) Offload(req *http.Request) (*http.Response, error) {
-	return inproc.PipeResponse(req, g.serveIngress)
+	attrs := reqattr.Extract(req, g.trustedProxies)
+	inReq := req.WithContext(reqattr.WithContext(req.Context(), attrs))
+	return inproc.PipeResponse(inReq, g.serveIngress)
 }

@@ -30,6 +30,7 @@ func TestGatewayStartStop(t *testing.T) {
 	}{
 		{"start default", "/v1/gateway/start", `{"listenAddr":""}`, []string{"start"}, false},
 		{"start address", "/v1/gateway/start", `{"listenAddr":"127.0.0.1:29999"}`, []string{"start", "--addr", "127.0.0.1:29999", "--pretty"}, true},
+		{"start trusted proxies", "/v1/gateway/start", `{"listenAddr":"127.0.0.1:0","trustedProxies":["127.0.0.1","10.0.0.0/8"]}`, []string{"start", "--addr", "127.0.0.1:0", "--trusted-proxies", "127.0.0.1, 10.0.0.0/8"}, false},
 		{"stop", "/v1/gateway/stop", "", []string{"stop"}, false},
 		{"stop pretty", "/v1/gateway/stop", "", []string{"stop", "--pretty"}, true},
 	} {

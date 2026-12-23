@@ -67,6 +67,7 @@ func run() error {
 	historyMax := flag.Int("history-max-rows", shared.DefaultHistoryMaxRows, "Maximum stored exchanges")
 	gatewayAddr := flag.String("gateway-addr", shared.DefaultGatewayAddr, "Listen address for the multi-protocol LLM/Decision gateway ('off' disables)")
 	gatewayToken := flag.String("gateway-token", "", "Bearer/API token for gateway requests (required when binding non-loopback)")
+	gatewayTrustedProxies := flag.String("gateway-trusted-proxies", "", "Comma-separated trusted proxy IPs/CIDRs for gateway client IP extraction")
 	gatewayCapture := flag.String("gateway-capture", "preview", "Gateway exchange capture mode: preview, metadata-only, or off")
 	gatewayMaxBody := flag.Int64("gateway-max-request-body", shared.DefaultMaxGatewayRequestBody, "Maximum gateway request body size in bytes")
 	gatewayUsageRetention := flag.Duration("gateway-usage-retention", shared.DefaultGatewayUsageRetention, "How long to retain gateway usage records")
@@ -210,7 +211,14 @@ func run() error {
 	bridge := &offloadBridge{}
 	pxy.GatewayOffloader = bridge
 	gwCtrl := &gatewayController{addr: strings.TrimSpace(*gatewayAddr), bridge: bridge, api: apiSrv, providers: providerRegistry,
-		options: gateway.Options{Token: *gatewayToken, CaptureMode: *gatewayCapture, MaxRequestBody: *gatewayMaxBody, UsageRetention: *gatewayUsageRetention, RootDir: filepath.Join(homeDir, "gateway")},
+		options: gateway.Options{
+			Token:          *gatewayToken,
+			TrustedProxies: splitGatewayList(*gatewayTrustedProxies),
+			CaptureMode:    *gatewayCapture,
+			MaxRequestBody: *gatewayMaxBody,
+			UsageRetention: *gatewayUsageRetention,
+			RootDir:        filepath.Join(homeDir, "gateway"),
+		},
 		secrets: secretStore, sink: sink, rules: ruleStore,
 	}
 	if pluginMgr != nil {
@@ -221,7 +229,7 @@ func run() error {
 	apiSrv.StartGateway = gwCtrl.Start
 	apiSrv.StopGateway = gwCtrl.Stop
 	if gwCtrl.addr != "" && !strings.EqualFold(gwCtrl.addr, "off") && !strings.EqualFold(gwCtrl.addr, "disabled") {
-		if _, err := gwCtrl.Start(context.Background(), ""); err != nil {
+		if _, err := gwCtrl.Start(context.Background(), api.GatewayStartRequest{}); err != nil {
 			pxy.Stop()
 			return fmt.Errorf("starting gateway: %w", err)
 		}
@@ -400,7 +408,18 @@ func (c *gatewayController) reloadGateway() {
 	}
 }
 
-func (c *gatewayController) Start(ctx context.Context, addr string) (shared.GatewayStatusResponse, error) {
+// splitGatewayList parses a comma-separated CLI list of IPs/CIDRs.
+func splitGatewayList(raw string) []string {
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		if s := strings.TrimSpace(item); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (c *gatewayController) Start(ctx context.Context, req api.GatewayStartRequest) (shared.GatewayStatusResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -409,7 +428,7 @@ func (c *gatewayController) Start(ctx context.Context, addr string) (shared.Gate
 	if c.gw != nil {
 		return shared.GatewayStatusResponse{}, api.ErrGatewayRunning
 	}
-	addr = strings.TrimSpace(addr)
+	addr := strings.TrimSpace(req.ListenAddr)
 	if addr == "" {
 		addr = c.addr
 	}
@@ -431,6 +450,9 @@ func (c *gatewayController) Start(ctx context.Context, addr string) (shared.Gate
 	}
 	opts := c.options
 	opts.ListenAddr = addr
+	if req.TrustedProxies != nil {
+		opts.TrustedProxies = req.TrustedProxies
+	}
 	opts.Providers = c.providers
 	opts.OnConfigChange = c.syncOffloadRules
 	gw, err := gateway.New(opts, c.secrets, c.sink)
