@@ -27,7 +27,7 @@ func TestEmbeddedFrontend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fs.ReadFile(sub, "index.html"); err != nil {
+	if err := validateFrontend(sub); err != nil {
 		t.Fatal(err)
 	}
 	mygo.SetFrontend(sub)

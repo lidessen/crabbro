@@ -11,14 +11,14 @@
 ## 1. Strategic Goals
 
 - Problem: Agents and developers need an inspectable, programmable local HTTP proxy and unified multi-provider LLM/Decision gateway without silent or automatic mutation of third-party CLI configurations.
-- Target state: One cohesive local daemon (`crabbrod`) serving a CLI (`crabbro`) and native desktop UI (`crabbro-ui`), cleanly separating forward proxy capture/rules (`:23880`) from the LLM & Decision gateway (`:23881`) over shared core infrastructure.
+- Target state: One cohesive local daemon (`crabbrod`) serving a CLI (`crabbro`) and MyGo desktop UI (`crabbro-web`, with `crabbro-ui` fallback), cleanly separating forward proxy capture/rules (`:23880`) from the LLM & Decision gateway (`:23881`) over shared core infrastructure.
 - Non-goals: OAuth/cookie scraping for consumer web subscriptions, silent or automatic external config edits, non-text media modalities, or running forward-proxy rewrite rules over gateway SSE streams. Explicit user-invoked setup via `crabbro gateway offload setup-claude` or the desktop UI may idempotently update `~/.claude/settings.json` through `internal/claudecfg`.
 - Success criteria: Captured flows and gateway attempts are deterministically inspectable, replayable, secret-scrubbed, and explainable (`crabbro gateway preview`, `verify replay`).
 
 ## 2. Architecture
 
 ```text
-CLI / Native desktop (cmd/crabbro-ui) / Web UI (cmd/crabbro-web + web/)
+CLI / Default desktop (cmd/crabbro-web + web/) / Native fallback (cmd/crabbro-ui)
                  ↕  /v1 control API (Unix socket 0600 / loopback TCP)
                        crabbrod (cmd/crabbrod)
    ┌──────────────────────────┴──────────────────────────┐
@@ -36,13 +36,13 @@ internal/secret | ExchangeSink (ring/history.db) | usage.db | internal/decision 
 | Forward Proxy & Rules | HTTP/HTTPS MITM, WebSocket frames, YAML `uses` pipelines + Goja fallback | Bodies >256 KiB forwarded unchanged; no WS over HTTP/2 | `internal/proxy`, `internal/rule` | Available |
 | LLM & Decision Gateway | `openai-chat`, `openai-responses`, `anthropic`, `gemini`, `typesafe-jev`, `openai-decisions`; `Quality x Cache x Quota` routing; `usage.db` | No audio/image/embedding modalities; no USD billing claims | `internal/gateway`, `docs/design/gateway.md` | Available |
 | Node Plugin Host | Lazy Node host with per-plugin `worker_threads` for npm rule plugins | Not an OS sandbox; `crabbro.*` builtins reserved | `internal/plugin`, `cmd/crabbro-plugin-host`, `sdk/plugin` | Available |
-| Clients and documentation site | CLI; immediate-mode desktop app with Requests, Rules, Gateway, Trajectory, and Daemon pages; MyGo-embedded meowtail Web UI; crabbro.dev documentation site | UI clients use the same `/v1` Unix socket / TCP fallback; neither `pkg/api` nor `pkg/client` imports a UI toolkit | `cmd/crabbro`, `cmd/crabbro-ui`, `cmd/crabbro-web`, `web/`, `site/` | Available |
+| Clients and documentation site | CLI; default MyGo-embedded meowtail desktop UI; immediate-mode native fallback; crabbro.dev documentation site | UI clients use the same `/v1` Unix socket / TCP fallback; neither `pkg/api` nor `pkg/client` imports a UI toolkit | `cmd/crabbro`, `cmd/crabbro-ui`, `cmd/crabbro-web`, `web/`, `site/` | Available |
 
 ## 3. Primary Work
 
 - Maintain and harden the shared core + peer proxy/gateway data planes in `crabbrod`.
 - Provide agent-first JSON CLI ergonomics (`requests`, `find`, `rules from/draft/test`, `verify replay`, `gateway status/preview/usage`, `config draft/validate/commit`).
-- Keep the MyGo native desktop UI aligned with the `/v1` snapshot-then-follow contract.
+- Keep both MyGo desktop hosts aligned with the `/v1` snapshot-then-follow contract.
 
 ## 4. Work Methods
 

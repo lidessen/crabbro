@@ -1,5 +1,9 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../web"
-if [ ! -d node_modules ]; then bun install; fi
-bun run build
+bun install --frozen-lockfile
+if [ "$#" -gt 0 ]; then
+	bun run build --outDir "$1" --manifest
+else
+	bun run build
+fi

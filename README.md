@@ -14,7 +14,7 @@ The loop the CLI is built for:
 
 ## Install
 
-Requires Go 1.27.3 or newer. From a checkout, one command builds the binaries and installs them:
+Requires Go 1.27.3 or newer and Bun for the default macOS desktop host. From a checkout, one command builds the binaries and installs them:
 
 ```sh
 ./scripts/install.sh
@@ -27,7 +27,7 @@ crabbro daemon start
 crabbro mitm install-ca
 ```
 
-Useful flags: `--app-dir ~/Applications`, `--prefix ~/.local/bin`, `--no-cli-link`, `--no-restart`, `--dry-run`, `--uninstall`.
+Useful flags: `--native-ui`, `--app-dir ~/Applications`, `--prefix ~/.local/bin`, `--no-cli-link`, `--no-restart`, `--dry-run`, `--uninstall`.
 
 `go install` still works if you only want the binaries on `PATH`:
 
@@ -474,23 +474,23 @@ report and apply that policy.
 
 ## The desktop UI
 
-`cmd/crabbro-ui` is the native window, drawn by [MyGo](https://mygo.egoist.dev/docs/ui) from Go,
-with no webview. It is a client of the same control API the CLI uses: `pkg/api` for the JSON
-types and `pkg/client` for the calls, including `Subscribe`. Neither package imports a UI
-toolkit. The contract, the event types, and the snapshot-then-follow pattern are in
-[docs/design/ui-api.md](docs/design/ui-api.md).
+The default desktop host is `cmd/crabbro-web`, which embeds the `web/` meowtail UI
+in a MyGo window. Both desktop implementations use the same control API as
+the CLI, through UI-free `pkg/api` and `pkg/client`.
 
 ```sh
-go run ./cmd/crabbro-ui
+./scripts/dev-desktop.sh
+./scripts/dev-desktop.sh --open-view gateway/plans
 ```
 
-`cmd/crabbro-web` embeds the `web/` meowtail Web UI with MyGo and attaches to
-the same `/v1` Unix socket with TCP fallback. It accepts `--uds-path`,
-`--tcp-addr`, and `--api-token`. The `--generate-ts` flag writes TypeScript
-bindings that import `mygo-runtime`, then exits. The web workbench opens a
-Gateway section from a fragment such as `#gateway/plans`. Open the same section in the native window with
-`go run ./cmd/crabbro-ui --open-view gateway/plans`. Both workbenches have
-dedicated Offload and Settings views.
+The development script builds and validates the frontend in a temporary package,
+builds the desktop host and daemon, and forwards arguments to the host.
+Both hosts accept `--uds-path`, `--tcp-addr`, `--api-token`, and `--open-view`.
+The web host also accepts `--generate-ts` to write TypeScript bindings and exit.
+
+For rollback, use `./scripts/dev-desktop.sh --native-ui` or
+`./scripts/install.sh --native-ui`. The original immediate-mode host is also
+available through `go run ./cmd/crabbro-ui`.
 
 The native window has these pages:
 
@@ -520,10 +520,16 @@ keep running. Open Crabbro from the tray to restore the Dock icon and window.
 Choose Quit in the tray to stop the local detached daemon and exit the desktop
 app. A daemon run by a service manager keeps running under that manager.
 
-`scripts/install.sh` builds the UI and installs it as the app's executable
-(`Contents/MacOS/crabbro-ui`); when the UI does not build, the app keeps a launcher that starts
-the daemon. MyGo's own packaging (`mygo.json`, signing, notarization, auto-update) can replace
-that script for the app later; the script stays until then.
+The default web host starts the daemon once on launch and keeps it running
+when the window is hidden or the UI exits. On macOS its tray menu opens the
+window, quits the UI, or stops the detached daemon and quits.
+The native fallback retains its compact status and recording panel.
+
+`scripts/install.sh` builds the selected host and assembles the app bundle
+with the original icon and executable name (`Contents/MacOS/crabbro-ui`).
+The default build uses a fresh frontend and fails if the frontend build,
+embed validation, or host compilation fails. Installation leaves the prior
+bundle in place if any build step fails. Linux installation remains CLI-only.
 
 `examples/ui-client` prints the same feed as the window, from the same packages, without a UI
 toolkit:
@@ -546,8 +552,8 @@ go run ./examples/ui-client
 |---|---|
 | `cmd/crabbrod` | Daemon |
 | `cmd/crabbro` | CLI |
-| `cmd/crabbro-ui` | MyGo immediate-mode native UI (the Crabbro.app window) |
-| `cmd/crabbro-web`, `web/` | MyGo-embedded meowtail Web UI |
+| `cmd/crabbro-ui` | MyGo immediate-mode native desktop fallback |
+| `cmd/crabbro-web`, `web/` | MyGo-embedded meowtail UI (default Crabbro.app window) |
 | `pkg/api` | `/v1` JSON types shared by the daemon and clients |
 | `pkg/client` | Typed control-socket client (`Subscribe`, trajectory, scope, rules) |
 | `examples/ui-client` | Prints the trajectory and the live event stream |

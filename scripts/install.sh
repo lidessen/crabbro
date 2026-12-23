@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 # Install Crabbro from this checkout.
 #
-# macOS: build the CLI, daemon, and MyGo UI, wrap them in Crabbro.app, and
-# replace /Applications/Crabbro.app. Contents/MacOS/crabbro-ui is the UI
-# when that build succeeds, and a launcher that starts the daemon otherwise
-# (the name keeps the app's executable off the CLI's: macOS filesystems are
-# case-insensitive, so Crabbro would overwrite crabbro).
+# macOS: build the CLI, daemon, and desktop host, wrap them in Crabbro.app,
+# and replace the previous bundle only after the build succeeds.
+# Keep the established crabbro-ui executable name for Finder and upgrades.
 #
 # Linux and other Unix: install the CLI binaries into a prefix. The .app
 # bundle is macOS-only.
@@ -26,6 +24,7 @@ LINK_CLI=1
 DRY_RUN=0
 UNINSTALL=0
 NO_RESTART=0
+NATIVE_UI=0
 WAS_UI_RUNNING=0
 WAS_DAEMON_RUNNING=0
 WAS_LAUNCHD_MANAGED=0
@@ -41,6 +40,7 @@ Build this checkout and install it locally.
   --prefix DIR      CLI location. A path ending in /bin is used as-is; otherwise
                     DIR/bin is used. On macOS, if --app-dir is omitted and DIR's
                     name is Applications, DIR is also where the .app is placed.
+  --native-ui       Build the legacy native desktop host (macOS).
   --no-cli-link     Do not link crabbro onto PATH.
   --no-restart      Do not restart components after installation.
   --dry-run         Print the actions and do not change disk or stop processes.
@@ -144,13 +144,10 @@ build_bins() {
 		CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$out/crabbrod" ./cmd/crabbrod
 		CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$out/crabbro-plugin-host" ./cmd/crabbro-plugin-host
 		if [[ "$OS" == "Darwin" ]]; then
-			# The UI is optional: when its build fails the bundle keeps the
-			# launcher, which starts the daemon as before.
-			log "building crabbro-ui (the Crabbro.app window)"
-			if CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$out/crabbro-ui" ./cmd/crabbro-ui; then
-				touch "$out/crabbro-ui.ok"
+			if [[ "$NATIVE_UI" -eq 1 ]]; then
+				"$ROOT/scripts/build-desktop.sh" "$out/crabbro-ui" --native-ui -ldflags "$ldflags"
 			else
-				log "warning: crabbro-ui did not build; Crabbro.app will start the daemon without a window"
+				"$ROOT/scripts/build-desktop.sh" "$out/crabbro-ui" -ldflags "$ldflags"
 			fi
 		fi
 	)
@@ -268,11 +265,7 @@ restart_running() {
 }
 
 write_plist() {
-	local dest=$1 ui=$2
-	local lsuielement=""
-	if [[ "$ui" != "1" ]]; then
-		lsuielement=$'\t<key>LSUIElement</key>\n\t<true/>'
-	fi
+	local dest=$1
 	cat >"$dest" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -298,7 +291,6 @@ write_plist() {
 	<string>6.0</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>12.0</string>
-${lsuielement}
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>
@@ -306,53 +298,24 @@ ${lsuielement}
 EOF
 }
 
-# write_launcher is the crabbro-ui executable when the UI did not build:
-# a script that starts the daemon, as double-clicking the app should. The
-# name keeps it off the CLI's: macOS filesystems are case-insensitive, so a
-# file named Crabbro would overwrite the crabbro binary beside it.
-write_launcher() {
-	local dest=$1
-	cat >"$dest" <<'EOF'
-#!/bin/bash
-# Finder launches this with no arguments. The UI binary replaces this file
-# when it builds. The CLI and daemon stay beside it so `crabbro daemon
-# start` finds crabbrod.
-set -euo pipefail
-dir="$(cd "$(dirname "$0")" && pwd)"
-if [[ $# -eq 0 ]]; then
-	exec "$dir/crabbro" daemon start
-fi
-exec "$dir/crabbro" "$@"
-EOF
-	chmod 755 "$dest"
-}
-
 assemble_app() {
 	local bins=$1 stage=$2
 	local app="${stage}/${APP_NAME}.app"
 	local macos="${app}/Contents/MacOS"
 	local res="${app}/Contents/Resources"
-	local ui=0
 	mkdir -p "$macos" "$res"
 	cp "$ROOT/assets/logos/crabbro-crab-coral.icns" "$res/Crabbro.icns"
 	cp "$bins/crabbro" "$bins/crabbrod" "$bins/crabbro-plugin-host" "$macos/"
 	chmod 755 "$macos/crabbro" "$macos/crabbrod" "$macos/crabbro-plugin-host"
-	if [[ -x "$bins/crabbro-ui" && -f "$bins/crabbro-ui.ok" ]]; then
-		# The window: it talks to the daemon over the control socket, so the
-		# daemon keeps running when the window closes.
-		cp "$bins/crabbro-ui" "$macos/crabbro-ui"
-		chmod 755 "$macos/crabbro-ui"
-		ui=1
-	else
-		write_launcher "$macos/crabbro-ui"
-	fi
-	write_plist "${app}/Contents/Info.plist" "$ui"
-	if [[ "$ui" -eq 1 ]]; then
-		cat >"${res}/README.txt" <<EOF
+	[[ -x "$bins/crabbro-ui" && -s "$bins/crabbro-ui" ]] || die "desktop host binary is missing or empty"
+	cp "$bins/crabbro-ui" "$macos/crabbro-ui"
+	chmod 755 "$macos/crabbro-ui"
+	write_plist "${app}/Contents/Info.plist"
+	cat >"${res}/README.txt" <<EOF
 Crabbro ${VERSION} (${COMMIT})
 
 Contents/MacOS holds:
-  crabbro-ui              the desktop UI (MyGo native window)
+  crabbro-ui              the desktop UI (selected host)
   crabbro                 CLI
   crabbrod                daemon
   crabbro-plugin-host     plugin host entry
@@ -360,20 +323,6 @@ Contents/MacOS holds:
 Double-clicking the app opens the window, which starts the daemon if it is
 not running. Closing the window leaves capture, rules, and MITM running.
 EOF
-	else
-		cat >"${res}/README.txt" <<EOF
-Crabbro ${VERSION} (${COMMIT})
-
-This bundle has no window in this build; the UI binary did not compile.
-Contents/MacOS holds:
-  crabbro-ui              launcher (double-click starts the daemon)
-  crabbro                 CLI
-  crabbrod                daemon
-  crabbro-plugin-host     plugin host entry
-
-Re-run scripts/install.sh once the UI builds to replace this app in place.
-EOF
-	fi
 }
 
 codesign_and_unquarantine() {
@@ -432,13 +381,19 @@ install_macos() {
 	local work bins app
 	if [[ "$DRY_RUN" -eq 1 ]]; then
 		log "dry-run: would build into a temp dir and assemble ${APP_NAME}.app"
-		log "dry-run: bundle id ${BUNDLE_ID}, version ${VERSION} (${COMMIT}), Crabbro is the UI when it builds"
+		log "dry-run: bundle id ${BUNDLE_ID}, version ${VERSION} (${COMMIT}), desktop executable crabbro-ui"
+		if [[ "$NATIVE_UI" -eq 1 ]]; then
+			log "dry-run: would build cmd/crabbro-ui (native fallback)"
+		else
+			log "dry-run: would build frontend and cmd/crabbro-web (required)"
+		fi
 		log "dry-run: would replace ${APP_DIR}/${APP_NAME}.app"
 		link_cli_into "$CLI_DIR" "${APP_DIR}/${APP_NAME}.app/Contents/MacOS"
 		codesign_and_unquarantine "${APP_DIR}/${APP_NAME}.app"
 		return 0
 	fi
 	work="$(mktemp -d "${TMPDIR:-/tmp}/crabbro-install.XXXXXX")"
+	trap 'rm -rf "$work"' EXIT
 	bins="${work}/bin"
 	build_bins "$bins"
 	assemble_app "$bins" "$work"
@@ -448,6 +403,7 @@ install_macos() {
 	codesign_and_unquarantine "${APP_DIR}/${APP_NAME}.app"
 	link_cli_into "$CLI_DIR" "${APP_DIR}/${APP_NAME}.app/Contents/MacOS"
 	rm -rf "$work"
+	trap - EXIT
 }
 
 install_cli_only() {
@@ -525,6 +481,10 @@ while [[ $# -gt 0 ]]; do
 		[[ $# -ge 2 ]] || die "--prefix needs a directory"
 		PREFIX="$2"
 		shift 2
+		;;
+	--native-ui)
+		NATIVE_UI=1
+		shift
 		;;
 	--no-cli-link)
 		LINK_CLI=0
