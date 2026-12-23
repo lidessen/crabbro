@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { ReadableSignal, VNode } from "meowjsx";
 import { GatewayView } from "../src/blocks/gateway-view";
 import { OffloadView } from "../src/blocks/offload-view";
-import { demo, snapshot } from "../src/data";
+import { emptySnapshot, snapshot } from "../src/data";
 import { emptyAnswer, mergeGateway, type GatewaySnapshot } from "../src/gateway-contract";
 import { gatewaySnapshot } from "../src/gateway-store";
 import { gatewaySection, parseView } from "../src/navigation";
@@ -58,7 +58,7 @@ test("empty answers distinguish unknown, stale, off and fresh reads", () => {
 test("Offload renders plan-managed rules read-only and lets file-backed rules be toggled", () => {
   const previous = snapshot.value;
   snapshot.value = {
-    ...demo,
+    ...emptySnapshot,
     connected: true,
     rulesAvailable: true,
     offloads: [

@@ -63,13 +63,17 @@ export interface GatewayTraceView {
   routeId?: string;
   chosenPlan?: string;
   chosenModel?: string;
-  attempts?: readonly { plan: string; model: string; status?: number; errorKind?: string }[];
+  attempts?: readonly { plan: string; model: string; status?: number; errorKind?: string; latencyMs?: number }[];
   routeDecision?: {
     candidates?: readonly { plan: string; model: string; protocol: string; eligible: boolean; rejectReason?: string }[];
   };
 }
 
 export interface ExchangeView {
+  sourceId?: string;
+  gatewayRoute?: string;
+  gatewayPlan?: string;
+  gatewayModel?: string;
   id: string;
   startedAt: string;
   method: string;

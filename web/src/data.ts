@@ -5,11 +5,11 @@ export type Request = ExchangeView;
 export interface OffloadRule { id: string; name: string; match: string; targets: string[]; source?: string; enabled: boolean }
 export interface Rule { id:string; name?:string; enabled:boolean; priority:number }
 export interface Snapshot { connected:boolean; error?:string; udsPath?:string; status:Record<string, unknown>; rulesAvailable?:boolean; offloads:OffloadRule[]; requests:Request[]; rules:Rule[] }
-export const demo: Snapshot = { connected:false, status:{version:"Demo",proxyAddr:"127.0.0.1:23880",gatewayAddr:"127.0.0.1:23881",mitmCertInstalled:false},offloads:[], requests:[{id:"demo-1",startedAt:"",method:"POST",url:"https://api.example.com/v1/chat/completions",status:200,durationMs:284},{id:"demo-2",startedAt:"",method:"GET",url:"https://api.example.com/v1/models",status:200,durationMs:42}],rules:[{id:"demo-rule",name:"Inspect API traffic",enabled:true,priority:10}] };
+export const emptySnapshot: Snapshot = { connected:false, status:{}, offloads:[], requests:[], rules:[] };
 export const theme = signal<"light"|"dark">("light");
-export const selectedRequestId = signal("demo-1");
+export const selectedRequestId = signal("");
 export const searchQuery = signal("");
-export const snapshot = signal<Snapshot>(demo);
+export const snapshot = signal<Snapshot>(emptySnapshot);
 export const requests = () => snapshot.value.requests;
 export const rules = () => snapshot.value.rules;
 export const connected = () => snapshot.value.connected;
