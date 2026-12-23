@@ -177,6 +177,7 @@ export function setFilter(next: FilterKey) {
 }
 
 export function openSearch() {
+  navOpenSignal.value = false;
   searchOpenSignal.value = true;
   if (typeof requestAnimationFrame === "function" && typeof document !== "undefined") {
     requestAnimationFrame(() => {
@@ -187,6 +188,7 @@ export function openSearch() {
 
 export function toggleSearch() {
   if (searchOpenSignal.value) {
+    navOpenSignal.value = false;
     searchOpenSignal.value = false;
     searchQuery.value = "";
   } else {
