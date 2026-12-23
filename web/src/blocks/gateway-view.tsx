@@ -111,7 +111,7 @@ function Routes({ data }: { data: GatewaySnapshot }) {
     {mapSignal(expandedRoute, expanded => <div class="gateway-list">{routes.map(route => <WorkbenchPanel title={route.name}>
         <p>{route.family || "Any family"} · Priority {route.priority} · {route.enabled ? "Enabled" : "Disabled"}
           {route.fallback ? " · Fallback candidates configured" : ""}</p>
-        <button aria-expanded={expanded === route.id} onClick={() => {
+        <button type="button" aria-expanded={expanded === route.id ? "true" : "false"} onClick={() => {
           expandedRoute.value = expanded === route.id ? "" : route.id;
         }}>{expanded === route.id ? "Hide targets" : "Show targets"}</button>
         {expanded === route.id && <>
@@ -142,7 +142,7 @@ function Usage({ data, actions, busy }: { data: GatewaySnapshot; actions: Gatewa
   const buckets = usage.buckets ?? [];
   return mapSignal(usageWindow, selected => <>
     <div class="gateway-actions" aria-label="Usage window">
-      {windows.map(range => <button aria-pressed={selected === range} disabled={busy} onClick={() => {
+      {windows.map(range => <button type="button" aria-pressed={selected === range ? "true" : "false"} disabled={busy} onClick={() => {
         if (range === usageWindow.value) return;
         usageWindow.value = range;
         void actions.onRefresh();

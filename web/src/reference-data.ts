@@ -206,6 +206,18 @@ const requests: Traffic[] = [
       focus: 'Please inspect the realtime-us routing decision, cache lookup, and usage record for this Responses call, then confirm the upstream latency breakdown.'
     }
   ];
-  requests.push(Object.assign({},requests[2],{id:"req_01J9K2X9L5FP",time:"14:29:06",client:"Cursor"}),Object.assign({},requests[5],{id:"req_01J9K2T7A6YN",time:"14:28:44",client:"Notes"}));
-  
-export default requests;
+requests.push(
+  Object.assign({}, requests[2], { id: "req_01J9K2X9L5FP", time: "14:29:06", client: "Cursor" }),
+  Object.assign({}, requests[5], { id: "req_01J9K2T7A6YN", time: "14:28:44", client: "Notes" }),
+);
+
+const referenceRequests: Traffic[] = requests.map(req => ({
+  ...req,
+  proxyDetail: req.proxy ? `${req.client}${req.offload ? " · offload enabled" : " · handled at proxy"}` : undefined,
+  offloadDetail: req.offload ? "Secrets redacted" : undefined,
+  gatewayDetail: req.gateway ? `Route ${req.route}${req.hops.length > 1 ? " · failover" : ""}` : undefined,
+  evidenceMeta: "Sanitized · secrets redacted",
+  noErrorText: "None — upstream returned 200 on the first attempt.",
+}));
+
+export default referenceRequests;

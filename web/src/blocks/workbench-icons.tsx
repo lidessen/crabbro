@@ -76,4 +76,18 @@ export function Crab() { return <svg class="crab" viewBox="0 0 36 36" role="img"
         <circle class="crab-fill" cx="12.7" cy="7.9" r="1.75"/>
         <circle class="crab-fill" cx="23.3" cy="7.9" r="1.75"/>
       </svg>; }
-export function Icon({name}: {name:string}) { return <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href={"#pearl-ico-"+name}/></svg>; }
+export function Icon({ name, class: className }: { name: string; class?: string }) {
+  return (
+    <svg class={className ? `ico ${className}` : "ico"} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <use href={`#pearl-ico-${name}`} />
+    </svg>
+  );
+}
+
+export function SelectChevron({ class: className }: { class?: string }) {
+  return (
+    <svg class={className ? `ico ${className}` : "ico"} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d="m8 10 4 4 4-4" />
+    </svg>
+  );
+}

@@ -953,17 +953,93 @@
  #cb-pearl .tl-node .tl-detail{min-width:65px;white-space:normal}
 }
 
-/* Desktop host fills its content area. */
-#cb-pearl {height:100vh;min-height:0;max-height:none;border:0;border-radius:0}
-#cb-pearl .bar {padding-left:84px;--app-region:drag;-webkit-app-region:drag}
-#cb-pearl .bar :is(button,select) {--app-region:no-drag;-webkit-app-region:no-drag}
-#cb-pearl .brand {padding:0;font-weight:600}
-#cb-pearl .workbench-menu {color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:6px;max-width:110px}
-#cb-pearl .search {margin:0 12px 4px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);font:inherit}
-#cb-pearl .empty {padding:14px;color:var(--muted)}
-#cb-pearl .inspection {margin-bottom:12px}
-#cb-pearl .inspection pre {min-height:0}
-@media(max-width:700px){#cb-pearl{height:auto;min-height:100vh}#cb-pearl .bar{padding-left:84px}}
-#cb-pearl .search-toggle {border:0;background:none;color:var(--muted);padding:0;font-size:11px}
-#cb-pearl .list-foot .foot-origin {margin-left:auto}
-@media(max-width:700px){#cb-pearl .list-foot{display:flex}}
+/* Workbench host chrome & extensions */
+#cb-pearl .bar { position: relative; z-index: 10; }
+#cb-pearl .brand { padding: 0; font-weight: 600; --app-region: initial; }
+#cb-pearl .brand-nav { position: relative; z-index: 20; }
+#cb-pearl .brand-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 6px;
+}
+#cb-pearl .bar .brand-trigger svg.brand-chev {
+  width: 12px;
+  height: 12px;
+  margin-left: -3px;
+  color: var(--muted);
+  opacity: 0.65;
+  transition: transform 0.16s ease, color 0.16s ease, opacity 0.16s ease;
+}
+#cb-pearl .bar .brand-trigger:hover svg.brand-chev,
+#cb-pearl .bar .brand-trigger:focus-visible svg.brand-chev,
+#cb-pearl .bar .brand-trigger[aria-expanded="true"] svg.brand-chev {
+  color: var(--ink);
+  opacity: 1;
+}
+#cb-pearl .bar .brand-trigger[aria-expanded="true"] svg.brand-chev { transform: rotate(180deg); }
+#cb-pearl .brand-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 144px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--edge), 0 8px 20px rgba(0, 0, 0, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+#cb-pearl .brand-menu a {
+  display: flex;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: var(--soft);
+  text-decoration: none;
+  font: 500 12px/16px var(--font);
+}
+#cb-pearl .brand-menu a:hover,
+#cb-pearl .brand-menu a:focus-visible {
+  background: var(--sel);
+  color: var(--ink);
+  outline: none;
+}
+#cb-pearl .brand-menu a.is-current { color: var(--ink); font-weight: 600; }
+
+/* Desktop host fills its content area; hidden-titlebar padding applies only on macOS desktop host. */
+#cb-pearl[data-host="desktop"] { height: 100vh; min-height: 0; max-height: none; border: 0; border-radius: 0; }
+#cb-pearl[data-host="desktop"] .bar { --app-region: drag; -webkit-app-region: drag; }
+#cb-pearl[data-host="desktop"] .bar :is(button, select, a, input, summary) { --app-region: no-drag; -webkit-app-region: no-drag; }
+#cb-pearl[data-titlebar="hidden-macos"] .bar { padding-left: 84px; }
+@media (max-width: 700px) {
+  #cb-pearl[data-host="desktop"] { height: auto; min-height: 100vh; }
+  #cb-pearl[data-titlebar="hidden-macos"] .bar { padding-left: 84px; }
+}
+
+#cb-pearl .capture-err { font-size: 11px; line-height: 1; color: var(--bad); }
+#cb-pearl .search {
+  margin: 0 12px 4px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+#cb-pearl .empty { padding: 14px; color: var(--muted); }
+#cb-pearl .inspection { margin-bottom: 12px; }
+#cb-pearl .inspection pre { min-height: 0; }
+#cb-pearl .search-toggle { border: 0; background: none; color: var(--muted); padding: 0; font-size: 11px; cursor: pointer; }
+#cb-pearl .search-toggle:hover,
+#cb-pearl .search-toggle[aria-expanded="true"] { color: var(--ink); }
+#cb-pearl .list-foot .foot-origin { margin-left: auto; }
+@media (max-width: 700px) { #cb-pearl .list-foot { display: flex; } }
