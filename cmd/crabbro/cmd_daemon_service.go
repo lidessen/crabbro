@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/lidessen/crabbro/internal/shared"
 )
 
 const defaultServiceLabel = "io.crabbro.daemon"
@@ -125,7 +127,7 @@ func cmdDaemonInstallService(args []string) error {
 	if err != nil {
 		return err
 	}
-	logDir := filepath.Join(home, "Library", "Logs", "crabbro")
+	logDir := shared.LaunchAgentLogDir(home)
 	plist, err := renderServicePlist(o.label, *bin, filepath.Join(logDir, "crabbrod.log"), filepath.Join(logDir, "crabbrod.err.log"))
 	if err != nil {
 		return err

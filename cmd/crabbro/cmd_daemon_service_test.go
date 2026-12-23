@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"encoding/xml"
 	"io"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/lidessen/crabbro/internal/shared"
 )
 
 func TestRenderServicePlist(t *testing.T) {
@@ -65,5 +68,46 @@ func TestDaemonServiceCommands(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("plist remains: %v", err)
+	}
+}
+
+func TestDaemonServiceLogPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	old := os.Stdout
+	os.Stdout = out
+	defer func() { os.Stdout = old }()
+	err = cmdDaemon(nil, []string{
+		"install-service", "--dry-run", "--label", "test.service",
+		"--plist-path", filepath.Join(home, "agents", "test.plist"),
+		"--bin", filepath.Join(home, "crabbrod"),
+	})
+	os.Stdout = old
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Plist string `json:"plist"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatal(err)
+	}
+	logDir := shared.LaunchAgentLogDir(home)
+	for _, want := range []string{
+		"<key>StandardOutPath</key><string>" + filepath.Join(logDir, "crabbrod.log") + "</string>",
+		"<key>StandardErrorPath</key><string>" + filepath.Join(logDir, "crabbrod.err.log") + "</string>",
+	} {
+		if !strings.Contains(result.Plist, want) {
+			t.Errorf("plist missing %q:\n%s", want, result.Plist)
+		}
 	}
 }

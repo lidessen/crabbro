@@ -8,27 +8,45 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/lidessen/crabbro/internal/shared"
 )
 
-// Both daemon launchers redirect stderr and stdout to the same append-only
-// file. Leave foreground runs and custom redirections alone.
-func setupDaemonLog(dir string, stderr *os.File) (func(), error) {
-	path := filepath.Join(dir, "crabbrod.log")
+// setupDaemonLog enables rotation when inherited stderr is one of the managed
+// daemon log files (background daemon start or LaunchAgent). Foreground runs
+// and custom redirections are left alone. Setup failures are reported on the
+// inherited stderr and never block daemon startup.
+func setupDaemonLog(dir string, stderr *os.File) func() {
+	noop := func() {}
 	dst, err := stderr.Stat()
 	if err != nil || !dst.Mode().IsRegular() {
-		return func() {}, nil
+		return noop
 	}
-	info, err := os.Stat(path)
-	if err != nil || !os.SameFile(info, dst) {
-		return func() {}, nil
+	home, _ := os.UserHomeDir()
+	var path string
+	for _, candidate := range shared.DaemonLogPaths(dir, home) {
+		info, err := os.Stat(candidate)
+		if err == nil && os.SameFile(info, dst) {
+			path = candidate
+			break
+		}
+	}
+	if path == "" {
+		return noop
 	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0600)
 	if err != nil {
-		return nil, err
+		log.Printf("daemon log rotation disabled for %s: %v", path, err)
+		return noop
+	}
+	// Existing log files may predate the 0600 requirement or have been created
+	// by an external launcher; tighten permissions without blocking startup.
+	if err := f.Chmod(0600); err != nil {
+		log.Printf("daemon log permissions: chmod 0600 %s: %v", path, err)
 	}
 	old := log.Writer()
 	log.SetOutput(&rotatingLog{file: f, limit: 16 << 20, backups: 3})
-	return func() { log.SetOutput(old); f.Close() }, nil
+	return func() { log.SetOutput(old); f.Close() }
 }
 
 type rotatingLog struct {
