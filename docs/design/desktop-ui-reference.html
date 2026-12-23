@@ -1,0 +1,1951 @@
+<div id="cb-pearl" aria-label="Traffic inspector" data-recording="on">
+<style>
+@font-face{font-family:Inter;src:local("Inter")} @font-face{font-family:Geist;src:local("Geist")}
+#cb-pearl { color-scheme:light;
+  --ink: #181920;
+  --ink-soft: #364853;
+  --muted: #676974;
+  --muted-strong: #4b5d69;
+  --quiet: #87949e;
+  --line: #e8e8eb;
+  --line-soft: #f2f2f4;
+  --pearl: #f7f7f8;
+  --aqua: #5368dd;
+  --aqua-deep: #252730;
+  --aqua-soft: #ffffff;
+  --aqua-line: #dedee4;
+  --vermilion: #252831;
+  --good: #434856;
+  --bad: #bd453f;
+  --hover: #f6f8f9;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  position: relative;
+  width: 100%;
+  height: 630px;
+  height: 630px;
+  min-height: 560px;
+  max-height: 630px;
+  max-height: 630px;
+  overflow: hidden;
+  background: #ffffff;
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: left;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+#cb-pearl, #cb-pearl * { box-sizing: border-box; }
+#cb-pearl h1, #cb-pearl h2, #cb-pearl h3, #cb-pearl p, #cb-pearl ol, #cb-pearl dl, #cb-pearl dd, #cb-pearl figure { margin: 0; padding: 0; }
+#cb-pearl ol { list-style: none; }
+#cb-pearl button { margin: 0; font: inherit; color: inherit; -webkit-appearance: none; appearance: none; }
+#cb-pearl button:focus-visible { outline: 2px solid var(--aqua); outline-offset: 2px; }
+#cb-pearl .ico {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  overflow: visible;
+}
+#cb-pearl .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+#cb-pearl .pearl-sprite { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
+
+/* Shell */
+#cb-pearl .app {
+  display: grid;
+  grid-template-columns: 208px 350px minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Pearl sidebar */
+#cb-pearl .sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 18px 16px 16px;
+  background: var(--pearl);
+  border-right: 1px solid #dce2e6;
+}
+#cb-pearl .brand { display: flex; align-items: center; gap: 9px; flex: none; }
+#cb-pearl .crab {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  overflow: visible;
+  color: var(--vermilion);
+  transform: rotate(-3deg);
+}
+#cb-pearl .crab-shell { fill: #f8f8fa; stroke: currentColor; stroke-width: 2.1; stroke-linejoin: round; }
+#cb-pearl .crab-stroke { fill: none; stroke: currentColor; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
+#cb-pearl .crab-fill { fill: currentColor; }
+#cb-pearl .brand-copy { min-width: 0; }
+#cb-pearl .brand-name { font-size: 19px; line-height: 22px; font-weight: 650; letter-spacing: -0.026em; color: var(--ink); }
+#cb-pearl .brand-sub { margin-top: 2px; font-size: 10.5px; line-height: 13px; font-weight: 600; letter-spacing: 0.095em; text-transform: uppercase; color: #61717d; }
+
+#cb-pearl .capture {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 22px;
+  padding: 13px 0 12px;
+  border-top: 1px solid rgba(32, 54, 68, 0.1);
+  border-bottom: 1px solid rgba(32, 54, 68, 0.1);
+}
+#cb-pearl .capture-copy { min-width: 0; }
+#cb-pearl .capture-label { font-size: 12.5px; line-height: 16px; font-weight: 600; color: #20313c; }
+#cb-pearl .capture-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 550;
+  color: #555964;
+  transition: color 0.25s ease;
+}
+#cb-pearl .capture-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--aqua);
+  box-shadow: 0 0 0 3px rgba(18, 149, 176, 0.13);
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+#cb-pearl[data-recording="off"] .capture-status { color: #63737f; }
+#cb-pearl[data-recording="off"] .capture-dot { background: #97a4ad; box-shadow: 0 0 0 3px rgba(128, 142, 152, 0.12); }
+#cb-pearl .capture-note { flex: none; margin: 9px 0 0; max-width: 176px; font-size: 11px; line-height: 1.45; color: #5e6e79; }
+
+#cb-pearl .record-control {
+  width: 54px;
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 -4px 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  border-radius: 999px;
+  cursor:default;
+  -webkit-tap-highlight-color: transparent;
+}
+#cb-pearl .record-control:focus-visible { outline: none; }
+#cb-pearl .record-control:focus-visible .switch-track { outline: 2px solid var(--aqua); outline-offset: 3px; }
+
+/* Source navigation */
+#cb-pearl .source-nav { flex: none; margin-top: 22px; min-width: 0; }
+#cb-pearl .all-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #2b3d48;
+  font-size: 12.5px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  text-align: left;
+  cursor:default;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+#cb-pearl .all-btn:hover { background: rgba(255, 255, 255, 0.58); }
+#cb-pearl .all-btn.is-active { background: var(--aqua-soft); color: var(--aqua-deep); }
+#cb-pearl .all-btn .ico { width: 15px; height: 15px; opacity: 0.84; }
+#cb-pearl .nav-count {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: #667682;
+}
+#cb-pearl .all-btn.is-active .nav-count { color: #464a54; }
+#cb-pearl .source-label {
+  margin: 20px 4px 8px;
+  font-size: 10.5px;
+  line-height: 13px;
+  font-weight: 650;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #61717d;
+}
+#cb-pearl .topology { position: relative; }
+#cb-pearl .peer-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#cb-pearl .peer {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  height: 54px;
+  padding: 7px 9px;
+  border: 1px solid #d9e0e4;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.42);
+  text-align: left;
+  cursor:default;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+#cb-pearl .peer:hover { background: rgba(255, 255, 255, 0.82); }
+#cb-pearl .peer.is-active { background: var(--aqua-soft); border-color: var(--aqua-line); }
+#cb-pearl .peer-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+#cb-pearl .peer-name { font-size: 12.5px; line-height: 16px; font-weight: 600; letter-spacing: -0.005em; color: #263741; }
+#cb-pearl .peer-count { font-family: var(--mono); font-size: 10.5px; line-height: 14px; font-variant-numeric: tabular-nums; color: #667682; }
+#cb-pearl .peer-port { font-family: var(--mono); font-size: 10.5px; line-height: 14px; color: #676974; }
+#cb-pearl .peer.is-active .peer-name,
+#cb-pearl .peer.is-active .peer-count,
+#cb-pearl .peer.is-active .peer-port { color: var(--aqua-deep); }
+#cb-pearl .offload-row { position: relative; height: 46px; }
+#cb-pearl .connector {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 46px;
+  overflow: visible;
+  color: #a7b6c0;
+  pointer-events: none;
+  transition: color 0.2s ease;
+}
+#cb-pearl .connector path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+#cb-pearl .topology.is-routed .connector { color: var(--aqua); }
+#cb-pearl .offload-btn {
+  position: absolute;
+  left: 50%;
+  top: 8px;
+  z-index: 1;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px 0 9px;
+  border: 1px solid #d6dee3;
+  border-radius: 999px;
+  background: #f8f9fa;
+  color: #334550;
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor:default;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+#cb-pearl .offload-btn:hover { background: #ffffff; }
+#cb-pearl .offload-btn .ico { width: 13px; height: 13px; color: #5f7280; }
+#cb-pearl .offload-btn .nav-count { margin-left: 1px; color: #667682; }
+#cb-pearl .offload-btn.is-active { background: var(--aqua-soft); border-color: var(--aqua-line); color: var(--aqua-deep); }
+#cb-pearl .offload-btn.is-active .ico,
+#cb-pearl .offload-btn.is-active .nav-count { color: var(--aqua-deep); }
+#cb-pearl .topology-caption { margin: 8px 4px 0; font-size: 10.8px; line-height: 1.45; color: #5e6e79; }
+#cb-pearl .sidebar-foot {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  flex: none;
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid rgba(32, 54, 68, 0.1);
+}
+#cb-pearl .sidebar-foot .ico { width: 17px; height: 17px; margin-top: 1px; color: #506570; }
+#cb-pearl .foot-title { font-size: 11.3px; line-height: 15px; font-weight: 600; color: #334752; }
+#cb-pearl .foot-sub { margin-top: 2px; font-size: 10.8px; line-height: 1.42; color: #5e6e79; }
+
+/* Traffic list */
+#cb-pearl .traffic-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: #ffffff;
+  border-right: 1px solid var(--line);
+}
+#cb-pearl .list-head { flex: none; padding: 15px 16px 12px; border-bottom: 1px solid var(--line); }
+#cb-pearl .list-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+#cb-pearl .list-title { font-size: 15px; line-height: 20px; font-weight: 650; letter-spacing: -0.018em; color: var(--ink); }
+#cb-pearl .list-count { font-size: 11px; line-height: 14px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+#cb-pearl .list-sub { display: flex; align-items: center; gap: 7px; margin-top: 5px; min-width: 0; font-size: 11px; line-height: 14px; color: var(--muted); }
+#cb-pearl .list-sub > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cb-pearl .live-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--aqua);
+  box-shadow: 0 0 0 3px rgba(27, 151, 122, 0.12);
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+#cb-pearl[data-recording="off"] .live-dot { background: #98a5ae; box-shadow: 0 0 0 3px rgba(128, 142, 152, 0.12); }
+#cb-pearl .traffic-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #c9d2d8 transparent;
+}
+#cb-pearl .traffic-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 72px;
+  flex: 0 0 72px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: #ffffff;
+  text-align: left;
+  cursor:default;
+  transition: background 0.16s ease;
+}
+#cb-pearl .traffic-row::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: transparent;
+  transition: background 0.16s ease;
+}
+#cb-pearl .traffic-row:hover { background: #f7f9fa; }
+#cb-pearl .traffic-row.is-selected,
+#cb-pearl .traffic-row.is-selected:hover { background: #f3f3f6; }
+#cb-pearl .traffic-row.is-selected::before { background: var(--aqua); }
+#cb-pearl .traffic-row:focus-visible { outline: 2px solid var(--aqua); outline-offset: -3px; }
+#cb-pearl .row-icon {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #e8e8eb;
+  border-radius: 9px;
+  background: #f5f7f8;
+  color: #4f616e;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+#cb-pearl .row-icon .ico { width: 17px; height: 17px; stroke-width: 1.65; }
+#cb-pearl .traffic-row.is-selected .row-icon { background: #ffffff; border-color: #a6d2dd; color: var(--aqua-deep); }
+#cb-pearl .row-copy { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
+#cb-pearl .row-title {
+  display: block;
+  font-size: 13px;
+  line-height: 17px;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#cb-pearl .row-method { margin-right: 5px; font-family: var(--mono); font-size: 10.5px; line-height: 17px; font-weight: 600; letter-spacing: 0.02em; color: #586a77; }
+#cb-pearl .traffic-row.is-selected .row-method { color: var(--aqua-deep); }
+#cb-pearl .row-sub {
+  display: block;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#cb-pearl .row-time {  font-family: var(--mono); font-size: 10.5px; font-variant-numeric: tabular-nums; color: #4f606c; }
+#cb-pearl .row-sep { margin: 0 4px; color: #9ba7b0; }
+#cb-pearl .row-result { flex: none; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 4px; min-width: 92px; }
+#cb-pearl .row-latency {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
+}
+#cb-pearl .row-state { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; line-height: 14px; font-weight: 550; white-space: nowrap; }
+#cb-pearl .state-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: currentColor; }
+#cb-pearl .row-state.is-ok { color: var(--good); }
+#cb-pearl .row-state.is-error { color: var(--bad); }
+#cb-pearl .state-code { margin-left: 1px; font-family: var(--mono); font-size: 10.3px; font-weight: 500; font-variant-numeric: tabular-nums; opacity: 0.86; }
+#cb-pearl .list-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 36px;
+  padding: 0 14px;
+  border-top: 1px solid var(--line);
+  background: #fbfcfc;
+  font-size: 11px;
+  line-height: 14px;
+  color: #5e6e79;
+}
+#cb-pearl .foot-hint { flex: none; display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+#cb-pearl .foot-arrow { font-size: 11px; line-height: 1; color: #4f616d; }
+#cb-pearl .foot-origin {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 10.3px;
+  letter-spacing: -0.015em;
+  color: #5b6d79;
+}
+
+/* Inspector */
+#cb-pearl .detail-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #ffffff; }
+#cb-pearl .detail-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 24px 12px;
+  border-bottom: 1px solid var(--line);
+}
+#cb-pearl .detail-heading { flex: 1 1 auto; min-width: 0; }
+#cb-pearl .eyebrow { font-size: 10.5px; line-height: 13px; font-weight: 650; letter-spacing: 0.09em; text-transform: uppercase; color: #61717d; }
+#cb-pearl .detail-title {
+  margin-top: 3px;
+  font-size: 17.5px;
+  line-height: 22px;
+  font-weight: 650;
+  letter-spacing: -0.024em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#cb-pearl .detail-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+#cb-pearl #pearl-detail-id { background:transparent; padding:0; border:0; font-size:11.5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  color: #3e505c;
+}
+#cb-pearl .meta-sep { flex: none; color: #9eabb4; }
+#cb-pearl .detail-verdict {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 15px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#cb-pearl .detail-verdict.is-good { color: var(--good); }
+#cb-pearl .detail-verdict.is-error { color: var(--bad); }
+#cb-pearl .verdict-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: currentColor; }
+#cb-pearl .verdict-code { font-family: var(--mono); font-size: 11px; font-weight: 500; letter-spacing: -0.015em; opacity: 0.86; }
+#cb-pearl .detail-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 24px 16px;
+  scrollbar-width: thin;
+  scrollbar-color: #c9d2d8 transparent;
+}
+
+/* Latency hero + waterfall */
+#cb-pearl .hero {
+  display: grid;
+  grid-template-columns: 136px minmax(0, 1fr);
+  column-gap: 18px;
+  align-items: center;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+#cb-pearl .hero-total { min-width: 0; }
+#cb-pearl .section-label {
+  font-size: 10.5px;
+  line-height: 13px;
+  font-weight: 650;
+  letter-spacing: 0.085em;
+  text-transform: uppercase;
+  color: #61717d;
+}
+#cb-pearl .hero-readout { display: flex; align-items: baseline; gap: 4px; margin-top: 7px; color: var(--ink); line-height: 1; white-space: nowrap; }
+#cb-pearl .hero-value { font-size: 43px; line-height: 42px; font-weight: 600; letter-spacing: -0.048em; font-variant-numeric: tabular-nums; }
+#cb-pearl .hero-unit { font-size: 20px; line-height: 22px; font-weight: 550; letter-spacing: -0.01em; color: #3c4f5c; }
+#cb-pearl .hero-note { margin-top: 6px; font-size: 11px; line-height: 15px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#cb-pearl .waterfall { min-width: 0; margin: 0; }
+#cb-pearl .wf-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+#cb-pearl .wf-total { font-family: var(--mono); font-size: 10.2px; line-height: 13px; font-variant-numeric: tabular-nums; color: #5c6d79; white-space: nowrap; }
+#cb-pearl .wf-track { display: flex; gap: 2px; height: 13px; margin-top: 8px; border-radius: 5px; background: #f2f2f4; overflow: hidden; }
+#cb-pearl .wf-seg { flex-basis: 0; min-width: 8px; border-radius: 4px; }
+#cb-pearl .wf-seg.is-ok { background: var(--aqua); }
+#cb-pearl .wf-seg.is-fail { background: #b6bac6; }
+#cb-pearl .wf-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 5px;
+  font-family: var(--mono);
+  font-size: 10.2px;
+  line-height: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #676974;
+}
+#cb-pearl .wf-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 7px; }
+#cb-pearl .wf-key { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
+#cb-pearl .wf-swatch { width: 7px; height: 7px; flex: none; border-radius: 2px; }
+#cb-pearl .wf-swatch.is-ok { background: var(--aqua); }
+#cb-pearl .wf-swatch.is-fail { background: #b6bac6; }
+#cb-pearl .wf-key-name { font-size: 10.8px; line-height: 14px; font-weight: 550; color: #374a56; }
+#cb-pearl .wf-key-ms { font-family: var(--mono); font-size: 10.2px; line-height: 14px; font-variant-numeric: tabular-nums; color: #676974; }
+
+/* Execution timeline */
+#cb-pearl .timeline-section { padding: 13px 0 12px; border-bottom: 1px solid var(--line-soft); }
+#cb-pearl .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+#cb-pearl .section-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; line-height: 13px; color: #61727e; }
+#cb-pearl .timeline { position: relative; }
+#cb-pearl .timeline::before { content: ""; position: absolute; left: 5px; top: 13px; bottom: 13px; width: 1px; background: #dce3e7; }
+#cb-pearl .tl-node { position: relative; display: flex; align-items: center; gap: 8px; height: 26px; min-width: 0; }
+#cb-pearl .tl-mark { position: relative; z-index: 1; width: 11px; height: 11px; flex: none; border: 2px solid #95a4ae; border-radius: 50%; background: #ffffff; }
+#cb-pearl .tl-node.is-fail .tl-mark { border-color: #c55c47; background: #fbefeb; }
+#cb-pearl .tl-node.is-ok .tl-mark { border-color: var(--aqua); background: #f3f5ff; }
+#cb-pearl .tl-name { flex: none; font-size: 12.3px; line-height: 16px; font-weight: 600; letter-spacing: -0.006em; color: #20313c; white-space: nowrap; }
+#cb-pearl .tl-detail { flex: 1 1 auto; min-width: 0; font-size: 11.3px; line-height: 15px; color: #676974; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#cb-pearl .tl-meta { flex: none; margin-left: auto; padding-left: 8px; font-family: var(--mono); font-size: 11px; line-height: 15px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; color: #4f616d; }
+#cb-pearl .tl-node.is-fail .tl-meta { color: #535564; }
+#cb-pearl .tl-node.is-ok .tl-meta { color: #393b46; }
+
+/* Evidence */
+#cb-pearl .evidence-section { padding-top: 13px; }
+#cb-pearl .evidence { border: 1px solid #e2e8eb; border-radius: 10px; background: #f7f9fa; overflow: hidden; }
+#cb-pearl .ev-row { display: grid; grid-template-columns: 55px minmax(0, 1fr); column-gap: 9px; align-items: start; padding: 7px 11px; }
+#cb-pearl .ev-row + .ev-row { border-top: 1px solid #e7ecef; }
+#cb-pearl .ev-row dt {font-size:11px;line-height:17px;font-weight:500;color:#666873}
+#cb-pearl .ev-row dd { margin: 0; font-size: 11.8px; line-height: 1.45; color: #293a45; overflow-wrap: anywhere; }
+#cb-pearl .ev-row.is-error-row { background: transparent; }
+#cb-pearl .ev-error { color: #9d3c2b; }
+#cb-pearl .ev-none { color: #62727e; }
+#cb-pearl .ev-headers { display: flex; flex-wrap: wrap; gap: 3px 12px; }
+#cb-pearl .ev-pair {
+  display: inline-flex;
+  align-items: baseline;
+  max-width: 100%;
+  font-family: var(--mono);
+  font-size: 10.2px;
+  line-height: 15px;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+#cb-pearl .ev-key { color: #5b6c78; }
+#cb-pearl .ev-colon { margin: 0 3px 0 1px; color: #8a979f; }
+#cb-pearl .ev-val { color: #263741; font-weight: 500; }
+
+/* Ask agent disclosure */
+#cb-pearl .ask { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
+#cb-pearl .ask-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: calc(100% + 16px);
+  height: 34px;
+  margin: 0 -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor:default;
+  transition: background 0.16s ease;
+}
+#cb-pearl .ask-toggle:hover { background: #f5f7f8; }
+#cb-pearl .ask-toggle > .ico { width: 15px; height: 15px; color: #526672; }
+#cb-pearl .ask-title { flex: none; font-size: 12.5px; line-height: 16px; font-weight: 600; color: #20313c; white-space: nowrap; }
+#cb-pearl .ask-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 15px; color: #61727e; }
+#cb-pearl .ask-toggle > .ask-chev { width: 14px; height: 14px; margin-left: auto; color: #5e6f7b; transition: transform 0.22s ease; }
+#cb-pearl .ask-toggle[aria-expanded="true"] .ask-chev { transform: rotate(180deg); }
+#cb-pearl .ask-panel { margin-top: 8px; padding: 11px 11px 10px; border: 1px solid #dfe6ea; border-radius: 10px; background: #f7f9fa; }
+#cb-pearl .ask-panel[hidden] { display: none; }
+#cb-pearl .ask-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#cb-pearl .ask-panel-label { font-size: 10px; line-height: 13px; font-weight: 650; letter-spacing: 0.085em; text-transform: uppercase; color: #586974; }
+#cb-pearl .copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 9px 0 7px;
+  border: 1px solid #d4dde2;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #2e414d;
+  font-size: 11.2px;
+  line-height: 1;
+  font-weight: 600;
+  cursor:default;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+#cb-pearl .copy-btn:hover { background: #fbfdfe; border-color: #b6c6cf; }
+#cb-pearl .copy-btn .ico { width: 13px; height: 13px; }
+#cb-pearl .copy-btn .check-ico { display: none; }
+#cb-pearl .copy-btn.is-copied { background: #eef8fa; border-color: #93c8d6; color: var(--aqua-deep); }
+#cb-pearl .copy-btn.is-copied .copy-ico { display: none; }
+#cb-pearl .copy-btn.is-copied .check-ico { display: inline-block; }
+#cb-pearl .copy-btn.is-fallback { background: #fdf8f3; border-color: #dfc4ae; color: #8a4a24; }
+#cb-pearl .ask-draft {
+  margin: 9px 0 0;
+  font-family: var(--font);
+  font-size: 12px;
+  line-height: 1.55;
+  color: #2a3a45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+#cb-pearl .ask-draft::selection { background: rgba(15, 147, 177, 0.2); }
+#cb-pearl .copy-status { margin-top: 6px; font-size: 11px; line-height: 14px; color: var(--aqua-deep); }
+#cb-pearl .copy-status:empty { margin-top: 0; height: 0; overflow: hidden; }
+#cb-pearl .copy-status.is-error { color: #91432f; }
+
+#cb-pearl .traffic-list::-webkit-scrollbar,
+#cb-pearl .detail-body::-webkit-scrollbar { width: 8px; }
+#cb-pearl .traffic-list::-webkit-scrollbar-track,
+#cb-pearl .detail-body::-webkit-scrollbar-track { background: transparent; }
+#cb-pearl .traffic-list::-webkit-scrollbar-thumb,
+#cb-pearl .detail-body::-webkit-scrollbar-thumb { background: #cdd6dc; border-radius: 8px; border: 2px solid #ffffff; }
+#cb-pearl .traffic-list::-webkit-scrollbar-thumb:hover,
+#cb-pearl .detail-body::-webkit-scrollbar-thumb:hover { background: #b7c3cb; }
+
+/* Tablet / compact header */
+@media (min-width: 0px) {
+  #cb-pearl .app { grid-template-columns: 312px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  #cb-pearl .sidebar {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 12px;
+    min-height: 60px;
+    padding: 10px 14px;
+    border-right: 0;
+    border-bottom: 1px solid #dce2e6;
+  }
+  #cb-pearl .brand { gap: 8px; }
+  #cb-pearl .crab { width: 29px; height: 29px; }
+  #cb-pearl .brand-name { font-size: 17px; line-height: 20px; }
+  #cb-pearl .brand-sub { display: none; }
+  #cb-pearl .capture { margin: 0 0 0 2px; padding: 0; border: 0; gap: 9px; }
+  #cb-pearl .capture-label { font-size: 12px; line-height: 15px; }
+  #cb-pearl .capture-status { margin-top: 1px; font-size: 10.5px; line-height: 13px; }
+  #cb-pearl .capture-note, #cb-pearl .sidebar-foot, #cb-pearl .source-label, #cb-pearl .topology-caption { display: none; }
+  #cb-pearl .record-control { margin: 0 -4px 0 0; }
+  #cb-pearl .source-nav { display: flex; align-items: center; justify-content: flex-end; gap: 9px; flex: 1 1 auto; margin: 0 0 0 auto; min-width: 0; }
+  #cb-pearl .all-btn { flex: none; width: auto; height: 36px; padding: 0 9px; gap: 6px; }
+  #cb-pearl .all-btn .nav-count { margin-left: 1px; }
+  #cb-pearl .topology { display: flex; align-items: center; gap: 5px; flex: none; }
+  #cb-pearl .peer-row { display: contents; }
+  #cb-pearl .peer[data-filter="proxy"] { order: 1; }
+  #cb-pearl .offload-row { order: 2; }
+  #cb-pearl .peer[data-filter="gateway"] { order: 3; }
+  #cb-pearl .peer {
+    flex-direction: row;
+    align-items: center;
+    gap: 5px;
+    width: auto;
+    height: 36px;
+    padding: 0 8px;
+    border-radius: 8px;
+  }
+  #cb-pearl .peer-top { display: contents; }
+  #cb-pearl .peer-name { font-size: 12px; line-height: 16px; }
+  #cb-pearl .peer-port { font-size: 10px; line-height: 14px; }
+  #cb-pearl .peer-count { display: none; }
+  #cb-pearl .offload-row { position: static; display: flex; align-items: center; gap: 4px; height: auto; }
+  #cb-pearl .offload-row::before,
+  #cb-pearl .offload-row::after { content: "→"; font-size: 12px; line-height: 1; color: #7a8994; }
+  #cb-pearl .connector, #cb-pearl .offload-btn .ico, #cb-pearl .offload-btn .nav-count { display: none; }
+  #cb-pearl .offload-btn {
+    position: static;
+    left: auto;
+    top: auto;
+    transform: none;
+    height: 36px;
+    padding: 0 8px;
+    border-radius: 8px;
+    font-size: 12px;
+  }
+  #cb-pearl .detail-head { gap: 10px; padding: 9px 20px 8px; }
+  #cb-pearl .detail-verdict { margin-top: 13px; }
+  #cb-pearl .detail-body { padding: 11px 20px 12px; }
+  #cb-pearl .hero { column-gap: 16px; padding-bottom: 9px; }
+  #cb-pearl .timeline-section { padding: 9px 0 8px; }
+  #cb-pearl .section-head { margin-bottom: 6px; }
+  #cb-pearl .timeline::before { top: 12px; bottom: 12px; }
+  #cb-pearl .tl-node { height: 24px; }
+  #cb-pearl .evidence-section { padding-top: 10px; }
+  #cb-pearl .ev-row { padding: 5px 10px; }
+  #cb-pearl .ask { margin-top: 8px; padding-top: 4px; }
+  #cb-pearl .ask-toggle { height: 32px; }
+}
+
+/* Stacked phones */
+@media (max-width: 700px) {
+  #cb-pearl { height: auto; min-height: 630px; max-height: none; overflow: visible; background: #eef0f2; }
+  #cb-pearl .app { display: flex; flex-direction: column; height: auto; min-height: 630px; }
+  #cb-pearl .sidebar { flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 10px; min-height: 0; padding: 12px 14px 11px; }
+  #cb-pearl .brand { margin-right: auto; }
+  #cb-pearl .capture { margin: 0; }
+  #cb-pearl .source-nav { flex: 0 0 100%; flex-wrap: wrap; justify-content: flex-start; gap: 8px; margin: 0; }
+  #cb-pearl .topology { flex-wrap: wrap; }
+  #cb-pearl .traffic-pane { flex: none; border-right: 0; border-bottom: 1px solid var(--line); }
+  #cb-pearl .traffic-list { flex: none; max-height: 330px; }
+  #cb-pearl .list-foot { display: none; }
+  #cb-pearl .detail-pane { flex: none; min-height: 0; }
+  #cb-pearl .detail-head { padding: 14px 16px 11px; }
+  #cb-pearl .detail-verdict { margin-top: 2px; }
+  #cb-pearl .detail-body { padding: 14px 16px 24px; overflow: visible; }
+  #cb-pearl .hero { column-gap: 16px; padding-bottom: 14px; }
+  #cb-pearl .timeline-section { padding: 12px 0; }
+  #cb-pearl .section-head { margin-bottom: 8px; }
+  #cb-pearl .timeline::before { top: 13px; bottom: 13px; }
+  #cb-pearl .tl-node { height: 26px; }
+  #cb-pearl .evidence-section { padding-top: 12px; }
+  #cb-pearl .ev-row { padding: 7px 11px; }
+  #cb-pearl .ask { margin-top: 10px; padding-top: 6px; }
+}
+@media (max-width: 460px) {
+  #cb-pearl .hero { grid-template-columns: minmax(0, 1fr); row-gap: 13px; align-items: start; }
+  #cb-pearl .hero-note { white-space: normal; }
+  #cb-pearl .topology { flex: 0 0 100%; }
+  #cb-pearl .traffic-list { max-height: 300px; }
+  #cb-pearl .detail-title { font-size: 16.5px; }
+  #cb-pearl .ask-hint { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #cb-pearl *, #cb-pearl *::before, #cb-pearl *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+#cb-pearl{--edge:0 0 0 1px #1615360d,0 1px 2px #1415290a,0 4px 9px #18162a04,inset 0 1px #ffffffc9;border:1px solid #15162615;border-radius:14px;isolation:isolate}
+#cb-pearl .sidebar {border-color:var(--line);box-shadow:inset 1px 1px #fff9}
+#cb-pearl .switch-track {display:flex;align-items:center;width:33px;height:19px;border-radius:15px;background:#c8cbd3;padding:3px;transition:background-color 160ms ease}
+#cb-pearl .switch-thumb {width:13px;height:13px;background:#fff;border-radius:50%;transition:transform 210ms cubic-bezier(.2,.8,.24,1)}
+#cb-pearl .record-control[aria-checked=true] .switch-track {background:var(--aqua)}
+#cb-pearl .record-control[aria-checked=true] .switch-thumb {transform:translateX(14px)}
+#cb-pearl .all-btn.is-active,#cb-pearl .peer.is-active,#cb-pearl .offload-btn.is-active,#cb-pearl .copy-btn{box-shadow:var(--edge)}
+#cb-pearl .crab {transform:none;width:29px}
+#cb-pearl .brand-sub,#cb-pearl .capture-note,#cb-pearl .foot-sub {display:none}
+#cb-pearl .capture-dot,#cb-pearl .live-dot {box-shadow:none} #cb-pearl .capture-status {display:none} #cb-pearl .capture{padding-block:10px} #cb-pearl .capture .record-control{width:40px} #cb-pearl .list-title{font-size:16px} #cb-pearl .peer-name {font-weight:550} #cb-pearl .row-latency{font-weight:500}
+#cb-pearl .peer,#cb-pearl .offload-btn {border-color:#1a1a3514;background:#fff8}
+#cb-pearl .peer.is-active,#cb-pearl .offload-btn.is-active {border-color:transparent;background:white}
+#cb-pearl .topology.is-routed .connector {color:#a6a8af}
+#cb-pearl .row-icon {border:0;background:transparent;width:22px;color:#696d77}
+#cb-pearl .traffic-row {border:0;border-radius:9px;margin:0 6px;width:calc(100% - 12px);padding-inline:10px;transition:background-color .16s ease,box-shadow .18s ease}
+#cb-pearl .traffic-row.is-selected .row-icon {background:transparent;color:var(--aqua)}
+#cb-pearl .traffic-row.is-selected::before {display:none}
+#cb-pearl .traffic-row.is-selected {box-shadow:inset 0 0 0 1px #2328440b,inset 0 2px #ffffff59}
+#cb-pearl .row-title {font-size:13.5px;font-weight:550}
+#cb-pearl .row-state:not(.is-error) {color:#555964}
+#cb-pearl .row-sub,#cb-pearl .wf-key,#cb-pearl .row-time {font-size:11.5px}
+#cb-pearl .traffic-list {padding-block:5px} #cb-pearl .row-result{min-width:0} #cb-pearl .row-title{letter-spacing:-.02em} #cb-pearl .row-title .row-method{letter-spacing:-.03em} #cb-pearl .row-state.is-ok .state-dot{display:none} #cb-pearl .tl-detail{font-size:12px}
+@media(max-width:830px){#cb-pearl .traffic-row{padding-inline:7px;gap:6px}#cb-pearl .row-icon{display:none}}
+#cb-pearl .wf-track {height:7px;border-radius:3px}
+#cb-pearl .tl-node.is-fail .tl-mark {border-color:#9396a0;background:white}
+#cb-pearl .evidence {border:0;box-shadow:var(--edge);background:#fafafb;margin:1px 2px 3px}
+#cb-pearl .detail-verdict.is-good .verdict-dot {background:var(--aqua)}
+#cb-pearl .ask-panel {background:#fafafb;border:0;box-shadow:var(--edge)}
+#cb-pearl .hero-value {font-weight:520;letter-spacing:-.055em}
+@media(prefers-reduced-motion:no-preference){
+ @keyframes cb-rise {from{opacity:.35;transform:translateY(3px)}}
+ @keyframes cb-reveal {from{clip-path:inset(0 100% 0 0 round 4px)}to{clip-path:inset(0 round 4px)}}
+ #cb-pearl .wf-seg {animation:cb-reveal .3s cubic-bezier(.16,.8,.24,1)}
+ #cb-pearl .ask-panel:not([hidden]),#cb-pearl .timeline .tl-node,#cb-pearl .ev-row,#cb-carbon .cb-insp-section,#cb-carbon .cb-agent-panel.is-open {animation:cb-rise .19s ease-out}
+ #cb-pearl :is(.all-btn,.peer,.copy-btn,.ask-toggle,.record-control,.offload-btn), #cb-carbon button {transition:scale .16s ease-out,background-color .16s ease-out,box-shadow .15s ease-out}
+ #cb-pearl :is(.all-btn,.peer,.copy-btn,.ask-toggle,.record-control,.offload-btn):active,#cb-carbon button:not(.cb-row):active {scale:.977}
+}
+#cb-pearl{--sys:-apple-system,BlinkMacSystemFont,system-ui,"PingFang SC","Segoe UI",sans-serif;--font:var(--sys);--mono:ui-monospace,"SFMono-Regular","SF Mono",Menlo,Consolas,"PingFang SC",monospace;--ink:#202125;--muted:#6b6c75;--borderline:#e7e7ea;--surface:#fff;--lift:#f9f9fa;--sel:#f0f1f5;--aqua:#5265ce;--bad:#bc463d;--soft:#4d4e57;--pick:#fff;--axis:#dedfe5;--mark:#9699a5;--line:var(--borderline);--line-soft:var(--borderline);height:664px;max-height:none;font:400 13px/18px var(--font);letter-spacing:normal;font-optical-sizing:auto;display:flex;flex-direction:column;background:var(--surface);border-color:var(--line);border-radius:12px}
+#cb-pearl[data-appearance=night]{color-scheme:dark;--ink:#ebebee;--soft:#c5c6cc;--muted:#a2a3ae;--surface:#141417;--lift:#19191c;--pick:#303035;--sel:#26272f;--borderline:#2b2b31;--mark:#888a97;--axis:#393a41;--aqua:#a4afff;--bad:#fb958c;--edge:0 1px 3px #0003,inset 0 1px #ffffff0e,0 0 0 1px #ffffff08}
+#cb-pearl[data-face=Inter]{--font:"Inter",var(--sys)}
+#cb-pearl[data-face=Geist]{--font:"Geist",var(--sys)}
+#cb-pearl .bar{display:flex;gap:12px;padding:0 16px;height:50px;flex:none;align-items:center;border-bottom:1px solid var(--line);background:var(--lift)}
+#cb-pearl .brand{gap:7px}
+#cb-pearl .brand-name{font:600 15px/20px var(--font);letter-spacing:-.035em}
+#cb-pearl .crab{color:var(--ink);width:25px;height:25px}
+#cb-pearl .crab-shell{fill:var(--surface)}
+#cb-pearl .capture{margin:0;padding:0 0 0 14px;border-left:1px solid var(--line);border-radius:0;gap:6px;height:22px}
+#cb-pearl .capture-label{font-weight:500;color:var(--soft);font-size:12px}
+#cb-pearl .capture .record-control{height:32px;width:34px;margin:0}
+#cb-pearl .switch-track{width:28px;height:16px;padding:2.5px;background:var(--mark)}
+#cb-pearl .switch-thumb{width:11px;height:11px}
+#cb-pearl .record-control[aria-checked=true] .switch-thumb{transform:translateX(12px)}
+#cb-pearl[data-appearance=night] .record-control[aria-checked=true] .switch-thumb{background:#171821}
+#cb-pearl .test-type{margin-left:auto;display:flex;align-items:center;gap:7px;color:var(--soft)}
+#cb-pearl .test-type select{appearance:none;background:none;border:none;color:inherit;font:500 12px var(--font);padding:0 22px 0 9px;position:relative;height:28px;z-index:1;max-width:135px}
+#cb-pearl .typebox{position:relative;display:flex;border-radius:6px;background:var(--surface);box-shadow:var(--edge);align-items:center}
+#cb-pearl .typebox svg{position:absolute;right:6px;pointer-events:none}
+#cb-pearl .modes{display:flex;padding:2px;border-radius:7px;background:var(--sel);box-shadow:inset 0 0 0 1px #76768114}
+#cb-pearl .modes button{display:grid;place-items:center;height:25px;width:31px;background:none;border:none;color:var(--muted);border-radius:5px}
+#cb-pearl .modes button[aria-pressed=true]{box-shadow:var(--edge);background:var(--pick);color:var(--ink)}
+#cb-pearl .modes button:hover{color:var(--ink)}
+#cb-pearl .bar svg.ico{width:15px;height:15px}
+#cb-pearl .ruler{display:flex;align-items:center;height:78px;flex:none;gap:17px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--lift)}
+#cb-pearl .lane-names{display:grid;grid-template-columns:auto auto;gap:2px 9px;align-items:center;font:500 11.5px/20px var(--font);color:var(--soft)}
+#cb-pearl .lane-names small{font:11px var(--mono);color:var(--muted);text-align:right}
+#cb-pearl .lane-names .mono{font-size:11px;color:var(--aqua)}
+#cb-pearl .scale{position:relative;height:62px;flex:1;min-width:0;isolation:isolate;background:linear-gradient(to bottom,transparent 30px,var(--line) 30px 31px,transparent 31px 52px,var(--line) 52px 53px,transparent 53px)}
+#cb-pearl .scale:before{content:"";position:absolute;top:17px;bottom:0;width:100%;background:repeating-linear-gradient(to right,var(--line) 0 1px,transparent 1px 25%)}
+#cb-pearl .ticks{display:flex;justify-content:space-between;font:10.8px/16px var(--mono);color:var(--muted)}
+#cb-pearl .impulse{width:26px;position:absolute;top:15px;bottom:0;transform:translateX(-50%);background:none;border:none;display:block;--stripe:var(--mark)}
+#cb-pearl .impulse.error{--stripe:var(--bad)}
+#cb-pearl .impulse:before{position:absolute;content:"";left:50%;top:4px;bottom:0;border-radius:5px;width:100%;transform:translateX(-50%)}
+#cb-pearl .impulse:hover:before{background:var(--sel)}
+#cb-pearl .impulse i{position:absolute;left:50%;margin-left:-1px;top:10px;height:11px;width:2px;border-radius:1px;background:var(--stripe)}
+#cb-pearl .impulse i.g{top:32px}
+#cb-pearl .impulse i+i:before{content:"";position:absolute;top:-11px;height:11px;left:.5px;width:1px;background:var(--stripe);opacity:.45}
+#cb-pearl .impulse[aria-pressed=true]{--stripe:var(--aqua)}
+#cb-pearl .impulse[aria-pressed=true]:after{content:"";position:absolute;top:2px;left:50%;width:1px;height:44px;background:var(--aqua);opacity:.6}
+#cb-pearl .impulse[aria-pressed=true]:before{top:0;width:7px;height:5px;clip-path:polygon(0 0,100% 0,50% 100%);background:var(--aqua)}
+#cb-pearl .app{display:grid;grid-template-columns:clamp(325px,39%,413px) minmax(0,1fr);grid-template-rows:minmax(0,1fr);flex:1;min-height:0;height:auto}
+#cb-pearl :is(.traffic-pane,.detail-pane,.traffic-row,.list-foot,.tl-mark,.copy-btn){background:var(--surface);border-color:var(--line)}
+#cb-pearl .source-nav{display:flex;flex:0 0 55px;align-items:center;justify-content:start;margin:0;padding:0 12px;border-bottom:1px solid var(--line);gap:3px;flex-wrap:nowrap}
+#cb-pearl .topology,#cb-pearl .peer-row,#cb-pearl .offload-row,#cb-pearl .peer-top{display:contents}
+#cb-pearl :is(.source-label,.connector,.peer-port,.peer-count,.offload-btn .ico,.offload-btn .nav-count,.offload-row:before,.offload-row:after,.all-btn .ico,.topology-caption,.list-head,.eyebrow){display:none}
+#cb-pearl .source-nav button[data-filter]{display:flex;position:static;transform:none;align-items:center;justify-content:center;gap:5px;padding:0 9px;height:28px;order:initial;width:auto;min-height:0;min-width:0;color:var(--muted);background:none;box-shadow:none;border:0;font:500 12px/16px var(--font);border-radius:6px}
+#cb-pearl .source-nav .peer-name{font:inherit;color:inherit}
+#cb-pearl .source-nav button[data-filter]:hover{color:var(--ink);background:var(--lift)}
+#cb-pearl .source-nav button[data-filter].is-active{background:var(--sel);color:var(--ink)}
+#cb-pearl .all-btn.is-active .nav-count,#cb-pearl .nav-count{font:11px var(--mono);color:var(--muted)}
+#cb-pearl .traffic-row{height:var(--cb-row,48px);flex:0 0 var(--cb-row,48px);padding:0 10px;gap:9px;border-radius:7px}
+#cb-pearl .traffic-row:hover,#cb-pearl .ask-toggle:hover{background:var(--lift)}
+#cb-pearl .traffic-row.is-selected,#cb-pearl .traffic-row.is-selected:hover{background:var(--sel);box-shadow:inset 0 0 0 1px #88889b12}
+#cb-pearl .row-copy,#cb-pearl .row-result{gap:0}
+#cb-pearl .row-title{font:var(--cb-weight,500) var(--cb-size,13px)/18px var(--font);letter-spacing:-.01em}
+#cb-pearl .row-sub{font:400 12px/16px var(--font)}
+#cb-pearl .row-icon .ico{width:16px;height:16px}
+#cb-pearl .row-method,#cb-pearl .traffic-row.is-selected .row-method{font:500 11px var(--mono);color:var(--muted)}
+#cb-pearl .row-result .row-latency{font:500 12px/18px var(--font);font-variant-numeric:tabular-nums;color:var(--ink)}
+#cb-pearl .row-state{font:400 11px/16px var(--font)}
+#cb-pearl .row-state:not(.is-error),#cb-pearl .row-icon,#cb-pearl .row-time{color:var(--muted)}
+#cb-pearl .list-foot{height:32px;padding:0 14px}
+#cb-pearl .detail-head{padding:0 18px;align-items:center;height:55px}
+#cb-pearl .detail-title{font:600 15px/20px var(--font);letter-spacing:-.025em}
+#cb-pearl .detail-meta{margin-top:1px}
+#cb-pearl .detail-verdict{margin-top:0;font-size:12px;font-weight:500}
+#cb-pearl .detail-verdict.is-good{color:var(--soft)}
+#cb-pearl .hero-value{font:500 32px/34px var(--font);font-variant-numeric:tabular-nums;letter-spacing:-.045em}
+#cb-pearl :is(.section-label,.ev-row dt,.ask-hint,.row-time,.foot-origin,.foot-hint,.wf-axis,.wf-total,.section-meta,.wf-key-ms,.detail-meta,.ev-key,.ask-chev,.ev-none,.copy-status),#cb-pearl #pearl-detail-id{color:var(--muted);font-size:11px}
+#cb-pearl .section-label{font:500 12px/16px var(--font);letter-spacing:0;text-transform:none;color:var(--muted)}
+#cb-pearl .wf-track{background:var(--sel);height:6px}
+#cb-pearl .wf-swatch.is-fail,#cb-pearl .wf-seg.is-fail{background:var(--mark)}
+#cb-pearl :is(.wf-key-name,.ask-title,.ev-val,.tl-name,.hero-unit,.tl-node .tl-meta,.ask-toggle>.ico,.ev-row dd,.ask-draft,.copy-btn){color:var(--soft)}
+#cb-pearl .tl-name,#cb-pearl .ask-title{font:500 12px/16px var(--font);color:var(--ink)}
+#cb-pearl .tl-node .tl-detail{font-size:12px;color:var(--muted)}
+#cb-pearl .tl-node{height:24px}
+#cb-pearl .timeline:before{background:var(--axis)}
+#cb-pearl .tl-node .tl-mark{background:var(--surface);border-color:var(--mark);border-width:1.5px}
+#cb-pearl .tl-node.is-ok .tl-mark{border-color:var(--aqua)}
+#cb-pearl .evidence,#cb-pearl .ask-panel{background:var(--lift);box-shadow:inset 0 0 0 1px var(--line);border-radius:8px}
+#cb-pearl .ev-row{padding:6px 11px}
+#cb-pearl .ev-row+.ev-row{border-color:var(--line)}
+#cb-pearl .ev-row dd{font-size:12px}
+#cb-pearl .ask-toggle{height:30px}
+#cb-pearl .ask-toggle>.ask-chev{color:var(--muted)}
+#cb-pearl .copy-btn:hover{background:var(--sel)}
+#cb-pearl .detail-body::-webkit-scrollbar-thumb,#cb-pearl .traffic-list::-webkit-scrollbar-thumb{background:var(--axis);border-color:var(--surface)}
+#cb-pearl .detail-body,#cb-pearl .traffic-list{scrollbar-color:var(--axis) transparent}
+@media(max-width:899px){#cb-pearl .source-nav{gap:1px;padding:0 7px}#cb-pearl .source-nav button[data-filter]{padding:0 7px}#cb-pearl .row-icon{display:none}#cb-pearl .detail-body,#cb-pearl .detail-head{padding-inline:14px}#cb-pearl .wf-total{display:none}}
+@media(max-width:700px){#cb-pearl{height:auto}#cb-pearl .app{display:flex;flex-direction:column}#cb-pearl .source-nav{flex-basis:44px}#cb-pearl .bar{flex-wrap:wrap;height:auto;padding:9px 12px;gap:9px}#cb-pearl .capture{margin-left:auto}#cb-pearl .scale .impulse{width:20px}#cb-pearl .ruler{gap:10px;padding:0 10px}#cb-pearl .lane-names small{display:none}#cb-pearl .lane-names{grid-template-columns:auto}#cb-pearl .ticks span:nth-child(even){visibility:hidden}#cb-pearl .detail-head{height:auto;padding:10px 14px;flex-wrap:wrap}#cb-pearl .detail-meta{flex-wrap:wrap}#cb-pearl .tl-node{height:auto;min-height:26px}#cb-pearl .tl-detail{white-space:normal}#cb-pearl .row-icon{display:flex}#cb-pearl .traffic-list{max-height:240px}}
+@media(max-width:500px){#cb-pearl .row-icon{display:none}#cb-pearl .test-type{margin-left:0}#cb-pearl .modes{margin-left:auto}#cb-pearl .bar .brand{min-width:45%}#cb-pearl .lane-names{display:none}#cb-pearl .source-nav button[data-filter]{padding-inline:5px}#cb-pearl .scale .impulse{width:18px}}
+@media(prefers-reduced-motion:no-preference){#cb-pearl :is(.bar,.ruler,.traffic-pane,.traffic-row,.detail-pane,.list-foot,.evidence,.modes button,.typebox,.impulse i){transition:background-color .17s ease,color .17s ease,border-color .17s ease}}
+/* Font preview and compact inspector */
+@media(min-width:701px) and (max-width:899px){#cb-pearl .timeline-section .tl-node{height:22px}#cb-pearl .timeline-section{padding:6px 0}#cb-pearl .detail-body .section-head{margin-bottom:4px}#cb-pearl .evidence-section{padding-top:7px}#cb-pearl .ev-headers{gap:2px 8px}}
+#cb-pearl .list-foot .foot-origin{font-variant-numeric:tabular-nums;white-space:nowrap}
+#cb-pearl .offload-row::before,#cb-pearl .offload-row::after{display:none;content:none}
+#cb-pearl .tl-node.is-fail .tl-meta,#cb-pearl .tl-node.is-ok .tl-meta,#cb-pearl .ask-panel-label,#cb-pearl .foot-arrow{color:var(--soft)}
+#cb-pearl .tl-node.is-fail .tl-mark,#cb-pearl .tl-node.is-ok .tl-mark{background:var(--surface)}
+#cb-pearl .tl-node.is-ok .tl-mark{box-shadow:inset 0 0 0 1px var(--aqua)}
+#cb-pearl .tl-node.is-fail .tl-mark{border-color:var(--mark)}
+#cb-pearl .row-result .state-code,#cb-pearl .wf-key-name,#cb-pearl .ev-pair{font-size:11px}
+#cb-pearl .row-state.is-error .state-code{color:var(--bad)}
+#cb-pearl .source-nav{gap:5px}
+#cb-pearl .offload-btn::before{content:"↗";font-size:13px;line-height:13px}
+#cb-pearl .ask-panel{border:0}
+#cb-pearl .ask-panel .copy-btn{color:var(--ink);background:var(--pick);border-color:var(--line)}
+#cb-pearl .detail-body{display:flex;flex-direction:column;padding:11px 18px 5px}
+#cb-pearl .detail-body>section{flex:none}
+#cb-pearl .detail-body .evidence-section{margin-bottom:11px}
+#cb-pearl .detail-body .ask{margin-top:auto;padding:5px 0 4px}
+#cb-pearl .ask:not(.is-open){position:sticky;bottom:-5px;background:var(--surface);z-index:2}
+#cb-pearl .ask-toggle{height:32px}
+#cb-pearl .row-method{min-width:30px}
+#cb-pearl .wf-key-name{font-weight:500}
+#cb-pearl .list-foot{background:var(--surface)}
+#cb-pearl .ticks{justify-content:space-around}
+#cb-pearl .scale:before{background:repeating-linear-gradient(90deg,transparent 0 calc(12.5% - .5px),var(--line) calc(12.5% - .5px) calc(12.5% + .5px),transparent calc(12.5% + .5px) 25%)}
+#cb-pearl .switch-track{box-sizing:border-box}
+#cb-pearl .bar .capture{height:28px}
+#cb-pearl .test-type select{width:98px}
+#cb-pearl .test-type select option{background:var(--surface);color:var(--ink)}
+#cb-pearl .test-type .typebox:focus-within{outline:2px solid var(--aqua)}
+#cb-pearl .detail-title{overflow-wrap:anywhere}
+@media(max-width:900px){
+ #cb-pearl .detail-body{padding-inline:14px}
+ #cb-pearl .ev-row{padding:4px 10px}
+ #cb-pearl .source-nav{gap:1px}
+ #cb-pearl .hero{grid-template-columns:minmax(0,1fr) minmax(0,1.66fr)}
+ #cb-pearl .tl-node{gap:6px}
+ #cb-pearl .hero-note{font-size:11px}
+ #cb-pearl .hero-unit{font-size:15px}
+ #cb-pearl .tl-detail{letter-spacing:-.01em}
+}
+@media(max-width:700px){
+ #cb-pearl .ticks span:nth-child(even){visibility:visible}
+ #cb-pearl .ask:not(.is-open){position:static}
+ #cb-pearl .detail-title{white-space:normal}
+ #cb-pearl .tl-node{padding:2px 0}
+}
+@media(max-width:500px){
+ #cb-pearl .test-type{width:100%}
+ #cb-pearl .hero{grid-template-columns:1fr}
+ #cb-pearl .offload-btn::before{content:none}
+ #cb-pearl .ruler{padding-inline:14px}
+ #cb-pearl .tl-node{flex-wrap:wrap}
+ #cb-pearl .tl-node .tl-detail{min-width:65px;white-space:normal}
+}
+</style>
+
+<svg class="pearl-sprite" aria-hidden="true" focusable="false" width="0" height="0">
+  <defs>
+    <symbol id="pearl-ico-list" viewBox="0 0 24 24">
+      <circle cx="4.8" cy="6.5" r="1.05" fill="currentColor" stroke="none"/>
+      <circle cx="4.8" cy="12" r="1.05" fill="currentColor" stroke="none"/>
+      <circle cx="4.8" cy="17.5" r="1.05" fill="currentColor" stroke="none"/>
+      <path d="M9 6.5h10.5M9 12h10.5M9 17.5h7.5"/>
+    </symbol>
+    <symbol id="pearl-ico-chat" viewBox="0 0 24 24">
+      <path d="M5.2 5.6h13.6a2.3 2.3 0 0 1 2.3 2.3v6.2a2.3 2.3 0 0 1-2.3 2.3h-6.4l-4.8 3.2v-3.2H5.2A2.3 2.3 0 0 1 2.9 14V7.9a2.3 2.3 0 0 1 2.3-2.3Z"/>
+      <path d="M8.2 10.3h.01M12 10.3h.01M15.8 10.3h.01" stroke-width="2.4"/>
+    </symbol>
+    <symbol id="pearl-ico-cart" viewBox="0 0 24 24">
+      <path d="M3.2 4.6h2.2l2.1 9.7a1.6 1.6 0 0 0 1.6 1.3h7.8a1.6 1.6 0 0 0 1.55-1.2L20.2 8H6"/>
+      <circle cx="9.6" cy="19.1" r="1.3"/>
+      <circle cx="17" cy="19.1" r="1.3"/>
+    </symbol>
+    <symbol id="pearl-ico-bag" viewBox="0 0 24 24">
+      <path d="M6.3 8.2h11.4l.9 10.3a1.7 1.7 0 0 1-1.7 1.9H7.1a1.7 1.7 0 0 1-1.7-1.9l.9-10.3Z"/>
+      <path d="M9 8.2V6.7a3 3 0 0 1 6 0v1.5"/>
+    </symbol>
+    <symbol id="pearl-ico-spark" viewBox="0 0 24 24">
+      <path d="M11.4 4.2c.6 4.4 2.8 6.6 7.2 7.2-4.4.6-6.6 2.8-7.2 7.2-.6-4.4-2.8-6.6-7.2-7.2 4.4-.6 6.6-2.8 7.2-7.2Z"/>
+      <path d="M18.7 3.4c.2 1.2.7 1.7 1.9 1.9-1.2.2-1.7.7-1.9 1.9-.2-1.2-.7-1.7-1.9-1.9 1.2-.2 1.7-.7 1.9-1.9Z" stroke-width="1.2"/>
+    </symbol>
+    <symbol id="pearl-ico-layers" viewBox="0 0 24 24">
+      <path d="M12 3.8 3.8 8l8.2 4.2L20.2 8 12 3.8Z"/>
+      <path d="M3.8 12.2 12 16.4l8.2-4.2"/>
+      <path d="M3.8 16.2 12 20.4l8.2-4.2"/>
+    </symbol>
+    <symbol id="pearl-ico-route" viewBox="0 0 24 24">
+      <path d="M4.2 8h4.9c1.4 0 2.5.7 3.2 1.8l1.6 2.4c.7 1.1 1.8 1.8 3.2 1.8h2.4"/>
+      <path d="m17.2 11.2 3 2.8-3 2.8"/>
+      <circle cx="4" cy="8" r="1.5" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="pearl-ico-terminal" viewBox="0 0 24 24">
+      <rect x="3.2" y="4.2" width="17.6" height="15.6" rx="3"/>
+      <path d="m7.3 9.1 2.8 2.4-2.8 2.5"/>
+      <path d="M12.6 14.2h4"/>
+    </symbol>
+    <symbol id="pearl-ico-shield" viewBox="0 0 24 24">
+      <path d="M12 3.4 5.6 5.9v5.5c0 4.2 2.6 7.5 6.4 9.2 3.8-1.7 6.4-5 6.4-9.2V5.9L12 3.4Z"/>
+      <path d="m9 11.9 2.1 2.1 3.9-4"/>
+    </symbol>
+    <symbol id="pearl-ico-chevron" viewBox="0 0 24 24">
+      <path d="m6.5 9.2 5.5 5.4 5.5-5.4"/>
+    </symbol>
+    <symbol id="pearl-ico-copy" viewBox="0 0 24 24">
+      <rect x="8.5" y="8.5" width="11" height="11.5" rx="2.2"/>
+      <path d="M15.5 8.5V6.6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.6a2 2 0 0 0 2 2h2.5"/>
+    </symbol>
+    <symbol id="pearl-ico-check" viewBox="0 0 24 24">
+      <path d="m5 12.6 4.5 4.4L19 6.8"/>
+    </symbol>
+  </defs>
+</svg>
+
+<header class="bar">
+    <div class="brand">
+      <svg class="crab" viewBox="0 0 36 36" role="img" aria-label="Crabbro crab mark">
+        <path class="crab-shell" d="M9.9 19.2c-.2-4.8 2.9-7.9 8.1-7.9s8.3 3.1 8.1 7.9c-.1 4-2.8 6.6-8.1 6.6s-8-2.6-8.1-6.6Z"/>
+        <g class="crab-stroke">
+          <path d="M14.3 12c-.5-1.4-.9-2.4-1.6-3.4"/>
+          <path d="M21.7 12c.5-1.4.9-2.4 1.6-3.4"/>
+          <path d="M10.6 16.4c-1.9-.4-3.4-1.5-4.6-3.1"/>
+          <path d="M6 13.3C4 13 2.4 11.4 2.4 9.5c0-1.8 1.6-2.9 3.2-2.2 1.3.6 1.9 2.1 1.4 3.6"/>
+          <path d="M6 13.3c-1.1-.4-1.8-1.2-2.1-2.3"/>
+          <path d="M25.4 16.4c1.9-.4 3.4-1.5 4.6-3.1"/>
+          <path d="M30 13.3c2-.3 3.6-1.9 3.6-3.8 0-1.8-1.6-2.9-3.2-2.2-1.3.6-1.9 2.1-1.4 3.6"/>
+          <path d="M30 13.3c1.1-.4 1.8-1.2 2.1-2.3"/>
+          <path d="M10.4 20.2c-1.7.1-3 .8-4 1.9"/>
+          <path d="M10.9 22.6c-1.3.2-2.4.9-3.1 1.8"/>
+          <path d="M12.4 24.8c-.9.5-1.6 1.2-2 2.1"/>
+          <path d="M25.6 20.2c1.7.1 3 .8 4 1.9"/>
+          <path d="M25.1 22.6c1.3.2 2.4.9 3.1 1.8"/>
+          <path d="M23.6 24.8c.9.5 1.6 1.2 2 2.1"/>
+          <path d="M16.3 20.5c1 .8 2.4.8 3.4 0" stroke-width="1.7"/>
+        </g>
+        <circle class="crab-fill" cx="12.7" cy="7.9" r="1.75"/>
+        <circle class="crab-fill" cx="23.3" cy="7.9" r="1.75"/>
+      </svg>
+      <div class="brand-copy">
+        <div class="brand-name">Crabbro</div>
+        <div class="brand-sub">Network inspector</div>
+      </div>
+    </div>
+
+    <div class="capture">
+      <div class="capture-copy">
+        <div class="capture-label" id="pearl-record-label">Recording</div>
+        <div class="capture-status" id="pearl-capture-status" aria-live="polite"><span class="capture-dot" aria-hidden="true"></span><span id="pearl-capture-status-text">Capturing</span></div>
+      </div>
+      <button class="record-control" id="pearl-record-toggle" type="button" role="switch" aria-checked="true" aria-labelledby="pearl-record-label" aria-describedby="pearl-capture-note">
+        <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+      </button>
+    </div>
+    <p class="capture-note" id="pearl-capture-note">Listening on Proxy :23880 and Gateway :23881.</p>
+
+<div class="test-type">
+ <div class="typebox"><select id="cb-font" aria-label="Interface font"><option value="System">System</option><option value="Inter" disabled>Inter</option><option value="Geist" disabled>Geist</option></select><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg></div>
+ <div class="modes" role="group" aria-label="Appearance">
+   <button type="button" data-mode="day" aria-pressed="true" aria-label="Light" data-tooltip="Light"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+   <button type="button" data-mode="night" aria-pressed="false" aria-label="Dark" data-tooltip="Dark"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 14A9 9 0 0 1 10 3.2a9 9 0 1 0 10.8 10.8Z"/></svg></button>
+ </div>
+</div>
+</header>
+<div class="ruler" aria-label="Request timeline">
+ <div class="lane-names"><span>Selected</span><span class="mono" id="cb-time">14:32:08</span><span>Proxy</span><small>:23880</small><span>Gateway</span><small>:23881</small></div>
+ <div class="scale"><div class="ticks"><span>14:29</span><span>14:30</span><span>14:31</span><span>14:32</span></div><div id="cb-events"></div></div>
+</div>
+<div class="app">
+  <section class="traffic-pane" aria-labelledby="pearl-list-title">
+    <nav class="source-nav" aria-label="Traffic source">
+      <button class="all-btn is-active" type="button" data-filter="all" aria-pressed="true">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#pearl-ico-list"></use></svg>
+        <span>All traffic</span>
+        <span class="nav-count" id="pearl-all-count">7</span>
+      </button>
+      <div class="source-label" id="pearl-source-label">Sources</div>
+      <div class="topology" role="group" aria-label="Source filters">
+        <div class="peer-row">
+          <button class="peer" type="button" data-filter="proxy" aria-pressed="false" aria-label="Proxy source on port 23880, 5 requests">
+            <span class="peer-top"><span class="peer-name">Proxy</span><span class="peer-count">5</span></span>
+            <span class="peer-port">:23880</span>
+          </button>
+          <button class="peer" type="button" data-filter="gateway" aria-pressed="false" aria-label="Gateway source on port 23881, 5 requests">
+            <span class="peer-top"><span class="peer-name">Gateway</span><span class="peer-count">5</span></span>
+            <span class="peer-port">:23881</span>
+          </button>
+        </div>
+        <div class="offload-row">
+          <svg class="connector" viewBox="0 0 176 46" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <path d="M42 0c0 7 4 12 13 15"/>
+            <path d="M121 15c9-3 13-8 13-15"/>
+            <path d="M130.5 5.5 134 2l3.5 3.5"/>
+          </svg>
+          <button class="offload-btn" type="button" data-filter="offload" aria-pressed="false" aria-label="Offload path from Proxy to Gateway, 3 requests">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#pearl-ico-route"></use></svg>
+            <span>Offload</span>
+            <span class="nav-count">3</span>
+          </button>
+        </div>
+      </div>
+      <p class="topology-caption">Offload requests also count under Proxy and Gateway.</p>
+    </nav>
+    <div class="list-head">
+      <div class="list-head-row">
+        <h1 class="list-title" id="pearl-list-title">All traffic</h1>
+        <span class="list-count" id="pearl-list-count">7 shown</span>
+      </div>
+      <div class="list-sub"><span class="live-dot" id="pearl-live-dot" aria-hidden="true"></span><span id="pearl-list-status">Live capture across both entry points</span></div>
+    </div>
+    <div class="traffic-list" id="pearl-traffic-list" role="listbox" aria-label="Traffic requests" tabindex="-1"></div>
+    <div class="list-foot">
+      <span class="foot-hint"><span class="foot-arrow" aria-hidden="true">↑</span><span class="foot-arrow" aria-hidden="true">↓</span> select</span>
+      <span class="foot-origin" id="pearl-list-origin">Proxy :23880 · Gateway :23881</span>
+    </div>
+  </section>
+
+  <main class="detail-pane" aria-labelledby="pearl-detail-title">
+    <div class="detail-head">
+      <div class="detail-heading">
+        <div class="eyebrow">Request detail</div>
+        <h2 class="detail-title" id="pearl-detail-title">POST /v1/messages</h2>
+        <div class="detail-meta">
+          <code id="pearl-detail-id">req_01J9K4M8X2P7</code>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <span id="pearl-detail-client">Claude Code</span>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <span id="pearl-detail-time" class="mono">14:32:08</span>
+        </div>
+      </div>
+      <div class="detail-verdict is-good" id="pearl-detail-verdict">
+        <span class="verdict-dot" aria-hidden="true"></span>
+        <span id="pearl-detail-verdict-text">Recovered</span>
+        <span class="verdict-code" id="pearl-detail-code">200</span>
+      </div>
+    </div>
+
+    <div class="detail-body" id="pearl-detail-body">
+      <section class="hero" aria-label="Latency summary">
+        <div class="hero-total">
+          <div class="section-label">Total latency</div>
+          <div class="hero-readout"><span class="hero-value" id="pearl-hero-value">1.24</span><span class="hero-unit">s</span></div>
+          <div class="hero-note" id="pearl-hero-note">2 attempts · failover</div>
+        </div>
+        <figure class="waterfall" id="pearl-waterfall" aria-label="Timing waterfall">
+          <figcaption class="wf-head"><span class="section-label">Timing waterfall</span><span class="wf-total" id="pearl-wf-total">0 → 1.24 s</span></figcaption>
+          <div class="wf-track" id="pearl-wf-track" role="img" aria-label="Anthropic 429 took 180 ms, then Bedrock 200 took 1.06 s. Total 1.24 s.">
+            <span class="wf-seg is-fail" style="flex: 180 1 0"></span><span class="wf-seg is-ok" style="flex: 1060 1 0"></span>
+          </div>
+          <div class="wf-axis" aria-hidden="true"><span id="pearl-wf-start">0 ms</span><span id="pearl-wf-end">1.24 s</span></div>
+          <div class="wf-legend" id="pearl-wf-legend">
+            <span class="wf-key"><span class="wf-swatch is-fail"></span><span class="wf-key-name">Anthropic 429</span><span class="wf-key-ms">180 ms</span></span>
+            <span class="wf-key"><span class="wf-swatch is-ok"></span><span class="wf-key-name">Bedrock 200</span><span class="wf-key-ms">1.06 s</span></span>
+          </div>
+        </figure>
+      </section>
+
+      <section class="timeline-section" aria-labelledby="pearl-timeline-label">
+        <div class="section-head"><h3 class="section-label" id="pearl-timeline-label">Execution timeline</h3><span class="section-meta" id="pearl-timeline-meta">5 nodes · 2 attempts</span></div>
+        <ol class="timeline" id="pearl-timeline"></ol>
+      </section>
+
+      <section class="evidence-section" aria-labelledby="pearl-evidence-label">
+        <div class="section-head"><h3 class="section-label" id="pearl-evidence-label">Evidence</h3><span class="section-meta">Sanitized · secrets redacted</span></div>
+        <dl class="evidence" id="pearl-evidence"></dl>
+      </section>
+
+      <section class="ask" id="pearl-ask" aria-label="Investigation draft">
+        <button class="ask-toggle" id="pearl-ask-toggle" type="button" aria-expanded="false" aria-controls="pearl-ask-panel">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#pearl-ico-terminal"></use></svg>
+          <span class="ask-title">Ask agent</span>
+          <span class="ask-hint">Draft a read-only investigation</span>
+          <svg class="ico ask-chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#pearl-ico-chevron"></use></svg>
+        </button>
+        <div class="ask-panel" id="pearl-ask-panel" hidden>
+          <div class="ask-panel-head">
+            <span class="ask-panel-label">Investigation draft</span>
+            <button class="copy-btn" id="pearl-copy-btn" type="button">
+              <svg class="ico copy-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#pearl-ico-copy"></use></svg>
+              <svg class="ico check-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#pearl-ico-check"></use></svg>
+              <span id="pearl-copy-label">Copy</span>
+            </button>
+          </div>
+          <p class="ask-draft" id="pearl-ask-draft"></p>
+          <div class="copy-status" id="pearl-copy-status" role="status" aria-live="polite"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var root = document.getElementById('cb-pearl');
+  if (!root) return;
+
+  var reduceMotion = false;
+  try {
+    reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  } catch (err) {
+    reduceMotion = false;
+  }
+
+  var requests = [
+    {
+      id: 'req_01J9K4M8X2P7',
+      time: '14:32:08',
+      client: 'Claude Code',
+      method: 'POST',
+      path: '/v1/messages',
+      icon: 'chat',
+      source: 'offload',
+      proxy: true,
+      gateway: true,
+      offload: true,
+      route: 'coding-main',
+      totalMs: 1240,
+      finalCode: 200,
+      verdict: 'Recovered',
+      tone: 'recovered',
+      heroNote: '2 attempts · failover',
+      hops: [
+        { name: 'Anthropic', detail: 'Primary rate limited', code: 429, ms: 180, ok: false },
+        { name: 'Bedrock', detail: 'Failover succeeded', code: 200, ms: 1060, ok: true }
+      ],
+      summary: 'Anthropic throttled the first attempt; failover to Bedrock returned 200.',
+      error: '429 rate_limit_error — Anthropic rate-limited the call; policy rerouted to Bedrock.',
+      headers: [
+        { k: 'route', v: 'coding-main' },
+        { k: 'attempts', v: '2' },
+        { k: 'upstream', v: 'bedrock' },
+      ],
+      focus: 'Please inspect the trace, failover policy, and rate limits. Explain the fallback and report the chosen model. Exclude headers and bodies.'
+    },
+    {
+      id: 'req_01J9K3ZQ7A6V',
+      time: '14:31:37',
+      client: 'Storefront',
+      method: 'GET',
+      path: '/api/cart',
+      icon: 'cart',
+      source: 'proxy',
+      proxy: true,
+      gateway: false,
+      offload: false,
+      route: 'storefront',
+      totalMs: 6000,
+      finalCode: 502,
+      verdict: 'Failed',
+      tone: 'error',
+      heroNote: '1 attempt · timed out',
+      hops: [
+        { name: 'Cart service', detail: 'Upstream cart API · timed out', code: 502, ms: 6000, ok: false }
+      ],
+      summary: 'Cart service timed out after 6.00 s; the proxy returned 502 with no fallback.',
+      error: '502 upstream_timeout — no response headers within 6.00 s; no failover configured.',
+      headers: [
+        { k: 'route', v: 'storefront' },
+        { k: 'attempts', v: '1' },
+        { k: 'server', v: 'crabbro-proxy' },
+      ],
+      focus: 'Please inspect the proxy timeout settings, sanitized upstream response, and cart-service health around 14:31:37, then explain why the request timed out and whether a fallback path is appropriate.'
+    },
+    {
+      id: 'req_01J9K3V2M5QD',
+      time: '14:31:12',
+      client: 'Cursor',
+      method: 'POST',
+      path: '/v1/chat/completions',
+      icon: 'spark',
+      source: 'gateway',
+      proxy: false,
+      gateway: true,
+      offload: false,
+      route: 'realtime-eu',
+      totalMs: 640,
+      finalCode: 200,
+      verdict: 'Complete',
+      tone: 'ok',
+      heroNote: '1 attempt · direct',
+      hops: [
+        { name: 'OpenAI', detail: 'gpt-4.1-mini · streaming', code: 200, ms: 640, ok: true }
+      ],
+      summary: 'OpenAI returned 200 on the first attempt; no offload or failover was involved.',
+      error: null,
+      headers: [
+        { k: 'route', v: 'realtime-eu' },
+        { k: 'attempts', v: '1' },
+        { k: 'cache', v: 'miss' },
+      ],
+      focus: 'Please inspect the realtime-eu routing decision, cache lookup, and token accounting for this direct gateway call, then confirm why it was sent to OpenAI.'
+    },
+    {
+      id: 'req_01J9K3R8T1WC',
+      time: '14:30:46',
+      client: 'Claude Code',
+      method: 'POST',
+      path: '/v1/messages',
+      icon: 'chat',
+      source: 'offload',
+      proxy: true,
+      gateway: true,
+      offload: true,
+      route: 'coding-main',
+      totalMs: 880,
+      finalCode: 200,
+      verdict: 'Recovered',
+      tone: 'recovered',
+      heroNote: '2 attempts · failover',
+      hops: [
+        { name: 'Anthropic', detail: 'Primary rate limited', code: 429, ms: 140, ok: false },
+        { name: 'Vertex', detail: 'Failover succeeded', code: 200, ms: 740, ok: true }
+      ],
+      summary: 'Anthropic throttled the first attempt; failover to Vertex returned 200.',
+      error: '429 rate_limit_error — Anthropic rate-limited the call; failover policy retried on Vertex.',
+      headers: [
+        { k: 'route', v: 'coding-main' },
+        { k: 'attempts', v: '2' },
+        { k: 'upstream', v: 'vertex' },
+      ],
+      focus: 'Please inspect the trace and failover policy for this shorter retry, then compare its 140 ms rate-limit response with the earlier Anthropic failure and confirm the Vertex response was complete.'
+    },
+    {
+      id: 'req_01J9K3N4C9BF',
+      time: '14:30:21',
+      client: 'Storefront',
+      method: 'POST',
+      path: '/api/checkout',
+      icon: 'bag',
+      source: 'proxy',
+      proxy: true,
+      gateway: false,
+      offload: false,
+      route: 'storefront',
+      totalMs: 412,
+      finalCode: 200,
+      verdict: 'Complete',
+      tone: 'ok',
+      heroNote: '1 attempt · proxy only',
+      hops: [
+        { name: 'Checkout API', detail: 'Order created · payment authorized', code: 200, ms: 412, ok: true }
+      ],
+      summary: 'Checkout succeeded on the first attempt; the call stayed at the proxy.',
+      error: null,
+      headers: [
+        { k: 'route', v: 'storefront' },
+        { k: 'attempts', v: '1' },
+        { k: 'cache-control', v: 'no-store' },
+      ],
+      focus: 'Please inspect the proxy access log and sanitized response for this checkout call, then confirm the upstream latency breakdown and which proxy rule matched.'
+    },
+    {
+      id: 'req_01J9K3H6B4SA',
+      time: '14:29:57',
+      client: '索引服务',
+      method: 'POST',
+      path: '/v1/responses',
+      icon: 'layers',
+      source: 'offload',
+      proxy: true,
+      gateway: true,
+      offload: true,
+      route: 'summary-fast',
+      totalMs: 230,
+      finalCode: 200,
+      verdict: 'Complete',
+      tone: 'ok',
+      heroNote: '1 attempt · via Offload',
+      hops: [
+        { name: 'OpenAI', detail: 'gpt-4.1-mini · short summary', code: 200, ms: 230, ok: true }
+      ],
+      summary: 'OpenAI returned a summary on the first attempt.',
+      error: null,
+      headers: [
+        { k: 'route', v: 'summary-fast' },
+        { k: 'attempts', v: '1' },
+        { k: 'upstream', v: 'openai' },
+      ],
+      focus: 'Please inspect the offload handoff, summary-fast routing decision, and token usage. Confirm whether the response completed.'
+    },
+    {
+      id: 'req_01J9K3D2F8XK',
+      time: '14:29:34',
+      client: 'Pulse',
+      method: 'POST',
+      path: '/v1/responses',
+      icon: 'spark',
+      source: 'gateway',
+      proxy: false,
+      gateway: true,
+      offload: false,
+      route: 'realtime-us',
+      totalMs: 508,
+      finalCode: 200,
+      verdict: 'Complete',
+      tone: 'ok',
+      heroNote: '1 attempt · direct',
+      hops: [
+        { name: 'Azure OpenAI', detail: 'gpt-4.1 · Responses API', code: 200, ms: 508, ok: true }
+      ],
+      summary: 'Responses call completed on the first attempt with no offload or failover.',
+      error: null,
+      headers: [
+        { k: 'route', v: 'realtime-us' },
+        { k: 'attempts', v: '1' },
+        { k: 'cache', v: 'miss' },
+      ],
+      focus: 'Please inspect the realtime-us routing decision, cache lookup, and usage record for this Responses call, then confirm the upstream latency breakdown.'
+    }
+  ];
+  requests.push(Object.assign({},requests[2],{id:"req_01J9K2X9L5FP",time:"14:29:06",client:"Cursor"}),Object.assign({},requests[5],{id:"req_01J9K2T7A6YN",time:"14:28:44",client:"Notes"}));
+  const modeButtons=root.querySelectorAll("[data-mode]"), fontSelect=root.querySelector("#cb-font");
+  function applyMode(mode){
+    root.dataset.appearance=mode;
+    modeButtons.forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.mode===mode)));
+  }
+  modeButtons.forEach(b=>b.addEventListener("click",()=>applyMode(b.dataset.mode)));
+  applyMode(matchMedia("(prefers-color-scheme: dark)").matches?"night":"day");
+  fontSelect.addEventListener("change",()=>{root.dataset.face=fontSelect.value});
+  function checkFaces(){
+    for(const opt of Array.from(fontSelect.options).slice(1)){
+      document.fonts.load("500 13px "+opt.value,"Gateway").then(fs=>{if(fs.length)opt.disabled=false}).catch(()=>{});
+    }
+  }
+  document.fonts.ready.then(checkFaces);
+  window.addEventListener("load",checkFaces,{once:true});
+  const rail=root.querySelector("#cb-events");
+  function updateRail(){
+    root.querySelector("#cb-time").textContent=getSelected().time;
+    const events=visibleRequests();
+    rail.replaceChildren();
+    for(const req of events){
+      const b=document.createElement("button");
+      b.type="button";b.className="impulse"+(req.tone==="error"?" error":"");
+      const [hour,minute,second]=req.time.split(":").map(Number);
+      b.style.left=(((minute-28)*60+second-30)/240*100)+"%";
+      b.dataset.tooltip=req.time+" · "+req.client+" · "+req.finalCode;
+      b.setAttribute("aria-label",req.time+" "+req.client+" "+req.path);
+      b.setAttribute("aria-pressed",String(req.id===selectedId));
+      if(req.proxy)b.appendChild(document.createElement("i"));
+      if(req.gateway)b.appendChild(document.createElement("i")).className="g";
+      b.addEventListener("click",()=>selectRequest(req.id,true));
+      rail.appendChild(b);
+    }
+  }
+
+  var filterMeta = {
+    all: {
+      title: 'All traffic',
+      live: 'Live capture across both entry points',
+      paused: 'Capture paused · showing retained requests',
+      origin: 'Proxy :23880 · Gateway :23881'
+    },
+    proxy: {
+      title: 'Proxy',
+      live: 'Ingress on :23880 · includes offload',
+      paused: 'Capture paused · ingress on :23880',
+      origin: 'Proxy :23880'
+    },
+    gateway: {
+      title: 'Gateway',
+      live: 'Ingress on :23881 · direct + offload',
+      paused: 'Capture paused · ingress on :23881',
+      origin: 'Gateway :23881'
+    },
+    offload: {
+      title: 'Offload',
+      live: 'Proxy :23880 · Gateway :23881',
+      paused: 'Capture paused · offload path retained',
+      origin: 'Offload · :23880 → :23881'
+    }
+  };
+
+  var selectedId = 'req_01J9K4M8X2P7';
+  var currentFilter = 'all';
+  var recording = true;
+  var askOpen = false;
+  var lastDetailId = null;
+  var copyTimer = null;
+  var copyBusy = false;
+
+  function qs(selector) { return root.querySelector(selector); }
+
+  var els = {
+    recordToggle: qs('#pearl-record-toggle'),
+    captureStatusText: qs('#pearl-capture-status-text'),
+    captureNote: qs('#pearl-capture-note'),
+    filterButtons: Array.prototype.slice.call(root.querySelectorAll('[data-filter]')),
+    topology: qs('.topology'),
+    allCount: qs('#pearl-all-count'),
+    listTitle: qs('#pearl-list-title'),
+    listCount: qs('#pearl-list-count'),
+    listStatus: qs('#pearl-list-status'),
+    listOrigin: qs('#pearl-list-origin'),
+    list: qs('#pearl-traffic-list'),
+    detailTitle: qs('#pearl-detail-title'),
+    detailId: qs('#pearl-detail-id'),
+    detailClient: qs('#pearl-detail-client'),
+    detailTime: qs('#pearl-detail-time'),
+    verdict: qs('#pearl-detail-verdict'),
+    verdictText: qs('#pearl-detail-verdict-text'),
+    verdictCode: qs('#pearl-detail-code'),
+    heroValue: qs('#pearl-hero-value'),
+    heroNote: qs('#pearl-hero-note'),
+    wfTotal: qs('#pearl-wf-total'),
+    wfTrack: qs('#pearl-wf-track'),
+    wfStart: qs('#pearl-wf-start'),
+    wfEnd: qs('#pearl-wf-end'),
+    wfLegend: qs('#pearl-wf-legend'),
+    timelineMeta: qs('#pearl-timeline-meta'),
+    timeline: qs('#pearl-timeline'),
+    evidence: qs('#pearl-evidence'),
+    ask: qs('#pearl-ask'),
+    askToggle: qs('#pearl-ask-toggle'),
+    askPanel: qs('#pearl-ask-panel'),
+    draft: qs('#pearl-ask-draft'),
+    copyBtn: qs('#pearl-copy-btn'),
+    copyLabel: qs('#pearl-copy-label'),
+    copyStatus: qs('#pearl-copy-status')
+  };
+
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+
+  function formatSeconds(ms) {
+    return (ms / 1000).toFixed(2) + ' s';
+  }
+
+  function formatDuration(ms) {
+    return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(2) + ' s';
+  }
+
+  function getSelected() {
+    for (var i = 0; i < requests.length; i++) {
+      if (requests[i].id === selectedId) return requests[i];
+    }
+    return requests[0];
+  }
+
+  function matchesFilter(req, filter) {
+    if (filter === 'all') return true;
+    return Boolean(req[filter]);
+  }
+
+  function visibleRequests() {
+    return requests.filter(function (req) { return matchesFilter(req, currentFilter); });
+  }
+
+  function sourceLabel(req) {
+    if (req.source === 'offload') return 'Offload';
+    if (req.source === 'proxy') return 'Proxy';
+    return 'Gateway';
+  }
+
+  function rowMarkup(req, selected) {
+    var stateClass = req.tone === 'error' ? 'is-error' : 'is-ok';
+    var aria = req.time + ', ' + req.client + ', ' + req.method + ' ' + req.path + ', ' + req.verdict + ' ' + req.finalCode + ', ' + formatSeconds(req.totalMs);
+    return '<button class="traffic-row' + (selected ? ' is-selected' : '') + '" type="button" role="option"' +
+      ' aria-selected="' + (selected ? 'true' : 'false') + '" tabindex="' + (selected ? '0' : '-1') + '"' +
+      ' data-id="' + esc(req.id) + '" aria-label="' + esc(aria) + '">' +
+      '<span class="row-icon" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24" focusable="false"><use href="#pearl-ico-' + esc(req.icon) + '"></use></svg></span>' +
+      '<span class="row-copy">' +
+        '<span class="row-title"><span class="row-method">' + esc(req.method) + '</span>' + esc(req.path) + '</span>' +
+        '<span class="row-sub">' + esc(req.client) + '<span class="row-sep">·</span>' + sourceLabel(req) + '</span>' +
+      '</span>' +
+      '<span class="row-result">' +
+        '<span class="row-latency">' + formatSeconds(req.totalMs) + '</span>' +
+        '<span class="row-state ' + stateClass + '"><span class="state-dot" aria-hidden="true"></span>' + esc(req.verdict) + '<span class="state-code">' + req.finalCode + '</span></span>' +
+      '</span>' +
+    '</button>';
+  }
+
+  function renderList() {
+    var visible = visibleRequests();
+    els.list.innerHTML = visible.map(function (req) {
+      return rowMarkup(req, req.id === selectedId);
+    }).join('');
+  }
+
+  function updateListHeader() {
+    var visible = visibleRequests();
+    var meta = filterMeta[currentFilter];
+    els.listTitle.textContent = meta.title;
+    els.listCount.textContent = visible.length + ' shown';
+    els.listStatus.textContent = recording ? meta.live : meta.paused;
+    els.listOrigin.textContent = meta.origin;
+    els.list.setAttribute('aria-label', meta.title + ' requests');
+    els.topology.classList.toggle('is-routed', currentFilter === 'offload');
+  }
+
+  function syncSourceCounts() {
+    var counts = { proxy: 0, gateway: 0, offload: 0 };
+    requests.forEach(function (req) {
+      if (req.proxy) counts.proxy++;
+      if (req.gateway) counts.gateway++;
+      if (req.offload) counts.offload++;
+    });
+    els.allCount.textContent = String(requests.length);
+    var proxyBtn = qs('[data-filter="proxy"]');
+    var gatewayBtn = qs('[data-filter="gateway"]');
+    var offloadBtn = qs('[data-filter="offload"]');
+    proxyBtn.querySelector('.peer-count').textContent = String(counts.proxy);
+    proxyBtn.setAttribute('aria-label', 'Proxy source on port 23880, ' + counts.proxy + ' requests');
+    gatewayBtn.querySelector('.peer-count').textContent = String(counts.gateway);
+    gatewayBtn.setAttribute('aria-label', 'Gateway source on port 23881, ' + counts.gateway + ' requests');
+    offloadBtn.querySelector('.nav-count').textContent = String(counts.offload);
+    offloadBtn.setAttribute('aria-label', 'Offload path from Proxy to Gateway, ' + counts.offload + ' requests');
+  }
+
+  function renderWaterfall(req) {
+    var aria = req.hops.map(function (hop) {
+      return hop.name + ' ' + hop.code + ' took ' + formatDuration(hop.ms);
+    }).join(', then ');
+    aria += '. Total ' + formatSeconds(req.totalMs) + '.';
+    els.wfTrack.setAttribute('aria-label', aria);
+    els.wfTrack.innerHTML = req.hops.map(function (hop) {
+      return '<span class="wf-seg ' + (hop.ok ? 'is-ok' : 'is-fail') + '" style="flex: ' + hop.ms + ' 1 0"></span>';
+    }).join('');
+    els.wfTotal.textContent = '0 → ' + formatSeconds(req.totalMs);
+    els.wfStart.textContent = '0 ms';
+    els.wfEnd.textContent = formatSeconds(req.totalMs);
+    els.wfLegend.innerHTML = req.hops.map(function (hop) {
+      return '<span class="wf-key"><span class="wf-swatch ' + (hop.ok ? 'is-ok' : 'is-fail') + '" aria-hidden="true"></span>' +
+        '<span class="wf-key-name">' + esc(hop.name) + ' ' + hop.code + '</span>' +
+        '<span class="wf-key-ms">' + formatDuration(hop.ms) + '</span></span>';
+    }).join('');
+  }
+
+  function renderTimeline(req) {
+    var nodes = [];
+    if (req.proxy) {
+      nodes.push({
+        name: 'Proxy :23880',
+        detail: req.client + (req.offload ? ' · offload enabled' : ' · handled at proxy'),
+        kind: 'infra',
+        meta: ''
+      });
+    }
+    if (req.offload) {
+      nodes.push({ name: 'Offload', detail: 'Secrets redacted', kind: 'infra', meta: '' });
+    }
+    if (req.gateway) {
+      nodes.push({
+        name: 'Gateway :23881',
+        detail: 'Route ' + req.route + (req.hops.length > 1 ? ' · failover' : ''),
+        kind: 'infra',
+        meta: ''
+      });
+    }
+    req.hops.forEach(function (hop) {
+      nodes.push({
+        name: hop.name,
+        detail: hop.detail,
+        kind: hop.ok ? 'ok' : 'fail',
+        meta: hop.code + ' · ' + formatDuration(hop.ms)
+      });
+    });
+
+    els.timelineMeta.textContent = nodes.length + ' nodes · ' + req.hops.length + (req.hops.length === 1 ? ' attempt' : ' attempts');
+    els.timeline.innerHTML = nodes.map(function (node) {
+      return '<li class="tl-node is-' + node.kind + '">' +
+        '<span class="tl-mark" aria-hidden="true"></span>' +
+        '<span class="tl-name">' + esc(node.name) + '</span>' +
+        '<span class="tl-detail" data-tooltip="' + esc(node.detail) + '">' + esc(node.detail) + '</span>' +
+        (node.meta ? '<span class="tl-meta">' + esc(node.meta) + '</span>' : '') +
+      '</li>';
+    }).join('');
+  }
+
+  function renderEvidence(req) {
+    var html = '';
+    html += '<div class="ev-row"><dt>Summary</dt><dd>' + esc(req.summary) + '</dd></div>';
+    html += '<div class="ev-row' + (req.error ? ' is-error-row' : '') + '"><dt>Error</dt><dd class="' + (req.error ? 'ev-error' : 'ev-none') + '">' +
+      (req.error ? esc(req.error) : 'None — upstream returned 200 on the first attempt.') + '</dd></div>';
+    html += '<div class="ev-row"><dt>Metadata</dt><dd><div class="ev-headers">' +
+      req.headers.map(function (header) {
+        return '<span class="ev-pair"><span class="ev-key">' + esc(header.k) + '</span><span class="ev-colon">:</span><span class="ev-val">' + esc(header.v) + '</span></span>';
+      }).join('') +
+      '</div></dd></div>';
+    els.evidence.innerHTML = html;
+  }
+
+  function flowSentence(req) {
+    if (req.offload) {
+      return 'It traveled Proxy :23880 → Offload → Gateway :23881 on route ' + req.route + '.';
+    }
+    if (req.gateway) {
+      return 'It entered Gateway :23881 directly on route ' + req.route + ', without using Proxy or Offload.';
+    }
+    return 'It entered Proxy :23880 only and was handled by route ' + req.route + '; no Offload or Gateway hop was involved.';
+  }
+
+  function hopsSentence(req) {
+    var parts = req.hops.map(function (hop, index) {
+      var dur = formatDuration(hop.ms);
+      if (req.hops.length === 1 || index === 0) {
+        return hop.name + ' returned ' + hop.code + ' in ' + dur;
+      }
+      if (hop.ok) {
+        return 'failover reached ' + hop.name + ' with ' + hop.code + ' in ' + dur;
+      }
+      return 'failover to ' + hop.name + ' returned ' + hop.code + ' in ' + dur;
+    });
+    return 'Upstream hops: ' + parts.join('; then ') + '.';
+  }
+
+  function buildDraft(req) {
+    var first = 'Using the Crabbro CLI in read-only mode, investigate request ' + req.id +
+      ' (' + req.method + ' ' + req.path + ' from ' + req.client + ' at ' + req.time + '). ' +
+      flowSentence(req) + ' ' + hopsSentence(req) +
+      ' Total latency was ' + formatSeconds(req.totalMs) + ' and the final status was ' + req.verdict + ' (' + req.finalCode + ').';
+    var second = req.focus + ' Do not replay the request or modify routing, credentials, or configuration.';
+    return first + '\n\n' + second;
+  }
+
+  function resetCopy() {
+    if (copyTimer) {
+      window.clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+    els.copyBtn.classList.remove('is-copied', 'is-fallback');
+    els.copyLabel.textContent = 'Copy';
+    els.copyStatus.classList.remove('is-error');
+    els.copyStatus.textContent = '';
+  }
+
+  function renderDetail() {
+    updateRail();
+    var req = getSelected();
+    if (!req) return;
+    els.detailTitle.textContent = req.method + ' ' + req.path;
+    els.detailId.textContent = req.id;
+    els.detailClient.textContent = req.client;
+    els.detailTime.textContent = req.time;
+    els.verdict.classList.toggle('is-error', req.tone === 'error');
+    els.verdict.classList.toggle('is-good', req.tone !== 'error');
+    els.verdictText.textContent = req.verdict;
+    els.verdictCode.textContent = String(req.finalCode);
+    els.heroValue.textContent = (req.totalMs / 1000).toFixed(2);
+    els.heroNote.textContent = req.heroNote;
+    renderWaterfall(req);
+    renderTimeline(req);
+    renderEvidence(req);
+    if (lastDetailId !== req.id) {
+      if(lastDetailId && !matchMedia("(prefers-reduced-motion: reduce)").matches) root.querySelector(".detail-head").animate([{opacity:.52,transform:"translateY(2px)"},{opacity:1,transform:"none"}],{duration:170,easing:"ease-out"});
+      resetCopy();
+      lastDetailId = req.id;
+    }
+    els.draft.textContent = buildDraft(req);
+  }
+
+  function setFilter(filter) {
+    if (!filterMeta[filter]) return;
+    currentFilter = filter;
+    els.filterButtons.forEach(function (btn) {
+      var active = btn.getAttribute('data-filter') === filter;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    var visible = visibleRequests();
+    if (!visible.some(function (req) { return req.id === selectedId; })) {
+      selectedId = visible.length ? visible[0].id : selectedId;
+    }
+    renderList();
+    renderDetail();
+    updateListHeader();
+  }
+
+  function selectRequest(id, focusAfter) {
+    if (id === selectedId) return;
+    selectedId = id;
+    Array.prototype.forEach.call(els.list.querySelectorAll('.traffic-row'), function (row) {
+      var active = row.getAttribute('data-id') === id;
+      row.classList.toggle('is-selected', active);
+      row.setAttribute('aria-selected', active ? 'true' : 'false');
+      row.tabIndex = active ? 0 : -1;
+    });
+    renderDetail();
+    if (focusAfter) {
+      var selectedRow = els.list.querySelector('.traffic-row.is-selected');
+      if (selectedRow) {
+        selectedRow.focus({ preventScroll: true });
+        selectedRow.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }
+
+  function renderRecording() {
+    qs("#pearl-record-label").textContent=recording?"Recording":"Paused";
+    root.setAttribute('data-recording', recording ? 'on' : 'off');
+    els.recordToggle.setAttribute('aria-checked', recording ? 'true' : 'false');
+    els.captureStatusText.textContent = recording ? 'Capturing' : 'Paused';
+    els.captureNote.textContent = recording
+      ? 'Listening on Proxy :23880 and Gateway :23881.'
+      : 'Capture paused. Existing history stays available.';
+    updateListHeader();
+  }
+
+  function legacyCopy(text) {
+    var area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.setAttribute('aria-hidden', 'true');
+    area.style.position = 'fixed';
+    area.style.top = '0';
+    area.style.left = '-9999px';
+    area.style.opacity = '0';
+    root.appendChild(area);
+    var copied = false;
+    try {
+      area.focus();
+      area.select();
+      area.setSelectionRange(0, area.value.length);
+      copied = document.execCommand('copy');
+    } catch (err) {
+      copied = false;
+    }
+    if (area.parentNode) area.parentNode.removeChild(area);
+    return copied;
+  }
+
+  function selectDraft() {
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(els.draft);
+      var selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } catch (err) {
+      /* Selection fallback is best-effort only. */
+    }
+  }
+
+  function showCopyResult(ok) {
+    if (copyTimer) window.clearTimeout(copyTimer);
+    els.copyStatus.classList.remove('is-error');
+    els.copyBtn.classList.remove('is-copied', 'is-fallback');
+    if (ok) {
+      els.copyBtn.classList.add('is-copied');
+      els.copyLabel.textContent = 'Copied';
+      els.copyStatus.textContent = 'Investigation draft copied to the clipboard.';
+      copyTimer = window.setTimeout(resetCopy, 1800);
+    } else {
+      els.copyBtn.classList.add('is-fallback');
+      els.copyLabel.textContent = 'Selected';
+      els.copyStatus.classList.add('is-error');
+      els.copyStatus.textContent = 'Clipboard is unavailable. Draft selected — press Cmd+C to copy.';
+      copyTimer = window.setTimeout(resetCopy, 3200);
+    }
+  }
+
+  async function handleCopy() {
+    if (copyBusy) return;
+    var req = getSelected();
+    if (!req) return;
+    var targetId = req.id;
+    var text = buildDraft(req);
+    var ok = false;
+    copyBusy = true;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch (err) {
+      ok = false;
+    }
+    if (!ok) ok = legacyCopy(text);
+    if (!ok) selectDraft();
+    copyBusy = false;
+    if (selectedId !== targetId || !askOpen) return;
+    if (!ok) els.copyBtn.focus({ preventScroll: true });
+    showCopyResult(ok);
+  }
+
+  els.filterButtons.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      setFilter(btn.getAttribute('data-filter'));
+    });
+  });
+
+  els.list.addEventListener('click', function (event) {
+    var target = event.target;
+    var row = target && target.closest ? target.closest('.traffic-row') : null;
+    if (!row || !els.list.contains(row)) return;
+    selectRequest(row.getAttribute('data-id'), false);
+  });
+
+  els.list.addEventListener('keydown', function (event) {
+    var key = event.key;
+    if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return;
+    var visible = visibleRequests();
+    if (!visible.length) return;
+    var index = 0;
+    for (var i = 0; i < visible.length; i++) {
+      if (visible[i].id === selectedId) { index = i; break; }
+    }
+    var next = index;
+    if (key === 'ArrowDown') next = Math.min(visible.length - 1, index + 1);
+    else if (key === 'ArrowUp') next = Math.max(0, index - 1);
+    else if (key === 'Home') next = 0;
+    else if (key === 'End') next = visible.length - 1;
+    event.preventDefault();
+    if (next !== index) selectRequest(visible[next].id, true);
+  });
+
+  els.recordToggle.addEventListener('click', function () {
+    recording = !recording;
+    renderRecording();
+  });
+
+  els.askToggle.addEventListener('click', function () {
+    askOpen = !askOpen;
+    els.askToggle.setAttribute('aria-expanded', askOpen ? 'true' : 'false');
+    els.ask.classList.toggle('is-open', askOpen);
+    els.askPanel.hidden = !askOpen;
+    if (askOpen) {
+      window.requestAnimationFrame(function () {
+        try {
+          els.ask.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' });
+        } catch (err) {
+          els.ask.scrollIntoView();
+        }
+      });
+    }
+  });
+
+  els.copyBtn.addEventListener('click', handleCopy);
+
+  syncSourceCounts();
+  renderList();
+  renderDetail();
+  renderRecording();
+  if(globalThis.Tweak){
+   const settings={size:13,row:48,weight:"500"};
+   const tweak=new Tweak({container:root,onChange:()=>{
+    root.style.setProperty("--cb-size",settings.size+"px");
+    root.style.setProperty("--cb-weight",settings.weight);
+    root.style.setProperty("--cb-row",settings.row+"px");
+   }});
+   tweak.addSlider(settings,"size",{label:"Path size",min:12,max:15,step:.5,unit:"px"});
+   tweak.addSelect(settings,"weight",{label:"Path weight",options:["400","500","600"]});
+   tweak.addSlider(settings,"row",{label:"Row height",min:44,max:64,step:2,unit:"px"});
+  }
+})();
+</script>
+</div>
