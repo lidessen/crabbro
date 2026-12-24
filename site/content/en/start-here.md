@@ -32,7 +32,7 @@ For HTTPS interception, see [HTTPS and MITM](https-and-mitm.md). JSON is the def
 
 ## Desktop app
 
-The native app provides Requests, Rules, Gateway, Trajectory, and Daemon pages. It can inspect captured traffic, edit rules, manage gateway settings, and control recording and MITM. `cmd/crabbro-ui` is the immediate-mode desktop app. `cmd/crabbro-web`
+The desktop app provides Requests, Rules, Gateway, Offload, Daemon, and Settings pages. It can inspect captured traffic, edit rules, manage gateway settings, and control recording and MITM. `cmd/crabbro-web`
 embeds the `web/` meowtail Web UI with MyGo and attaches to the same `/v1`
 Unix socket with TCP fallback. It accepts `--uds-path`, `--tcp-addr`, and
 `--api-token`; `--generate-ts` writes TypeScript bindings and exits. See the [control API and UI design](../../../docs/design/ui-api.md).

@@ -6,12 +6,10 @@ The wire contract is HTTP `/v1` over the owner-only Unix socket (`~/.crabbro/pro
 
 Go types live in `pkg/api`. `pkg/client` is the typed caller. Neither package imports a UI toolkit, and neither imports `internal/` (a test pins that), so the [MyGo](https://mygo.egoist.dev/docs/ui) native view depends on them and on nothing inside the daemon. The daemon keeps compiling against the same structs through aliases in `internal/shared`, `internal/inspect`, `internal/plugin`, and `internal/history`.
 
-The immediate-mode desktop view is `cmd/crabbro-ui`, in this module (`go` 1.27, which MyGo needs). A MyGo view is an immediate-mode function of app state, called every frame, and it may read state that another goroutine updates.
-
-Alongside it, `cmd/crabbro-web` embeds the `web/` meowtail Web UI with
-MyGo. It attaches to the same `/v1` Unix socket with TCP fallback; use
-`--uds-path`, `--tcp-addr`, and `--api-token` to configure the connection.
-`--generate-ts` writes TypeScript bindings and exits.
+The desktop host `cmd/crabbro-web` embeds the `web/` meowtail Web UI with
+MyGo (in this module, `go` 1.27). It attaches to the same `/v1` Unix socket
+with TCP fallback; use `--uds-path`, `--tcp-addr`, and `--api-token` to
+configure the connection. `--generate-ts` writes TypeScript bindings and exits.
 
 ## How the view should consume it
 
@@ -123,7 +121,7 @@ Resume with `?after=4` or the `Last-Event-ID: 4` header. Events with `id` less t
 
 ## What is deferred
 
-- MyGo's own packaging (`mygo.json`, signing, notarization, auto-update). `scripts/install.sh` builds `cmd/crabbro-ui` and installs it as the app's executable; a `mygo.json` bundle can replace that later.
+- MyGo's own packaging (`mygo.json`, signing, notarization, auto-update). `scripts/install.sh` builds `cmd/crabbro-web` and installs it as the app's executable (`Contents/MacOS/crabbro-ui` for upgrade compatibility); a `mygo.json` bundle can replace that later.
 - A TypeScript client. The UI calls Go directly.
 - Plugin inspect and invoke results stay free-form JSON because the host returns that.
 - Browser-extension or DevTools attribution. Header-derived sources are what `ListSources` returns today.

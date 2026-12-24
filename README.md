@@ -27,7 +27,7 @@ crabbro daemon start
 crabbro mitm install-ca
 ```
 
-Useful flags: `--native-ui`, `--app-dir ~/Applications`, `--prefix ~/.local/bin`, `--no-cli-link`, `--no-restart`, `--dry-run`, `--uninstall`.
+Useful flags: `--app-dir ~/Applications`, `--prefix ~/.local/bin`, `--no-cli-link`, `--no-restart`, `--dry-run`, `--uninstall`.
 
 `go install` still works if you only want the binaries on `PATH`:
 
@@ -505,12 +505,7 @@ is imported only in Vite development and is not embedded in the desktop binary.
 
 The development script builds and validates the frontend in a temporary package,
 builds the desktop host and daemon, and forwards arguments to the host.
-Both hosts accept `--uds-path`, `--tcp-addr`, `--api-token`, and `--open-view`.
-The web host also accepts `--generate-ts` to write TypeScript bindings and exit.
-
-For rollback, use `./scripts/dev-desktop.sh --native-ui` or
-`./scripts/install.sh --native-ui`. The original immediate-mode host is also
-available through `go run ./cmd/crabbro-ui`.
+The desktop host accepts `--uds-path`, `--tcp-addr`, `--api-token`, `--open-view`, and `--generate-ts` (write TypeScript bindings and exit).
 
 The native window has these pages:
 
@@ -540,14 +535,14 @@ keep running. Open Crabbro from the tray to restore the Dock icon and window.
 Choose Quit in the tray to stop the local detached daemon and exit the desktop
 app. A daemon run by a service manager keeps running under that manager.
 
-The default web host starts the daemon once on launch and keeps it running
+The desktop host starts the daemon once on launch and keeps it running
 when the window is hidden or the UI exits. On macOS its tray menu opens the
 window, quits the UI, or stops the detached daemon and quits.
-The native fallback retains its compact status and recording panel.
 
-`scripts/install.sh` builds the selected host and assembles the app bundle
-with the original icon and executable name (`Contents/MacOS/crabbro-ui`).
-The default build uses a fresh frontend and fails if the frontend build,
+`scripts/install.sh` builds `cmd/crabbro-web` and assembles the app bundle
+with the original icon and established executable name (`Contents/MacOS/crabbro-ui`)
+for Finder and upgrade compatibility.
+The build uses a fresh frontend and fails if the frontend build,
 embed validation, or host compilation fails. Installation leaves the prior
 bundle in place if any build step fails. Linux installation remains CLI-only.
 
@@ -572,8 +567,7 @@ go run ./examples/ui-client
 |---|---|
 | `cmd/crabbrod` | Daemon |
 | `cmd/crabbro` | CLI |
-| `cmd/crabbro-ui` | MyGo immediate-mode native desktop fallback |
-| `cmd/crabbro-web`, `web/` | MyGo-embedded meowtail UI (default Crabbro.app window) |
+| `cmd/crabbro-web`, `web/` | MyGo-embedded meowtail UI (`Crabbro.app` window) |
 | `pkg/api` | `/v1` JSON types shared by the daemon and clients |
 | `pkg/client` | Typed control-socket client (`Subscribe`, trajectory, scope, rules) |
 | `examples/ui-client` | Prints the trajectory and the live event stream |

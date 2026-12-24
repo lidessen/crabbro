@@ -3,7 +3,7 @@ import type { View } from "../navigation";
 
 export function Sprite() { return <svg class="pearl-sprite" aria-hidden="true" focusable="false" width="0" height="0">
   <defs>
-    {/* Lucide (ISC), matching cmd/crabbro-ui/icons.go. */}
+    {/* Lucide (ISC). */}
     <symbol id="pearl-ico-list" viewBox="0 0 24 24" stroke-width="2">
       <line x1="8" x2="21" y1="6" y2="6"/>
       <line x1="8" x2="21" y1="12" y2="12"/>

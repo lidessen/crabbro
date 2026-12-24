@@ -24,7 +24,6 @@ LINK_CLI=1
 DRY_RUN=0
 UNINSTALL=0
 NO_RESTART=0
-NATIVE_UI=0
 WAS_UI_RUNNING=0
 WAS_DAEMON_RUNNING=0
 WAS_LAUNCHD_MANAGED=0
@@ -40,7 +39,6 @@ Build this checkout and install it locally.
   --prefix DIR      CLI location. A path ending in /bin is used as-is; otherwise
                     DIR/bin is used. On macOS, if --app-dir is omitted and DIR's
                     name is Applications, DIR is also where the .app is placed.
-  --native-ui       Build the legacy native desktop host (macOS).
   --no-cli-link     Do not link crabbro onto PATH.
   --no-restart      Do not restart components after installation.
   --dry-run         Print the actions and do not change disk or stop processes.
@@ -144,11 +142,7 @@ build_bins() {
 		CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$out/crabbrod" ./cmd/crabbrod
 		CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$out/crabbro-plugin-host" ./cmd/crabbro-plugin-host
 		if [[ "$OS" == "Darwin" ]]; then
-			if [[ "$NATIVE_UI" -eq 1 ]]; then
-				"$ROOT/scripts/build-desktop.sh" "$out/crabbro-ui" --native-ui -ldflags "$ldflags"
-			else
-				"$ROOT/scripts/build-desktop.sh" "$out/crabbro-ui" -ldflags "$ldflags"
-			fi
+			"$ROOT/scripts/build-desktop.sh" "$out/crabbro-ui" -ldflags "$ldflags"
 		fi
 	)
 }
@@ -315,7 +309,7 @@ assemble_app() {
 Crabbro ${VERSION} (${COMMIT})
 
 Contents/MacOS holds:
-  crabbro-ui              the desktop UI (selected host)
+  crabbro-ui              the desktop UI (cmd/crabbro-web)
   crabbro                 CLI
   crabbrod                daemon
   crabbro-plugin-host     plugin host entry
@@ -382,11 +376,7 @@ install_macos() {
 	if [[ "$DRY_RUN" -eq 1 ]]; then
 		log "dry-run: would build into a temp dir and assemble ${APP_NAME}.app"
 		log "dry-run: bundle id ${BUNDLE_ID}, version ${VERSION} (${COMMIT}), desktop executable crabbro-ui"
-		if [[ "$NATIVE_UI" -eq 1 ]]; then
-			log "dry-run: would build cmd/crabbro-ui (native fallback)"
-		else
-			log "dry-run: would build frontend and cmd/crabbro-web (required)"
-		fi
+		log "dry-run: would build frontend and cmd/crabbro-web (required)"
 		log "dry-run: would replace ${APP_DIR}/${APP_NAME}.app"
 		link_cli_into "$CLI_DIR" "${APP_DIR}/${APP_NAME}.app/Contents/MacOS"
 		codesign_and_unquarantine "${APP_DIR}/${APP_NAME}.app"
@@ -481,10 +471,6 @@ while [[ $# -gt 0 ]]; do
 		[[ $# -ge 2 ]] || die "--prefix needs a directory"
 		PREFIX="$2"
 		shift 2
-		;;
-	--native-ui)
-		NATIVE_UI=1
-		shift
 		;;
 	--no-cli-link)
 		LINK_CLI=0

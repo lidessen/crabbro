@@ -25,7 +25,7 @@ func TestDesktopIconPolicy(t *testing.T) {
 }
 
 func TestEmbeddedBrand(t *testing.T) {
-	original, err := os.ReadFile("../crabbro-ui/logo.png")
+	original, err := os.ReadFile("logo.png")
 	if err != nil {
 		t.Fatal(err)
 	}

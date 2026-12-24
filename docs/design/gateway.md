@@ -786,7 +786,7 @@ JSON output by default; `--pretty` for operator tables:
 - `crabbro config draft|validate|commit|discard --gateway-plan <id>` / `--gateway-route <id>`.
 - `crabbrod` startup flags: `--gateway-addr` (default `127.0.0.1:23881`, `"off"` disables), `--gateway-token`, `--gateway-capture` (`preview | metadata-only | off`, default `preview`), `--gateway-max-request-body` (default `32MiB`), `--gateway-usage-retention` (default `90d`).
 
-### 9.3 Desktop UI (`cmd/crabbro-ui`)
+### 9.3 Desktop UI (`cmd/crabbro-web`)
 
 Using only `pkg/api` and `pkg/client` (no `internal/` imports):
 - **Requests tab:** Add a filter pill (`All | Proxy | Gateway`); when selecting a gateway exchange, display the route badge, chosen `(plan, model)`, protocol translation indicator (`native` vs `translated` vs `emulated`), per-attempt timeline, token/cache breakdown, and `RouteDecision` candidate scores.
@@ -826,8 +826,8 @@ Using only `pkg/api` and `pkg/client` (no `internal/` imports):
 
 ### Phase 4: Desktop UI and Polish
 - Add `pkg/client` typed gateway and secret methods.
-- Extend `cmd/crabbro-ui` Requests detail view and add the Gateway tab.
-- **Exit criteria:** `cmd/crabbro-ui` screenshot tests and full `go test ./...` green.
+- Extend the desktop UI Requests detail view and add the Gateway tab.
+- **Exit criteria:** desktop UI tests and full `go test ./...` green.
 
 ### Direct plan addressing
 

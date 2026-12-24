@@ -15,7 +15,7 @@ type recordingState struct {
 }
 
 func manualRecording(s *api.Session) bool {
-	// The native UI distinguishes implicit scope sessions by name.
+	// Implicit scope sessions are distinguished by name.
 	return s != nil && s.Recording && s.Name != "scope"
 }
 

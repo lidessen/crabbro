@@ -159,5 +159,5 @@ To make everyday plans concise while keeping `Plan.Models` (`map[string]*ModelSp
 
 ### M1 Non-Commitments & Follow-Up Assumptions
 - **Model metadata accuracy:** M1 specifies the catalog schema and merge contract, not per-model parameter values. Each built-in provider's model IDs, `contextWindow`, `maxOutputTokens`, supported `endpoints`, and `capabilities` must be verified against live probes (`skills/crabbro-model-curation/SKILL.md`) when implementing M2a.
-- **Out of scope for M2/M3:** Desktop/Web UI (`crabbro-ui`, `crabbro-web`) visual diffing of inherited vs overridden plan fields, new credential storage systems, and automatic upstream `/v1/models` scraping.
+- **Out of scope for M2/M3:** Desktop/Web UI (`crabbro-web`) visual diffing of inherited vs overridden plan fields, new credential storage systems, and automatic upstream `/v1/models` scraping.
 - **Hot-path RPC latency:** M3a assumes imperative JS `adaptAttempt` hooks are rare and bounded (`<=200ms`), while routine plugins use declarative catalog `extraBody` / `requestTransform` with zero RPC; actual Node worker overhead should be benchmarked in M3a.

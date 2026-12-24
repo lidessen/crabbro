@@ -2,18 +2,13 @@
 # Build the desktop host with a freshly built, validated frontend.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-out="${1:?Usage: build-desktop.sh OUTPUT [--native-ui] [go build flags]}"
+out="${1:?Usage: build-desktop.sh OUTPUT [go build flags]}"
 shift
 case "$out" in
 	/*) ;;
 	*) out="$PWD/$out" ;;
 esac
 cd "$ROOT"
-if [[ "${1:-}" == "--native-ui" ]]; then
-	shift
-	CGO_ENABLED=0 go build -trimpath "$@" -o "$out" ./cmd/crabbro-ui
-	exit
-fi
 
 # Stage inside the module for internal imports, outside normal ./... discovery.
 # Never overwrite the checked-in embed assets while building a desktop binary.
