@@ -1,4 +1,4 @@
-import type { RequestDetail, RecordingState, SecretSummary } from "./bridge";
+import type { CaptureBrowserResult, RequestDetail, RecordingState, SecretSummary } from "./bridge";
 import type { OffloadRule, Rule, Snapshot } from "./data";
 import type {
   ExchangeView,
@@ -921,4 +921,8 @@ export async function startRecording(): Promise<RecordingState> {
 export async function stopRecording(_id: string): Promise<RecordingState> {
   state.recording = { recording: false, id: "" };
   return { ...state.recording };
+}
+
+export async function openCaptureBrowser(_url = ""): Promise<CaptureBrowserResult> {
+  throw new Error("Capture Browser requires the Crabbro desktop app");
 }

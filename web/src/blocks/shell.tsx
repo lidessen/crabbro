@@ -1,6 +1,7 @@
 import { mapSignal, signal } from "meowjsx/signal";
+import { openCaptureBrowser, type CaptureBrowserResult } from "../bridge";
 import { theme } from "../data";
-import { Crab, SelectChevron, Sprite, ViewIcon } from "./workbench-icons";
+import { Crab, Icon, SelectChevron, Sprite, ViewIcon } from "./workbench-icons";
 import {
   RequestsView, effectiveRecording, recordingBusy, recordingErrorSignal, toggleRecording,
 } from "./requests-view";
@@ -79,7 +80,135 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 }
 
-function Header() {
+export const DEFAULT_CAPTURE_BROWSER_URL = "https://example.com";
+export const captureBrowserOpenSignal = signal(false);
+export const captureBrowserUrlSignal = signal(DEFAULT_CAPTURE_BROWSER_URL);
+export const captureBrowserBusySignal = signal(false);
+export const captureBrowserErrorSignal = signal<string | null>(null);
+
+export function toggleCaptureBrowserPanel() {
+  const next = !captureBrowserOpenSignal.value;
+  captureBrowserOpenSignal.value = next;
+  if (next) captureBrowserErrorSignal.value = null;
+}
+
+export async function launchCaptureBrowser(
+  url?: string,
+  opener: (url?: string) => Promise<CaptureBrowserResult> = openCaptureBrowser,
+): Promise<boolean> {
+  if (captureBrowserBusySignal.value) return false;
+  captureBrowserBusySignal.value = true;
+  captureBrowserErrorSignal.value = null;
+  try {
+    const requested = (url ?? captureBrowserUrlSignal.value).trim();
+    const result = await opener(requested);
+    captureBrowserUrlSignal.value = result.url || requested || DEFAULT_CAPTURE_BROWSER_URL;
+    captureBrowserOpenSignal.value = false;
+    return true;
+  } catch (error) {
+    captureBrowserErrorSignal.value = error instanceof Error && error.message
+      ? error.message
+      : "Could not open Capture Browser";
+    return false;
+  } finally {
+    captureBrowserBusySignal.value = false;
+  }
+}
+
+function CaptureBrowserControl({ chrome }: { chrome: HostChrome }) {
+  return (
+    <div class="capture-browser">
+      {mapSignal(captureBrowserOpenSignal, isOpen => (
+        <>
+          <button
+            type="button"
+            class="capture-browser-btn"
+            id="pearl-capture-browser-toggle"
+            aria-expanded={ariaBool(isOpen)}
+            aria-controls={isOpen && chrome.desktop ? "pearl-capture-browser-panel" : undefined}
+            aria-haspopup="dialog"
+            disabled={!chrome.desktop}
+            title={chrome.desktop ? "Open isolated Capture Browser" : "Capture Browser requires the Crabbro desktop app"}
+            onClick={() => toggleCaptureBrowserPanel()}
+          >
+            <Icon name="globe" />
+            <span class="capture-browser-label">Browser</span>
+          </button>
+          {isOpen && chrome.desktop ? (
+            <form
+              class="capture-browser-panel"
+              id="pearl-capture-browser-panel"
+              role="dialog"
+              aria-label="Open Capture Browser"
+              onSubmit={(e: Event) => {
+                e.preventDefault();
+                void launchCaptureBrowser();
+              }}
+            >
+              {mapSignal(captureBrowserBusySignal, isBusy => (
+                <>
+                  <label class="capture-browser-field" for="pearl-capture-browser-url">
+                    <span>Initial URL</span>
+                    <input
+                      id="pearl-capture-browser-url"
+                      type="text"
+                      inputMode="url"
+                      autocomplete="off"
+                      spellcheck={false}
+                      placeholder={DEFAULT_CAPTURE_BROWSER_URL}
+                      value={captureBrowserUrlSignal}
+                      disabled={isBusy}
+                      onInput={(e: Event) => {
+                        captureBrowserUrlSignal.value = (e.target as HTMLInputElement).value;
+                      }}
+                      onKeyDown={(e: KeyboardEvent) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          captureBrowserOpenSignal.value = false;
+                          captureBrowserErrorSignal.value = null;
+                        }
+                      }}
+                    />
+                  </label>
+                  <div class="capture-browser-actions">
+                    <button
+                      type="button"
+                      class="capture-browser-cancel"
+                      disabled={isBusy}
+                      onClick={() => {
+                        captureBrowserOpenSignal.value = false;
+                        captureBrowserErrorSignal.value = null;
+                      }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      class="capture-browser-submit"
+                      id="pearl-capture-browser-open"
+                      disabled={isBusy}
+                    >
+                      {isBusy ? "Opening…" : "Open"}
+                    </button>
+                  </div>
+                </>
+              ))}
+              {mapSignal(captureBrowserErrorSignal, err =>
+                err ? (
+                  <div class="capture-browser-error" role="alert">
+                    {err}
+                  </div>
+                ) : null,
+              )}
+            </form>
+          ) : null}
+        </>
+      ))}
+    </div>
+  );
+}
+
+function Header({ chrome }: { chrome: HostChrome }) {
   return (
     <header class="bar">
       <div class="brand">
@@ -127,6 +256,7 @@ function Header() {
             </span>
           ) : null,
         )}
+        <CaptureBrowserControl chrome={chrome} />
       </div>
 
       <div class="test-type">
@@ -207,7 +337,7 @@ export function Shell({ chrome = detectHostChrome() }: { chrome?: HostChrome } =
       data-face={face}
     >
       <Sprite />
-      <Header />
+      <Header chrome={chrome} />
       {mapSignal(activeView, view => view === "requests"
         ? <RequestsView />
         : <main class="workspace-page">{destination(view)}</main>

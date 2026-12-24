@@ -61,3 +61,19 @@ export function parseRecording(raw: string): RecordingState {
 export async function recordingState() { return withBridge(p => p.recordingState(), async () => parseRecording(await call<string>("RecordingState"))); }
 export async function startRecording() { return withBridge(p => p.startRecording(), async () => parseRecording(await call<string>("StartRecording"))); }
 export async function stopRecording(id: string) { return withBridge(p => p.stopRecording(id), async () => parseRecording(await call<string>("StopRecording", id))); }
+
+export interface CaptureBrowserResult { url: string; proxyUrl: string }
+export function isCaptureBrowserSupported(): boolean {
+  return typeof window !== "undefined" && Boolean(window.mygo);
+}
+export async function openCaptureBrowser(url = ""): Promise<CaptureBrowserResult> {
+  return withBridge(
+    p => p.openCaptureBrowser(url),
+    () => {
+      if (!isCaptureBrowserSupported()) {
+        return Promise.reject(new Error("Capture Browser requires the Crabbro desktop app"));
+      }
+      return call<CaptureBrowserResult>("OpenCaptureBrowser", url);
+    },
+  );
+}

@@ -121,6 +121,11 @@ export function Sprite() { return <svg class="pearl-sprite" aria-hidden="true" f
     <symbol id="pearl-ico-check" viewBox="0 0 24 24">
       <path d="m5 12.6 4.5 4.4L19 6.8"/>
     </symbol>
+    <symbol id="pearl-ico-globe" viewBox="0 0 24 24" stroke-width="2">
+      <circle cx="12" cy="12" r="10"/>
+      <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/>
+      <path d="M2 12h20"/>
+    </symbol>
   </defs>
 </svg>; }
 export function Crab() {

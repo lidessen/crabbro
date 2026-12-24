@@ -157,6 +157,7 @@
   }
 
   & :where(.gw-btn, .gw-link-btn, .typebox, .ops-button, input,
+    .capture-browser-btn, .capture-browser-cancel,
     .search-trigger, .inspection > summary, .inspection > button, .ask-toggle, .copy-btn) {
     background-color: var(--glass);
     box-shadow: var(--shadow-rest);
@@ -165,7 +166,7 @@
   & .typebox { color: var(--soft); }
   & :where(.workspace-nav a, .gw-tab):not([aria-current]):hover { color: var(--ink); }
 
-  & :where(.gw-btn-primary, .ops-button-primary) {
+  & :where(.gw-btn-primary, .ops-button-primary, .capture-browser-submit) {
     --control-hover: var(--primary-hover);
     --control-press: var(--primary-press);
     color: var(--selected-ink);
@@ -184,7 +185,7 @@
     & .row-method { color: var(--ink); }
   }
 
-  & :where(.search-trigger[aria-expanded="true"], .inspection[open] > summary,
+  & :where(.search-trigger[aria-expanded="true"], .capture-browser-btn[aria-expanded="true"], .inspection[open] > summary,
     .copy-btn.is-copied, .ops-daemon-copy[data-copied="true"]) {
     background-color: var(--accent-soft);
     color: var(--ink);

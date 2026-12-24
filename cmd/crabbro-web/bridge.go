@@ -10,9 +10,10 @@ import (
 )
 
 type Bridge struct {
-	ctx     context.Context
-	client  *client.Client
-	udsPath string
+	ctx           context.Context
+	client        *client.Client
+	udsPath       string
+	launchCapture func(targetURL, proxyURL string) (CaptureBrowserResult, error)
 }
 type SnapshotPayload struct {
 	RulesAvailable bool                      `json:"rulesAvailable"`

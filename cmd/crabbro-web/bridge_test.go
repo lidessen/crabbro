@@ -49,6 +49,7 @@ func TestGeneratedBindingProtocol(t *testing.T) {
 		`gatewayAction: bind<[string, GatewayActionPayload], void>("Bridge.GatewayAction", (kind: string, payload: GatewayActionPayload) => [kind, payload])`,
 		`resetQuota: bind<[string, string, boolean], ResetQuotaResult>("Bridge.ResetQuota", (plan: string, scope: string, dryRun: boolean) => [plan, scope, dryRun])`,
 		`listSecrets: bind<[], SecretSummary[]>("Bridge.ListSecrets", () => [])`,
+		`openCaptureBrowser: bind<[string], CaptureBrowserResult>("Bridge.OpenCaptureBrowser", (rawURL: string) => [rawURL])`,
 	} {
 		if !strings.Contains(string(src), binding) {
 			t.Errorf("missing generated binding %s", binding)

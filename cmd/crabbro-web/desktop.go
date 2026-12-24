@@ -18,9 +18,11 @@ var trayPNG []byte
 var logoPNG []byte
 
 type desktopHost struct {
-	bridge   *Bridge
-	daemonMu sync.Mutex
-	quitting bool
+	bridge         *Bridge
+	daemonMu       sync.Mutex
+	captureMu      sync.Mutex
+	captureWindows []*mygo.Window
+	quitting       bool
 }
 
 func (h *desktopHost) ensureDaemon() {
@@ -32,7 +34,10 @@ func (h *desktopHost) ensureDaemon() {
 }
 
 func (h *desktopHost) quit() {
+	h.captureMu.Lock()
 	h.quitting = true
+	h.captureMu.Unlock()
+	h.closeCaptureWindows()
 	mygo.App.Quit()
 }
 
@@ -57,6 +62,13 @@ func (h *desktopHost) setup(w *mygo.Window) {
 	}
 	tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "Open Crabbro", Click: func(*mygo.MenuItem, *mygo.Window) { show() }},
+		{Label: "Open Capture Browser", Click: func(*mygo.MenuItem, *mygo.Window) {
+			go func() {
+				if _, err := h.bridge.OpenCaptureBrowser(""); err != nil {
+					log.Printf("capture browser: %v", err)
+				}
+			}()
+		}},
 		mygo.Separator(),
 		{Label: "Quit & stop daemon", Click: func(*mygo.MenuItem, *mygo.Window) {
 			go func() {
@@ -76,13 +88,13 @@ func (h *desktopHost) setup(w *mygo.Window) {
 		{Label: "Quit UI (keep daemon)", Click: func(*mygo.MenuItem, *mygo.Window) { h.quit() }},
 	}))
 	w.OnClose(func(e *mygo.CloseEvent) {
-		if !h.quitting {
+		if !h.isQuitting() {
 			e.PreventDefault()
 			w.Hide()
 		}
 	})
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
-		if !h.quitting {
+		if !h.isQuitting() {
 			e.PreventDefault()
 			w.Hide()
 			mygo.App.Dock.Hide()

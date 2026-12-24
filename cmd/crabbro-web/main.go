@@ -64,6 +64,7 @@ func main() {
 	}
 	mygo.SetFrontend(sub)
 	host := &desktopHost{bridge: bridge}
+	bridge.launchCapture = host.openCaptureBrowserWindow
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
