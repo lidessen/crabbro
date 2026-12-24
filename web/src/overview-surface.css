@@ -1,5 +1,5 @@
 /* The toolbar and scrolling workspace share one stationary sheet of grain. */
-#cb-pearl {
+#app #cb-pearl {
   --base: #e5eaee;
   --sky: #d9e3ea;
   --glow: #f6f4ef;
@@ -34,8 +34,7 @@
   --switch-thumb: #f2f3f0;
   --switch-thumb-on: #f2f3f0;
   --gutter: clamp(18px, 3vw, 42px);
-  height: 100vh;
-  min-height: 0;
+  isolation: isolate;
   border: 0;
   border-radius: 0;
   background:
@@ -114,8 +113,6 @@
   & .gw-list { margin-top: 5px; }
   & .gw-row { padding: 9px 0; }
   & :is(.gw-empty, .gw-pane-stale) { padding-inline: 0; }
-  & .workspace-nav .ico { display: block; }
-  & .bar { gap: 8px; min-height: 50px; height: auto; }
   & .capture { padding-left: 0; }
   & .gw-shell .ico { margin: 0; }
 
@@ -125,6 +122,7 @@
     border: 0;
     color: var(--muted);
     box-shadow: none;
+    font: 500 12.5px/16px var(--font);
   }
 
   & .modes {
@@ -211,7 +209,7 @@
     box-shadow: none;
   }
 
-  & :is(a, button:enabled, .typebox):not(.record-control):hover,
+  & :is(.workspace-nav a, .gw-tab, .modes button:enabled, .gw-btn:enabled, .gw-link-btn:enabled, .typebox):hover,
   & .typebox:focus-within {
     background: var(--highlight);
     color: var(--ink);
@@ -232,7 +230,7 @@
     box-shadow: var(--shadow-active);
   }
 
-  & :is(a, button:enabled, .typebox):not(.record-control):active {
+  & :is(.workspace-nav a, .gw-tab, .modes button:enabled, .gw-btn:enabled, .gw-link-btn:enabled, .typebox):active {
     background: var(--glass);
     box-shadow: var(--shadow-rest);
   }
@@ -272,4 +270,16 @@
     & .gw-pane-title-wrap { flex-wrap: wrap; gap: 2px 8px; }
     & .gw-row { padding-block: 7px; }
   }
+}
+
+/* Shared defaults for controls with their own workspace-specific states. */
+#cb-pearl :is(a, button:enabled, .typebox):not(.record-control):hover {
+  background: var(--highlight);
+  color: var(--ink);
+  box-shadow: var(--shadow-active);
+}
+
+#cb-pearl :is(a, button:enabled, .typebox):not(.record-control):active {
+  background: var(--glass);
+  box-shadow: var(--shadow-rest);
 }

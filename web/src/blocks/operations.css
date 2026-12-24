@@ -76,7 +76,6 @@
   flex-wrap: wrap;
   gap: 6px 16px;
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--line);
 }
 
 #cb-pearl .ops-group-title {
@@ -165,7 +164,6 @@
 #cb-pearl .ops-empty {
   margin: 12px 0 0;
   padding: 20px 0;
-  border-top: 1px solid var(--line);
   color: var(--muted);
   font: 400 12.5px/19px var(--font);
 }
@@ -214,8 +212,8 @@
   border: 0;
 }
 
-#cb-pearl .ops-policy + .ops-policy {
-  border-top: 1px solid var(--line);
+#cb-pearl .ops-policy:has(button:enabled):hover {
+  background: var(--glass-quiet);
 }
 
 #cb-pearl .ops-policy-heading {
@@ -429,7 +427,6 @@
 
 #cb-pearl .ops-rules-table th {
   padding: 0 12px 10px;
-  border-bottom: 1px solid var(--line);
   background: transparent;
   color: var(--muted);
   font: 500 11.5px/16px var(--font);
@@ -439,15 +436,10 @@
 
 #cb-pearl .ops-rules-table td {
   padding: 12px 12px;
-  border-bottom: 1px solid var(--line);
   color: var(--soft);
   font: 400 12px/18px var(--font);
   vertical-align: middle;
   overflow-wrap: anywhere;
-}
-
-#cb-pearl .ops-rules-table tbody tr:last-child td {
-  border-bottom: 0;
 }
 
 #cb-pearl .ops-rules-table tbody tr:hover {
@@ -602,7 +594,6 @@
   gap: 12px;
   min-height: 28px;
   padding: 0 0 10px;
-  border-bottom: 1px solid var(--line);
 }
 
 #cb-pearl .ops-daemon-panel-title {
@@ -689,8 +680,8 @@
   min-width: 0;
 }
 
-#cb-pearl .ops-daemon-row + .ops-daemon-row {
-  border-top: 1px solid var(--line);
+#cb-pearl .ops-daemon-row:has(button:enabled):hover {
+  background: var(--glass-quiet);
 }
 
 #cb-pearl .ops-daemon-label {
@@ -743,8 +734,6 @@
   margin-bottom: 20px;
   padding: 18px 0;
   background: transparent;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
 }
 
 #cb-pearl .ops-settings-editor strong {
@@ -831,7 +820,6 @@
 #cb-pearl .ops-settings-table th,
 #cb-pearl .ops-settings-table td {
   padding: 12px 12px;
-  border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: middle;
   overflow-wrap: anywhere;
@@ -867,11 +855,6 @@
   color: var(--muted);
   font: 400 12px/18px var(--font);
   font-variant-numeric: tabular-nums;
-}
-
-#cb-pearl .ops-settings-table tbody tr:last-child th,
-#cb-pearl .ops-settings-table tbody tr:last-child td {
-  border-bottom: 0;
 }
 
 #cb-pearl .ops-settings-table tbody tr:hover {

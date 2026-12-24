@@ -13,7 +13,7 @@ test("approved overview surface is promoted statically as the production default
     "--accent-soft", "--accent-hover", "--line", "--mark", "--ink", "--muted",
     "--soft", "--ink-disabled", "--aqua", "--bad", "--focus", "--gutter",
   ];
-  const root = css.split("#cb-pearl {")[1]?.split("&::before")[0] ?? "";
+  const root = css.split("#app #cb-pearl {")[1]?.split("&::before")[0] ?? "";
   for (const token of tokens) {
     expect(root).toContain(`${token}:`);
   }

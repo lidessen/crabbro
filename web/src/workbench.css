@@ -68,7 +68,7 @@
   gap: 8px;
   min-height: 50px;
   height: auto;
-  padding: 0 var(--gutter);
+  padding: 0 16px;
   background: transparent;
   border: 0;
 }
@@ -81,8 +81,8 @@
 }
 #cb-pearl .crab {
   display: block;
-  width: 29px;
-  height: 29px;
+  width: 25px;
+  height: 25px;
   flex: none;
   border-radius: 28%;
 }
@@ -1261,9 +1261,6 @@
 }
 
 @media (max-width: 1180px) {
-  #cb-pearl .workspace-nav .ico { display: none; }
-}
-@media (max-width: 980px) {
   #cb-pearl .bar {
     flex-wrap: wrap;
     gap: 6px 10px;
@@ -1307,7 +1304,6 @@
     min-height: 100vh;
     overflow-y: auto;
   }
-  #cb-pearl .bar { padding-inline: 14px; }
   #cb-pearl .ruler { padding-inline: 14px; }
   #cb-pearl .app {
     flex: none;
