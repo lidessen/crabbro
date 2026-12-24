@@ -28,7 +28,7 @@ preview. The criteria below are design requirements, not test results.
 | Offload | `?reference#offload` | Trace a proxy match to its gateway target and last captured hit. | Label plan-managed rules as read-only. Offer enable and disable controls only for independently managed rules. |
 | Rules | `?reference#rules` | Review match scope and priority, then toggle eligible rules. | Make read-only rules identifiable and prevent changes while offline. Keep each action aligned with its rule. |
 | Daemon | `?reference#daemon` | Check proxy and gateway listeners, the control socket and MITM certificate trust. | Show connection status alongside listener addresses. Distinguish trusted and unverified certificates. Keep Refresh reachable offline. |
-| Settings | `?reference#settings` | Review credential metadata and manage stored keys. | List names and update times only. Open the form on demand, mask the key during entry and require confirmation before deletion. |
+| Settings | `?reference#settings` | Review credential metadata and manage stored keys. | List names, update times, and non-secret Gateway plan references only; never display credential values. Open the form on demand, mask the key during entry and require confirmation before deletion. |
 
 Review every page in both themes at 1024 × 664 and 736 × 664. At narrow
 widths, keep navigation, details and actions reachable without clipping.

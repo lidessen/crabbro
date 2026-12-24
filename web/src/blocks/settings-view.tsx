@@ -116,14 +116,24 @@ export function isValidCredentialName(name: string): boolean {
   return CREDENTIAL_NAME_RE.test(name) && !name.includes("..");
 }
 
+function normalizeSecretPlanProvider(provider: string | undefined): string {
+  return typeof provider === "string" ? provider.trim() : "";
+}
+
+export function resolveSecretPlanProvider(ref: SecretGatewayPlan): PlanProviderId | null {
+  const explicitProvider = normalizeSecretPlanProvider(ref.provider);
+  if (!explicitProvider) return null;
+  return resolvePlanProvider({
+    plan: { id: ref.id, provider: explicitProvider, endpoints: [] },
+  });
+}
+
 export function resolveCredentialProvider(record: SecretSummary): PlanProviderId | null {
   const plans = record.gatewayPlans;
   if (!Array.isArray(plans) || plans.length === 0) return null;
   let agreed: PlanProviderId | null = null;
   for (const ref of plans) {
-    const provider = resolvePlanProvider({
-      plan: { id: ref.id, provider: ref.provider, endpoints: [] },
-    });
+    const provider = resolveSecretPlanProvider(ref);
     if (!provider) return null;
     if (agreed === null) agreed = provider;
     else if (agreed !== provider) return null;
@@ -204,7 +214,7 @@ function formatRole(role: SecretGatewayPlan["role"]): string {
 function formatPlanName(ref: SecretGatewayPlan): string {
   return resolvePlanDisplayName(ref.id, {
     id: ref.id,
-    provider: ref.provider,
+    provider: normalizeSecretPlanProvider(ref.provider),
   } as PlanView);
 }
 
@@ -389,7 +399,7 @@ function CredentialGlyph({ record, size, className }: { record: SecretSummary; s
     const first = record.gatewayPlans[0];
     return (
       <PlanIcon
-        plan={{ id: first.id, provider: first.provider }}
+        plan={{ id: first.id, provider }}
         size={size}
         className={className ? `ops-settings-brand-ico ${className}` : "ops-settings-brand-ico"}
       />
@@ -434,7 +444,7 @@ function GatewayPlansSection({ record }: { record: SecretSummary }) {
             return (
               <li class="ops-settings-plan-row" key={`${ref.id}:${ref.role}:${idx}`}>
                 <PlanIcon
-                  plan={{ id: ref.id, provider: ref.provider }}
+                  plan={{ id: ref.id, provider: normalizeSecretPlanProvider(ref.provider) }}
                   size={16}
                   className="ops-settings-plan-ico"
                 />
@@ -463,7 +473,7 @@ function AddCredentialView(mode: Extract<PaneMode, { kind: "add" }>) {
         </div>
         <div class="ops-settings-detail-ident">
           <h2 class="ops-settings-detail-title">New credential</h2>
-          <p class="ops-settings-detail-meta">Stored encrypted by crabbrod · Secret values are never displayed.</p>
+          <p class="ops-settings-detail-meta">Stored locally. You can replace this value later.</p>
         </div>
       </header>
 
@@ -707,7 +717,7 @@ function CredentialWriteSection({ name }: { name: string }) {
               <div class="ops-settings-value-copy">
                 <span class="ops-settings-section-title">Secret value</span>
                 <span class="ops-settings-value-note">
-                  Stored encrypted by crabbrod · Never displayed.
+                  The current value is hidden. You can replace it here.
                 </span>
               </div>
               <button

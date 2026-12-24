@@ -10,6 +10,7 @@ import {
   isValidCredentialName,
   refreshSettings,
   resolveCredentialProvider,
+  resolveSecretPlanProvider,
   setSettingsSearch,
   SettingsView,
 } from "../src/blocks/settings-view";
@@ -154,7 +155,7 @@ test("validates credential names against internal/secret/store.go ValidRef rules
   expect(isValidCredentialName("has space")).toBe(false);
 });
 
-test("resolves brand only from confirmed gatewayPlans and never guesses from credential name", () => {
+test("resolves brand only from confirmed gatewayPlans and never guesses from credential name or omitted provider", () => {
   expect(resolveCredentialProvider(primaryRecord)).toBe("anthropic");
   expect(resolveCredentialProvider(multiBrandRecord)).toBeNull();
   expect(resolveCredentialProvider(unreferencedRecord)).toBeNull();
@@ -167,6 +168,64 @@ test("resolves brand only from confirmed gatewayPlans and never guesses from cre
       gatewayPlans: [{ id: "custom-relay", provider: "", role: "apiKey" }],
     }),
   ).toBeNull();
+
+  // Go omitempty omits empty provider; Settings must treat omitted provider as unconfirmed
+  // and never fall back to guessing brand from brand-like raw plan IDs such as deepseek-relay.
+  expect(resolveSecretPlanProvider({ id: "deepseek-relay", role: "apiKey" })).toBeNull();
+  expect(resolveSecretPlanProvider({ id: "deepseek", role: "apiKey" })).toBeNull();
+  expect(resolveSecretPlanProvider({ id: "deepseek-relay", provider: "   ", role: "apiKey" })).toBeNull();
+  expect(
+    resolveCredentialProvider({
+      name: "deepseek-relay-key",
+      updatedAt: "2026-12-10T00:00:00Z",
+      sizeBytes: 10,
+      gatewayPlans: [{ id: "deepseek-relay", role: "apiKey" }],
+    }),
+  ).toBeNull();
+  expect(
+    resolveCredentialProvider({
+      name: "mixed-confirmed-unconfirmed",
+      updatedAt: "2026-12-10T00:00:00Z",
+      sizeBytes: 10,
+      gatewayPlans: [
+        { id: "deepseek", provider: "deepseek", role: "apiKey" },
+        { id: "deepseek-relay", role: "session" },
+      ],
+    }),
+  ).toBeNull();
+});
+
+test("renders neutral lock/server icons and verbatim IDs when provider is omitted, and uses accurate storage copy", async () => {
+  const relayRecord: SecretSummary = {
+    name: "deepseek-relay-key",
+    updatedAt: "2026-12-18T12:00:00Z",
+    sizeBytes: 56,
+    gatewayPlans: [
+      { id: "deepseek-relay", role: "apiKey" },
+      { id: "deepseek", role: "session" },
+    ],
+  };
+  bridge(async () => [relayRecord]);
+  await refreshSettings();
+
+  const html = render();
+  expect(html).not.toContain("Stored encrypted");
+  expect(html.toLowerCase()).not.toContain("encrypted");
+  expect(html).toContain("The current value is hidden. You can replace it here.");
+  expect(html).toContain("ops-settings-hero-mark is-neutral");
+  expect(html).toContain("ops-settings-lock-ico");
+  expect(html).toContain('data-provider="unknown"');
+  expect(html).toContain("gw-plan-icon is-fallback ops-settings-plan-ico");
+  expect(html).toContain("#pearl-ico-server");
+  expect(html).not.toContain("is-deepseek");
+  expect(html).toContain(">deepseek-relay<");
+  expect(html).toContain(">deepseek<");
+  expect(html).not.toContain(">DeepSeek<");
+
+  click("Add");
+  const addHtml = render();
+  expect(addHtml).toContain("Stored locally. You can replace this value later.");
+  expect(addHtml.toLowerCase()).not.toContain("encrypted");
 });
 
 test("lists credential metadata, renders Gateway plans and roles, and preserves stale rows without allowing writes", async () => {
