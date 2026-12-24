@@ -1,4 +1,3 @@
-import { installOverviewSurface, surfaceRequested } from "./overview-surface";
 import { createRuntime } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
 import { mapSignal } from "meowjsx/signal";
@@ -13,6 +12,7 @@ import { pollGateway } from "./gateway-store";
 import { refreshSettings } from "./blocks/settings-view";
 import "./styles.css";
 import { handleSearchKeyDown, isReferenceMode, refreshRecording } from "./blocks/requests-view";
+import { installOverviewSurface, surfaceRequested } from "./overview-surface";
 
 const root = document.querySelector<HTMLElement>("#app");
 if (!root) throw new Error("Missing app root");
