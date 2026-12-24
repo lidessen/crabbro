@@ -41,7 +41,18 @@ export interface RequestDetail {
   responseBody?: string;
 }
 
-export interface SecretSummary { name: string; updatedAt: string; sizeBytes: number }
+export interface SecretGatewayPlan {
+  id: string;
+  provider?: string;
+  role: "apiKey" | "session" | "hostId";
+}
+
+export interface SecretSummary {
+  name: string;
+  updatedAt: string;
+  sizeBytes: number;
+  gatewayPlans?: readonly SecretGatewayPlan[] | null;
+}
 export const getGateway = (window: UsageWindow) => withBridge(p => p.getGateway(window), () => call<GatewaySnapshot>("GatewaySnapshot", window));
 export const gatewayAction = <K extends keyof GatewayActions>(kind: K, payload: GatewayActions[K]) =>
   withBridge(p => p.gatewayAction(kind, payload), () => call<void>("GatewayAction", kind, payload ?? {}));

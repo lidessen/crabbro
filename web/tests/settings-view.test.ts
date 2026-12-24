@@ -2,19 +2,55 @@ import { readFileSync } from "node:fs";
 import { afterEach, expect, test } from "bun:test";
 import { createRuntime, type VNode } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
+import type { SecretSummary } from "../src/bridge";
 import { componentContent } from "./component-content";
 import { activeView } from "../src/navigation";
 import {
   clearSettingsTransientState,
+  isValidCredentialName,
   refreshSettings,
+  resolveCredentialProvider,
   setSettingsSearch,
   SettingsView,
 } from "../src/blocks/settings-view";
 
 const renderer = createWebRenderer(createRuntime());
 const render = () => renderer.renderToHtml(SettingsView());
-const record = { name: "provider/primary", updatedAt: "2026-01-02T10:30:00Z", sizeBytes: 24 };
-const secondRecord = { name: "openai/direct", updatedAt: "2026-01-03T12:00:00Z", sizeBytes: 32 };
+
+const primaryRecord: SecretSummary = {
+  name: "anthropic-primary",
+  updatedAt: "2026-12-22T10:15:00Z",
+  sizeBytes: 108,
+  gatewayPlans: [
+    { id: "anthropic-work", provider: "anthropic", role: "apiKey" },
+    { id: "anthropic-personal", provider: "anthropic", role: "session" },
+  ],
+};
+
+const multiBrandRecord: SecretSummary = {
+  name: "shared-gateway-key",
+  updatedAt: "2026-12-16T14:50:00Z",
+  sizeBytes: 64,
+  gatewayPlans: [
+    { id: "deepseek", provider: "deepseek", role: "apiKey" },
+    { id: "zenmux", provider: "zenmux", role: "hostId" },
+  ],
+};
+
+const unreferencedRecord: SecretSummary = {
+  name: "anthropic-unlinked",
+  updatedAt: "2026-12-14T08:12:00Z",
+  sizeBytes: 48,
+  gatewayPlans: [],
+};
+
+const unknownPlansRecord: SecretSummary = {
+  name: "openai-legacy",
+  updatedAt: "2026-12-10T19:45:00Z",
+  sizeBytes: 72,
+  gatewayPlans: null,
+};
+
 const originals = { window: globalThis.window, HTMLFormElement: globalThis.HTMLFormElement, FormData };
 
 afterEach(() => {
@@ -31,6 +67,13 @@ function bridge(call: (method: string, ...args: unknown[]) => Promise<unknown>) 
   Object.assign(globalThis, { window: { mygo: { call } } });
 }
 
+function resolveProp(value: unknown): unknown {
+  if (value && typeof value === "object" && "value" in value) {
+    return (value as { value: unknown }).value;
+  }
+  return value;
+}
+
 function findNode(predicate: (vnode: VNode) => boolean): VNode {
   function visit(node: unknown): VNode | undefined {
     if (!node || typeof node !== "object") return;
@@ -41,7 +84,7 @@ function findNode(predicate: (vnode: VNode) => boolean): VNode {
       }
       return;
     }
-    if ("value" in node) return visit(node.value);
+    if ("value" in node) return visit((node as { value: unknown }).value);
     const vnode = node as VNode;
     if (predicate(vnode)) return vnode;
     const children = typeof vnode.type === "function" ? componentContent(vnode) : vnode.props?.children;
@@ -56,6 +99,8 @@ function find(tag: VNode["type"], label = "") {
   return findNode(vnode => {
     if (vnode.type !== tag) return false;
     if (!label) return true;
+    const aria = resolveProp(vnode.props?.["aria-label"]);
+    if (aria === label) return true;
     const children = typeof vnode.type === "function" ? componentContent(vnode) : vnode.props?.children;
     return [children].flat().includes(label);
   }).props as Record<string, any>;
@@ -67,13 +112,13 @@ function findRow(name: string) {
 
 function click(label: string) {
   const button = find("button", label);
-  expect(!!button.disabled).toBe(false);
+  expect(!!resolveProp(button.disabled)).toBe(false);
   return button.onClick();
 }
 
 function clickRow(name: string) {
   const button = findRow(name);
-  expect(!!button.disabled).toBe(false);
+  expect(!!resolveProp(button.disabled)).toBe(false);
   return button.onClick();
 }
 
@@ -94,110 +139,178 @@ function submit(name: string, value: string) {
   return result;
 }
 
-test("lists only credential metadata and preserves stale rows without allowing writes", async () => {
+test("validates credential names against internal/secret/store.go ValidRef rules", () => {
+  expect(isValidCredentialName("anthropic-primary")).toBe(true);
+  expect(isValidCredentialName("openai_work.v2")).toBe(true);
+  expect(isValidCredentialName("a".repeat(64))).toBe(true);
+
+  expect(isValidCredentialName("")).toBe(false);
+  expect(isValidCredentialName("a".repeat(65))).toBe(false);
+  expect(isValidCredentialName("anthropic/primary")).toBe(false);
+  expect(isValidCredentialName("Anthropic-Key")).toBe(false);
+  expect(isValidCredentialName("bad..name")).toBe(false);
+  expect(isValidCredentialName(".leading-dot")).toBe(false);
+  expect(isValidCredentialName("-leading-dash")).toBe(false);
+  expect(isValidCredentialName("has space")).toBe(false);
+});
+
+test("resolves brand only from confirmed gatewayPlans and never guesses from credential name", () => {
+  expect(resolveCredentialProvider(primaryRecord)).toBe("anthropic");
+  expect(resolveCredentialProvider(multiBrandRecord)).toBeNull();
+  expect(resolveCredentialProvider(unreferencedRecord)).toBeNull();
+  expect(resolveCredentialProvider(unknownPlansRecord)).toBeNull();
+  expect(
+    resolveCredentialProvider({
+      name: "openai-key",
+      updatedAt: "2026-12-10T00:00:00Z",
+      sizeBytes: 10,
+      gatewayPlans: [{ id: "custom-relay", provider: "", role: "apiKey" }],
+    }),
+  ).toBeNull();
+});
+
+test("lists credential metadata, renders Gateway plans and roles, and preserves stale rows without allowing writes", async () => {
   bridge(async () => null);
   await refreshSettings();
   expect(render()).toContain("No credentials reported.");
 
-  const longName = "a".repeat(256);
-  bridge(async () => [record, { ...record, name: longName, updatedAt: "" }]);
-  await click("Refresh");
+  const longName = "a".repeat(64);
+  bridge(async () => [
+    primaryRecord,
+    multiBrandRecord,
+    unreferencedRecord,
+    unknownPlansRecord,
+    { name: longName, updatedAt: "", sizeBytes: 12, gatewayPlans: [] },
+  ]);
+  await click("Refresh credentials");
 
   const css = readFileSync(new URL("../src/blocks/operations.css", import.meta.url), "utf8");
+  expect(css).toContain("#cb-pearl .ops-settings-shell {");
   expect(css).toContain("#cb-pearl .ops-settings-name {");
   expect(css).toContain("text-overflow: ellipsis;");
-  expect(css).toContain("#cb-pearl .ops-settings-target {");
+  expect(css).toContain("#cb-pearl .ops-settings-detail-title {");
   expect(css).toContain("overflow-wrap: anywhere;");
-  expect(css).toContain("@media (max-width: 560px)");
+  expect(css).toContain("@media (max-width: 760px)");
 
   const html = render();
   expect(html).toContain('<ul class="ops-settings-list" aria-label="Stored credentials"');
-  expect(html).toContain("Secret values are never displayed.");
-  expect(html).toContain('class="ops-settings-prefix">provider/</span>');
-  expect(html).toContain('class="ops-settings-leaf">primary</span>');
-  expect(html).toContain(new Date(record.updatedAt).toLocaleString());
+  expect(html).toContain("Anthropic · work");
+  expect(html).toContain("Anthropic · personal");
+  expect(html).toContain("API key");
+  expect(html).toContain("Session");
   expect(html).toContain("Unavailable");
   expect(html).toContain('type="search"');
   expect(html).not.toContain('type="password"');
   expect(html).not.toContain("Confirm delete");
-  expect(html).not.toContain("Delete…");
 
+  // Multi-brand credential shows each plan brand and Host ID role
+  clickRow(multiBrandRecord.name);
+  const multiHtml = render();
+  expect(multiHtml).toContain("DeepSeek");
+  expect(multiHtml).toContain("ZenMux");
+  expect(multiHtml).toContain("Host ID");
+
+  // Empty gatewayPlans says no Gateway plans reference it (never "unused")
+  clickRow(unreferencedRecord.name);
+  const emptyPlansHtml = render();
+  expect(emptyPlansHtml).toContain("No Gateway plans reference this credential.");
+  expect(emptyPlansHtml.toLowerCase()).not.toContain("unused");
+
+  // Null/omitted gatewayPlans marks references unavailable (never "unused")
+  clickRow(unknownPlansRecord.name);
+  const unknownPlansHtml = render();
+  expect(unknownPlansHtml).toContain("Plan references are unavailable for this credential.");
+  expect(unknownPlansHtml.toLowerCase()).not.toContain("unused");
+
+  // Stale refresh preserves list for inspection while disabling writes
   bridge(async () => { throw new Error("offline"); });
-  await click("Refresh");
+  await click("Refresh credentials");
   const staleHtml = render();
   expect(staleHtml).toContain("Refresh failed");
-  expect(staleHtml).toContain(record.name);
-  expect(find("button", "Add credential").disabled).toBe(true);
-  expect(findRow(record.name).disabled).toBe(true);
-  expect(find("button", "Refresh").disabled).toBe(false);
+  expect(staleHtml).toContain(primaryRecord.name);
+  expect(!!resolveProp(find("button", "Add").disabled)).toBe(true);
+  expect(!!resolveProp(find("button", "Replace value").disabled)).toBe(true);
+  expect(!!resolveProp(find("button", "Refresh credentials").disabled)).toBe(false);
 });
 
-test("add and inline update clear passwords immediately and never echo bridge errors", async () => {
+test("add validates ValidRef and replace clears passwords immediately without echoing bridge errors", async () => {
   const value = crypto.randomUUID();
   const names: unknown[] = [];
   let matched = false;
   bridge(async (method, name, input) => {
-    if (method === "Bridge.ListSecrets") return [record];
+    if (method === "Bridge.ListSecrets") return [primaryRecord];
     if (method !== "Bridge.SaveSecret") throw new Error("Unexpected call");
     names.push(name);
     matched = input === value;
-    if (name === record.name) throw new Error(value);
+    if (name === primaryRecord.name) throw new Error(value);
   });
   await refreshSettings();
 
-  click("Add credential");
+  click("Add");
   expect(render()).toContain('type="password"');
   expect(render()).toContain('autocomplete="new-password"');
-  await submit(record.name, value);
+
+  // Invalid ref with slash is rejected client-side
+  await submit("anthropic/primary", value);
+  expect(names).toEqual([]);
+  expect(render()).toContain("lowercase letters");
+
+  // Duplicate name is rejected client-side
+  await submit(primaryRecord.name, value);
   expect(names).toEqual([]);
   expect(render()).toContain("already exists");
 
-  const saving = submit(" new ", value);
+  // Valid new name submits and clears password immediately
+  const saving = submit(" openai-new ", value);
   expect(render()).not.toContain('type="password"');
-  expect(findRow(record.name).disabled).toBe(true);
+  expect(!!resolveProp(find("button", "Add").disabled)).toBe(true);
   await saving;
   expect(matched).toBe(true);
   expect(render()).toContain("Credential saved.");
 
-  clickRow(record.name);
-  const inlineHtml = render();
-  expect(inlineHtml).toContain('aria-expanded="true"');
-  expect(inlineHtml).toContain('type="password"');
-  expect(inlineHtml).not.toContain('name="name"');
+  // In-place Replace value flow
+  click("Replace value");
+  const replaceHtml = render();
+  expect(replaceHtml).toContain('type="password"');
+  expect(replaceHtml).not.toContain('name="name"');
 
   await submit("different", value);
-  expect(names).toEqual(["new", record.name]);
+  expect(names).toEqual(["openai-new", primaryRecord.name]);
   const errHtml = render();
   expect(errHtml).toContain("Could not save credential.");
   expect(errHtml).not.toContain(value);
   expect(errHtml).not.toContain('type="password"');
 });
 
-test("inline delete requires confirmation and ignores repeat clicks until the list reloads", async () => {
+test("delete shows target and affected plans, requires confirmation, and ignores repeat clicks", async () => {
   const deleted: unknown[] = [];
   bridge(async (method, name) => {
-    if (method === "Bridge.ListSecrets") return deleted.length ? [] : [record];
+    if (method === "Bridge.ListSecrets") return deleted.length ? [] : [primaryRecord];
     if (method === "Bridge.DeleteSecret") deleted.push(name);
   });
   await refreshSettings();
 
-  clickRow(record.name);
-  click("Delete…");
-  expect(render()).toContain(`Delete “${record.name}”?`);
+  click("Delete credential…");
+  const confirmHtml = render();
+  expect(confirmHtml).toContain(`Delete “${primaryRecord.name}”?`);
+  expect(confirmHtml).toContain("Affected Gateway plans");
+  expect(confirmHtml).toContain("Anthropic · work");
+  expect(confirmHtml).toContain("Anthropic · personal");
+
   const cancelled = find("button", "Confirm delete").onClick;
   click("Cancel");
   await cancelled();
   expect(deleted).toEqual([]);
-  expect(render()).toContain('type="password"');
+  expect(render()).toContain("Replace value");
 
-  click("Delete…");
+  click("Delete credential…");
   const confirm = find("button", "Confirm delete").onClick;
   const deleting = confirm();
-  expect(find("button", "Refresh").disabled).toBe(true);
+  expect(!!resolveProp(find("button", "Refresh credentials").disabled)).toBe(true);
   await Promise.all([deleting, confirm()]);
-  expect(deleted).toEqual([record.name]);
+  expect(deleted).toEqual([primaryRecord.name]);
   expect(render()).toContain("Credential deleted.");
-  expect(render()).not.toContain(record.name);
+  expect(render()).not.toContain(primaryRecord.name);
 });
 
 test("an older refresh cannot overwrite a newer credential list", async () => {
@@ -208,43 +321,53 @@ test("an older refresh cannot overwrite a newer credential list", async () => {
       first = false;
       return delayed.promise;
     }
-    return [record];
+    return [primaryRecord];
   });
   const older = refreshSettings();
   await refreshSettings();
   delayed.resolve([]);
   await older;
-  expect(render()).toContain(record.name);
+  expect(render()).toContain(primaryRecord.name);
 });
 
-test("searching while editing preserves the open inline editor and leaving settings clears transient state", async () => {
-  bridge(async () => [record, secondRecord]);
+test("searching and refreshing preserve active editing, keyboard arrows move selection, and leaving clears state", async () => {
+  bridge(async () => [primaryRecord, multiBrandRecord]);
   await refreshSettings();
 
-  clickRow(record.name);
-  expect(render()).toContain('aria-label="Update provider/primary"');
+  // Keyboard ArrowDown moves selection to second row
+  findRow(primaryRecord.name).onKeyDown({ key: "ArrowDown", preventDefault() {} });
+  expect(render()).toContain("DeepSeek");
+  findRow(multiBrandRecord.name).onKeyDown({ key: "ArrowUp", preventDefault() {} });
+  expect(render()).toContain("Anthropic · work");
 
-  // Filtering keeps the matching row visible and preserves the inline editor without closing it
-  setSettingsSearch("provider");
+  // Open Replace value
+  click("Replace value");
+  expect(render()).toContain(`aria-label="Replace value for ${primaryRecord.name}"`);
+
+  // Filtering preserves active Replace value form
+  setSettingsSearch("shared");
   const filteredHtml = render();
-  expect(filteredHtml).toContain('aria-label="Update provider/primary"');
+  expect(filteredHtml).toContain(`aria-label="Replace value for ${primaryRecord.name}"`);
   expect(filteredHtml).toContain("1 of 2");
   expect(filteredHtml).toContain('<li class="ops-settings-item" hidden>');
 
-  // Non-matching search shows Clear filter without losing editor state
+  // Refreshing while editing preserves active Replace value form
+  await refreshSettings();
+  expect(render()).toContain(`aria-label="Replace value for ${primaryRecord.name}"`);
+
+  // Non-matching search shows Clear filter without losing active Replace form
   setSettingsSearch("does-not-exist");
   const noMatchHtml = render();
   expect(noMatchHtml).toContain("No credentials match");
   expect(noMatchHtml).toContain("Clear filter");
-  expect(noMatchHtml).toContain('<ul class="ops-settings-list" aria-label="Stored credentials" hidden>');
+  expect(noMatchHtml).toContain(`aria-label="Replace value for ${primaryRecord.name}"`);
 
-  // Clearing search restores the open inline editor
+  // Clearing search restores visible rows
   click("Clear filter");
-  expect(render()).toContain('aria-label="Update provider/primary"');
   expect(render()).not.toContain("No credentials match");
 
-  // Leaving Settings clears editor and search query
-  setSettingsSearch("openai");
+  // Leaving Settings clears active editor and search query
+  setSettingsSearch("shared");
   activeView.value = "gateway";
   await Promise.resolve();
   const afterLeave = render();

@@ -301,16 +301,23 @@ describe("DEV ?reference preview bridge completeness across all workspaces", () 
     try {
       const before = await listSecrets();
       expect(before?.map(s => s.name)).toEqual([
-        "anthropic/primary",
-        "aws/bedrock-iam",
-        "openai/direct",
-        "google/vertex-sa",
+        "anthropic-primary",
+        "openai-work",
+        "openai-personal",
+        "kimi-code-session",
+        "minimax-host-id",
+        "shared-gateway-key",
+        "staging-webhook-token",
+        "legacy-store-entry",
       ]);
+      expect(before?.[0]?.gatewayPlans?.length).toBe(2);
 
       await refreshSettings();
       const settingsHtml = renderer.renderToHtml(SettingsView());
       expect(settingsHtml).toContain("Stored credentials");
-      expect(settingsHtml).toContain("anthropic/primary");
+      expect(settingsHtml).toContain("anthropic-primary");
+      expect(settingsHtml).toContain("Anthropic · work");
+      expect(settingsHtml).toContain("Anthropic · personal");
 
       // Secret/API key inputs MUST NOT be saved or persisted anywhere
       const sensitiveValue = "sk-ant-api03-very-secret-test-value-never-persist";
@@ -321,9 +328,9 @@ describe("DEV ?reference preview bridge completeness across all workspaces", () 
       expect(JSON.stringify(afterSave)).not.toContain("user-entered-key");
       expect(storageWrites).toEqual([]);
 
-      await deleteSecret("openai/direct");
+      await deleteSecret("openai-work");
       const afterDelete = await listSecrets();
-      expect(afterDelete?.some(s => s.name === "openai/direct")).toBe(false);
+      expect(afterDelete?.some(s => s.name === "openai-work")).toBe(false);
     } finally {
       if (prevLocalStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
       else (globalThis as { localStorage?: unknown }).localStorage = prevLocalStorage;

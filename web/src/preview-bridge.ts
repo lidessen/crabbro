@@ -775,10 +775,68 @@ function createInitialRequests(): ExchangeView[] {
 
 function createInitialSecrets(): SecretSummary[] {
   return [
-    { name: "anthropic/primary", updatedAt: "2026-12-20T10:15:00Z", sizeBytes: 108 },
-    { name: "aws/bedrock-iam", updatedAt: "2026-12-19T16:40:00Z", sizeBytes: 64 },
-    { name: "openai/direct", updatedAt: "2026-12-18T09:05:00Z", sizeBytes: 51 },
-    { name: "google/vertex-sa", updatedAt: "2026-12-15T14:22:00Z", sizeBytes: 2340 },
+    {
+      name: "anthropic-primary",
+      updatedAt: "2026-12-22T10:15:00Z",
+      sizeBytes: 108,
+      gatewayPlans: [
+        { id: "anthropic-work", provider: "anthropic", role: "apiKey" },
+        { id: "anthropic-personal", provider: "anthropic", role: "apiKey" },
+      ],
+    },
+    {
+      name: "openai-work",
+      updatedAt: "2026-12-21T16:40:00Z",
+      sizeBytes: 56,
+      gatewayPlans: [
+        { id: "openai-work", provider: "openai", role: "apiKey" },
+      ],
+    },
+    {
+      name: "openai-personal",
+      updatedAt: "2026-12-20T09:05:00Z",
+      sizeBytes: 56,
+      gatewayPlans: [
+        { id: "openai-personal", provider: "openai", role: "apiKey" },
+      ],
+    },
+    {
+      name: "kimi-code-session",
+      updatedAt: "2026-12-19T18:22:00Z",
+      sizeBytes: 142,
+      gatewayPlans: [
+        { id: "kimi-code-cn", provider: "kimi", role: "session" },
+      ],
+    },
+    {
+      name: "minimax-host-id",
+      updatedAt: "2026-12-18T11:30:00Z",
+      sizeBytes: 36,
+      gatewayPlans: [
+        { id: "minimax-cn", provider: "minimax", role: "hostId" },
+      ],
+    },
+    {
+      name: "shared-gateway-key",
+      updatedAt: "2026-12-16T14:50:00Z",
+      sizeBytes: 64,
+      gatewayPlans: [
+        { id: "deepseek", provider: "deepseek", role: "apiKey" },
+        { id: "zenmux", provider: "zenmux", role: "apiKey" },
+      ],
+    },
+    {
+      name: "staging-webhook-token",
+      updatedAt: "2026-12-14T08:12:00Z",
+      sizeBytes: 48,
+      gatewayPlans: [],
+    },
+    {
+      name: "legacy-store-entry",
+      updatedAt: "2026-12-10T19:45:00Z",
+      sizeBytes: 72,
+      gatewayPlans: null,
+    },
   ];
 }
 
@@ -1112,7 +1170,12 @@ export async function gatewayAction<K extends keyof GatewayActions>(
 }
 
 export async function listSecrets(): Promise<SecretSummary[]> {
-  return state.secrets.map(secret => ({ ...secret }));
+  return state.secrets.map(secret => ({
+    ...secret,
+    gatewayPlans: Array.isArray(secret.gatewayPlans)
+      ? secret.gatewayPlans.map(plan => ({ ...plan }))
+      : secret.gatewayPlans,
+  }));
 }
 
 export async function saveSecret(_name: string, _value: string): Promise<void> {

@@ -267,19 +267,27 @@
     box-shadow: none;
   }
 
-  & :where(.ops-settings-item.is-expanded .ops-settings-row) {
-    --control-hover: var(--row-expanded-hover);
-    --control-press: var(--row-expanded-press);
+  & :where(.ops-settings-row.is-selected) {
+    --control-hover: var(--accent-hover);
+    --control-press: var(--accent-press);
     --control-shadow: none;
-    background-color: var(--row-expanded);
+    --muted: var(--selected-row-muted);
+    --soft: var(--selected-row-soft);
+    background-color: var(--accent-soft);
     box-shadow: none;
+    & .ops-settings-name { color: var(--selected-ink); }
+    & .ops-settings-row-ico { color: var(--selected-icon); }
   }
 
-  & :where(.ops-settings-panel) {
-    background-color: var(--row-expanded);
+  & :where(.ops-settings-add-btn, .ops-settings-back) {
+    color: var(--selected-ink);
   }
 
-  & :where(.ops-settings-search-clear) {
+  & :where(.ops-settings-hero-mark.is-brand) {
+    color: var(--selected-icon);
+  }
+
+  & :where(.ops-settings-text-btn, .ops-settings-back, .ops-settings-search-clear, .ops-settings-delete-trigger) {
     --control-hover: var(--row-hover);
     --control-press: var(--row-press);
     --control-shadow: none;
@@ -287,18 +295,18 @@
     box-shadow: none;
   }
 
-  & :where(.ops-settings-delete-trigger) {
-    --control-hover: var(--row-hover);
-    --control-press: var(--row-press);
+  & :where(.ops-settings-add-btn[aria-pressed="true"]) {
+    --control-hover: var(--accent-hover);
+    --control-press: var(--accent-press);
     --control-shadow: none;
-    background-color: transparent;
+    background-color: var(--accent-soft);
     box-shadow: none;
   }
 
   & :where(.ops-settings-row):focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
-    border-radius: 4px;
+    border-radius: 7px;
   }
 
   & :where(.gw-tab[aria-current]) {
