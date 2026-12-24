@@ -122,7 +122,7 @@ function RouteDetail({ route, freshness, gatewayOff }: {
             <span class="gw-section-label">Target Chain</span>
             <span class="gw-pill">{targets.length}</span>
           </div>
-          <span class="gw-pane-meta">{targets.length > 0 ? "First match → fallback" : "No targets"}</span>
+          <span class="gw-pane-meta">{targets.length > 0 ? "Configured order" : "No targets"}</span>
         </div>
         {targets.length === 0
           ? <p class="gw-empty">{emptyAnswer("Targets for this route", freshness, gatewayOff)}</p>

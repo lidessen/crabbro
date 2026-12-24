@@ -919,7 +919,7 @@ test("Gateway Routes master-detail shows route facts and step-by-step target cha
 
     const text = collectText(tree);
     expect(text).toContain("Target Chain");
-    expect(text).toContain("First match → fallback");
+    expect(text).toContain("Configured order");
     expect(text).toContain("Preset");
     expect(text).toContain("quality-cache-quota");
     expect(text).toContain("Fallback");
