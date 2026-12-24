@@ -132,8 +132,62 @@ export const gatewaySections = [
   ["usage", "Usage"],
 ] as const satisfies readonly (readonly [GatewaySection, string])[];
 
+const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
+
+export type QuotaStatus =
+  | { readonly kind: "known"; readonly ratio: number; readonly label: string }
+  | { readonly kind: "exhausted"; readonly ratio: 0; readonly label: "Exhausted" }
+  | { readonly kind: "unknown"; readonly ratio: null; readonly label: "Unknown" };
+
+const unknownQuota: QuotaStatus = { kind: "unknown", ratio: null, label: "Unknown" };
+const exhaustedQuota: QuotaStatus = { kind: "exhausted", ratio: 0, label: "Exhausted" };
+
+export function isProviderQuotaWindow(quotaWindow: QuotaWindowView): boolean {
+  return quotaWindow.source === "provider";
+}
+
+/**
+ * Evaluate a single quota window. `plan.quotaFreshness` applies only to
+ * provider-sourced remote windows; local `limits.windows` (e.g. ledger/header)
+ * remain valid when `quotaFreshness` is `"unknown"` or `"stale"`.
+ */
+export function quotaWindowStatus(plan: PlanView, quotaWindow: QuotaWindowView): QuotaStatus {
+  const ratio = quotaWindow.remainingRatio;
+  const knownState = quotaWindow.state === "ok" || quotaWindow.state === "warn" || quotaWindow.state === "critical";
+  if ((isProviderQuotaWindow(quotaWindow) && plan.quotaFreshness !== "fresh") || ratio === undefined || !Number.isFinite(ratio) || !knownState) {
+    return unknownQuota;
+  }
+  const clamped = Math.max(0, Math.min(1, ratio));
+  if (clamped <= 0) return exhaustedQuota;
+  return { kind: "known", ratio: clamped, label: `${percent.format(clamped)} remaining` };
+}
+
+/** Return the tightest known/exhausted quota window for a plan, if any. */
+export function primaryQuotaWindow(plan: PlanView): { quotaWindow: QuotaWindowView | null; status: QuotaStatus } {
+  let tightest: QuotaWindowView | null = null;
+  let tightestStatus: QuotaStatus | null = null;
+  for (const quotaWindow of plan.quotaWindows) {
+    const status = quotaWindowStatus(plan, quotaWindow);
+    if (status.kind === "unknown") continue;
+    if (!tightestStatus || (status.ratio ?? 1) < (tightestStatus.ratio ?? 1)) {
+      tightest = quotaWindow;
+      tightestStatus = status;
+    }
+  }
+  return tightest && tightestStatus
+    ? { quotaWindow: tightest, status: tightestStatus }
+    : { quotaWindow: null, status: unknownQuota };
+}
+
+function isPluralSubject(what: string): boolean {
+  const head = what.trim().split(/\s+(?:for|of|in|on|with)\s+/i, 1)[0]?.trim().toLowerCase() ?? "";
+  return head.endsWith("s") && !head.endsWith("ss") && !head.endsWith("us") && !head.endsWith("is");
+}
+
 export function emptyAnswer(what: string, freshness: Freshness, gatewayOff = false, directory?: string): string {
-  if (freshness === "unknown") return `${what} is unavailable until crabbrod answers.`;
+  if (freshness === "unknown") {
+    return `${what} ${isPluralSubject(what) ? "are" : "is"} unavailable until crabbrod answers.`;
+  }
   if (freshness === "stale") return `The last successful answer reported no ${what.toLowerCase()}.`;
   if (gatewayOff) return `The gateway is off. Crabbrod returns empty ${what.toLowerCase()} in this state.`;
   return `No ${what.toLowerCase()} reported.${directory ? ` Check ${directory} for configuration.` : ""}`;

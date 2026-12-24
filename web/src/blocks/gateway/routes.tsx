@@ -1,4 +1,3 @@
-import type { Key } from "meowjsx";
 import { Icon } from "../workbench-icons";
 import { mapSignal, signal } from "meowjsx/signal";
 import {
@@ -28,7 +27,6 @@ function RouteStatus({ enabled }: { enabled: boolean }) {
 }
 
 function TargetStep({ target, index, total }: {
-  key?: Key;
   target: RouteTargetView;
   index: number;
   total: number;
@@ -36,6 +34,7 @@ function TargetStep({ target, index, total }: {
   const tiers = target.whenTier ?? [];
   return (
     <li
+      key={`${target.plan}-${target.model}-${index}`}
       class={`gw-route-target${target.enabled ? "" : " is-disabled"}`}
       data-enabled={target.enabled ? "true" : "false"}
     >
@@ -130,7 +129,6 @@ function RouteDetail({ route, freshness, gatewayOff }: {
           : <ol class="gw-route-targets">
             {targets.map((target, index) => (
               <TargetStep
-                key={`${target.plan}-${target.model}-${index}`}
                 target={target}
                 index={index}
                 total={targets.length}
@@ -142,8 +140,16 @@ function RouteDetail({ route, freshness, gatewayOff }: {
   );
 }
 
+function routesEmptyCopy(freshness: Freshness, gatewayOff: boolean): string {
+  if (freshness === "unknown") return "Routes are temporarily unavailable.";
+  if (freshness === "stale") return "No routes in the last successful answer.";
+  if (gatewayOff) return "Gateway is off.";
+  return "No routes listed.";
+}
+
 export function GatewayRoutes({ data }: { data: GatewaySnapshot }) {
-  const routes = data.routes ?? [];
+  const routesUnavailable = data.routesFreshness === "unknown";
+  const routes = routesUnavailable ? [] : (data.routes ?? []);
   const enabledCount = routes.filter(route => route.enabled).length;
   const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
 
@@ -156,15 +162,19 @@ export function GatewayRoutes({ data }: { data: GatewaySnapshot }) {
             <div class="gw-section-title-group">
               <Icon name="route" />
               <span class="gw-section-label">Routes</span>
-              <span class="gw-pill">{routes.length}</span>
+              {!routesUnavailable && data.routes !== null ? (
+                <span class="gw-pill">{routes.length}</span>
+              ) : null}
             </div>
-            <span class="gw-pane-meta">{enabledCount}/{routes.length} enabled</span>
+            {!routesUnavailable && routes.length > 0 ? (
+              <span class="gw-pane-meta">{enabledCount}/{routes.length} enabled</span>
+            ) : null}
           </div>
           {data.routesFreshness === "stale" ? (
             <div class="gw-routes-stale"><StaleNote freshness={data.routesFreshness} /></div>
           ) : null}
           {routes.length === 0
-            ? <p class="gw-empty">No routes listed.</p>
+            ? <p class="gw-empty">{routesEmptyCopy(data.routesFreshness, gatewayOff)}</p>
             : <div class="gw-routes-rows">
               {routes.map(route => {
                 const active = selected?.id === route.id;

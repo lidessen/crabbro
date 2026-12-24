@@ -55,8 +55,14 @@ test("a partial refresh keeps failed answers stale and updates successful endpoi
   expect(mergeGateway(next, fresh)).toEqual(fresh);
 });
 
-test("empty answers distinguish unknown, stale, off and fresh reads", () => {
-  expect(emptyAnswer("Plans", "unknown", true)).toContain("until crabbrod answers");
+test("empty answers distinguish unknown, stale, off and fresh reads with accurate grammar", () => {
+  expect(emptyAnswer("Plans", "unknown", true)).toBe("Plans are unavailable until crabbrod answers.");
+  expect(emptyAnswer("Routes", "unknown", true)).toBe("Routes are unavailable until crabbrod answers.");
+  expect(emptyAnswer("Targets for this route", "unknown", true)).toBe("Targets for this route are unavailable until crabbrod answers.");
+  expect(emptyAnswer("Credentials", "unknown", false)).toBe("Credentials are unavailable until crabbrod answers.");
+  expect(emptyAnswer("Usage buckets", "unknown", false)).toBe("Usage buckets are unavailable until crabbrod answers.");
+  expect(emptyAnswer("Gateway status", "unknown", false)).toBe("Gateway status is unavailable until crabbrod answers.");
+  expect(emptyAnswer("Usage", "unknown", false)).toBe("Usage is unavailable until crabbrod answers.");
   expect(emptyAnswer("Plans", "stale", true)).toContain("last successful answer");
   expect(emptyAnswer("Plans", "fresh", true)).toContain("gateway is off");
   expect(emptyAnswer("Plans", "fresh", false, "~/.crabbro/gateway/plans/")).toContain("Check ~/.crabbro/gateway/plans/");
@@ -735,16 +741,25 @@ test("Gateway Plans renders honest empty, offline, stale, and missing-quota-wind
     status: { enabled: false, planCount: 0, healthyPlans: 0, routeCount: 0 },
     plans: [], plansFreshness: "unknown",
   }, () => {
-    const text = collectText(GatewayView(callbacks));
-    expect(text).toContain("Plans is unavailable until crabbrod answers.");
-    expect(text).toContain("No plans listed.");
-    expect(namedButton(GatewayView(callbacks), "Refresh quotas")?.props?.disabled).toBe(true);
+    const tree = GatewayView(callbacks);
+    const html = renderer.renderToHtml(tree);
+    const text = collectText(tree);
+    expect(text).toContain("Plans are temporarily unavailable.");
+    expect(text).toContain("Plans are unavailable until crabbrod answers.");
+    expect(text).not.toContain("No plans listed.");
+    expect(text).not.toContain("Plans is unavailable");
+    expect(html).not.toContain('<span class="gw-pill">0</span>');
+    expect(namedButton(tree, "Refresh quotas")?.props?.disabled).toBe(true);
   });
 
   withGatewayState({ ...fresh, plans: null, plansFreshness: "stale" }, () => {
+    const html = renderer.renderToHtml(GatewayView(callbacks));
     const text = collectText(GatewayView(callbacks));
+    expect(text).toContain("No plans in the last successful answer.");
     expect(text).toContain("The last successful answer reported no plans.");
     expect(text).toContain("Last successful answer · latest refresh failed");
+    expect(text).not.toContain("No plans listed.");
+    expect(html).not.toContain('<span class="gw-pill">0</span>');
     expect(namedButton(GatewayView(callbacks), "Refresh quotas")?.props?.disabled).toBe(true);
   });
 
@@ -754,8 +769,21 @@ test("Gateway Plans renders honest empty, offline, stale, and missing-quota-wind
     plans: [], plansFreshness: "fresh",
   }, () => {
     const text = collectText(GatewayView(callbacks));
-    expect(text).toContain("The gateway is off.");
+    expect(text).toContain("Gateway is off.");
+    expect(text).toContain("The gateway is off. Crabbrod returns empty plans in this state.");
+    expect(text).not.toContain("No plans listed.");
     expect(namedButton(GatewayView(callbacks), "Refresh quotas")?.props?.disabled).toBe(true);
+  });
+
+  withGatewayState({
+    ...fresh,
+    plans: [], plansFreshness: "fresh",
+  }, () => {
+    const html = renderer.renderToHtml(GatewayView(callbacks));
+    const text = collectText(GatewayView(callbacks));
+    expect(html).toContain('<span class="gw-pill">0</span>');
+    expect(text).toContain("No plans listed.");
+    expect(text).toContain("No plans reported. Check ~/.crabbro/gateway/plans/ for configuration.");
   });
 
   withGatewayState({
@@ -1017,9 +1045,14 @@ test("Gateway Routes renders honest empty, offline, stale, and missing-target st
     status: { enabled: false, planCount: 0, healthyPlans: 0, routeCount: 0 },
     routes: [], routesFreshness: "unknown",
   }, () => {
+    const html = renderer.renderToHtml(GatewayView(callbacks));
     const text = collectText(GatewayView(callbacks));
-    expect(text).toContain("Routes is unavailable until crabbrod answers.");
-    expect(text).toContain("No routes listed.");
+    expect(text).toContain("Routes are temporarily unavailable.");
+    expect(text).toContain("Routes are unavailable until crabbrod answers.");
+    expect(text).not.toContain("No routes listed.");
+    expect(text).not.toContain("Routes is unavailable");
+    expect(text).not.toContain("0/0 enabled");
+    expect(html).not.toContain('<span class="gw-pill">0</span>');
   });
 
   withRoutesState({ ...detailedRoutes, routesFreshness: "stale" }, () => {
@@ -1029,9 +1062,13 @@ test("Gateway Routes renders honest empty, offline, stale, and missing-target st
   });
 
   withRoutesState({ ...detailedRoutes, routes: null, routesFreshness: "stale" }, () => {
+    const html = renderer.renderToHtml(GatewayView(callbacks));
     const text = collectText(GatewayView(callbacks));
+    expect(text).toContain("No routes in the last successful answer.");
     expect(text).toContain("The last successful answer reported no routes.");
     expect(text).toContain("Last successful answer · latest refresh failed");
+    expect(text).not.toContain("No routes listed.");
+    expect(html).not.toContain('<span class="gw-pill">0</span>');
   });
 
   withRoutesState({
@@ -1039,7 +1076,23 @@ test("Gateway Routes renders honest empty, offline, stale, and missing-target st
     status: { ...detailedRoutes.status, enabled: false },
     routes: [], routesFreshness: "fresh",
   }, () => {
-    expect(collectText(GatewayView(callbacks))).toContain("The gateway is off. Crabbrod returns empty routes in this state.");
+    const text = collectText(GatewayView(callbacks));
+    expect(text).toContain("Gateway is off.");
+    expect(text).toContain("The gateway is off. Crabbrod returns empty routes in this state.");
+    expect(text).not.toContain("No routes listed.");
+    expect(text).not.toContain("0/0 enabled");
+  });
+
+  withRoutesState({
+    ...detailedRoutes,
+    routes: [], routesFreshness: "fresh",
+  }, () => {
+    const html = renderer.renderToHtml(GatewayView(callbacks));
+    const text = collectText(GatewayView(callbacks));
+    expect(html).toContain('<span class="gw-pill">0</span>');
+    expect(text).toContain("No routes listed.");
+    expect(text).toContain("No routes reported. Check ~/.crabbro/gateway/routes/ for configuration.");
+    expect(text).not.toContain("0/0 enabled");
   });
 
   withRoutesState(detailedRoutes, () => {
@@ -1051,6 +1104,193 @@ test("Gateway Routes renders honest empty, offline, stale, and missing-target st
     expect(html).not.toContain("undefined");
     expect(html).not.toContain("NaN");
   });
+});
+
+test("Gateway Overview keeps unknown, stale, off, and fresh empty states strictly distinct", () => {
+  const prevSnapshot = gatewaySnapshot.value;
+  const prevSection = gatewaySection.value;
+  const prevBusy = gatewayBusy.value;
+  gatewaySection.value = "overview";
+  gatewayBusy.value = false;
+  const callbacks: GatewayCallbacks = { onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} };
+
+  try {
+    gatewaySnapshot.value = {
+      status: { enabled: false, planCount: 0, healthyPlans: 0, routeCount: 0 },
+      statusFreshness: "unknown",
+      plans: [],
+      plansFreshness: "unknown",
+      routes: [],
+      routesFreshness: "unknown",
+      usage: { window: "", buckets: [], totals: fresh.usage.totals },
+      usageFreshness: "unknown",
+    };
+    const unknownText = collectText(GatewayView(callbacks));
+    expect(unknownText).toContain("Gateway status is unavailable until crabbrod answers.");
+    expect(unknownText).toContain("Usage is unavailable until crabbrod answers.");
+    expect(unknownText).toContain("Plans are unavailable until crabbrod answers.");
+    expect(unknownText).toContain("Routes are unavailable until crabbrod answers.");
+    expect(unknownText).not.toContain("0/0 enabled");
+    expect(unknownText).not.toContain("0/0 healthy");
+    expect(unknownText).not.toContain("No plans reported.");
+    expect(unknownText).not.toContain("No routes reported.");
+
+    gatewaySnapshot.value = {
+      ...fresh,
+      status: { enabled: false, planCount: 0, healthyPlans: 0, routeCount: 0 },
+      statusFreshness: "fresh",
+      plans: [],
+      plansFreshness: "fresh",
+      routes: [],
+      routesFreshness: "fresh",
+      usage: { window: "", buckets: [], totals: fresh.usage.totals },
+      usageFreshness: "fresh",
+    };
+    const offText = collectText(GatewayView(callbacks));
+    expect(offText).toContain("The gateway is off. Crabbrod returns empty plans in this state.");
+    expect(offText).toContain("The gateway is off. Crabbrod returns empty routes in this state.");
+
+    gatewaySnapshot.value = {
+      ...fresh,
+      plans: [],
+      plansFreshness: "fresh",
+      routes: [],
+      routesFreshness: "fresh",
+    };
+    const emptyText = collectText(GatewayView(callbacks));
+    expect(emptyText).toContain("No plans reported. Check ~/.crabbro/gateway/plans/ for configuration.");
+    expect(emptyText).toContain("No routes reported. Check ~/.crabbro/gateway/routes/ for configuration.");
+  } finally {
+    gatewaySnapshot.value = prevSnapshot;
+    gatewaySection.value = prevSection;
+    gatewayBusy.value = prevBusy;
+  }
+});
+
+test("Local limits.windows remainingRatio renders accurately even when quotaFreshness is unknown or stale, while preserving remote/reset boundaries", () => {
+  const callbacks: GatewayCallbacks = { onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} };
+  const snapshot: GatewaySnapshot = {
+    ...fresh,
+    status: { enabled: true, listenAddr: ":23881", planCount: 4, healthyPlans: 3, routeCount: 1 },
+    plans: [
+      {
+        id: "local-only",
+        name: "Local Ledger",
+        state: "ready",
+        keyState: { id: "key_local", state: "ready" },
+        quotaFreshness: "unknown",
+        quotaWindows: [
+          { name: "5h", remainingRatio: 0.72, state: "ok", source: "ledger", resetAt: detailedResetAt },
+          { name: "rpm", remainingRatio: 0.25, state: "warn", source: "header" },
+        ],
+        resetScopes: ["5h-burst"],
+      },
+      {
+        id: "local-exhausted",
+        name: "Local Exhausted",
+        state: "ready",
+        quotaFreshness: "unknown",
+        quotaWindows: [
+          { name: "Daily", remainingRatio: 0, state: "critical", source: "ledger" },
+        ],
+      },
+      {
+        id: "remote-unknown",
+        name: "Remote Unknown",
+        state: "ready",
+        quotaFreshness: "unknown",
+        quotaWindows: [
+          { name: "5h remote", remainingRatio: 0.88, state: "ok", source: "provider" },
+        ],
+      },
+      {
+        id: "mixed-stale",
+        name: "Mixed Stale",
+        state: "ready",
+        keyState: { id: "key_mixed", state: "ready" },
+        quotaFreshness: "stale",
+        quotaWindows: [
+          { name: "Local 5h", remainingRatio: 0.64, state: "ok", source: "ledger" },
+          { name: "Remote weekly", remainingRatio: 0, state: "critical", source: "provider" },
+        ],
+        resetScopes: ["weekly"],
+      },
+    ],
+  };
+
+  // Plans list & detail views
+  withGatewayState(snapshot, () => {
+    const initial = GatewayView(callbacks);
+    const rows = planRows(initial);
+    expect(rows).toHaveLength(4);
+
+    // 1. Local valid ratio with quotaFreshness: "unknown" -> tightest local window in list & both in detail
+    expect(collectText(rows[0])).toContain("rpm · 25% remaining");
+    const localHtml = renderer.renderToHtml(initial);
+    expect(localHtml).toContain("72% remaining");
+    expect(localHtml).toContain("25% remaining");
+    expect(localHtml).not.toContain("Quota unknown");
+    // Permission boundaries: local controls work, remote reset remains disabled when quotaFreshness !== "fresh"
+    expect(namedButton(initial, "Refresh quotas")?.props?.disabled).toBe(false);
+    expect(namedButton(initial, "Reset plan cooldown")?.props?.disabled).toBe(false);
+    expect(namedButton(initial, "Disable key")?.props?.disabled).toBe(false);
+    expect(namedButton(initial, "Reset key cooldown")?.props?.disabled).toBe(false);
+    expect(namedButton(initial, "Redeem quota reset · 5h-burst")?.props?.disabled).toBe(true);
+
+    // 2. Local genuinely exhausted 0 with quotaFreshness: "unknown" -> Exhausted in list & detail
+    expect(collectText(rows[1])).toContain("Daily · Exhausted");
+    rows[1]?.props?.onClick?.({} as MouseEvent);
+    const exhaustedHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(exhaustedHtml).toContain('data-state="exhausted"');
+    expect(exhaustedHtml).toContain('class="gw-quota-track is-bad"');
+    expect(exhaustedHtml).toContain(">Exhausted<");
+
+    // 3. Provider window when quotaFreshness === "unknown" stays Unknown (never treats unconfirmed remote as known)
+    expect(collectText(rows[2])).toContain("Unknown");
+    expect(collectText(rows[2])).not.toContain("88%");
+    rows[2]?.props?.onClick?.({} as MouseEvent);
+    const remoteUnknownHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(remoteUnknownHtml).toContain('data-state="unknown"');
+    expect(remoteUnknownHtml).toContain("Quota unknown");
+    expect(remoteUnknownHtml).not.toContain("88% remaining");
+
+    // 4. Mixed stale: local window stays known (64%), stale provider window (0) stays Unknown, reset stays disabled
+    expect(collectText(rows[3])).toContain("Local 5h · 64% remaining");
+    expect(collectText(rows[3])).toContain("Provider quota is stale");
+    rows[3]?.props?.onClick?.({} as MouseEvent);
+    const mixedTree = GatewayView(callbacks);
+    const mixedHtml = renderer.renderToHtml(mixedTree);
+    expect(mixedHtml).toContain("64% remaining");
+    expect(mixedHtml).toContain('data-state="known"');
+    expect(mixedHtml).toContain('data-state="unknown"');
+    expect(mixedHtml).not.toContain('data-state="exhausted"');
+    expect(mixedHtml).toContain("Stale provider quota");
+    expect(mixedHtml).toContain("Provider quota is stale");
+    expect(namedButton(mixedTree, "Reset plan cooldown")?.props?.disabled).toBe(false);
+    expect(namedButton(mixedTree, "Redeem quota reset · weekly")?.props?.disabled).toBe(true);
+  });
+
+  // Overview consistency across all 4 plans
+  const prevSnapshot = gatewaySnapshot.value;
+  const prevSection = gatewaySection.value;
+  const prevBusy = gatewayBusy.value;
+  gatewaySnapshot.value = snapshot;
+  gatewaySection.value = "overview";
+  gatewayBusy.value = false;
+  try {
+    const overviewText = collectText(GatewayView(callbacks));
+    expect(overviewText).toContain("3 plans need attention");
+    expect(overviewText).toContain("rpm · 25% remaining");
+    expect(overviewText).toContain("Daily · Exhausted");
+    expect(overviewText).not.toContain("0% remaining");
+    expect(overviewText).toContain("1 quota window · Unknown");
+    expect(overviewText).not.toContain("88% remaining");
+    expect(overviewText).toContain("Local 5h · 64% remaining · Provider quota is stale");
+  } finally {
+    gatewaySnapshot.value = prevSnapshot;
+    gatewaySection.value = prevSection;
+    gatewayBusy.value = prevBusy;
+  }
 });
 
 const detailedUsage: GatewaySnapshot = {
@@ -1257,7 +1497,7 @@ test("Gateway Usage renders honest empty, offline, stale, and window-mismatch st
   }, () => {
     const tree = GatewayView(callbacks);
     expect(collectText(tree)).toContain("Usage is unavailable until crabbrod answers.");
-    expect(collectText(tree)).toContain("Usage buckets is unavailable until crabbrod answers.");
+    expect(collectText(tree)).toContain("Usage buckets are unavailable until crabbrod answers.");
     expect(findNodes(tree, n => n.type === "dl")).toHaveLength(0);
     expect(findNodes(tree, n => n.type === "table")).toHaveLength(0);
   });

@@ -1,6 +1,8 @@
 import { Icon } from "../workbench-icons";
 import {
   emptyAnswer,
+  primaryQuotaWindow,
+  quotaWindowStatus,
   type Freshness,
   type GatewayCallbacks,
   type GatewaySnapshot,
@@ -52,16 +54,22 @@ function planNeedsAttention(plan: PlanView): boolean {
     plan.quotaFreshness === "stale" ||
     Boolean(plan.lastQuotaError) ||
     Boolean(plan.keyState && plan.keyState.state !== "ready") ||
-    plan.quotaWindows.some(w => w.state === "critical" || w.state === "warn")
+    plan.quotaWindows.some(quotaWindow => {
+      const status = quotaWindowStatus(plan, quotaWindow);
+      return status.kind === "exhausted" || (status.kind === "known" && (quotaWindow.state === "critical" || quotaWindow.state === "warn"));
+    })
   );
 }
 
 function summarizePlanDetail(plan: PlanView): { text: string; isError: boolean } {
+  const primary = primaryQuotaWindow(plan);
   if (plan.lastQuotaError) {
     return { text: plan.lastQuotaError, isError: true };
   }
   if (plan.quotaFreshness === "stale") {
-    return { text: "Provider quota is stale", isError: true };
+    return primary.quotaWindow
+      ? { text: `${primary.quotaWindow.name} · ${primary.status.label} · Provider quota is stale`, isError: true }
+      : { text: "Provider quota is stale", isError: true };
   }
   if (plan.keyState && plan.keyState.state !== "ready") {
     return {
@@ -69,19 +77,15 @@ function summarizePlanDetail(plan: PlanView): { text: string; isError: boolean }
       isError: plan.keyState.state === "unhealthy" || plan.keyState.state === "missing",
     };
   }
-  const knownWindows = plan.quotaWindows.filter(w => w.remainingRatio !== undefined);
-  if (knownWindows.length > 0) {
-    const tightest = knownWindows.reduce((min, cur) =>
-      (cur.remainingRatio ?? 1) < (min.remainingRatio ?? 1) ? cur : min,
-    );
+  if (primary.quotaWindow) {
     return {
-      text: `${tightest.name} · ${percent.format(tightest.remainingRatio!)} remaining`,
-      isError: tightest.state === "critical",
+      text: `${primary.quotaWindow.name} · ${primary.status.label}`,
+      isError: primary.status.kind === "exhausted" || primary.quotaWindow.state === "critical",
     };
   }
   if (plan.quotaWindows.length > 0) {
     return {
-      text: `${plan.quotaWindows.length} quota ${plan.quotaWindows.length === 1 ? "window" : "windows"}`,
+      text: `${plan.quotaWindows.length} quota ${plan.quotaWindows.length === 1 ? "window" : "windows"} · Unknown`,
       isError: false,
     };
   }
@@ -134,10 +138,11 @@ export function GatewayOverview({
   actions: GatewayCallbacks;
   busy: boolean;
 }) {
-  const plans = data.plans ?? [];
-  const routes = data.routes ?? [];
+  const plans = data.plansFreshness === "unknown" ? [] : (data.plans ?? []);
+  const routes = data.routesFreshness === "unknown" ? [] : (data.routes ?? []);
   const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
   const statusKnown = data.statusFreshness !== "unknown";
+  const usageKnown = data.usageFreshness !== "unknown" && Boolean(data.usage.window);
   const statusTone = !statusKnown ? "muted" : data.status.enabled ? "ok" : "muted";
   const attention = buildAttentionSummary(data, plans);
   const totals = data.usage.totals;
@@ -208,7 +213,7 @@ export function GatewayOverview({
         <div class="gw-section-bar">
           <div class="gw-section-title-group">
             <span class="gw-section-label">Traffic</span>
-            {data.usage.window ? <span class="gw-pill">{data.usage.window}</span> : null}
+            {usageKnown ? <span class="gw-pill">{data.usage.window}</span> : null}
             {data.usageFreshness === "stale" ? (
               <span class="gw-stale-note">Last successful answer</span>
             ) : null}
@@ -223,7 +228,7 @@ export function GatewayOverview({
           </button>
         </div>
 
-        {data.usage.window ? (
+        {usageKnown ? (
           <dl class="gw-metrics-row">
             <div class="gw-metric-cell">
               <dt>Requests</dt>
@@ -293,7 +298,7 @@ export function GatewayOverview({
                 const detail = summarizePlanDetail(plan);
                 const tone = planTone(plan.state);
                 return (
-                  <div class="gw-row">
+                  <div class="gw-row" key={plan.id}>
                     <div class="gw-row-main">
                       <span class="gw-row-name">{plan.name}</span>
                       <span class={`gw-row-detail${detail.isError ? " is-error" : ""}`}>
@@ -342,7 +347,7 @@ export function GatewayOverview({
           ) : (
             <div class="gw-list">
               {routes.map(route => (
-                <div class="gw-row">
+                <div class="gw-row" key={route.id}>
                   <div class="gw-row-main">
                     <span class="gw-row-name">{route.name}</span>
                     <span class="gw-row-detail">{summarizeRouteDetail(route)}</span>

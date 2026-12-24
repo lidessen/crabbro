@@ -2,17 +2,18 @@ import { Icon } from "../workbench-icons";
 import { mapSignal, signal } from "meowjsx/signal";
 import {
   emptyAnswer,
+  isProviderQuotaWindow,
+  primaryQuotaWindow,
+  quotaWindowStatus,
   type Freshness,
   type GatewayCallbacks,
   type GatewaySnapshot,
   type KeyState,
   type PlanState,
   type PlanView,
+  type QuotaStatus,
   type QuotaWindowState,
-  type QuotaWindowView,
 } from "../../gateway-contract";
-
-const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
 
 const planLabels: Record<PlanState, string> = {
   disabled: "Disabled",
@@ -40,43 +41,6 @@ const stateLabels: Record<QuotaWindowState, string> = {
 
 /** Selection survives quota refreshes and gateway actions; only a row click writes it. */
 export const selectedPlanId = signal("");
-
-type QuotaStatus = {
-  kind: "known" | "unknown" | "exhausted";
-  ratio: number | null;
-  label: string;
-};
-
-const unknownQuota: QuotaStatus = { kind: "unknown", ratio: null, label: "Unknown" };
-const exhaustedQuota: QuotaStatus = { kind: "exhausted", ratio: 0, label: "Exhausted" };
-
-function quotaStatus(plan: PlanView, quotaWindow: QuotaWindowView): QuotaStatus {
-  const ratio = quotaWindow.remainingRatio;
-  const knownState = quotaWindow.state === "ok" || quotaWindow.state === "warn" || quotaWindow.state === "critical";
-  if (plan.quotaFreshness !== "fresh" || ratio === undefined || !Number.isFinite(ratio) || !knownState) {
-    return unknownQuota;
-  }
-  const clamped = Math.max(0, Math.min(1, ratio));
-  if (clamped <= 0) return exhaustedQuota;
-  return { kind: "known", ratio: clamped, label: `${percent.format(clamped)} remaining` };
-}
-
-function primaryQuota(plan: PlanView): { quotaWindow: QuotaWindowView | null; status: QuotaStatus } {
-  if (plan.quotaFreshness !== "fresh") return { quotaWindow: null, status: unknownQuota };
-  let tightest: QuotaWindowView | null = null;
-  let tightestStatus: QuotaStatus | null = null;
-  for (const quotaWindow of plan.quotaWindows) {
-    const status = quotaStatus(plan, quotaWindow);
-    if (status.kind === "unknown") continue;
-    if (!tightestStatus || (status.ratio ?? 1) < (tightestStatus.ratio ?? 1)) {
-      tightest = quotaWindow;
-      tightestStatus = status;
-    }
-  }
-  return tightest && tightestStatus
-    ? { quotaWindow: tightest, status: tightestStatus }
-    : { quotaWindow: null, status: unknownQuota };
-}
 
 function planTone(state: PlanState): "ok" | "bad" | "muted" {
   if (state === "ready" || state === "cooldownEnded") return "ok";
@@ -120,6 +84,15 @@ function QuotaTrack({ status, state }: { status: QuotaStatus; state?: QuotaWindo
 }
 
 function QuotaWindows({ plan }: { plan: PlanView }) {
+  const hasKnownLocal = plan.quotaWindows.some(
+    quotaWindow => !isProviderQuotaWindow(quotaWindow) && quotaWindowStatus(plan, quotaWindow).kind !== "unknown",
+  );
+  const hasProviderWindow = plan.quotaWindows.some(isProviderQuotaWindow);
+  const metaLabel = plan.quotaFreshness === "stale"
+    ? "Stale provider quota"
+    : plan.quotaFreshness === "unknown"
+      ? (hasKnownLocal ? (hasProviderWindow ? "Provider quota unknown" : "") : "Quota unknown")
+      : "";
   return (
     <section class="gw-plan-section" aria-label="Quota windows">
       <div class="gw-section-bar">
@@ -127,17 +100,13 @@ function QuotaWindows({ plan }: { plan: PlanView }) {
           <span class="gw-section-label">Quota windows</span>
           <span class="gw-pill">{plan.quotaWindows.length}</span>
         </div>
-        {plan.quotaFreshness !== "fresh" ? (
-          <span class="gw-pane-meta">
-            {plan.quotaFreshness === "stale" ? "Stale quota" : "Quota unknown"}
-          </span>
-        ) : null}
+        {metaLabel ? <span class="gw-pane-meta">{metaLabel}</span> : null}
       </div>
       {plan.quotaWindows.length === 0
         ? <p class="gw-empty">No quota windows reported.</p>
         : <div class="gw-quota-list">
           {plan.quotaWindows.map((quotaWindow, index) => {
-            const status = quotaStatus(plan, quotaWindow);
+            const status = quotaWindowStatus(plan, quotaWindow);
             const reset = formatTime(quotaWindow.resetAt);
             return (
               <div class="gw-quota-item" data-state={status.kind} key={`${quotaWindow.name}-${index}`}>
@@ -287,12 +256,20 @@ function PlanDetail({ plan, disabled, actions }: {
   );
 }
 
+function plansEmptyCopy(freshness: Freshness, gatewayOff: boolean): string {
+  if (freshness === "unknown") return "Plans are temporarily unavailable.";
+  if (freshness === "stale") return "No plans in the last successful answer.";
+  if (gatewayOff) return "Gateway is off.";
+  return "No plans listed.";
+}
+
 export function GatewayPlans({ data, actions, busy }: {
   data: GatewaySnapshot;
   actions: GatewayCallbacks;
   busy: boolean;
 }) {
-  const plans = data.plans ?? [];
+  const plansUnavailable = data.plansFreshness === "unknown";
+  const plans = plansUnavailable ? [] : (data.plans ?? []);
   const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
   const disabled = busy || data.plansFreshness !== "fresh" || data.statusFreshness !== "fresh" || gatewayOff;
 
@@ -304,7 +281,9 @@ export function GatewayPlans({ data, actions, busy }: {
           <div class="gw-plans-list-head">
             <div class="gw-section-title-group">
               <span class="gw-section-label">Plans</span>
-              <span class="gw-pill">{plans.length}</span>
+              {!plansUnavailable && data.plans !== null ? (
+                <span class="gw-pill">{plans.length}</span>
+              ) : null}
             </div>
             <button
               type="button"
@@ -320,10 +299,10 @@ export function GatewayPlans({ data, actions, busy }: {
             <div class="gw-plans-stale"><StaleNote freshness={data.plansFreshness} /></div>
           ) : null}
           {plans.length === 0
-            ? <p class="gw-empty">No plans listed.</p>
+            ? <p class="gw-empty">{plansEmptyCopy(data.plansFreshness, gatewayOff)}</p>
             : <div class="gw-plans-rows">
               {plans.map(plan => {
-                const primary = primaryQuota(plan);
+                const primary = primaryQuotaWindow(plan);
                 const active = selected?.id === plan.id;
                 return (
                   <button
