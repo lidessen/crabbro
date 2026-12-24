@@ -1,3 +1,4 @@
+import { installOverviewSurface, surfaceRequested } from "./overview-surface";
 import { createRuntime } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
 import { mapSignal } from "meowjsx/signal";
@@ -43,3 +44,9 @@ window.setInterval(() => {
   if (activeView.value === "gateway") pollGateway();
   if (activeView.value === "requests" && !isReferenceMode()) void refreshSnapshot();
 }, 5_000);
+
+if (import.meta.env.DEV && surfaceRequested(location.search)) {
+  void import("./overview-surface.css");
+  const dispose = installOverviewSurface(root, window);
+  import.meta.hot?.dispose(dispose);
+}

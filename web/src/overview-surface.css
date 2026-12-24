@@ -1,0 +1,127 @@
+/* The toolbar and scrolling workspace share one stationary sheet of grain. */
+#app[data-overview-surface] #cb-pearl {
+  --base: #e8ebf0;
+  --sky: #cee0ef;
+  --glow: #fffdf8;
+  --warm: #faeee1;
+  --muted: #565f70;
+  --bad: #a33731;
+  --glass: #ffffff57;
+  --highlight: #ffffffa8;
+  --rim: #ffffffd9;
+  --shade: #2232511c;
+  --focus: #4057c7;
+  --gutter: clamp(18px, 3vw, 42px);
+  height: 100vh;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background:
+    radial-gradient(ellipse 85% 115% at 104% 105%, var(--warm), transparent 85%),
+    radial-gradient(ellipse 92% 120% at 0 0, var(--sky), transparent 84%),
+    linear-gradient(145deg, var(--glow) 25%, var(--base) 80%);
+
+  &[data-appearance="night"] {
+    --base: #181a20;
+    --sky: #293443;
+    --glow: #1c2028;
+    --warm: #302b2b;
+    --muted: #afb6c3;
+    --bad: #ffa19a;
+    --glass: #ffffff10;
+    --highlight: #ffffff20;
+    --rim: #ffffff26;
+    --shade: #0004;
+    --focus: #b0bcff;
+  }
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    opacity: .055;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.86' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='%23000' filter='url(%23n)' d='M0 0h160v160H0z'/%3E%3C/svg%3E");
+  }
+
+  & :is(.bar, .capture, .modes, .gw-shell, .gw-subnav, .gw-feedback, .gw-card,
+    .gw-listen, .gw-section-bar, .gw-pill, .gw-metric-cell, .gw-split, .gw-pane,
+    .gw-pane-head, .gw-row) {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+  }
+
+  & :is(.gw-card, .gw-split) { overflow: visible; }
+  & :is(.gw-subnav, .gw-body) { padding-inline: var(--gutter); }
+  & .gw-body { padding-block: 21px; }
+  & .gw-overview { gap: 30px; }
+  & :is(.gw-hero, .gw-section-bar, .gw-pane-head, .gw-listen, .gw-pill) { padding: 0; }
+  & .gw-status-line .gw-heading { font: 600 24px/30px var(--font); letter-spacing: -.035em; }
+  & .gw-subline { padding-left: 16px; }
+  & .gw-section-label { font: 600 15px/20px var(--font); letter-spacing: -.015em; text-transform: none; }
+  & .gw-metrics-row { margin-top: 12px; gap: 10px; }
+  & .gw-metric-cell { padding: 0; }
+  & .gw-metric-cell dd {
+    font: 500 22px/27px var(--font);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.025em;
+  }
+  & .gw-split { gap: clamp(24px, 5vw, 72px); }
+  & .gw-list { margin-top: 5px; }
+  & .gw-row { padding: 9px 0; }
+  & :is(.gw-empty, .gw-pane-stale) { padding-inline: 0; }
+  & .workspace-nav .ico { display: block; }
+  & .bar { gap: 8px; min-height: 50px; height: auto; }
+  & .capture { padding-left: 0; }
+  & .gw-shell .ico { margin: 0; }
+
+  & :is(.workspace-nav a, .gw-tab, .modes button) {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  & :is(.gw-btn, .gw-link-btn, .typebox, a[aria-current], .modes button[aria-pressed=true]) {
+    background: var(--glass);
+    border: 0;
+    color: var(--ink);
+    box-shadow: inset 0 1px var(--rim), 0 1px 3px var(--shade);
+  }
+
+  & :is(.gw-btn-primary, a[aria-current]) {
+    background: color-mix(in srgb, var(--aqua) 10%, var(--glass));
+  }
+
+  & :is(a, button:enabled, .typebox):not(.record-control):hover {
+    background: var(--highlight);
+    color: var(--ink);
+  }
+
+  & :is(a, button:enabled, .typebox):not(.record-control):active {
+    background: var(--glass);
+    box-shadow: inset 0 1px 3px var(--shade);
+  }
+
+  & :is(a, button):focus-visible, & .typebox:focus-within {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    & :is(a, .gw-btn, .gw-link-btn, .modes button, .typebox) {
+      transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    & * { transition: none; animation: none; }
+  }
+
+  @media (max-width: 960px) {
+    & .gw-body { padding-block: 12px; }
+    & .gw-overview { gap: 20px; }
+    & .gw-pane-title-wrap { flex-wrap: wrap; gap: 2px 8px; }
+    & .gw-row { padding-block: 7px; }
+  }
+}
