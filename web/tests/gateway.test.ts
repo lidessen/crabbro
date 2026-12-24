@@ -1,15 +1,19 @@
 import { expect, test } from "bun:test";
-import type { ReadableSignal, VNode } from "meowjsx";
+import { readFileSync } from "node:fs";
+import { createRuntime, type ReadableSignal, type VNode } from "meowjsx";
+import { createWebRenderer } from "meowjsx/web";
 import { Icon } from "../src/blocks/workbench-icons";
 import { GatewayView } from "../src/blocks/gateway-view";
 import { OffloadView } from "../src/blocks/offload-view";
 import { emptySnapshot, snapshot } from "../src/data";
-import { emptyAnswer, mergeGateway, type GatewaySnapshot } from "../src/gateway-contract";
-import { gatewaySnapshot } from "../src/gateway-store";
+import { emptyAnswer, mergeGateway, type GatewayCallbacks, type GatewaySection, type GatewaySnapshot } from "../src/gateway-contract";
+import { gatewayBusy, gatewayLoading, gatewaySnapshot } from "../src/gateway-store";
 import { gatewaySection, parseView } from "../src/navigation";
 
+const renderer = createWebRenderer(createRuntime());
+
 const fresh: GatewaySnapshot = {
-  status: { enabled: true, planCount: 1, healthyPlans: 1, routeCount: 1 },
+  status: { enabled: true, listenAddr: ":23881", planCount: 1, healthyPlans: 1, routeCount: 1 },
   statusFreshness: "fresh",
   plans: [{ id: "primary", name: "Primary", state: "ready", quotaWindows: [], quotaFreshness: "unknown" }],
   plansFreshness: "fresh",
@@ -104,6 +108,32 @@ function collectText(node: unknown): string {
   return "";
 }
 
+function findNodes(node: unknown, match: (vnode: VNode) => boolean): VNode[] {
+  const results: VNode[] = [];
+  const visit = (cur: unknown) => {
+    if (!cur || typeof cur !== "object") return;
+    if (Array.isArray(cur)) {
+      cur.forEach(visit);
+      return;
+    }
+    if ("value" in cur) {
+      visit((cur as { value: unknown }).value);
+      return;
+    }
+    const vnode = cur as VNode & { type?: unknown; props?: Record<string, unknown> };
+    if (typeof vnode.type === "function") {
+      visit((vnode.type as (props?: unknown) => unknown)(vnode.props ?? {}));
+      return;
+    }
+    if (typeof vnode.type === "string") {
+      if (match(vnode)) results.push(vnode);
+      visit(vnode.props?.children);
+    }
+  };
+  visit(node);
+  return results;
+}
+
 test("Gateway plans view renders billing summary and honest Unspecified fallback", () => {
   const previousSnapshot = gatewaySnapshot.value;
   const previousSection = gatewaySection.value;
@@ -132,4 +162,261 @@ test("Gateway plans view renders billing summary and honest Unspecified fallback
     gatewaySnapshot.value = previousSnapshot;
     gatewaySection.value = previousSection;
   }
+});
+
+test("Gateway shell renders compact secondary nav with Refresh and no duplicate toolbar h2", () => {
+  const previousSnapshot = gatewaySnapshot.value;
+  const previousSection = gatewaySection.value;
+  const previousLoading = gatewayLoading.value;
+  const selected: GatewaySection[] = [];
+  let refreshes = 0;
+
+  gatewaySection.value = "overview";
+  gatewayLoading.value = false;
+  gatewaySnapshot.value = fresh;
+
+  try {
+    const callbacks: GatewayCallbacks = {
+      onSelect: section => { selected.push(section); },
+      onAction: async () => {},
+      onRefresh: async () => { refreshes += 1; },
+    };
+    const tree = GatewayView(callbacks);
+    const html = renderer.renderToHtml(tree);
+
+    expect(html).toContain('aria-label="Gateway sections"');
+    expect(html).toContain('href="#gateway/overview" class="gw-tab is-active" aria-current="page"');
+    expect(html).toContain("Refresh");
+    expect(html).not.toContain("gateway-toolbar");
+
+    const navLinks = findNodes(tree, n => n.type === "a");
+    expect(navLinks).toHaveLength(4);
+    const routesLink = navLinks.find(n => n.props?.href === "#gateway/routes");
+    routesLink?.props?.onClick?.({ preventDefault() {} } as MouseEvent);
+    expect(selected).toEqual(["routes"]);
+
+    const refreshBtn = findNodes(tree, n => n.type === "button" && collectText(n).includes("Refresh"))[0];
+    expect(refreshBtn?.props?.disabled).toBe(false);
+    refreshBtn?.props?.onClick?.({} as MouseEvent);
+    expect(refreshes).toBe(1);
+  } finally {
+    gatewaySnapshot.value = previousSnapshot;
+    gatewaySection.value = previousSection;
+    gatewayLoading.value = previousLoading;
+  }
+});
+
+test("Gateway Overview displays serving status, real metrics, attention cues, and subpage jumps", () => {
+  const previousSnapshot = gatewaySnapshot.value;
+  const previousSection = gatewaySection.value;
+  const previousBusy = gatewayBusy.value;
+
+  const selected: GatewaySection[] = [];
+  const actions: { kind: string; payload: unknown }[] = [];
+
+  gatewaySection.value = "overview";
+  gatewayBusy.value = false;
+  gatewaySnapshot.value = {
+    status: { enabled: true, listenAddr: "127.0.0.1:23881", planCount: 2, healthyPlans: 1, routeCount: 2 },
+    statusFreshness: "fresh",
+    plans: [
+      {
+        id: "main",
+        name: "Main Plan",
+        state: "ready",
+        quotaWindows: [{ name: "5h", remainingRatio: 0.72, state: "ok", source: "header" }],
+        quotaFreshness: "fresh",
+      },
+      {
+        id: "backup",
+        name: "Backup Plan",
+        state: "cooling",
+        quotaWindows: [],
+        quotaFreshness: "stale",
+        lastQuotaError: "429 rate limited",
+      },
+    ],
+    plansFreshness: "fresh",
+    routes: [
+      {
+        id: "coding",
+        name: "coding-main",
+        family: "anthropic",
+        priority: 10,
+        enabled: true,
+        targets: [
+          { plan: "main", model: "claude-sonnet", priority: 1, enabled: true },
+          { plan: "backup", model: "claude-sonnet", priority: 2, enabled: false },
+        ],
+        fallback: true,
+      },
+      {
+        id: "fast",
+        name: "fast-tier",
+        family: "",
+        priority: 20,
+        enabled: false,
+        targets: null,
+        fallback: false,
+      },
+    ],
+    routesFreshness: "fresh",
+    usage: {
+      window: "24h",
+      buckets: [],
+      totals: {
+        plan: "",
+        model: "",
+        requests: 128,
+        retries: 3,
+        errors: 2,
+        inputTokens: 15000,
+        outputTokens: 4500,
+        totalTokens: 19500,
+        cacheHitRatio: 0.42,
+      },
+    },
+    usageFreshness: "fresh",
+  };
+
+  try {
+    const callbacks: GatewayCallbacks = {
+      onSelect: section => { selected.push(section); },
+      onAction: async (kind, payload) => { actions.push({ kind, payload }); },
+      onRefresh: async () => {},
+    };
+    const tree = GatewayView(callbacks);
+    const text = collectText(tree);
+
+    expect(text).toContain("Serving");
+    expect(text).toContain("127.0.0.1:23881");
+    expect(text).toContain("1 of 2 plans healthy · 2 routes");
+    expect(text).toContain("1 plan needs attention");
+
+    // Metrics strip uses real production fields
+    expect(text).toContain("Requests");
+    expect(text).toContain("128");
+    expect(text).toContain("Retries");
+    expect(text).toContain("3");
+    expect(text).toContain("Errors");
+    expect(text).toContain("2");
+    expect(text).toContain("Tokens");
+    expect(text).toContain("19,500");
+    expect(text).toContain("Cache hit rate");
+    expect(text).toContain("42%");
+
+    // Plan Health & Routes overview rows
+    expect(text).toContain("Plan Health");
+    expect(text).toContain("Main Plan");
+    expect(text).toContain("5h · 72% remaining");
+    expect(text).toContain("Backup Plan");
+    expect(text).toContain("429 rate limited");
+    expect(text).toContain("coding-main");
+    expect(text).toContain("anthropic · Priority 10 · 1/2 targets · Fallback");
+    expect(text).toContain("fast-tier");
+    expect(text).toContain("Any family · Priority 20 · 0 targets");
+
+    // Actions & subpage jumps
+    const buttons = findNodes(tree, n => n.type === "button");
+    const stopBtn = buttons.find(b => collectText(b).includes("Stop gateway"));
+    const reloadBtn = buttons.find(b => collectText(b).includes("Reload configuration"));
+    expect(stopBtn?.props?.disabled).toBe(false);
+    expect(reloadBtn?.props?.disabled).toBe(false);
+    stopBtn?.props?.onClick?.({} as MouseEvent);
+    reloadBtn?.props?.onClick?.({} as MouseEvent);
+    expect(actions).toEqual([
+      { kind: "stop", payload: undefined },
+      { kind: "reload", payload: undefined },
+    ]);
+
+    const jumpPlans = buttons.find(b => collectText(b).trim() === "Plans & Quotas");
+    const jumpRoutes = buttons.find(b => collectText(b).trim() === "Routes");
+    const jumpUsage = buttons.find(b => collectText(b).trim() === "View usage");
+    jumpPlans?.props?.onClick?.({} as MouseEvent);
+    jumpRoutes?.props?.onClick?.({} as MouseEvent);
+    jumpUsage?.props?.onClick?.({} as MouseEvent);
+    expect(selected).toEqual(["plans", "routes", "usage"]);
+  } finally {
+    gatewaySnapshot.value = previousSnapshot;
+    gatewaySection.value = previousSection;
+    gatewayBusy.value = previousBusy;
+  }
+});
+
+test("Gateway Overview disables actions when status is unknown, stale, or gateway is off", () => {
+  const previousSnapshot = gatewaySnapshot.value;
+  const previousSection = gatewaySection.value;
+  const previousBusy = gatewayBusy.value;
+  gatewaySection.value = "overview";
+  gatewayBusy.value = false;
+
+  try {
+    const callbacks: GatewayCallbacks = {
+      onSelect: () => {},
+      onAction: async () => {},
+      onRefresh: async () => {},
+    };
+
+    // Unknown status
+    gatewaySnapshot.value = {
+      ...fresh,
+      status: { enabled: false, planCount: 0, healthyPlans: 0, routeCount: 0 },
+      statusFreshness: "unknown",
+      plans: [],
+      plansFreshness: "unknown",
+      routes: [],
+      routesFreshness: "unknown",
+      usage: { window: "", buckets: [], totals: fresh.usage.totals },
+      usageFreshness: "unknown",
+    };
+    const unknownTree = GatewayView(callbacks);
+    expect(collectText(unknownTree)).toContain("Gateway status unknown");
+    const unknownBtns = findNodes(unknownTree, n => n.type === "button");
+    expect(unknownBtns.find(b => collectText(b).includes("Start gateway"))?.props?.disabled).toBe(true);
+    expect(unknownBtns.find(b => collectText(b).includes("Reload configuration"))?.props?.disabled).toBe(true);
+
+    // Gateway off + fresh
+    gatewaySnapshot.value = {
+      ...fresh,
+      status: { enabled: false, listenAddr: ":23881", planCount: 0, healthyPlans: 0, routeCount: 0 },
+      statusFreshness: "fresh",
+      plans: [],
+      routes: [],
+      usage: { window: "", buckets: [], totals: fresh.usage.totals },
+    };
+    const offTree = GatewayView(callbacks);
+    const offText = collectText(offTree);
+    expect(offText).toContain("Disabled");
+    expect(offText).toContain("The gateway is off.");
+    const offBtns = findNodes(offTree, n => n.type === "button");
+    expect(offBtns.find(b => collectText(b).includes("Start gateway"))?.props?.disabled).toBe(false);
+    expect(offBtns.find(b => collectText(b).includes("Reload configuration"))?.props?.disabled).toBe(true);
+  } finally {
+    gatewaySnapshot.value = previousSnapshot;
+    gatewaySection.value = previousSection;
+    gatewayBusy.value = previousBusy;
+  }
+});
+
+test("gateway.css scopes all selectors under #cb-pearl and uses only allowed tokens", () => {
+  const css = readFileSync(new URL("../src/blocks/gateway.css", import.meta.url), "utf8");
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const headers = [...stripped.matchAll(/([^{}]+)\{/g)]
+    .map(m => m[1].trim())
+    .filter(h => !h.startsWith("@media"));
+
+  expect(headers.length).toBeGreaterThan(10);
+  for (const header of headers) {
+    for (const selector of header.split(",").map(s => s.trim()).filter(Boolean)) {
+      expect(selector.startsWith("#cb-pearl")).toBe(true);
+    }
+  }
+  const allowedVars = new Set([
+    "--ink", "--muted", "--soft", "--surface", "--lift", "--sel",
+    "--line", "--aqua", "--bad", "--edge", "--font", "--mono",
+  ]);
+  for (const [, name] of stripped.matchAll(/var\((--[a-z0-9-]+)\)/g)) {
+    expect(allowedVars.has(name)).toBe(true);
+  }
+  expect(stripped.replace(/#cb-pearl/g, "")).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgb\(|rgba\(|hsl\(|light-dark\(/);
 });
