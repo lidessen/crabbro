@@ -1,6 +1,7 @@
 package rule
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -169,16 +170,97 @@ func notYAMLMessage(err error) string {
 	return "rule scripts must be YAML rule v1 documents (legacy JavaScript is not supported; convert it with crabbro rules migrate): " + err.Error()
 }
 
+// maxCompiledPrograms bounds the compiled Goja program cache.
+const maxCompiledPrograms = 1024
+
+type programCacheEntry struct {
+	key  [32]byte
+	prog *goja.Program
+}
+
+// programCache is a concurrency-safe, bounded LRU cache of compiled Goja
+// programs keyed by the SHA-256 digest of the preprocessed script source.
+// Returned *goja.Program values are runtime-independent and safe for
+// concurrent execution; callers must run each program in a fresh goja.Runtime.
+type programCache struct {
+	mu      sync.Mutex
+	max     int
+	entries map[[32]byte]*list.Element
+	order   *list.List // front = most recently used, back = least recently used
+}
+
+func newProgramCache(max int) *programCache {
+	return &programCache{
+		max:     max,
+		entries: make(map[[32]byte]*list.Element),
+		order:   list.New(),
+	}
+}
+
+var defaultProgramCache = newProgramCache(maxCompiledPrograms)
+
+func (c *programCache) get(script string) (*goja.Program, error) {
+	processed := preprocessScript(script)
+	key := sha256.Sum256([]byte(processed))
+
+	if c.max > 0 {
+		c.mu.Lock()
+		if el, ok := c.entries[key]; ok {
+			c.order.MoveToFront(el)
+			prog := el.Value.(*programCacheEntry).prog
+			c.mu.Unlock()
+			return prog, nil
+		}
+		c.mu.Unlock()
+	}
+
+	prog, err := goja.Compile("", processed, false)
+	if err != nil {
+		return nil, err
+	}
+
+	if c.max <= 0 {
+		return prog, nil
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.entries[key]; ok {
+		c.order.MoveToFront(el)
+		return el.Value.(*programCacheEntry).prog, nil
+	}
+	el := c.order.PushFront(&programCacheEntry{key: key, prog: prog})
+	c.entries[key] = el
+	for len(c.entries) > c.max {
+		oldest := c.order.Back()
+		if oldest == nil {
+			break
+		}
+		c.order.Remove(oldest)
+		delete(c.entries, oldest.Value.(*programCacheEntry).key)
+	}
+	return prog, nil
+}
+
+func (c *programCache) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}
+
 // callScript runs a Goja script and returns the raw result. The script text
 // is not an expression expansion site.
 func (e *RuleEngine) callScript(script string, req *shared.Request, body string, phase *Phase, timeout time.Duration) (ruleOutput, map[string]any, error) {
+	prog, err := defaultProgramCache.get(script)
+	if err != nil {
+		return ruleOutput{}, nil, fmt.Errorf("script error: %v", err)
+	}
 	vm := goja.New()
 	setupSandbox(vm)
 	ctx := buildContext(req, body, phase)
 	if err := vm.Set("ctx", ctx); err != nil {
 		return ruleOutput{}, nil, fmt.Errorf("failed to set context: %v", err)
 	}
-	processedScript := preprocessScript(script)
 	var timer *time.Timer
 	if timeout > 0 {
 		timer = time.AfterFunc(timeout, func() {
@@ -186,7 +268,7 @@ func (e *RuleEngine) callScript(script string, req *shared.Request, body string,
 		})
 		defer timer.Stop()
 	}
-	if _, err := vm.RunString(processedScript); err != nil {
+	if _, err := vm.RunProgram(prog); err != nil {
 		return ruleOutput{}, nil, fmt.Errorf("script error: %v", err)
 	}
 	ruleFn := getRuleFunction(vm)
