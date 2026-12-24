@@ -50,7 +50,7 @@ func TestSanitizePluginQuotaResultResetsPassthroughAndRedaction(t *testing.T) {
 			map[string]any{"scope": "/Users/alice/secret"},
 			"not-an-object",
 		},
-		"resetListError": "primary: HTTP 503",
+		"resetListError": "HTTP 503",
 	}
 
 	q := sanitizePluginQuotaResult(raw, rawSecret)
@@ -70,8 +70,8 @@ func TestSanitizePluginQuotaResultResetsPassthroughAndRedaction(t *testing.T) {
 	if q.SoonestResetExpiry == nil || !q.SoonestResetExpiry.Equal(wantShanghaiUTC) {
 		t.Fatalf("SoonestResetExpiry = %v, want %v", q.SoonestResetExpiry, wantShanghaiUTC)
 	}
-	if q.ResetListError != "primary: HTTP 503" {
-		t.Fatalf("ResetListError = %q, want %q", q.ResetListError, "primary: HTTP 503")
+	if q.ResetListError != "HTTP 503" {
+		t.Fatalf("ResetListError = %q, want %q", q.ResetListError, "HTTP 503")
 	}
 
 	encoded, err := json.Marshal(q)
@@ -582,12 +582,12 @@ func TestPluginResetEndToEndThroughSyncer(t *testing.T) {
 
 			// 6. resetListError passes through on quota refresh.
 			mu.Lock()
-			quotaResetErr = "primary: HTTP 502"
+			quotaResetErr = "HTTP 502"
 			mu.Unlock()
 			syncer.Refresh(context.Background(), plans)
 			snap, _ = syncer.Get(plan.ID)
-			if snap.ResetListError != "primary: HTTP 502" {
-				t.Fatalf("ResetListError = %q, want %q", snap.ResetListError, "primary: HTTP 502")
+			if snap.ResetListError != "HTTP 502" {
+				t.Fatalf("ResetListError = %q, want %q", snap.ResetListError, "HTTP 502")
 			}
 		})
 	}
@@ -977,6 +977,9 @@ func TestPluginResetStrictScopeAndErrorSanitization(t *testing.T) {
 	for _, errInput := range []string{
 		leakyErr,
 		"coupon r-42 (PROMO) could not be listed",
+		"r-42: timeout",
+		"fiveHour: timeout",
+		"primary: HTTP 503",
 		"missing access_token in response",
 		"bearer rejected",
 		"invalid cookie value",
@@ -985,16 +988,15 @@ func TestPluginResetStrictScopeAndErrorSanitization(t *testing.T) {
 		`provider returned "oops"`,
 		"HTTP 999",
 		"HTTP 099",
-		"primary: HTTP 503 extra",
+		"HTTP 503 extra",
 	} {
 		if got := sanitizeResetError(errInput, ""); got != "reset coupon list fetch failed" {
 			t.Fatalf("sanitizeResetError(%q) = %q, want fallback", errInput, got)
 		}
 	}
 	for _, okErr := range []string{
-		"primary: HTTP 503",
 		"HTTP 503",
-		"fiveHour: timeout",
+		"timeout",
 		"rate limited",
 	} {
 		if got := sanitizeResetError(okErr, ""); got != okErr {

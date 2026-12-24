@@ -37,7 +37,7 @@ const quota: ProviderQuotaResult = {
   resets: [summary],
   resetsRemaining: 1,
   soonestResetExpiry: "2026-12-25T10:00:00Z",
-  resetListError: "primary: HTTP 503",
+  resetListError: "HTTP 503",
 };
 
 const manifest: ProviderManifestSpec = {

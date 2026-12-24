@@ -727,18 +727,8 @@ func sanitizeResetError(raw, key string) string {
 	if key != "" && strings.Contains(s, key) {
 		return fallback
 	}
-	prefix := ""
-	rest := s
-	if idx := strings.Index(s, ": "); idx > 0 {
-		cand := s[:idx]
-		if !validResetScopeIdentifier(cand) || provider.LooksLikeToken(cand) {
-			return fallback
-		}
-		prefix = cand + ": "
-		rest = s[idx+2:]
-	}
-	if allowedResetErrorStatus.MatchString(rest) || allowedResetErrorReasons[rest] {
-		return prefix + rest
+	if allowedResetErrorStatus.MatchString(s) || allowedResetErrorReasons[s] {
+		return s
 	}
 	return fallback
 }
