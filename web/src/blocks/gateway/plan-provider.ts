@@ -268,22 +268,27 @@ export interface ResolvePlanProviderInput {
 
 /**
  * Resolve a provider brand for a plan:
- * 1. Reuse authoritative sanitized `plan.provider` metadata when present.
- *    An unrecognized custom provider returns `null` (never overridden by ID).
- * 2. When `plan.endpoints` contains non-protocol entries (such as URLs),
- *    require every entry to parse as a valid HTTPS URL and resolve to the exact
- *    same known provider; unknown, spoofed, invalid, or mixed endpoints return
- *    `null` and never fall back to plan ID.
- * 3. When `plan.endpoints` is absent, empty, or contains only real Crabbro
- *    wire protocol names (`openai-chat`, `openai-responses`, `anthropic`,
- *    `gemini`, `typesafe-jev`, `openai-decisions`, `gemini-decisions`),
- *    protocols never infer a brand — fall back conservatively to exact/boundary
- *    plan ID matching.
+ * 1. Reuse authoritative sanitized `plan.provider` metadata whenever the field
+ *    is present (`typeof plan.provider === "string"`).
+ *    - Known provider/alias resolves to its brand.
+ *    - Unknown custom provider or explicit `""` (new backend checked endpoints
+ *      and could not confirm an official brand) returns `null` and NEVER falls
+ *      back to plan ID.
+ * 2. When `plan.provider` is absent (`undefined`, e.g. legacy gateway API or
+ *    historical Usage-only ID), check `plan.endpoints`: if it contains
+ *    non-protocol entries (such as URLs), require every entry to parse as a
+ *    valid HTTPS URL and resolve to the exact same known provider; unknown,
+ *    spoofed, invalid, or mixed endpoints return `null`.
+ * 3. When `plan.provider` is absent and `plan.endpoints` is absent, empty, or
+ *    contains only real Crabbro wire protocol names (`openai-chat`,
+ *    `openai-responses`, `anthropic`, `gemini`, `typesafe-jev`,
+ *    `openai-decisions`, `gemini-decisions`), protocols never infer a brand —
+ *    fall back conservatively to exact/boundary plan ID matching.
  */
 export function resolvePlanProvider({ plan, id }: ResolvePlanProviderInput): PlanProviderId | null {
-  const explicitProvider = typeof plan?.provider === "string" ? plan.provider.trim() : "";
-  if (explicitProvider.length > 0) {
-    return matchProviderId(explicitProvider);
+  if (typeof plan?.provider === "string") {
+    const explicitProvider = plan.provider.trim();
+    return explicitProvider.length > 0 ? matchProviderId(explicitProvider) : null;
   }
 
   const endpoints = (plan?.endpoints ?? [])

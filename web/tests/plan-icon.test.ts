@@ -232,6 +232,22 @@ test("authoritative plan.provider metadata is reused before endpoints or ID fall
   expect(resolvePlanProvider({
     plan: makePlan({ id: "anthropic-pro", provider: "custom-plugin", endpoints: ["anthropic"] }),
   })).toBeNull();
+
+  // Explicit empty string (or whitespace) from new backend means endpoints were already checked
+  // and no official brand was confirmed: MUST NOT fall back to plan ID even for deceptive names.
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "deepseek-relay", provider: "", endpoints: ["openai-chat"] }),
+  })).toBeNull();
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "anthropic-pro", provider: "", endpoints: ["anthropic", "openai-chat"] }),
+  })).toBeNull();
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "openai-direct", provider: "   ", endpoints: ["openai-chat"] }),
+  })).toBeNull();
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "deepseek-relay", provider: "" }),
+    id: "deepseek-relay",
+  })).toBeNull();
 });
 
 test("conservative ID fallback runs when endpoints are missing, empty, or real wire protocol lists", () => {
@@ -476,20 +492,21 @@ test("GatewayPlans renders PlanIcon in list rows (16px) and detail header (18px)
 
 test("Overview, Plans, and Usage use identical PlanIcon recognition with real protocol-shaped plans", () => {
   const plans: PlanView[] = [
-    makePlan({ id: "deepseek", name: "deepseek", endpoints: ["anthropic", "openai-chat"] }),
+    makePlan({ id: "deepseek-legacy", name: "deepseek-legacy", endpoints: ["anthropic", "openai-chat"] }),
     makePlan({ id: "work-coding", name: "work-coding", provider: "zcode", endpoints: ["anthropic", "openai-chat"] }),
-    makePlan({ id: "custom-relay", name: "custom-relay", endpoints: ["anthropic", "openai-chat"] }),
+    makePlan({ id: "deepseek-relay", name: "deepseek-relay", provider: "", endpoints: ["openai-chat"] }),
   ];
   const snapshot: GatewaySnapshot = {
     ...makeSnapshot(plans),
     usage: {
       window: "24h",
       buckets: [
-        { plan: "deepseek", model: "deepseek-chat", requests: 12, errors: 0, inputTokens: 1000, outputTokens: 500, totalTokens: 1500 },
+        { plan: "deepseek-legacy", model: "deepseek-chat", requests: 12, errors: 0, inputTokens: 1000, outputTokens: 500, totalTokens: 1500 },
         { plan: "work-coding", model: "glm-5", requests: 8, errors: 0, inputTokens: 800, outputTokens: 400, totalTokens: 1200 },
-        { plan: "custom-relay", model: "custom-1", requests: 4, errors: 0, inputTokens: 400, outputTokens: 200, totalTokens: 600 },
+        { plan: "deepseek-relay", model: "deepseek-chat", requests: 4, errors: 0, inputTokens: 400, outputTokens: 200, totalTokens: 600 },
+        { plan: "openai-retired", model: "gpt-4o", requests: 2, errors: 0, inputTokens: 200, outputTokens: 100, totalTokens: 300 },
       ],
-      totals: { plan: "", model: "", requests: 24, errors: 0, inputTokens: 2200, outputTokens: 1100, totalTokens: 3300 },
+      totals: { plan: "", model: "", requests: 26, errors: 0, inputTokens: 2400, outputTokens: 1200, totalTokens: 3600 },
     },
   };
 
@@ -502,7 +519,12 @@ test("Overview, Plans, and Usage use identical PlanIcon recognition with real pr
     expect(html).toContain('data-provider="deepseek"');
     expect(html).toContain('class="gw-plan-icon is-zhipu');
     expect(html).toContain('data-provider="zhipu"');
+    // Checked-unknown plan named "deepseek-relay" (provider: "") renders neutral fallback, not DeepSeek.
     expect(html).toContain('class="gw-plan-icon is-fallback');
     expect(html).toContain('data-provider="unknown"');
   }
+
+  // Historical Usage-only bucket (no matching PlanView) still retains conservative ID fallback.
+  expect(usageHtml).toContain('class="gw-plan-icon is-openai');
+  expect(usageHtml).toContain('data-provider="openai"');
 });

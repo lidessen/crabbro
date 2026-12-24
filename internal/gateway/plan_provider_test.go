@@ -1,10 +1,13 @@
 package gateway
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/secret"
 )
 
 func TestResolvePlanStatusProvider(t *testing.T) {
@@ -151,5 +154,118 @@ func TestResolvePlanStatusProvider(t *testing.T) {
 				t.Fatalf("provider leaked URL or credentials: %q", got)
 			}
 		})
+	}
+}
+
+func TestGatewayPlansProviderJSONSerialization(t *testing.T) {
+	dir := t.TempDir()
+	sec := secret.New(filepath.Join(dir, "secrets"))
+	if err := sec.Set("test", "test-value"); err != nil {
+		t.Fatal(err)
+	}
+	gw, err := New(Options{ListenAddr: "127.0.0.1:0", RootDir: filepath.Join(dir, "gateway")}, sec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Stop()
+
+	plans := []struct {
+		id   string
+		body string
+	}{
+		{
+			id: "work-coding",
+			body: `version: 1
+id: work-coding
+provider: zcode
+credential: test
+endpoints:
+  openai-chat:
+    baseUrl: https://relay.example.com/v1
+models:
+  glm-5: {}
+`,
+		},
+		{
+			id: "ds-official",
+			body: `version: 1
+id: ds-official
+credential: test
+endpoints:
+  openai-chat:
+    baseUrl: https://api.deepseek.com/v1
+models:
+  deepseek-chat: {}
+`,
+		},
+		{
+			id: "deepseek-relay",
+			body: `version: 1
+id: deepseek-relay
+credential: test
+endpoints:
+  openai-chat:
+    baseUrl: https://relay.example.com/v1
+models:
+  deepseek-chat: {}
+`,
+		},
+		{
+			id: "anthropic-mixed",
+			body: `version: 1
+id: anthropic-mixed
+credential: test
+endpoints:
+  anthropic:
+    baseUrl: https://api.anthropic.com
+  openai-chat:
+    baseUrl: https://api.openai.com/v1
+models:
+  claude-sonnet: {}
+`,
+		},
+	}
+	for _, p := range plans {
+		if err := gw.Config.Draft(config.KindPlan, p.id, []byte(p.body)); err != nil {
+			t.Fatalf("draft %s: %v", p.id, err)
+		}
+		if err := gw.Config.Commit(config.KindPlan, p.id); err != nil {
+			t.Fatalf("commit %s: %v", p.id, err)
+		}
+	}
+
+	raw, err := json.Marshal(gw.Plans())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Plans []map[string]any `json:"plans"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]map[string]any, len(decoded.Plans))
+	for _, p := range decoded.Plans {
+		byID[p["id"].(string)] = p
+	}
+
+	want := map[string]string{
+		"work-coding":     "zcode",
+		"ds-official":     "deepseek",
+		"deepseek-relay":  "",
+		"anthropic-mixed": "",
+	}
+	for id, expected := range want {
+		item, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing plan %q in response", id)
+		}
+		got, present := item["provider"]
+		if !present {
+			t.Fatalf("plan %q omitted provider key; new backend must always emit provider (even when empty)", id)
+		}
+		if got != expected {
+			t.Fatalf("plan %q provider = %#v, want %q", id, got, expected)
+		}
 	}
 }

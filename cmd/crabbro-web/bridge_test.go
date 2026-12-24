@@ -97,12 +97,75 @@ func TestGatewaySnapshotPartialAnswer(t *testing.T) {
 		t.Fatalf("expected graceful degradation without trend: %+v (%v)", payload.Usage, payload.UsageFreshness)
 	}
 	plan := payload.Plans[0]
-	if plan.State != api.PlanReady || plan.Provider != "deepseek" || plan.KeyState == nil || plan.KeyState.State != api.KeyReady || plan.QuotaWindows[0].State != api.QuotaCritical {
+	if plan.State != api.PlanReady || plan.Provider == nil || *plan.Provider != "deepseek" || plan.KeyState == nil || plan.KeyState.State != api.KeyReady || plan.QuotaWindows[0].State != api.QuotaCritical {
 		t.Fatalf("unexpected plan view: %+v", plan)
 	}
 	body, err := json.Marshal(payload)
 	if err != nil || !strings.Contains(string(body), `"routesFreshness":"unknown"`) || !strings.Contains(string(body), `"plansFreshness":"fresh"`) {
 		t.Fatalf("unexpected freshness encoding %s, %v", body, err)
+	}
+}
+
+func TestGatewaySnapshotProviderPresenceTriState(t *testing.T) {
+	b := &Bridge{ctx: context.Background(), client: client.New(client.Options{
+		BaseURL: "http://crabbrod.test",
+		Transport: bridgeTransport(func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.EscapedPath() {
+			case "/v1/gateway/status":
+				fmt.Fprint(w, `{"enabled":true}`)
+			case "/v1/gateway/plans":
+				fmt.Fprint(w, `{"plans":[`+
+					`{"id":"team-ds","provider":"deepseek","endpoints":["openai-chat"],"enabled":true,"healthy":true,"hasSecret":true},`+
+					`{"id":"deepseek-relay","provider":"","endpoints":["openai-chat"],"enabled":true,"healthy":true,"hasSecret":true},`+
+					`{"id":"deepseek-legacy","endpoints":["openai-chat"],"enabled":true,"healthy":true,"hasSecret":true}`+
+					`]}`)
+			case "/v1/gateway/routes":
+				fmt.Fprint(w, `{"routes":[]}`)
+			case "/v1/gateway/usage":
+				fmt.Fprint(w, `{"window":"24h","buckets":[],"totals":{}}`)
+			case "/v1/gateway/quotas/resets", "/v1/gateway/quotas/guards":
+				fmt.Fprint(w, `{}`)
+			default:
+				http.NotFound(w, req)
+			}
+		}),
+	})}
+
+	payload, err := b.GatewaySnapshot("24h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Plans) != 3 {
+		t.Fatalf("expected 3 plans, got %d", len(payload.Plans))
+	}
+	if payload.Plans[0].Provider == nil || *payload.Plans[0].Provider != "deepseek" {
+		t.Fatalf("expected known provider deepseek, got %+v", payload.Plans[0].Provider)
+	}
+	if payload.Plans[1].Provider == nil || *payload.Plans[1].Provider != "" {
+		t.Fatalf("expected non-nil empty provider for checked-unknown plan, got %+v", payload.Plans[1].Provider)
+	}
+	if payload.Plans[2].Provider != nil {
+		t.Fatalf("expected nil provider for legacy plan without field, got %q", *payload.Plans[2].Provider)
+	}
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Plans []map[string]any `json:"plans"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := decoded.Plans[0]["provider"]; !ok || got != "deepseek" {
+		t.Fatalf("known plan JSON provider = (%v, %v), want (deepseek, true)", got, ok)
+	}
+	if got, ok := decoded.Plans[1]["provider"]; !ok || got != "" {
+		t.Fatalf("checked-unknown plan JSON provider = (%v, %v), want (\"\", true)", got, ok)
+	}
+	if got, ok := decoded.Plans[2]["provider"]; ok {
+		t.Fatalf("legacy plan JSON must omit provider field, got %#v", got)
 	}
 }
 
