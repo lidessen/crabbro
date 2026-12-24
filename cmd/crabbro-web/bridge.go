@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/lidessen/crabbro/internal/gatewayview"
 	"github.com/lidessen/crabbro/pkg/api"
@@ -10,10 +11,11 @@ import (
 )
 
 type Bridge struct {
-	ctx           context.Context
-	client        *client.Client
-	udsPath       string
-	launchCapture func(targetURL, proxyURL string) (CaptureBrowserResult, error)
+	ctx                context.Context
+	client             *client.Client
+	udsPath            string
+	launchCapture      func(targetURL, proxyURL string) (CaptureBrowserResult, error)
+	secretPlansTimeout time.Duration
 }
 type SnapshotPayload struct {
 	RulesAvailable bool                      `json:"rulesAvailable"`

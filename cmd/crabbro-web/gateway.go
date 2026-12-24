@@ -1,8 +1,11 @@
 package main
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -10,7 +13,10 @@ import (
 	"github.com/lidessen/crabbro/pkg/client"
 )
 
-const resetHistoryLimit = 20
+const (
+	resetHistoryLimit         = 20
+	secretGatewayPlansTimeout = 1500 * time.Millisecond
+)
 
 type GatewayPayload struct {
 	Status                api.GatewayStatusResponse `json:"status"`
@@ -419,12 +425,139 @@ func (b *Bridge) GatewayAction(kind string, payload GatewayActionPayload) error 
 	return nil
 }
 
-func (b *Bridge) ListSecrets() ([]api.SecretSummary, error) {
-	secrets, err := b.client.ListSecrets(b.ctx)
+type SecretGatewayPlanRole string
+
+const (
+	SecretGatewayPlanRoleAPIKey  SecretGatewayPlanRole = "apiKey"
+	SecretGatewayPlanRoleSession SecretGatewayPlanRole = "session"
+	SecretGatewayPlanRoleHostID  SecretGatewayPlanRole = "hostId"
+)
+
+type SecretGatewayPlanRef struct {
+	ID       string                `json:"id"`
+	Provider string                `json:"provider,omitempty"`
+	Role     SecretGatewayPlanRole `json:"role"`
+}
+
+type SecretView struct {
+	api.SecretSummary
+	GatewayPlans []SecretGatewayPlanRef `json:"gatewayPlans"`
+}
+
+func (b *Bridge) secretGatewayPlansTimeout() time.Duration {
+	if b.secretPlansTimeout > 0 {
+		return b.secretPlansTimeout
+	}
+	return secretGatewayPlansTimeout
+}
+
+func secretGatewayPlanRoleOrder(role SecretGatewayPlanRole) int {
+	switch role {
+	case SecretGatewayPlanRoleAPIKey:
+		return 0
+	case SecretGatewayPlanRoleSession:
+		return 1
+	case SecretGatewayPlanRoleHostID:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func buildSecretViews(secrets []api.SecretSummary, plans []api.GatewayPlanStatus, plansAvailable bool) []SecretView {
+	views := make([]SecretView, len(secrets))
+	if !plansAvailable {
+		for i, secret := range secrets {
+			views[i] = SecretView{SecretSummary: secret}
+		}
+		return views
+	}
+
+	listed := make(map[string]struct{}, len(secrets))
+	for _, secret := range secrets {
+		if secret.Name != "" {
+			listed[secret.Name] = struct{}{}
+		}
+	}
+
+	type refKey struct {
+		secret string
+		planID string
+		role   SecretGatewayPlanRole
+	}
+	seen := make(map[refKey]struct{})
+	refsBySecret := make(map[string][]SecretGatewayPlanRef, len(secrets))
+
+	addRef := func(secretName string, planID string, provider string, role SecretGatewayPlanRole) {
+		if secretName == "" || planID == "" {
+			return
+		}
+		if _, ok := listed[secretName]; !ok {
+			return
+		}
+		k := refKey{secret: secretName, planID: planID, role: role}
+		if _, dup := seen[k]; dup {
+			return
+		}
+		seen[k] = struct{}{}
+		refsBySecret[secretName] = append(refsBySecret[secretName], SecretGatewayPlanRef{
+			ID:       planID,
+			Provider: provider,
+			Role:     role,
+		})
+	}
+
+	for _, plan := range plans {
+		if plan.ID == "" {
+			continue
+		}
+		provider := ""
+		if plan.Provider != nil {
+			provider = strings.TrimSpace(*plan.Provider)
+		}
+		addRef(plan.Credential, plan.ID, provider, SecretGatewayPlanRoleAPIKey)
+		if plan.SIWC != nil {
+			addRef(plan.SIWC.SessionRef, plan.ID, provider, SecretGatewayPlanRoleSession)
+			addRef(plan.SIWC.HostIDRef, plan.ID, provider, SecretGatewayPlanRoleHostID)
+		}
+	}
+
+	for i, secret := range secrets {
+		refs := refsBySecret[secret.Name]
+		if len(refs) == 0 {
+			refs = make([]SecretGatewayPlanRef, 0)
+		} else {
+			slices.SortFunc(refs, func(a, b SecretGatewayPlanRef) int {
+				if c := cmp.Compare(a.ID, b.ID); c != 0 {
+					return c
+				}
+				return cmp.Compare(secretGatewayPlanRoleOrder(a.Role), secretGatewayPlanRoleOrder(b.Role))
+			})
+		}
+		views[i] = SecretView{
+			SecretSummary: secret,
+			GatewayPlans:  refs,
+		}
+	}
+	return views
+}
+
+func (b *Bridge) ListSecrets() ([]SecretView, error) {
+	baseCtx := b.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	secrets, err := b.client.ListSecrets(baseCtx)
 	if err != nil {
 		return nil, errors.New("could not list credentials")
 	}
-	return secrets, nil
+	if len(secrets) == 0 {
+		return []SecretView{}, nil
+	}
+	plansCtx, cancel := context.WithTimeout(baseCtx, b.secretGatewayPlansTimeout())
+	defer cancel()
+	plans, plansErr := b.client.ListGatewayPlans(plansCtx)
+	return buildSecretViews(secrets, plans, plansErr == nil), nil
 }
 
 func (b *Bridge) SaveSecret(name, value string) error {

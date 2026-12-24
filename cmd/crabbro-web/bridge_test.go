@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/lidessen/crabbro/pkg/api"
@@ -48,7 +49,7 @@ func TestGeneratedBindingProtocol(t *testing.T) {
 		`gatewaySnapshot: bind<[string], GatewayPayload>("Bridge.GatewaySnapshot", (window: string) => [window])`,
 		`gatewayAction: bind<[string, GatewayActionPayload], void>("Bridge.GatewayAction", (kind: string, payload: GatewayActionPayload) => [kind, payload])`,
 		`resetQuota: bind<[string, string, boolean], ResetQuotaResult>("Bridge.ResetQuota", (plan: string, scope: string, dryRun: boolean) => [plan, scope, dryRun])`,
-		`listSecrets: bind<[], SecretSummary[]>("Bridge.ListSecrets", () => [])`,
+		`listSecrets: bind<[], SecretView[]>("Bridge.ListSecrets", () => [])`,
 		`openCaptureBrowser: bind<[string], CaptureBrowserResult>("Bridge.OpenCaptureBrowser", (rawURL: string) => [rawURL])`,
 	} {
 		if !strings.Contains(string(src), binding) {
@@ -420,5 +421,334 @@ func TestGatewaySnapshotUsageTrendPassthrough(t *testing.T) {
 	}
 	if strings.Contains(string(raw), `"previous"`) {
 		t.Fatalf("expected previous omitted in snapshot JSON: %s", raw)
+	}
+}
+
+func TestListSecretsGatewayPlanAssociations(t *testing.T) {
+	var paths []string
+	b := &Bridge{ctx: context.Background(), client: client.New(client.Options{
+		BaseURL: "http://crabbrod.test",
+		Transport: bridgeTransport(func(w http.ResponseWriter, req *http.Request) {
+			paths = append(paths, req.Method+" "+req.URL.EscapedPath())
+			switch req.URL.EscapedPath() {
+			case "/v1/secrets":
+				fmt.Fprint(w, `{"secrets":[`+
+					`{"name":"shared-api-key","updatedAt":"2026-12-24T10:00:00Z","sizeBytes":32},`+
+					`{"name":"siwc-session-a","updatedAt":"2026-12-24T10:01:00Z","sizeBytes":128},`+
+					`{"name":"siwc-host-a","updatedAt":"2026-12-24T10:02:00Z","sizeBytes":64},`+
+					`{"name":"unused-cred","updatedAt":"2026-12-24T10:03:00Z","sizeBytes":16},`+
+					`{"name":"key","updatedAt":"2026-12-24T10:04:00Z","sizeBytes":12}`+
+					`]}`)
+			case "/v1/gateway/plans":
+				fmt.Fprint(w, `{"plans":[`+
+					`{"id":"brand-sub-b","provider":"acme","credential":"shared-api-key"},`+
+					`{"id":"brand-sub-a","provider":"acme","credential":"shared-api-key"},`+
+					`{"id":"no-provider-plan","provider":"","credential":"shared-api-key"},`+
+					`{"id":"legacy-provider-plan","credential":"shared-api-key"},`+
+					`{"id":"siwc-sub-1","provider":"codex","siwc":{"sessionRef":"siwc-session-a","hostIdRef":"siwc-host-a"}},`+
+					`{"id":"siwc-sub-2","provider":"codex","siwc":{"sessionRef":"siwc-session-a","hostIdRef":"unlisted-host"}},`+
+					`{"id":"near-match-plan","provider":"acme","credential":"key-2"},`+
+					`{"id":"case-mismatch-plan","provider":"acme","credential":"KEY"},`+
+					`{"id":"unlisted-only-plan","provider":"acme","credential":"not-in-secrets-list"}`+
+					`]}`)
+			default:
+				http.NotFound(w, req)
+			}
+		}),
+	})}
+
+	views, err := b.ListSecrets()
+	if err != nil {
+		t.Fatalf("ListSecrets failed: %v", err)
+	}
+	if len(paths) != 2 || paths[0] != "GET /v1/secrets" || paths[1] != "GET /v1/gateway/plans" {
+		t.Fatalf("unexpected daemon requests: %v", paths)
+	}
+	if len(views) != 5 {
+		t.Fatalf("expected 5 secrets, got %d", len(views))
+	}
+
+	// 1. One-to-many + same-brand multi-subscription + provider omission on empty/nil provider.
+	shared := views[0]
+	if shared.Name != "shared-api-key" || shared.SizeBytes != 32 || shared.UpdatedAt.Format(time.RFC3339) != "2026-12-24T10:00:00Z" {
+		t.Fatalf("summary fields altered: %+v", shared)
+	}
+	wantShared := []SecretGatewayPlanRef{
+		{ID: "brand-sub-a", Provider: "acme", Role: SecretGatewayPlanRoleAPIKey},
+		{ID: "brand-sub-b", Provider: "acme", Role: SecretGatewayPlanRoleAPIKey},
+		{ID: "legacy-provider-plan", Provider: "", Role: SecretGatewayPlanRoleAPIKey},
+		{ID: "no-provider-plan", Provider: "", Role: SecretGatewayPlanRoleAPIKey},
+	}
+	if fmt.Sprintf("%+v", shared.GatewayPlans) != fmt.Sprintf("%+v", wantShared) {
+		t.Fatalf("shared-api-key refs = %+v, want %+v", shared.GatewayPlans, wantShared)
+	}
+
+	// 2. SIWC sessionRef shared across two same-brand subscriptions.
+	wantSession := []SecretGatewayPlanRef{
+		{ID: "siwc-sub-1", Provider: "codex", Role: SecretGatewayPlanRoleSession},
+		{ID: "siwc-sub-2", Provider: "codex", Role: SecretGatewayPlanRoleSession},
+	}
+	if fmt.Sprintf("%+v", views[1].GatewayPlans) != fmt.Sprintf("%+v", wantSession) {
+		t.Fatalf("siwc-session-a refs = %+v, want %+v", views[1].GatewayPlans, wantSession)
+	}
+
+	// 3. SIWC hostIdRef.
+	wantHost := []SecretGatewayPlanRef{
+		{ID: "siwc-sub-1", Provider: "codex", Role: SecretGatewayPlanRoleHostID},
+	}
+	if fmt.Sprintf("%+v", views[2].GatewayPlans) != fmt.Sprintf("%+v", wantHost) {
+		t.Fatalf("siwc-host-a refs = %+v, want %+v", views[2].GatewayPlans, wantHost)
+	}
+
+	// 4. Unmatched secrets must return empty slice [] (not nil).
+	if views[3].GatewayPlans == nil || len(views[3].GatewayPlans) != 0 {
+		t.Fatalf("unused-cred must have non-nil empty gatewayPlans, got %#v", views[3].GatewayPlans)
+	}
+	// 5. Exact match only: "key" must not match "key-2" or "KEY".
+	if views[4].GatewayPlans == nil || len(views[4].GatewayPlans) != 0 {
+		t.Fatalf("key must not fuzzy-match near/case refs, got %#v", views[4].GatewayPlans)
+	}
+
+	// Verify exact JSON encoding: [] for unmatched, provider omitted when empty, no unlisted refs.
+	raw, err := json.Marshal(views)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded []map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded) != 5 {
+		t.Fatalf("decoded len = %d, want 5", len(decoded))
+	}
+	if gp, ok := decoded[3]["gatewayPlans"].([]any); !ok || len(gp) != 0 {
+		t.Fatalf("expected JSON [] for unused-cred gatewayPlans, got %#v", decoded[3]["gatewayPlans"])
+	}
+	sharedRefs := decoded[0]["gatewayPlans"].([]any)
+	legacyRef := sharedRefs[2].(map[string]any)
+	if _, hasProvider := legacyRef["provider"]; hasProvider {
+		t.Fatalf("expected provider omitted when empty, got %#v", legacyRef)
+	}
+	if strings.Contains(string(raw), "unlisted-host") || strings.Contains(string(raw), "not-in-secrets-list") || strings.Contains(string(raw), "unlisted-only-plan") {
+		t.Fatalf("unlisted secret references leaked into JSON: %s", raw)
+	}
+}
+
+func TestListSecretsGatewayPlansDegradationAndTimeout(t *testing.T) {
+	t.Run("gateway unavailable degrades to nil without error", func(t *testing.T) {
+		b := &Bridge{ctx: context.Background(), client: client.New(client.Options{
+			BaseURL: "http://crabbrod.test",
+			Transport: bridgeTransport(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.EscapedPath() {
+				case "/v1/secrets":
+					fmt.Fprint(w, `{"secrets":[{"name":"alpha","updatedAt":"2026-12-24T10:00:00Z","sizeBytes":10}]}`)
+				case "/v1/gateway/plans":
+					http.Error(w, "gateway disabled: secret-internal-detail", http.StatusServiceUnavailable)
+				default:
+					http.NotFound(w, req)
+				}
+			}),
+		})}
+
+		views, err := b.ListSecrets()
+		if err != nil {
+			t.Fatalf("ListSecrets should degrade gracefully, got err: %v", err)
+		}
+		if len(views) != 1 || views[0].Name != "alpha" || views[0].GatewayPlans != nil {
+			t.Fatalf("expected nil gatewayPlans on failure, got %#v", views)
+		}
+		raw, err := json.Marshal(views)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), `"gatewayPlans":[]`) {
+			t.Fatalf("must not claim [] when gateway plans unavailable: %s", raw)
+		}
+		if strings.Contains(string(raw), "secret-internal-detail") || strings.Contains(string(raw), "gateway disabled") {
+			t.Fatalf("must not leak gateway error into response: %s", raw)
+		}
+		var decoded []map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if val, exists := decoded[0]["gatewayPlans"]; exists && val != nil {
+			t.Fatalf("expected omitted or null gatewayPlans on degradation, got %#v", val)
+		}
+	})
+
+	t.Run("slow gateway plans times out bounded without blocking secrets", func(t *testing.T) {
+		planCanceled := make(chan struct{})
+		b := &Bridge{
+			ctx:                context.Background(),
+			secretPlansTimeout: 40 * time.Millisecond,
+			client: client.New(client.Options{
+				BaseURL: "http://crabbrod.test",
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					switch req.URL.EscapedPath() {
+					case "/v1/secrets":
+						w := httptest.NewRecorder()
+						fmt.Fprint(w, `{"secrets":[{"name":"alpha","updatedAt":"2026-12-24T10:00:00Z","sizeBytes":10}]}`)
+						return w.Result(), nil
+					case "/v1/gateway/plans":
+						<-req.Context().Done()
+						close(planCanceled)
+						return nil, req.Context().Err()
+					default:
+						w := httptest.NewRecorder()
+						http.NotFound(w, req)
+						return w.Result(), nil
+					}
+				}),
+			}),
+		}
+
+		start := time.Now()
+		views, err := b.ListSecrets()
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("ListSecrets should not fail on plans timeout: %v", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("ListSecrets blocked too long on hanging plans: %v", elapsed)
+		}
+		select {
+		case <-planCanceled:
+		case <-time.After(time.Second):
+			t.Fatal("expected plans request context to be canceled by bounded timeout")
+		}
+		if len(views) != 1 || views[0].Name != "alpha" || views[0].GatewayPlans != nil {
+			t.Fatalf("expected nil gatewayPlans on timeout, got %#v", views)
+		}
+	})
+
+	t.Run("empty secrets skips gateway plans lookup", func(t *testing.T) {
+		plansCalled := false
+		b := &Bridge{ctx: context.Background(), client: client.New(client.Options{
+			BaseURL: "http://crabbrod.test",
+			Transport: bridgeTransport(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.EscapedPath() {
+				case "/v1/secrets":
+					fmt.Fprint(w, `{"secrets":[]}`)
+				case "/v1/gateway/plans":
+					plansCalled = true
+					fmt.Fprint(w, `{"plans":[]}`)
+				default:
+					http.NotFound(w, req)
+				}
+			}),
+		})}
+
+		views, err := b.ListSecrets()
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if views == nil || len(views) != 0 {
+			t.Fatalf("expected non-nil empty slice, got %#v", views)
+		}
+		if plansCalled {
+			t.Fatal("expected ListGatewayPlans to be skipped when no secrets are listed")
+		}
+	})
+
+	t.Run("secrets list error still fails with generic message", func(t *testing.T) {
+		b := &Bridge{ctx: context.Background(), client: client.New(client.Options{
+			BaseURL: "http://crabbrod.test",
+			Transport: bridgeTransport(func(w http.ResponseWriter, req *http.Request) {
+				http.Error(w, "raw-backend-error", http.StatusInternalServerError)
+			}),
+		})}
+		_, err := b.ListSecrets()
+		if err == nil || err.Error() != "could not list credentials" {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestListSecretsNoLeakage(t *testing.T) {
+	b := &Bridge{ctx: context.Background(), client: client.New(client.Options{
+		BaseURL: "http://crabbrod.test",
+		Transport: bridgeTransport(func(w http.ResponseWriter, req *http.Request) {
+			if strings.HasPrefix(req.URL.EscapedPath(), "/v1/secrets/") {
+				t.Errorf("must never read individual secret values: %s", req.URL.EscapedPath())
+			}
+			switch req.URL.EscapedPath() {
+			case "/v1/secrets":
+				fmt.Fprint(w, `{"secrets":[{"name":"prod-key","updatedAt":"2026-12-24T10:00:00Z","sizeBytes":48}]}`)
+			case "/v1/gateway/plans":
+				fmt.Fprint(w, `{"plans":[{
+					"id":"prod-plan",
+					"provider":"synth-provider",
+					"credential":"prod-key",
+					"description":"https://internal.example.invalid/secret-config",
+					"endpoints":["openai-chat"],
+					"models":["synth-model"],
+					"transformSummary":"header-rewrite",
+					"lastError":"upstream 401 bearer-sentinel-error",
+					"historicalLastError":"https://upstream.example.invalid/token",
+					"keyState":{"ref":"prod-key","present":true,"healthy":false,"lastError":"key-error-sentinel"},
+					"remoteQuota":{"lastError":"quota-error-sentinel","resetListError":"reset-error-sentinel"}
+				}]}`)
+			default:
+				http.NotFound(w, req)
+			}
+		}),
+	})}
+
+	views, err := b.ListSecrets()
+	if err != nil {
+		t.Fatalf("ListSecrets failed: %v", err)
+	}
+	raw, err := json.Marshal(views)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(raw)
+	for _, forbidden := range []string{
+		"internal.example.invalid",
+		"upstream.example.invalid",
+		"bearer-sentinel-error",
+		"key-error-sentinel",
+		"quota-error-sentinel",
+		"reset-error-sentinel",
+		"header-rewrite",
+		"openai-chat",
+		"synth-model",
+		"description",
+		"endpoints",
+		"lastError",
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("response leaked forbidden field/value %q: %s", forbidden, body)
+		}
+	}
+
+	var decoded []map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded) != 1 {
+		t.Fatalf("expected 1 secret, got %d", len(decoded))
+	}
+	allowedTop := map[string]bool{"name": true, "updatedAt": true, "sizeBytes": true, "gatewayPlans": true}
+	for k := range decoded[0] {
+		if !allowedTop[k] {
+			t.Fatalf("unexpected top-level key %q in %s", k, body)
+		}
+	}
+	refs := decoded[0]["gatewayPlans"].([]any)
+	if len(refs) != 1 {
+		t.Fatalf("expected 1 ref, got %d", len(refs))
+	}
+	allowedRef := map[string]bool{"id": true, "provider": true, "role": true}
+	for k := range refs[0].(map[string]any) {
+		if !allowedRef[k] {
+			t.Fatalf("unexpected gatewayPlan ref key %q in %s", k, body)
+		}
 	}
 }
