@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -559,5 +560,52 @@ func TestAggregateWithTrendPartialFailure(t *testing.T) {
 	_, aggErr := st.AggregateWithTrend("1h", end, "")
 	if aggErr == nil || errors.Is(aggErr, ErrTrendUnavailable) {
 		t.Fatalf("expected primary aggregate error without ErrTrendUnavailable, got %v", aggErr)
+	}
+}
+
+func TestAggregatePopulatesBucketWeightFields(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "usage.db"), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	entries := []UsageEntry{
+		// Bucket 1: commandcode / claude-sonnet-4-6 (2 weighted samples, 1 error without genMs)
+		{Timestamp: base.Add(time.Minute), PlanID: "commandcode", Model: "claude-sonnet-4-6", Protocol: "anthropic", Status: 200, InputTokens: 1000, OutputTokens: 500, TotalTokens: 1500, TTFTMs: 200, DurationMs: 1200, GenMs: 1000},
+		{Timestamp: base.Add(2 * time.Minute), PlanID: "commandcode", Model: "claude-sonnet-4-6", Protocol: "anthropic", Status: 200, InputTokens: 1000, OutputTokens: 1500, TotalTokens: 2500, TTFTMs: 400, DurationMs: 2800, GenMs: 3000},
+		{Timestamp: base.Add(3 * time.Minute), PlanID: "commandcode", Model: "claude-sonnet-4-6", Protocol: "anthropic", Status: 500, ErrorKind: "upstream", DurationMs: 500},
+		// Bucket 2: commandcode / gpt-5.4 (1 fast sample, uneven weight)
+		{Timestamp: base.Add(4 * time.Minute), PlanID: "commandcode", Model: "gpt-5.4", Protocol: "openai-responses", Status: 200, InputTokens: 500, OutputTokens: 200, TotalTokens: 700, TTFTMs: 100, DurationMs: 400, GenMs: 1000},
+	}
+	for _, e := range entries {
+		if err := st.Record(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	resp, err := st.Aggregate("24h", base, base.Add(time.Hour), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Buckets) != 2 {
+		t.Fatalf("expected 2 buckets, got %d", len(resp.Buckets))
+	}
+	// Buckets sorted by totalTokens desc: claude-sonnet-4-6 (4000) then gpt-5.4 (700).
+	b0 := resp.Buckets[0]
+	if b0.TTFTSamples != 2 || b0.DurationSamples != 3 || b0.GenTokens != 2000 || b0.GenMs != 4000 {
+		t.Fatalf("unexpected bucket[0] weights: %+v", b0)
+	}
+	b1 := resp.Buckets[1]
+	if b1.TTFTSamples != 1 || b1.DurationSamples != 1 || b1.GenTokens != 200 || b1.GenMs != 1000 {
+		t.Fatalf("unexpected bucket[1] weights: %+v", b1)
+	}
+	if resp.Totals.TTFTSamples != 3 || resp.Totals.DurationSamples != 4 || resp.Totals.GenTokens != 2200 || resp.Totals.GenMs != 5000 {
+		t.Fatalf("unexpected totals weights: %+v", resp.Totals)
+	}
+	// Weighted speed across both buckets = 2200 * 1000 / 5000 = 440 tok/s (NOT simple mean (500 + 200)/2 = 350).
+	if math.Abs(resp.Totals.AvgTokensPerSec-440) > 1e-6 {
+		t.Fatalf("expected weighted totals speed 440, got %v", resp.Totals.AvgTokensPerSec)
 	}
 }

@@ -412,6 +412,10 @@ WHERE ts >= ? AND ts ` + upperOp + ` ?`
 		if bucketGenMillis > 0 {
 			b.AvgTokensPerSec = float64(bucketGenTokens) * 1000 / float64(bucketGenMillis)
 		}
+		b.TTFTSamples = bucketTTFTSamples
+		b.DurationSamples = bucketDurationSamples
+		b.GenTokens = bucketGenTokens
+		b.GenMs = bucketGenMillis
 		genTokens += bucketGenTokens
 		genMillis += bucketGenMillis
 		if denom := b.InputTokens + b.CacheReadTokens; denom > 0 {
@@ -447,6 +451,10 @@ WHERE ts >= ? AND ts ` + upperOp + ` ?`
 	if genMillis > 0 {
 		resp.Totals.AvgTokensPerSec = float64(genTokens) * 1000 / float64(genMillis)
 	}
+	resp.Totals.TTFTSamples = ttftSamples
+	resp.Totals.DurationSamples = durationSamples
+	resp.Totals.GenTokens = genTokens
+	resp.Totals.GenMs = genMillis
 	if ttftSamples > 0 {
 		resp.Totals.AvgTTFTMs = sumTTFTWeight / float64(ttftSamples)
 	}

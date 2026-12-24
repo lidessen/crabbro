@@ -399,6 +399,10 @@ type GatewayUsageBucket struct {
 	AvgTTFTMs        float64 `json:"avgTtftMs,omitempty"`
 	AvgDurationMs    float64 `json:"avgDurationMs,omitempty"`
 	AvgTokensPerSec  float64 `json:"avgTokensPerSec,omitempty"`
+	TTFTSamples      int64   `json:"ttftSamples,omitempty"`
+	DurationSamples  int64   `json:"durationSamples,omitempty"`
+	GenTokens        int64   `json:"genTokens,omitempty"`
+	GenMs            int64   `json:"genMs,omitempty"`
 }
 
 // GatewayUsagePoint summarizes gateway accounting for one time bucket in a usage trend.

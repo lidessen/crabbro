@@ -1456,7 +1456,7 @@ test("Gateway Usage breakdown list fits 1040px and aligns real numbers without o
 
     const sortButtons = findNodes(tree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-sort-btn"));
     expect(sortButtons.map(b => collectText(b).replace(/[↑↓]/g, "").trim())).toEqual([
-      "Plan / Model", "Tokens", "Requests", "Speed", "Cache", "Est. Cost",
+      "Plan", "Tokens", "Requests", "Speed", "Cache", "Est. Cost",
     ]);
 
     const rows = findNodes(tree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-row"));

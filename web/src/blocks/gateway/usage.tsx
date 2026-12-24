@@ -12,7 +12,7 @@ import {
 import { usageWindow } from "../../gateway-store";
 import { PlanIcon } from "./plan-icon";
 import {
-  buildUsageRows,
+  buildUsageGroups,
   cacheHitRate,
   formatCompactTokens,
   formatCount,
@@ -22,8 +22,9 @@ import {
   nonNegative,
   optionalNumber,
   shareWidth,
+  type UsageGroupItem,
+  type UsagePairItem,
   type UsagePerspective,
-  type UsageRowItem,
   type UsageSortDir,
   type UsageSortKey,
 } from "./usage-model";
@@ -44,6 +45,7 @@ export const usageSortKey = signal<UsageSortKey>("tokens");
 export const usageSortDir = signal<UsageSortDir>("desc");
 export const usageQuery = signal("");
 export const usageExpandedRow = signal<string | null>(null);
+export const usageExpandedPair = signal<string | null>(null);
 
 function UsageNotices({ data, selected }: { data: GatewaySnapshot; selected: UsageWindow }) {
   const window = data.usage?.window;
@@ -158,120 +160,280 @@ function SortButton({
   );
 }
 
-function BreakdownRow({
-  row,
+function sanitizeDomId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+function PairDetailPanel({
+  pair,
+  detailId,
+  indented = false,
+  showPlanId = true,
+}: {
+  pair: UsagePairItem;
+  detailId: string;
+  indented?: boolean;
+  showPlanId?: boolean;
+}) {
+  const errors = pair.errors;
+  return (
+    <div
+      class={`gw-usage-row-detail${indented ? " is-nested" : ""}`}
+      id={detailId}
+      role="region"
+      aria-label={`Details for ${pair.planLabel} ${pair.modelLabel}`}
+    >
+      <dl class="gw-usage-detail-grid">
+        <div class="gw-usage-detail-item">
+          <dt>Input</dt>
+          <dd>{formatCount(pair.inputTokens)}</dd>
+        </div>
+        <div class="gw-usage-detail-item">
+          <dt>Output</dt>
+          <dd>{formatCount(pair.outputTokens)}</dd>
+        </div>
+        <div class="gw-usage-detail-item">
+          <dt>Cache Read</dt>
+          <dd>{formatCount(pair.cacheReadTokens)}</dd>
+        </div>
+        <div class="gw-usage-detail-item">
+          <dt>Cache Write</dt>
+          <dd>{formatCount(pair.cacheWriteTokens)}</dd>
+        </div>
+        <div class="gw-usage-detail-item">
+          <dt>Reasoning</dt>
+          <dd>{formatCount(pair.reasoningTokens)}</dd>
+        </div>
+        <div class="gw-usage-detail-item">
+          <dt>Retries</dt>
+          <dd>{formatCount(pair.retries)}</dd>
+        </div>
+        <div class="gw-usage-detail-item">
+          <dt>Errors</dt>
+          <dd class={errors !== null && errors > 0 ? "is-error" : undefined}>{formatCount(errors)}</dd>
+        </div>
+        <div class="gw-usage-detail-item">
+          <dt>Avg Duration</dt>
+          <dd>{formatDuration(pair.duration)}</dd>
+        </div>
+      </dl>
+      <div class="gw-usage-detail-basis">
+        {showPlanId && pair.hasDistinctRawPlan ? (
+          <span class="gw-usage-detail-meta">
+            <span class="gw-usage-detail-basis-label">Plan ID</span>
+            <code class="gw-usage-raw-id">{pair.rawPlan}</code>
+          </span>
+        ) : null}
+        <span class="gw-usage-detail-meta">
+          <span class="gw-usage-detail-basis-label">Pricing basis</span>
+          <span>{pair.cost.basis}</span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function BreakdownSubrow({
+  pair,
   perspective,
   expanded,
-  onToggle,
+  onTogglePair,
 }: {
   key?: string;
-  row: UsageRowItem;
+  pair: UsagePairItem;
   perspective: UsagePerspective;
   expanded: boolean;
-  onToggle(id: string): void;
+  onTogglePair(id: string): void;
 }) {
-  const primary = perspective === "models" ? row.modelLabel : row.planLabel;
-  const secondary = perspective === "models" ? row.planLabel : row.modelLabel;
-  const detailId = `gw-usage-detail-${row.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-  const errors = optionalNumber(row.bucket?.errors);
+  const detailId = `gw-usage-pair-detail-${sanitizeDomId(pair.id)}`;
+  const label = perspective === "plans" ? pair.modelLabel : pair.planLabel;
+  const labelTitle = perspective === "models" && pair.hasDistinctRawPlan
+    ? `${pair.planLabel} (${pair.rawPlan})`
+    : label;
+
+  return (
+    <div
+      class={`gw-usage-subrow-wrap${expanded ? " is-expanded" : ""}`}
+      data-pair-id={pair.id}
+    >
+      <button
+        type="button"
+        class="gw-usage-subrow"
+        aria-expanded={expanded ? "true" : "false"}
+        aria-controls={detailId}
+        onClick={() => onTogglePair(pair.id)}
+      >
+        <span class="gw-usage-cell gw-usage-cell-identity gw-usage-subrow-identity">
+          <span class="gw-usage-row-chevron" aria-hidden="true">
+            <Icon name={expanded ? "chevron" : "chevron-right"} />
+          </span>
+          {perspective === "models" ? (
+            <span class="gw-usage-subrow-icon" aria-hidden="true">
+              <PlanIcon plan={pair.plan} id={pair.rawPlan || undefined} size={14} />
+            </span>
+          ) : null}
+          <span class="gw-usage-subrow-text">
+            <span class="gw-usage-subrow-label" title={labelTitle}>{label}</span>
+            {perspective === "models" && pair.hasDistinctRawPlan ? (
+              <span class="gw-usage-subrow-id" title={pair.rawPlan}>{pair.rawPlan}</span>
+            ) : null}
+          </span>
+        </span>
+
+        <span class="gw-usage-cell gw-usage-cell-tokens" title={formatCount(pair.totalTokens)}>
+          <span class="gw-usage-tokens-top">
+            <span class="gw-usage-num-strong">{formatCompactTokens(pair.totalTokens)}</span>
+            <span class="gw-usage-num-muted">{formatPercent(pair.share)}</span>
+          </span>
+          <span class="gw-usage-bar-track" aria-hidden="true">
+            <span class="gw-usage-bar-fill" style={{ width: shareWidth(pair.share) }} />
+          </span>
+        </span>
+
+        <span class="gw-usage-cell gw-usage-cell-end">
+          <span class="gw-usage-num">{formatCount(pair.requests)}</span>
+        </span>
+
+        <span class="gw-usage-cell gw-usage-cell-end gw-usage-cell-speed">
+          <span class="gw-usage-num">{formatSpeed(pair.speed)}</span>
+          <span class="gw-usage-num-sub">TTFT {formatDuration(pair.ttft)}</span>
+        </span>
+
+        <span class="gw-usage-cell gw-usage-cell-end">
+          <span class="gw-usage-num">{formatPercent(pair.cacheHit)}</span>
+        </span>
+
+        <span class="gw-usage-cell gw-usage-cell-end">
+          <span class={`gw-usage-num${pair.cost.status === "priced" ? "" : " is-unpriced"}`}>
+            {formatUsd(pair.cost.usd)}
+          </span>
+        </span>
+      </button>
+
+      {expanded ? (
+        <PairDetailPanel pair={pair} detailId={detailId} indented showPlanId={perspective === "models"} />
+      ) : null}
+    </div>
+  );
+}
+
+function BreakdownRow({
+  group,
+  perspective,
+  expanded,
+  expandedPairId,
+  onToggle,
+  onTogglePair,
+}: {
+  key?: string;
+  group: UsageGroupItem;
+  perspective: UsagePerspective;
+  expanded: boolean;
+  expandedPairId: string | null;
+  onToggle(id: string): void;
+  onTogglePair(id: string): void;
+}) {
+  const detailId = `gw-usage-detail-${sanitizeDomId(group.id)}`;
+  const primaryTitle = group.rawIdHint
+    ? `${group.primaryLabel} (${group.rawIdHint})`
+    : group.primaryLabel;
+  const singleChild = group.children.length === 1 ? group.children[0] : null;
+  const costTitle = group.cost.status === "partial"
+    ? `Partial estimate: ${group.cost.pricedCount} of ${group.cost.totalCount} priced`
+    : undefined;
 
   return (
     <div
       class={`gw-usage-row-wrap${expanded ? " is-expanded" : ""}`}
       role="rowgroup"
-      data-row-id={row.id}
+      data-row-id={group.id}
     >
       <button
         type="button"
         class="gw-usage-row"
         aria-expanded={expanded ? "true" : "false"}
         aria-controls={detailId}
-        onClick={() => onToggle(row.id)}
+        onClick={() => onToggle(group.id)}
       >
         <span class="gw-usage-cell gw-usage-cell-identity">
           <span class="gw-usage-row-chevron" aria-hidden="true">
             <Icon name={expanded ? "chevron" : "chevron-right"} />
           </span>
           <span class="gw-usage-row-icon" aria-hidden="true">
-            <PlanIcon plan={row.plan} id={row.rawPlan || undefined} size={16} />
+            {perspective === "plans" ? (
+              <PlanIcon plan={group.plan} id={group.rawPlan || undefined} size={16} />
+            ) : (
+              <Icon name="layers" class="gw-usage-model-icon" />
+            )}
           </span>
           <span class="gw-usage-identity-text">
-            <span class="gw-usage-identity-primary" title={primary}>{primary}</span>
-            <span class="gw-usage-identity-secondary" title={secondary}>{secondary}</span>
+            <span class="gw-usage-identity-primary" title={primaryTitle}>{group.primaryLabel}</span>
+            <span class="gw-usage-identity-secondary" title={group.secondaryLabel}>{group.secondaryLabel}</span>
           </span>
         </span>
 
-        <span class="gw-usage-cell gw-usage-cell-tokens" title={formatCount(row.totalTokens)}>
+        <span class="gw-usage-cell gw-usage-cell-tokens" title={formatCount(group.totalTokens)}>
           <span class="gw-usage-tokens-top">
-            <span class="gw-usage-num-strong">{formatCompactTokens(row.totalTokens)}</span>
-            <span class="gw-usage-num-muted">{formatPercent(row.share)}</span>
+            <span class="gw-usage-num-strong">{formatCompactTokens(group.totalTokens)}</span>
+            <span class="gw-usage-num-muted">{formatPercent(group.share)}</span>
           </span>
           <span class="gw-usage-bar-track" aria-hidden="true">
-            <span class="gw-usage-bar-fill" style={{ width: shareWidth(row.share) }} />
+            <span class="gw-usage-bar-fill" style={{ width: shareWidth(group.share) }} />
           </span>
         </span>
 
         <span class="gw-usage-cell gw-usage-cell-end">
-          <span class="gw-usage-num">{formatCount(row.requests)}</span>
+          <span class="gw-usage-num">{formatCount(group.requests)}</span>
         </span>
 
         <span class="gw-usage-cell gw-usage-cell-end gw-usage-cell-speed">
-          <span class="gw-usage-num">{formatSpeed(row.speed)}</span>
-          <span class="gw-usage-num-sub">TTFT {formatDuration(row.ttft)}</span>
+          <span class="gw-usage-num">{formatSpeed(group.speed)}</span>
+          <span class="gw-usage-num-sub">TTFT {formatDuration(group.ttft)}</span>
         </span>
 
         <span class="gw-usage-cell gw-usage-cell-end">
-          <span class="gw-usage-num">{formatPercent(row.cacheHit)}</span>
+          <span class="gw-usage-num">{formatPercent(group.cacheHit)}</span>
         </span>
 
-        <span class="gw-usage-cell gw-usage-cell-end">
-          <span class={`gw-usage-num${row.cost.status === "priced" ? "" : " is-unpriced"}`}>
-            {formatUsd(row.cost.usd)}
+        <span class="gw-usage-cell gw-usage-cell-end gw-usage-cell-cost" title={costTitle}>
+          <span class={`gw-usage-num${group.cost.status === "unpriced" ? " is-unpriced" : ""}`}>
+            {formatUsd(group.cost.usd)}
           </span>
+          {group.cost.status === "partial" ? (
+            <span class="gw-usage-num-sub">{`${group.cost.pricedCount}/${group.cost.totalCount} priced`}</span>
+          ) : null}
         </span>
       </button>
 
       {expanded ? (
-        <div class="gw-usage-row-detail" id={detailId} role="region" aria-label={`Details for ${row.planLabel} ${row.modelLabel}`}>
-          <dl class="gw-usage-detail-grid">
-            <div class="gw-usage-detail-item">
-              <dt>Input</dt>
-              <dd>{formatCount(row.bucket?.inputTokens)}</dd>
-            </div>
-            <div class="gw-usage-detail-item">
-              <dt>Output</dt>
-              <dd>{formatCount(row.bucket?.outputTokens)}</dd>
-            </div>
-            <div class="gw-usage-detail-item">
-              <dt>Cache Read</dt>
-              <dd>{formatCount(row.bucket?.cacheReadTokens)}</dd>
-            </div>
-            <div class="gw-usage-detail-item">
-              <dt>Cache Write</dt>
-              <dd>{formatCount(row.bucket?.cacheWriteTokens)}</dd>
-            </div>
-            <div class="gw-usage-detail-item">
-              <dt>Reasoning</dt>
-              <dd>{formatCount(row.bucket?.reasoningTokens)}</dd>
-            </div>
-            <div class="gw-usage-detail-item">
-              <dt>Retries</dt>
-              <dd>{formatCount(row.bucket?.retries)}</dd>
-            </div>
-            <div class="gw-usage-detail-item">
-              <dt>Errors</dt>
-              <dd class={errors !== null && errors > 0 ? "is-error" : undefined}>{formatCount(row.bucket?.errors)}</dd>
-            </div>
-            <div class="gw-usage-detail-item">
-              <dt>Avg Duration</dt>
-              <dd>{formatDuration(row.duration)}</dd>
-            </div>
-          </dl>
-          <p class="gw-usage-detail-basis">
-            <span class="gw-usage-detail-basis-label">Pricing basis</span>
-            <span>{row.cost.basis}</span>
-          </p>
-        </div>
+        singleChild ? (
+          <PairDetailPanel pair={singleChild} detailId={detailId} />
+        ) : (
+          <div
+            class="gw-usage-children"
+            id={detailId}
+            role="region"
+            aria-label={perspective === "plans"
+              ? `Models for ${group.primaryLabel}`
+              : `Plans for ${group.primaryLabel}`}
+          >
+            {group.rawIdHint ? (
+              <div class="gw-usage-group-meta">
+                <span class="gw-usage-group-meta-label">Plan ID</span>
+                <code class="gw-usage-raw-id">{group.rawIdHint}</code>
+              </div>
+            ) : null}
+            {group.children.map(child => (
+              <BreakdownSubrow
+                key={child.id}
+                pair={child}
+                perspective={perspective}
+                expanded={expandedPairId === child.id}
+                onTogglePair={onTogglePair}
+              />
+            ))}
+          </div>
+        )
       ) : null}
     </div>
   );
@@ -343,213 +505,232 @@ export function GatewayUsage({ data, actions, busy }: {
           };
 
           const toggleRow = (id: string) => {
-            usageExpandedRow.value = usageExpandedRow.value === id ? null : id;
+            const next = usageExpandedRow.value === id ? null : id;
+            usageExpandedRow.value = next;
+            usageExpandedPair.value = null;
+          };
+
+          const togglePair = (id: string) => {
+            usageExpandedPair.value = usageExpandedPair.value === id ? null : id;
+          };
+
+          const switchPerspective = (next: UsagePerspective) => {
+            if (usagePerspective.value === next) return;
+            usagePerspective.value = next;
+            usageExpandedRow.value = null;
+            usageExpandedPair.value = null;
           };
 
           const clearQuery = () => { usageQuery.value = ""; };
-          const filteredRows = (query: string) =>
-            buildUsageRows(buckets, planById, query, perspective, sortKey, sortDir);
+          const groupedResult = (query: string) =>
+            buildUsageGroups(buckets, planById, query, perspective, sortKey, sortDir);
 
           return (
-                <div class="gw-usage gw-usage-layout">
-                  <header class="gw-usage-header">
-                    <div class="gw-usage-header-left">
-                      <h2 class="gw-usage-title">Usage</h2>
-                      <span class="gw-usage-health" aria-label="Requests, retries, and errors">
-                        <span>Requests <strong>{formatCount(summaryRequests)}</strong></span>
-                        <span class="gw-usage-health-sep" aria-hidden="true">·</span>
-                        <span>Retries <strong>{formatCount(summaryRetries)}</strong></span>
-                        <span class="gw-usage-health-sep" aria-hidden="true">·</span>
-                        <span class={summaryErrors !== null && summaryErrors > 0 ? "is-error" : undefined}>
-                          Errors <strong>{formatCount(summaryErrors)}</strong>
-                        </span>
-                      </span>
-                    </div>
-                    <div class="gw-usage-windows" role="group" aria-label="Usage window">
-                      {windows.map(range => (
-                        <button
-                          type="button"
-                          class={`gw-usage-window${selected === range ? " is-selected" : ""}`}
-                          aria-pressed={selected === range ? "true" : "false"}
-                          disabled={busy}
-                          key={range}
-                          onClick={() => {
-                            if (range === usageWindow.value) return;
-                            usageWindow.value = range;
-                            usageExpandedRow.value = null;
-                            void actions.onRefresh();
-                          }}
-                        >{range}</button>
-                      ))}
-                    </div>
-                  </header>
-
-                  <UsageNotices data={data} selected={selected} />
-
-                  {window ? (
-                    <dl class="gw-usage-totals" aria-label="Usage totals">
-                      <div class="gw-usage-total">
-                        <dt class="gw-usage-total-label">Total Tokens</dt>
-                        <dd class="gw-usage-total-primary" title={formatCount(summaryTokens)}>
-                          <span class="gw-usage-total-value">{formatCompactTokens(summaryTokens)}</span>
-                          <TokenSparkline points={usage?.trend?.current} />
-                        </dd>
-                        <dd class="gw-usage-total-sub">
-                          <span class="gw-usage-sub-label">In / Out</span>
-                          <span class="gw-usage-sub-value">
-                            {formatCompactTokens(summaryInput)} / {formatCompactTokens(summaryOutput)}
-                          </span>
-                        </dd>
-                      </div>
-
-                      <div class="gw-usage-total">
-                        <dt class="gw-usage-total-label">Generation Speed</dt>
-                        <dd class="gw-usage-total-primary">
-                          <span class="gw-usage-total-value">{formatSpeed(summarySpeed)}</span>
-                        </dd>
-                        <dd class="gw-usage-total-sub">
-                          <span class="gw-usage-sub-label">TTFT</span>
-                          <span class="gw-usage-sub-value">{formatDuration(summaryTtft)}</span>
-                        </dd>
-                      </div>
-
-                      <div class="gw-usage-total">
-                        <dt class="gw-usage-total-label">Cache Hit Rate</dt>
-                        <dd class="gw-usage-total-primary">
-                          <span class="gw-usage-total-value">{formatPercent(summaryCacheHit)}</span>
-                        </dd>
-                        <dd class="gw-usage-total-sub">
-                          <span class="gw-usage-sub-label">Cache read</span>
-                          <span class="gw-usage-sub-value" title={formatCount(summaryCacheRead)}>
-                            {formatCompactTokens(summaryCacheRead)}
-                          </span>
-                        </dd>
-                      </div>
-
-                      <div class="gw-usage-total">
-                        <dt class="gw-usage-total-label">API-Equivalent</dt>
-                        <dd class="gw-usage-total-primary">
-                          <span class="gw-usage-total-value">{hasPriced ? formatUsd(pricedSum) : "—"}</span>
-                        </dd>
-                        <dd class="gw-usage-total-sub">
-                          <span class="gw-usage-sub-label">Coverage</span>
-                          <span class="gw-usage-sub-value">{coverage.label}</span>
-                        </dd>
-                      </div>
-                    </dl>
-                  ) : null}
-
-                  <section class="gw-usage-breakdown" aria-label="Usage breakdown">
-                    <div class="gw-usage-breakdown-bar">
-                      <div class="gw-usage-head-group">
-                        <h3 class="gw-usage-section-title">Breakdown</h3>
-                        <span class="gw-usage-count">
-                          {mapSignal(usageQuery, query =>
-                            query.trim() !== ""
-                              ? `${filteredRows(query).length} / ${buckets.length}`
-                              : `${buckets.length}`,
-                          )}
-                        </span>
-                      </div>
-                      <div class="gw-usage-head-controls">
-                        <div class="gw-usage-search">
-                          <input
-                            type="search"
-                            class="gw-usage-search-input"
-                            aria-label="Filter plans or models"
-                            placeholder="Filter plans or models…"
-                            value={usageQuery.value}
-                            ref={(input: HTMLInputElement) => {
-                              if (input.value !== usageQuery.value) input.value = usageQuery.value;
-                              return usageQuery.subscribe(next => {
-                                if (input.value !== next) input.value = next;
-                              });
-                            }}
-                            onInput={(e: Event) => {
-                              usageQuery.value = (e.currentTarget as HTMLInputElement).value;
-                            }}
-                            onCompositionEnd={(e: CompositionEvent) => {
-                              const next = (e.currentTarget as HTMLInputElement).value;
-                              if (usageQuery.value !== next) usageQuery.value = next;
-                            }}
-                          />
-                          {mapSignal(usageQuery, query =>
-                            query.trim() !== "" ? (
-                              <button
-                                type="button"
-                                class="gw-usage-search-clear"
-                                aria-label="Clear search"
-                                onClick={clearQuery}
-                              >×</button>
-                            ) : null,
-                          )}
-                        </div>
-                        <div class="gw-usage-seg" role="group" aria-label="Primary dimension">
-                          <button
-                            type="button"
-                            class={`gw-usage-seg-btn${perspective === "plans" ? " is-selected" : ""}`}
-                            aria-pressed={perspective === "plans" ? "true" : "false"}
-                            disabled={busy}
-                            onClick={() => { usagePerspective.value = "plans"; }}
-                          >Plans</button>
-                          <button
-                            type="button"
-                            class={`gw-usage-seg-btn${perspective === "models" ? " is-selected" : ""}`}
-                            aria-pressed={perspective === "models" ? "true" : "false"}
-                            disabled={busy}
-                            onClick={() => { usagePerspective.value = "models"; }}
-                          >Models</button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {buckets.length === 0 ? (
-                      <p class="gw-empty">{emptyAnswer("Usage buckets", data.usageFreshness, gatewayOff)}</p>
-                    ) : mapSignal(usageQuery, query => {
-                      const rows = filteredRows(query);
-                      if (rows.length === 0) {
-                        return (
-                          <p class="gw-usage-empty-filter">
-                            No breakdown rows match “{query.trim()}”.{" "}
-                            <button type="button" class="gw-usage-filter-clear" onClick={clearQuery}>Clear filter</button>
-                          </p>
-                        );
-                      }
-                      return (
-                        <div class="gw-usage-list" role="table" aria-label="Usage breakdown">
-                          <div class="gw-usage-list-head" role="row">
-                            <SortButton
-                              label={perspective === "models" ? "Model / Plan" : "Plan / Model"}
-                              column="name"
-                              activeKey={sortKey}
-                              dir={sortDir}
-                              align="start"
-                              onSort={handleSort}
-                            />
-                            <SortButton label="Tokens" column="tokens" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
-                            <SortButton label="Requests" column="requests" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
-                            <SortButton label="Speed" column="speed" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
-                            <SortButton label="Cache" column="cache" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
-                            <SortButton label="Est. Cost" column="cost" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
-                          </div>
-                          {mapSignal(usageExpandedRow, expandedId =>
-                            rows.map(row => (
-                              <BreakdownRow
-                                key={row.id}
-                                row={row}
-                                perspective={perspective}
-                                expanded={expandedId === row.id}
-                                onToggle={toggleRow}
-                              />
-                            )),
-                          )}
-                        </div>
-                      );
-                    })}
-                  </section>
-
-                  <PricingDisclosure />
+            <div class="gw-usage gw-usage-layout">
+              <header class="gw-usage-header">
+                <div class="gw-usage-header-left">
+                  <h2 class="gw-usage-title">Usage</h2>
+                  <span class="gw-usage-health" aria-label="Requests, retries, and errors">
+                    <span>Requests <strong>{formatCount(summaryRequests)}</strong></span>
+                    <span class="gw-usage-health-sep" aria-hidden="true">·</span>
+                    <span>Retries <strong>{formatCount(summaryRetries)}</strong></span>
+                    <span class="gw-usage-health-sep" aria-hidden="true">·</span>
+                    <span class={summaryErrors !== null && summaryErrors > 0 ? "is-error" : undefined}>
+                      Errors <strong>{formatCount(summaryErrors)}</strong>
+                    </span>
+                  </span>
                 </div>
-              );
-            }))));
+                <div class="gw-usage-windows" role="group" aria-label="Usage window">
+                  {windows.map(range => (
+                    <button
+                      type="button"
+                      class={`gw-usage-window${selected === range ? " is-selected" : ""}`}
+                      aria-pressed={selected === range ? "true" : "false"}
+                      disabled={busy}
+                      key={range}
+                      onClick={() => {
+                        if (range === usageWindow.value) return;
+                        usageWindow.value = range;
+                        usageExpandedRow.value = null;
+                        usageExpandedPair.value = null;
+                        void actions.onRefresh();
+                      }}
+                    >{range}</button>
+                  ))}
+                </div>
+              </header>
+
+              <UsageNotices data={data} selected={selected} />
+
+              {window ? (
+                <dl class="gw-usage-totals" aria-label="Usage totals">
+                  <div class="gw-usage-total">
+                    <dt class="gw-usage-total-label">Total Tokens</dt>
+                    <dd class="gw-usage-total-primary" title={formatCount(summaryTokens)}>
+                      <span class="gw-usage-total-value">{formatCompactTokens(summaryTokens)}</span>
+                      <TokenSparkline points={usage?.trend?.current} />
+                    </dd>
+                    <dd class="gw-usage-total-sub">
+                      <span class="gw-usage-sub-label">In / Out</span>
+                      <span class="gw-usage-sub-value">
+                        {formatCompactTokens(summaryInput)} / {formatCompactTokens(summaryOutput)}
+                      </span>
+                    </dd>
+                  </div>
+
+                  <div class="gw-usage-total">
+                    <dt class="gw-usage-total-label">Generation Speed</dt>
+                    <dd class="gw-usage-total-primary">
+                      <span class="gw-usage-total-value">{formatSpeed(summarySpeed)}</span>
+                    </dd>
+                    <dd class="gw-usage-total-sub">
+                      <span class="gw-usage-sub-label">TTFT</span>
+                      <span class="gw-usage-sub-value">{formatDuration(summaryTtft)}</span>
+                    </dd>
+                  </div>
+
+                  <div class="gw-usage-total">
+                    <dt class="gw-usage-total-label">Cache Hit Rate</dt>
+                    <dd class="gw-usage-total-primary">
+                      <span class="gw-usage-total-value">{formatPercent(summaryCacheHit)}</span>
+                    </dd>
+                    <dd class="gw-usage-total-sub">
+                      <span class="gw-usage-sub-label">Cache read</span>
+                      <span class="gw-usage-sub-value" title={formatCount(summaryCacheRead)}>
+                        {formatCompactTokens(summaryCacheRead)}
+                      </span>
+                    </dd>
+                  </div>
+
+                  <div class="gw-usage-total">
+                    <dt class="gw-usage-total-label">API-Equivalent</dt>
+                    <dd class="gw-usage-total-primary">
+                      <span class="gw-usage-total-value">{hasPriced ? formatUsd(pricedSum) : "—"}</span>
+                    </dd>
+                    <dd class="gw-usage-total-sub">
+                      <span class="gw-usage-sub-label">Coverage</span>
+                      <span class="gw-usage-sub-value">{coverage.label}</span>
+                    </dd>
+                  </div>
+                </dl>
+              ) : null}
+
+              <section class="gw-usage-breakdown" aria-label="Usage breakdown">
+                <div class="gw-usage-breakdown-bar">
+                  <div class="gw-usage-head-group">
+                    <h3 class="gw-usage-section-title">Breakdown</h3>
+                    <span class="gw-usage-count">
+                      {mapSignal(usageQuery, query => {
+                        const res = groupedResult(query);
+                        return query.trim() !== ""
+                          ? `${res.groups.length} / ${res.totalGroupCount}`
+                          : `${res.totalGroupCount}`;
+                      })}
+                    </span>
+                  </div>
+                  <div class="gw-usage-head-controls">
+                    <div class="gw-usage-search">
+                      <input
+                        type="search"
+                        class="gw-usage-search-input"
+                        aria-label="Filter plans or models"
+                        placeholder="Filter plans or models…"
+                        value={usageQuery.value}
+                        ref={(input: HTMLInputElement) => {
+                          if (input.value !== usageQuery.value) input.value = usageQuery.value;
+                          return usageQuery.subscribe(next => {
+                            if (input.value !== next) input.value = next;
+                          });
+                        }}
+                        onInput={(e: Event) => {
+                          usageQuery.value = (e.currentTarget as HTMLInputElement).value;
+                        }}
+                        onCompositionEnd={(e: CompositionEvent) => {
+                          const next = (e.currentTarget as HTMLInputElement).value;
+                          if (usageQuery.value !== next) usageQuery.value = next;
+                        }}
+                      />
+                      {mapSignal(usageQuery, query =>
+                        query.trim() !== "" ? (
+                          <button
+                            type="button"
+                            class="gw-usage-search-clear"
+                            aria-label="Clear search"
+                            onClick={clearQuery}
+                          >×</button>
+                        ) : null,
+                      )}
+                    </div>
+                    <div class="gw-usage-seg" role="group" aria-label="Primary dimension">
+                      <button
+                        type="button"
+                        class={`gw-usage-seg-btn${perspective === "plans" ? " is-selected" : ""}`}
+                        aria-pressed={perspective === "plans" ? "true" : "false"}
+                        disabled={busy}
+                        onClick={() => switchPerspective("plans")}
+                      >Plans</button>
+                      <button
+                        type="button"
+                        class={`gw-usage-seg-btn${perspective === "models" ? " is-selected" : ""}`}
+                        aria-pressed={perspective === "models" ? "true" : "false"}
+                        disabled={busy}
+                        onClick={() => switchPerspective("models")}
+                      >Models</button>
+                    </div>
+                  </div>
+                </div>
+
+                {buckets.length === 0 ? (
+                  <p class="gw-empty">{emptyAnswer("Usage buckets", data.usageFreshness, gatewayOff)}</p>
+                ) : mapSignal(usageQuery, query => {
+                  const { groups } = groupedResult(query);
+                  if (groups.length === 0) {
+                    return (
+                      <p class="gw-usage-empty-filter">
+                        No breakdown rows match “{query.trim()}”.{" "}
+                        <button type="button" class="gw-usage-filter-clear" onClick={clearQuery}>Clear filter</button>
+                      </p>
+                    );
+                  }
+                  return (
+                    <div class="gw-usage-list" role="table" aria-label="Usage breakdown">
+                      <div class="gw-usage-list-head" role="row">
+                        <SortButton
+                          label={perspective === "models" ? "Model" : "Plan"}
+                          column="name"
+                          activeKey={sortKey}
+                          dir={sortDir}
+                          align="start"
+                          onSort={handleSort}
+                        />
+                        <SortButton label="Tokens" column="tokens" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                        <SortButton label="Requests" column="requests" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                        <SortButton label="Speed" column="speed" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                        <SortButton label="Cache" column="cache" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                        <SortButton label="Est. Cost" column="cost" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                      </div>
+                      {mapSignal(usageExpandedRow, expandedId =>
+                        mapSignal(usageExpandedPair, expandedPairId =>
+                          groups.map(group => (
+                            <BreakdownRow
+                              key={group.id}
+                              group={group}
+                              perspective={perspective}
+                              expanded={expandedId === group.id}
+                              expandedPairId={expandedPairId}
+                              onToggle={toggleRow}
+                              onTogglePair={togglePair}
+                            />
+                          )),
+                        ),
+                      )}
+                    </div>
+                  );
+                })}
+              </section>
+
+              <PricingDisclosure />
+            </div>
+          );
+        }))));
 }

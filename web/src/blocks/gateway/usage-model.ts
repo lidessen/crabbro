@@ -5,14 +5,45 @@ export type UsagePerspective = "plans" | "models";
 export type UsageSortKey = "name" | "tokens" | "requests" | "speed" | "cache" | "cost";
 export type UsageSortDir = "asc" | "desc";
 
-export interface UsageRowItem {
+/**
+ * Official display names for Crabbro built-in plan IDs (exact match only).
+ * Custom plan IDs (e.g. `commandcode-work`, `my-minimax`) are preserved verbatim
+ * and never merged with built-in or sibling plans of the same brand.
+ */
+const BUILTIN_PLAN_LABELS: Readonly<Record<string, string>> = {
+  commandcode: "CommandCode",
+  "opencode-go": "OpenCode Go",
+  "minimax-cn": "MiniMax China",
+  "kimi-code-cn": "Kimi Code China",
+  zcode: "Zcode",
+  zenmux: "ZenMux",
+  xiaomi: "Xiaomi",
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+  google: "Google",
+  deepseek: "DeepSeek",
+  vercel: "Vercel",
+  typesafe: "TypeSafe",
+  bedrock: "Amazon Bedrock",
+  vertex: "Google Vertex AI",
+};
+
+export interface UsagePairItem {
   readonly id: string;
   readonly bucket: UsageBucketView;
   readonly rawPlan: string;
   readonly plan: PlanView | undefined;
   readonly planLabel: string;
+  readonly hasDistinctRawPlan: boolean;
   readonly modelLabel: string;
   readonly requests: number | null;
+  readonly retries: number | null;
+  readonly errors: number | null;
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly cacheReadTokens: number | null;
+  readonly cacheWriteTokens: number | null;
+  readonly reasoningTokens: number | null;
   readonly totalTokens: number | null;
   readonly share: number;
   readonly speed: number | null;
@@ -20,6 +51,38 @@ export interface UsageRowItem {
   readonly duration: number | null;
   readonly cacheHit: number | null;
   readonly cost: CostEstimate;
+}
+
+export interface GroupCostSummary {
+  readonly usd: number | null;
+  readonly status: "priced" | "partial" | "unpriced";
+  readonly pricedCount: number;
+  readonly totalCount: number;
+  readonly basis: string;
+}
+
+export interface UsageGroupItem {
+  readonly id: string;
+  readonly perspective: UsagePerspective;
+  readonly rawPlan: string;
+  readonly plan: PlanView | undefined;
+  readonly primaryLabel: string;
+  readonly secondaryLabel: string;
+  readonly rawIdHint: string | null;
+  readonly requests: number | null;
+  readonly totalTokens: number | null;
+  readonly share: number;
+  readonly speed: number | null;
+  readonly ttft: number | null;
+  readonly duration: number | null;
+  readonly cacheHit: number | null;
+  readonly cost: GroupCostSummary;
+  readonly children: readonly UsagePairItem[];
+}
+
+export interface UsageGroupsResult {
+  readonly groups: readonly UsageGroupItem[];
+  readonly totalGroupCount: number;
 }
 
 export function nonNegative(value: number | null | undefined): number {
@@ -64,6 +127,131 @@ export function sumOptional(
     sum += value;
   }
   return sum;
+}
+
+function sumOptionalValues(values: readonly (number | null)[]): number | null {
+  if (values.length === 0) return null;
+  let sum = 0;
+  for (const value of values) {
+    if (value === null) return null;
+    sum += value;
+  }
+  return sum;
+}
+
+/**
+ * Resolve the official display name for a plan while preserving custom plan names.
+ * Priority: explicit PlanView.name (when distinct from raw ID) -> exact built-in
+ * official DisplayName -> raw plan ID verbatim -> "Unknown plan".
+ */
+export function resolvePlanDisplayName(rawPlan: string, plan: PlanView | undefined): string {
+  const trimmedRaw = rawPlan.trim();
+  if (!trimmedRaw) return "Unknown plan";
+
+  const explicitName = typeof plan?.name === "string" ? plan.name.trim() : "";
+  if (explicitName && explicitName !== trimmedRaw) {
+    return explicitName;
+  }
+
+  const builtin = BUILTIN_PLAN_LABELS[trimmedRaw.toLowerCase()];
+  if (builtin) return builtin;
+
+  return trimmedRaw;
+}
+
+/**
+ * Aggregate generation speed across buckets using actual generation weights
+ * (`sum(genTokens) * 1000 / sum(genMs)`). Never averages per-bucket averages:
+ * when legacy multi-bucket data lacks generation weights, returns null.
+ */
+export function aggregateWeightedSpeed(buckets: readonly UsageBucketView[]): number | null {
+  if (buckets.length === 0) return null;
+  if (buckets.length === 1) return optionalNumber(buckets[0]?.avgTokensPerSec);
+
+  let sumTokens = 0;
+  let sumMs = 0;
+  for (const bucket of buckets) {
+    const genTokens = optionalNumber(bucket?.genTokens);
+    const genMs = optionalNumber(bucket?.genMs);
+    if (genTokens !== null && genMs !== null && genMs > 0) {
+      sumTokens += genTokens;
+      sumMs += genMs;
+      continue;
+    }
+    const avgSpeed = optionalNumber(bucket?.avgTokensPerSec);
+    if (avgSpeed !== null && avgSpeed > 0 && (genTokens === null || genMs === null)) {
+      return null;
+    }
+  }
+  return sumMs > 0 ? (sumTokens * 1000) / sumMs : null;
+}
+
+/**
+ * Aggregate latency (TTFT or duration) across buckets weighted by actual sample counts.
+ * Never averages per-bucket averages: when legacy multi-bucket data lacks sample counts,
+ * returns null.
+ */
+export function aggregateWeightedLatency(
+  buckets: readonly UsageBucketView[],
+  avgField: "avgTtftMs" | "avgDurationMs",
+  sampleField: "ttftSamples" | "durationSamples",
+): number | null {
+  if (buckets.length === 0) return null;
+  if (buckets.length === 1) return optionalNumber(buckets[0]?.[avgField]);
+
+  let weightedSum = 0;
+  let totalSamples = 0;
+  for (const bucket of buckets) {
+    const avg = optionalNumber(bucket?.[avgField]);
+    const samples = optionalNumber(bucket?.[sampleField]);
+    if (avg !== null && samples !== null && samples > 0) {
+      weightedSum += avg * samples;
+      totalSamples += samples;
+      continue;
+    }
+    if (avg !== null && avg > 0 && samples === null) {
+      return null;
+    }
+  }
+  return totalSamples > 0 ? weightedSum / totalSamples : null;
+}
+
+export function aggregateGroupCost(estimates: readonly CostEstimate[]): GroupCostSummary {
+  const totalCount = estimates.length;
+  if (totalCount === 0) {
+    return { usd: null, status: "unpriced", pricedCount: 0, totalCount: 0, basis: "Unpriced" };
+  }
+  if (totalCount === 1) {
+    const single = estimates[0];
+    return {
+      usd: single.usd,
+      status: single.status,
+      pricedCount: single.status === "priced" ? 1 : 0,
+      totalCount: 1,
+      basis: single.basis,
+    };
+  }
+  let sum = 0;
+  let pricedCount = 0;
+  for (const estimate of estimates) {
+    if (estimate.status === "priced" && estimate.usd !== null) {
+      sum += estimate.usd;
+      pricedCount += 1;
+    }
+  }
+  if (pricedCount === 0) {
+    return { usd: null, status: "unpriced", pricedCount: 0, totalCount, basis: `0 of ${totalCount} priced` };
+  }
+  if (pricedCount === totalCount) {
+    return { usd: sum, status: "priced", pricedCount, totalCount, basis: `${pricedCount} of ${totalCount} priced` };
+  }
+  return {
+    usd: sum,
+    status: "partial",
+    pricedCount,
+    totalCount,
+    basis: `${pricedCount} of ${totalCount} priced · partial estimate`,
+  };
 }
 
 const countFormatter = new Intl.NumberFormat("en-US");
@@ -127,38 +315,104 @@ function compareNullableNumbers(a: number | null, b: number | null, dir: UsageSo
   return dir === "asc" ? a - b : b - a;
 }
 
+function compareSortableItems(
+  a: {
+    readonly name: string;
+    readonly secondaryName: string;
+    readonly id: string;
+    readonly totalTokens: number | null;
+    readonly requests: number | null;
+    readonly speed: number | null;
+    readonly cacheHit: number | null;
+    readonly costUsd: number | null;
+  },
+  b: {
+    readonly name: string;
+    readonly secondaryName: string;
+    readonly id: string;
+    readonly totalTokens: number | null;
+    readonly requests: number | null;
+    readonly speed: number | null;
+    readonly cacheHit: number | null;
+    readonly costUsd: number | null;
+  },
+  sortKey: UsageSortKey,
+  sortDir: UsageSortDir,
+): number {
+  let cmp = 0;
+  switch (sortKey) {
+    case "name":
+      cmp = a.name.localeCompare(b.name) || a.secondaryName.localeCompare(b.secondaryName) || a.id.localeCompare(b.id);
+      if (sortDir === "desc") cmp = -cmp;
+      break;
+    case "tokens":
+      cmp = compareNullableNumbers(a.totalTokens, b.totalTokens, sortDir);
+      break;
+    case "requests":
+      cmp = compareNullableNumbers(a.requests, b.requests, sortDir);
+      break;
+    case "speed":
+      cmp = compareNullableNumbers(a.speed, b.speed, sortDir);
+      break;
+    case "cache":
+      cmp = compareNullableNumbers(a.cacheHit, b.cacheHit, sortDir);
+      break;
+    case "cost":
+      cmp = compareNullableNumbers(a.costUsd, b.costUsd, sortDir);
+      break;
+  }
+  if (cmp !== 0) return cmp;
+  const tokenTie = compareNullableNumbers(a.totalTokens, b.totalTokens, "desc");
+  if (tokenTie !== 0) return tokenTie;
+  return a.name.localeCompare(b.name) || a.secondaryName.localeCompare(b.secondaryName) || a.id.localeCompare(b.id);
+}
+
 /**
- * Build, filter, and sort plan×model breakdown rows.
- * Share always uses the full window's token sum as a unified denominator
- * so horizontal bars stay directly comparable even when filtered.
+ * Build, filter (at the child pair level), aggregate by perspective (`plans` by raw
+ * plan ID; `models` by exact model ID), and sort breakdown groups.
+ * Share always uses the full window's token sum as a unified denominator so bars
+ * stay comparable under filtering.
  */
-export function buildUsageRows(
+export function buildUsageGroups(
   buckets: readonly UsageBucketView[],
   planById: ReadonlyMap<string, PlanView>,
   query: string,
   perspective: UsagePerspective,
   sortKey: UsageSortKey,
   sortDir: UsageSortDir,
-): UsageRowItem[] {
+): UsageGroupsResult {
   const totalWindowTokens = sumField(buckets, "totalTokens");
   const normalizedQuery = query.trim().toLowerCase();
+  const seenPairCounts = new Map<string, number>();
 
-  const items: UsageRowItem[] = buckets.map((bucket, index) => {
+  const pairs: UsagePairItem[] = buckets.map(bucket => {
     const rawPlan = typeof bucket?.plan === "string" ? bucket.plan.trim() : "";
     const plan = rawPlan ? planById.get(rawPlan) : undefined;
-    const planLabel = normalizeLabel(bucket?.plan, "Unknown plan");
+    const planLabel = resolvePlanDisplayName(rawPlan, plan);
     const modelLabel = normalizeLabel(bucket?.model, "Unknown model");
+    const baseId = `${rawPlan || "unknown-plan"}::${modelLabel}`;
+    const seen = seenPairCounts.get(baseId) ?? 0;
+    seenPairCounts.set(baseId, seen + 1);
+    const id = seen === 0 ? baseId : `${baseId}::${seen}`;
     const totalTokens = optionalNumber(bucket?.totalTokens);
     const share = totalWindowTokens > 0 && totalTokens !== null ? totalTokens / totalWindowTokens : 0;
 
     return {
-      id: `${rawPlan || "unknown-plan"}::${modelLabel}::${index}`,
+      id,
       bucket,
       rawPlan,
       plan,
       planLabel,
+      hasDistinctRawPlan: rawPlan !== "" && rawPlan !== planLabel,
       modelLabel,
       requests: optionalNumber(bucket?.requests),
+      retries: optionalNumber(bucket?.retries),
+      errors: optionalNumber(bucket?.errors),
+      inputTokens: optionalNumber(bucket?.inputTokens),
+      outputTokens: optionalNumber(bucket?.outputTokens),
+      cacheReadTokens: optionalNumber(bucket?.cacheReadTokens),
+      cacheWriteTokens: optionalNumber(bucket?.cacheWriteTokens),
+      reasoningTokens: optionalNumber(bucket?.reasoningTokens),
       totalTokens,
       share,
       speed: optionalNumber(bucket?.avgTokensPerSec),
@@ -169,45 +423,120 @@ export function buildUsageRows(
     };
   });
 
-  const filtered = normalizedQuery === ""
-    ? items
-    : items.filter(item =>
-      item.planLabel.toLowerCase().includes(normalizedQuery) ||
-      (item.plan?.name?.toLowerCase().includes(normalizedQuery) ?? false) ||
-      item.modelLabel.toLowerCase().includes(normalizedQuery),
+  const groupKeyFor = (pair: UsagePairItem) =>
+    perspective === "plans" ? pair.rawPlan : pair.modelLabel;
+
+  const allGroupKeys = new Set<string>(pairs.map(groupKeyFor));
+  const totalGroupCount = allGroupKeys.size;
+
+  const matchingPairs = normalizedQuery === ""
+    ? pairs
+    : pairs.filter(pair =>
+      pair.rawPlan.toLowerCase().includes(normalizedQuery) ||
+      pair.planLabel.toLowerCase().includes(normalizedQuery) ||
+      (pair.plan?.name?.toLowerCase().includes(normalizedQuery) ?? false) ||
+      pair.modelLabel.toLowerCase().includes(normalizedQuery),
     );
 
-  return filtered.sort((a, b) => {
-    let cmp = 0;
-    switch (sortKey) {
-      case "name": {
-        const aPrimary = perspective === "models" ? a.modelLabel : a.planLabel;
-        const bPrimary = perspective === "models" ? b.modelLabel : b.planLabel;
-        const aSecondary = perspective === "models" ? a.planLabel : a.modelLabel;
-        const bSecondary = perspective === "models" ? b.planLabel : b.modelLabel;
-        cmp = aPrimary.localeCompare(bPrimary) || aSecondary.localeCompare(bSecondary);
-        if (sortDir === "desc") cmp = -cmp;
-        break;
-      }
-      case "tokens":
-        cmp = compareNullableNumbers(a.totalTokens, b.totalTokens, sortDir);
-        break;
-      case "requests":
-        cmp = compareNullableNumbers(a.requests, b.requests, sortDir);
-        break;
-      case "speed":
-        cmp = compareNullableNumbers(a.speed, b.speed, sortDir);
-        break;
-      case "cache":
-        cmp = compareNullableNumbers(a.cacheHit, b.cacheHit, sortDir);
-        break;
-      case "cost":
-        cmp = compareNullableNumbers(a.cost.usd, b.cost.usd, sortDir);
-        break;
+  const grouped = new Map<string, UsagePairItem[]>();
+  for (const pair of matchingPairs) {
+    const key = groupKeyFor(pair);
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.push(pair);
+    } else {
+      grouped.set(key, [pair]);
     }
-    if (cmp !== 0) return cmp;
-    const tokenTie = compareNullableNumbers(a.totalTokens, b.totalTokens, "desc");
-    if (tokenTie !== 0) return tokenTie;
-    return a.planLabel.localeCompare(b.planLabel) || a.modelLabel.localeCompare(b.modelLabel);
-  });
+  }
+
+  const groups: UsageGroupItem[] = [];
+  for (const [key, children] of grouped) {
+    const sortedChildren = [...children].sort((a, b) =>
+      compareSortableItems(
+        {
+          name: perspective === "plans" ? a.modelLabel : a.planLabel,
+          secondaryName: perspective === "plans" ? a.rawPlan : a.modelLabel,
+          id: a.id,
+          totalTokens: a.totalTokens,
+          requests: a.requests,
+          speed: a.speed,
+          cacheHit: a.cacheHit,
+          costUsd: a.cost.usd,
+        },
+        {
+          name: perspective === "plans" ? b.modelLabel : b.planLabel,
+          secondaryName: perspective === "plans" ? b.rawPlan : b.modelLabel,
+          id: b.id,
+          totalTokens: b.totalTokens,
+          requests: b.requests,
+          speed: b.speed,
+          cacheHit: b.cacheHit,
+          costUsd: b.cost.usd,
+        },
+        sortKey,
+        sortDir,
+      ),
+    );
+
+    const groupBuckets = sortedChildren.map(c => c.bucket);
+    const first = sortedChildren[0];
+    const totalTokens = sumOptionalValues(sortedChildren.map(c => c.totalTokens));
+    const requests = sumOptionalValues(sortedChildren.map(c => c.requests));
+    const inputTokens = sumOptionalValues(sortedChildren.map(c => c.inputTokens));
+    const cacheReadTokens = sumOptionalValues(sortedChildren.map(c => c.cacheReadTokens));
+    const share = totalWindowTokens > 0 && totalTokens !== null ? totalTokens / totalWindowTokens : 0;
+
+    const primaryLabel = perspective === "plans" ? first.planLabel : first.modelLabel;
+    const secondaryLabel = perspective === "plans"
+      ? (sortedChildren.length === 1 ? first.modelLabel : `${sortedChildren.length} models`)
+      : (sortedChildren.length === 1 ? first.planLabel : `${sortedChildren.length} plans`);
+
+    groups.push({
+      id: perspective === "plans" ? `plan:${key || "unknown-plan"}` : `model:${key}`,
+      perspective,
+      rawPlan: perspective === "plans" ? first.rawPlan : "",
+      plan: perspective === "plans" ? first.plan : undefined,
+      primaryLabel,
+      secondaryLabel,
+      rawIdHint: perspective === "plans" && first.hasDistinctRawPlan ? first.rawPlan : null,
+      requests,
+      totalTokens,
+      share,
+      speed: aggregateWeightedSpeed(groupBuckets),
+      ttft: aggregateWeightedLatency(groupBuckets, "avgTtftMs", "ttftSamples"),
+      duration: aggregateWeightedLatency(groupBuckets, "avgDurationMs", "durationSamples"),
+      cacheHit: cacheHitRate(inputTokens, cacheReadTokens),
+      cost: aggregateGroupCost(sortedChildren.map(c => c.cost)),
+      children: sortedChildren,
+    });
+  }
+
+  groups.sort((a, b) =>
+    compareSortableItems(
+      {
+        name: a.primaryLabel,
+        secondaryName: a.rawPlan || a.secondaryLabel,
+        id: a.id,
+        totalTokens: a.totalTokens,
+        requests: a.requests,
+        speed: a.speed,
+        cacheHit: a.cacheHit,
+        costUsd: a.cost.usd,
+      },
+      {
+        name: b.primaryLabel,
+        secondaryName: b.rawPlan || b.secondaryLabel,
+        id: b.id,
+        totalTokens: b.totalTokens,
+        requests: b.requests,
+        speed: b.speed,
+        cacheHit: b.cacheHit,
+        costUsd: b.cost.usd,
+      },
+      sortKey,
+      sortDir,
+    ),
+  );
+
+  return { groups, totalGroupCount };
 }

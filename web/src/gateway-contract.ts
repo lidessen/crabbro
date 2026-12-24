@@ -185,6 +185,10 @@ export interface UsageBucketView {
   avgTtftMs?: number;
   avgDurationMs?: number;
   avgTokensPerSec?: number;
+  ttftSamples?: number;
+  durationSamples?: number;
+  genTokens?: number;
+  genMs?: number;
 }
 
 export interface GatewaySnapshot {
