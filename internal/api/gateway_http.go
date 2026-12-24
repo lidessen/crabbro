@@ -6,11 +6,13 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
 	"github.com/lidessen/crabbro/internal/shared"
+	wire "github.com/lidessen/crabbro/pkg/api"
 )
 
 func (s *Server) handleGatewayStatus(w http.ResponseWriter, r *http.Request) {
@@ -335,6 +337,86 @@ func (s *Server) handleGatewayQuotaReset(w http.ResponseWriter, r *http.Request)
 // isResetPlanError reports whether a redemption error is a missing-plan error.
 func isResetPlanError(msg string) bool {
 	return strings.Contains(msg, "not found")
+}
+
+func (s *Server) handleGatewayResetHistory(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, shared.ErrCodeBadRequest, "method not allowed")
+		return
+	}
+	gw := s.currentGateway()
+	if gw == nil {
+		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "gateway is not enabled")
+		return
+	}
+	query := r.URL.Query()
+	limit := 100
+	if raw := query.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 500 {
+			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "limit must be between 1 and 500")
+			return
+		}
+		limit = n
+	}
+	var before int64
+	if raw := query.Get("before"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "before must be a positive history ID")
+			return
+		}
+		before = id
+	}
+	attempts, err := gw.Ledger.ResetHistory(r.Context(), query.Get("plan"), before, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, shared.ErrCodeInternal, "reset history unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, wire.GatewayResetHistoryResponse{Attempts: attempts})
+}
+
+func (s *Server) handleGatewayResetGuards(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, shared.ErrCodeBadRequest, "method not allowed")
+		return
+	}
+	gw := s.currentGateway()
+	if gw == nil {
+		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "gateway is not enabled")
+		return
+	}
+	guards, err := gw.Quotas.ResetGuards()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, shared.ErrCodeInternal, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, wire.GatewayResetGuardsResponse{Guards: guards})
+}
+
+func (s *Server) handleGatewayResetGuardClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		writeError(w, http.StatusMethodNotAllowed, shared.ErrCodeBadRequest, "method not allowed")
+		return
+	}
+	gw := s.currentGateway()
+	if gw == nil {
+		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "gateway is not enabled")
+		return
+	}
+	err := gw.Quotas.ClearResetGuard(r.PathValue("id"))
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, quota.ErrResetGuardID):
+		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, err.Error())
+	case errors.Is(err, quota.ErrResetGuardNotFound):
+		writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, err.Error())
+	case errors.Is(err, quota.ErrResetInFlight):
+		writeError(w, http.StatusConflict, shared.ErrCodeBadRequest, err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, shared.ErrCodeInternal, err.Error())
+	}
 }
 
 // ErrGatewayRunning indicates a conflicting start request.

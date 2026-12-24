@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	gatewayprovider "github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/secret"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 var shanghaiZone = time.FixedZone("Asia/Shanghai", 8*60*60)
@@ -323,8 +325,8 @@ func TestResetWeeklyScopeAndValidation(t *testing.T) {
 	if err := NormalizeResetScope("weekly"); err != nil {
 		t.Fatal(err)
 	}
-	if err := NormalizeResetScope("bogus"); err == nil {
-		t.Fatal("bogus scope accepted")
+	if err := NormalizeResetScope(" "); err == nil {
+		t.Fatal("blank scope accepted")
 	}
 	out, err := s.Reset(context.Background(), plans, "zcode", ScopeWeekly, false)
 	if err != nil || !out.Redeemed || out.Scope != ScopeWeekly {
@@ -522,8 +524,22 @@ func TestAutoResetDoesNotRetryUnverifiedUse(t *testing.T) {
 	restarted.syncPlan(context.Background(), p, false)
 	restarted.AutoReset(context.Background(), plans, "zcode", true)
 	s.AutoReset(context.Background(), plans, "zcode", true)
+	if _, err := restarted.Reset(context.Background(), plans, p.ID, "", false); !errors.Is(err, ErrResetGuarded) {
+		t.Fatalf("manual reset after restart = %v, want a persistent guard", err)
+	}
 	if _, calls := mock.stats(); calls != 1 {
 		t.Fatalf("unverified redemption was retried: %d calls", calls)
+	}
+	guards, err := restarted.ResetGuards()
+	if err != nil || len(guards) != 1 || guards[0].Active || guards[0].Scope != ScopeFiveHour {
+		t.Fatalf("guards after restart = %+v, err = %v", guards, err)
+	}
+	if err := restarted.ClearResetGuard(guards[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	restarted.AutoReset(context.Background(), plans, p.ID, true)
+	if _, calls := mock.stats(); calls != 2 {
+		t.Fatalf("manual clear permitted %d total attempts, want 2", calls)
 	}
 }
 
@@ -538,5 +554,84 @@ func TestEmptyRegistrySkipsQuotaAndReset(t *testing.T) {
 	}
 	if _, err := s.Reset(context.Background(), plans, p.ID, ScopeFiveHour, true); !errors.Is(err, ErrResetUnsupported) {
 		t.Fatalf("Reset error = %v, want ErrResetUnsupported", err)
+	}
+}
+
+type customResetModule struct {
+	gatewayprovider.SpecModule
+	live  []gatewayprovider.ResetCoupon
+	used  []gatewayprovider.ResetCoupon
+	lists int
+}
+
+func (m *customResetModule) SupportedResetScopes(gatewayprovider.TargetContext) []string {
+	return []string{ScopeDaily, ScopeMonthly, "channel:burst"}
+}
+
+func (m *customResetModule) ListResetCoupons(context.Context, *http.Client, gatewayprovider.TargetContext, string) ([]gatewayprovider.ResetCoupon, error) {
+	m.lists++
+	return m.live, nil
+}
+
+func (m *customResetModule) UseResetCoupon(_ context.Context, _ *http.Client, _ gatewayprovider.TargetContext, _ string, coupon gatewayprovider.ResetCoupon) error {
+	m.used = append(m.used, coupon)
+	return nil
+}
+
+func TestCustomResetScopesUseFreshFEFOInventory(t *testing.T) {
+	now := time.Now()
+	expired, first, last := now.Add(-time.Minute), now.Add(time.Hour), now.Add(2*time.Hour)
+	m := &customResetModule{
+		SpecModule: gatewayprovider.SpecModule{ProviderSpec: gatewayprovider.ProviderSpec{ID: "custom", DisplayName: "Custom"}},
+		live: []gatewayprovider.ResetCoupon{
+			{Scope: "channel:burst", RecordID: "40"},
+			{Scope: "channel:burst", RecordID: "41", ExpiresAt: &last},
+			{Scope: "channel:burst", RecordID: "42", ExpiresAt: &first},
+			{Scope: "channel:burst", RecordID: "43", ExpiresAt: &expired},
+			{Scope: ScopeMonthly, RecordID: "44", ExpiresAt: &first},
+			{Scope: ScopeDaily, RecordID: "45", ExpiresAt: &first},
+		},
+	}
+	s := newTestSyncer(t)
+	s.SetClock(func() time.Time { return now })
+	reg := gatewayprovider.NewEmptyRegistry()
+	if err := reg.RegisterModule(m); err != nil {
+		t.Fatal(err)
+	}
+	s.SetProviders(reg)
+	p := zcodePlan("https://example.com", config.AutoResetSpec{Enabled: true, Scopes: []string{ScopeDaily, ScopeMonthly, "channel:burst"}})
+	p.Provider = "custom"
+	used := 100.0
+	s.values[p.ID] = RemoteQuota{
+		Windows: []QuotaWindow{{Name: "Daily", UsagePct: &used}, {Name: "Monthly", UsagePct: &used}, {Name: "channel:burst", UsagePct: &used}},
+		Resets:  []api.RemoteResetCoupon{{Scope: "channel:burst", ExpiresAt: &last}},
+	}
+	s.AutoReset(context.Background(), map[string]*config.Plan{p.ID: p}, p.ID, false)
+	if m.lists != 3 || len(m.used) != 3 || m.used[0].RecordID != "45" || m.used[1].RecordID != "44" || m.used[2].RecordID != "42" {
+		t.Fatalf("lists = %d, redemptions = %+v", m.lists, m.used)
+	}
+	if supported, scopes := s.ResetCapabilities(p); !supported || strings.Join(scopes, ",") != "daily,monthly,channel:burst" {
+		t.Fatalf("custom capability = %v, scopes = %v", supported, scopes)
+	}
+}
+
+func TestLegacyResetGuardCanBeInspectedAndCleared(t *testing.T) {
+	s := newTestSyncer(t)
+	g := s.resets
+	if err := os.MkdirAll(g.stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(g.guardPath("zcode", ScopeWeekly), []byte("pending\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.beginGuard("zcode", ScopeWeekly); !errors.Is(err, ErrResetGuarded) {
+		t.Fatalf("legacy guard allowed a new attempt: %v", err)
+	}
+	guards, err := s.ResetGuards()
+	if err != nil || len(guards) != 1 || guards[0].Active {
+		t.Fatalf("legacy guards = %+v, err = %v", guards, err)
+	}
+	if err := s.ClearResetGuard(guards[0].ID); err != nil || g.isUncertain("zcode", ScopeWeekly) {
+		t.Fatalf("legacy guard after clear: %v", err)
 	}
 }

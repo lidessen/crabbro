@@ -33,7 +33,7 @@ func TestAutoResetSpecDefaults(t *testing.T) {
 	if empty.MinIntervalDuration() != 5*time.Minute {
 		t.Fatalf("default minInterval = %v", empty.MinIntervalDuration())
 	}
-	spec := AutoResetSpec{Enabled: true, Scopes: []string{"weekly", "bogus", "weekly"}, ExpiringWithin: "2h", MinInterval: "30s"}
+	spec := AutoResetSpec{Enabled: true, Scopes: []string{"weekly", "", "weekly"}, ExpiringWithin: "2h", MinInterval: "30s"}
 	if got := spec.EffectiveAutoResetScopes(); len(got) != 1 || got[0] != AutoResetScopeWeekly {
 		t.Fatalf("scopes = %v", got)
 	}
@@ -111,7 +111,7 @@ func TestAutoResetValidation(t *testing.T) {
 		t.Fatalf("parsed autoReset policy = %+v", plan.AutoReset)
 	}
 
-	badScope := strings.Replace(autoResetPlanYAML, "scopes: [fiveHour]", "scopes: [hourly]", 1)
+	badScope := strings.Replace(autoResetPlanYAML, "scopes: [fiveHour]", "scopes: [' ']", 1)
 	if _, diags := ValidatePlanBytes("zcode.yaml", "zcode", []byte(badScope)); len(diags) == 0 || !strings.Contains(diags[0].Path, "autoReset.scopes") {
 		t.Fatalf("bad scope diagnostics = %v", diags)
 	}
@@ -127,5 +127,37 @@ func TestAutoResetValidation(t *testing.T) {
 	unknownKey := strings.Replace(autoResetPlanYAML, "  minInterval: 5m", "  minInterval: 5m\n  couponId: 42", 1)
 	if _, diags := ValidatePlanBytes("zcode.yaml", "zcode", []byte(unknownKey)); len(diags) == 0 {
 		t.Fatal("unknown autoReset key accepted")
+	}
+}
+
+func TestGeneralizedResetScopesAndMonthlySchedule(t *testing.T) {
+	raw := strings.Replace(autoResetPlanYAML, "scopes: [fiveHour]", "scopes: [fiveHour, weekly, daily, monthly, channel:burst]", 1)
+	raw += "limits:\n  windows:\n    - name: month\n      duration: 30d\n      maxTokens: 100\n      resetSchedule: monthly\n"
+	p, diags := ValidatePlanBytes("zcode.yaml", "zcode", []byte(raw))
+	if len(diags) != 0 {
+		t.Fatal(diags)
+	}
+	if got := strings.Join(p.AutoReset.EffectiveAutoResetScopes(), ","); got != "fiveHour,weekly,daily,monthly,channel:burst" {
+		t.Fatalf("effective scopes = %q", got)
+	}
+	if got := p.Limits.Windows[0].ResetSchedule; got != "monthly" {
+		t.Fatalf("reset schedule = %q", got)
+	}
+
+	schema, _, _, err := loadSchemas()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Validate(map[string]any{
+		"version": 1, "id": "zcode", "credential": "zcode_key",
+		"limits": map[string]any{"windows": []any{map[string]any{
+			"name": "month", "duration": "30d", "resetSchedule": "yearly",
+		}}},
+	}); err == nil || !strings.Contains(err.Error(), "resetSchedule") {
+		t.Fatalf("schema resetSchedule diagnostic = %v", err)
+	}
+	_, diags = ValidatePlanBytes("zcode.yaml", "zcode", []byte(strings.Replace(raw, "resetSchedule: monthly", "resetSchedule: yearly", 1)))
+	if len(diags) == 0 || !strings.Contains(diags[0].Path, "resetSchedule") {
+		t.Fatalf("runtime resetSchedule diagnostics = %v", diags)
 	}
 }

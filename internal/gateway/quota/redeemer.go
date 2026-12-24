@@ -3,11 +3,15 @@ package quota
 import (
 	"errors"
 	"time"
+
+	"github.com/lidessen/crabbro/internal/gateway/config"
 )
 
 const (
-	ScopeFiveHour      = "fiveHour"
-	ScopeWeekly        = "weekly"
+	ScopeFiveHour      = config.AutoResetScopeFiveHour
+	ScopeWeekly        = config.AutoResetScopeWeekly
+	ScopeDaily         = config.AutoResetScopeDaily
+	ScopeMonthly       = config.AutoResetScopeMonthly
 	exhaustedWindowPct = 99.0
 	autoResetBudget    = 45 * time.Second
 )
@@ -30,8 +34,16 @@ var (
 // windowNameForScope maps an internal scope onto the sanitized window name
 // reported by provider quota snapshots.
 func windowNameForScope(scope string) string {
-	if scope == ScopeWeekly {
+	switch scope {
+	case ScopeFiveHour:
+		return "5 hours"
+	case ScopeWeekly:
 		return "Weekly"
+	case ScopeDaily:
+		return "Daily"
+	case ScopeMonthly:
+		return "Monthly"
+	default:
+		return scope
 	}
-	return "5 hours"
 }

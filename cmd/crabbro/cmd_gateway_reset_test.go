@@ -75,8 +75,16 @@ func TestGatewayQuotasResetCommand(t *testing.T) {
 		t.Fatalf("reset output = %q", out)
 	}
 
-	if err := cmdGateway(cfg, []string{"quotas", "reset", "zcode", "--scope", "hourly"}); err == nil {
-		t.Fatal("invalid scope accepted")
+	captureStdout(func() {
+		if err := cmdGateway(cfg, []string{"quotas", "reset", "zcode", "--scope", "channel:burst"}); err != nil {
+			t.Errorf("custom reset scope failed: %v", err)
+		}
+	})
+	mu.Lock()
+	last = bodies[len(bodies)-1]
+	mu.Unlock()
+	if last.Scope != "channel:burst" {
+		t.Fatalf("custom reset request = %+v", last)
 	}
 	if err := cmdGateway(cfg, []string{"quotas", "reset"}); err == nil {
 		t.Fatal("missing plan accepted")

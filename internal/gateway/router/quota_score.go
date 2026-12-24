@@ -447,6 +447,11 @@ func windowBounds(w config.WindowSpec, dur time.Duration, now time.Time) (since,
 		since = today.AddDate(0, 0, -offset)
 		resetAt = since.Add(7 * 24 * time.Hour)
 		return since, resetAt, clampRange(float64(resetAt.Sub(now))/float64(7*24*time.Hour), 0.01, 1.0)
+	case "monthly":
+		y, m, _ := now.UTC().Date()
+		since = time.Date(y, m, 1, 0, 0, 0, 0, time.UTC)
+		resetAt = since.AddDate(0, 1, 0)
+		return since, resetAt, clampRange(float64(resetAt.Sub(now))/float64(resetAt.Sub(since)), 0.01, 1.0)
 	case "fixed":
 		step := dur
 		unix := now.UTC().UnixNano()

@@ -18,6 +18,7 @@ import (
 	"github.com/lidessen/crabbro/internal/proxy"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
+	wire "github.com/lidessen/crabbro/pkg/api"
 )
 
 func TestGatewayHTTPControlAndConfigWorkflow(t *testing.T) {
@@ -250,6 +251,25 @@ func TestGatewayQuotaResetEndpoint(t *testing.T) {
 		Endpoints:  map[string]*config.EndpointSpec{"anthropic": {BaseURL: server.URL}},
 	}
 
+	snap.AllPlans["zcode"].AutoReset = config.AutoResetSpec{
+		Enabled: true, Safeguard: config.SafeguardSpec{Enabled: true, LeadTime: "40m", MinUsedPercent: 85},
+	}
+	snap.AllPlans["zcode"].QuotaReminder = config.QuotaReminderSpec{LeadTime: "8h"}
+	snap.AllPlans["other"] = &config.Plan{ID: "other"}
+	projection := httptest.NewRecorder()
+	s.ServeHTTP(projection, httptest.NewRequest(http.MethodGet, "/v1/gateway/plans", nil))
+	var plans shared.GatewayPlanListResponse
+	if err := json.Unmarshal(projection.Body.Bytes(), &plans); err != nil || projection.Code != http.StatusOK || len(plans.Plans) != 2 {
+		t.Fatalf("plans = %d %s, err = %v", projection.Code, projection.Body, err)
+	}
+	other, zcode := plans.Plans[0], plans.Plans[1]
+	if other.SupportsReset || len(other.SupportedResetScopes) != 0 || !zcode.SupportsReset ||
+		strings.Join(zcode.SupportedResetScopes, ",") != "fiveHour,weekly" ||
+		zcode.AutoReset == nil || zcode.AutoReset.Safeguard != (wire.PlanResetSafeguardSpec{Enabled: true, LeadTime: "40m", MinUsedPercent: 85}) ||
+		zcode.QuotaReminder.LeadTime != "8h" {
+		t.Fatalf("plan projections = %+v", plans.Plans)
+	}
+
 	post := func(body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/v1/gateway/quotas/reset", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -263,7 +283,8 @@ func TestGatewayQuotaResetEndpoint(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"redeemed":false`) || !strings.Contains(w.Body.String(), `"couponsAvailable":1`) {
 		t.Fatalf("dry-run = %d %s", w.Code, w.Body.String())
 	}
-	if strings.Contains(w.Body.String(), "4242") || strings.Contains(w.Body.String(), "recordId") {
+	if strings.Contains(w.Body.String(), "4242") || strings.Contains(w.Body.String(), "recordId") ||
+		strings.Contains(w.Body.String(), "grantType") || strings.Contains(w.Body.String(), "DIRECT") {
 		t.Fatalf("dry-run leaked a coupon identifier: %s", w.Body.String())
 	}
 	mu.Lock()
@@ -279,7 +300,8 @@ func TestGatewayQuotaResetEndpoint(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"redeemed":true`) || !strings.Contains(w.Body.String(), `"scope":"fiveHour"`) {
 		t.Fatalf("reset = %d %s", w.Code, w.Body.String())
 	}
-	if strings.Contains(w.Body.String(), "4242") || strings.Contains(w.Body.String(), "recordId") {
+	if strings.Contains(w.Body.String(), "4242") || strings.Contains(w.Body.String(), "recordId") ||
+		strings.Contains(w.Body.String(), "grantType") || strings.Contains(w.Body.String(), "DIRECT") {
 		t.Fatalf("reset leaked a coupon identifier: %s", w.Body.String())
 	}
 	var resp shared.GatewayQuotaResetResponse
@@ -303,7 +325,7 @@ func TestGatewayQuotaResetEndpoint(t *testing.T) {
 	}
 
 	// Validation and unknown-plan handling.
-	if w := post(`{"plan":"zcode","scope":"hourly"}`); w.Code != http.StatusBadRequest {
+	if w := post(`{"plan":"zcode","scope":" "}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("invalid scope = %d %s", w.Code, w.Body.String())
 	}
 	if w := post(`{"scope":"fiveHour"}`); w.Code != http.StatusBadRequest {
@@ -602,4 +624,130 @@ func TestGatewayKeyHealthAndActions(t *testing.T) {
 	post("single/keys/disable", `{}`, http.StatusBadRequest)
 	post("single/keys/disable", `{"credentialRef":"unknown"}`, http.StatusNotFound)
 	post("unknown/reset-cooldown", `{"credentialRef":"first"}`, http.StatusNotFound)
+}
+
+func TestGatewayResetHistoryAndGuardsEndpoints(t *testing.T) {
+	const voucherID = "519293846571029384"
+	const grant = "PRIVATE_GRANT_VALUE"
+	const historyPath = "/v1/gateway/quotas/reset-history"
+	const guardsPath = "/v1/gateway/quotas/reset-guards"
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/biz/customer-package-reset/list":
+			fmt.Fprintf(w, `{"code":200,"data":{"fiveHourResets":[{"recordId":%s,"grantType":%q,"available":true}]}}`, voucherID, grant)
+		case "/api/biz/customer-package-reset/use":
+			close(entered)
+			<-release
+			w.WriteHeader(http.StatusBadGateway)
+			fmt.Fprint(w, voucherID+grant)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	defer unblock()
+	sec := secret.New(t.TempDir())
+	if err := sec.Set("zcode_key", "test-key"); err != nil {
+		t.Fatal(err)
+	}
+	gw, err := gateway.New(gateway.Options{RootDir: t.TempDir()}, sec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gw.Stop() })
+	gw.Config.Snapshot().AllPlans["zcode"] = &config.Plan{
+		ID: "zcode", Credential: "zcode_key",
+		Endpoints: map[string]*config.EndpointSpec{"anthropic": {BaseURL: upstream.URL}},
+	}
+	s := testMITMServer(t)
+	s.Gateway = gw
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return w
+	}
+	checkPublic := func(w *httptest.ResponseRecorder, status int) {
+		t.Helper()
+		body := w.Body.String()
+		if w.Code != status || strings.Contains(body, voucherID) || strings.Contains(body, grant) ||
+			strings.Contains(body, "recordId") || strings.Contains(body, "grantType") {
+			t.Fatalf("response = %d %s, want %d and redacted data", w.Code, body, status)
+		}
+	}
+	history := func(query string) []wire.GatewayResetHistoryEntry {
+		t.Helper()
+		w := request(http.MethodGet, historyPath+query, "")
+		checkPublic(w, http.StatusOK)
+		var resp wire.GatewayResetHistoryResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Attempts
+	}
+	guards := func() []wire.GatewayResetGuard {
+		t.Helper()
+		w := request(http.MethodGet, guardsPath, "")
+		checkPublic(w, http.StatusOK)
+		var resp wire.GatewayResetGuardsResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Guards
+	}
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- request(http.MethodPost, "/v1/gateway/quotas/reset", `{"plan":"zcode"}`)
+	}()
+	select {
+	case <-entered:
+	case w := <-done:
+		t.Fatalf("redemption ended before upstream /use: %s", w.Body)
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream /use did not start")
+	}
+	active := guards()
+	if len(active) != 1 || !active[0].Active || active[0].Plan != "zcode" || active[0].Scope != "fiveHour" {
+		t.Fatalf("active guards = %+v", active)
+	}
+	guardPath := guardsPath + "/" + active[0].ID
+	checkPublic(request(http.MethodDelete, guardPath, ""), http.StatusConflict)
+	pending := history("?plan=zcode&limit=1")
+	if len(pending) != 1 || pending[0].Outcome != "pending" || pending[0].CompletedAt != nil {
+		t.Fatalf("pending history = %+v", pending)
+	}
+	unblock()
+	checkPublic(<-done, http.StatusOK)
+	stuck := guards()
+	if len(stuck) != 1 || stuck[0].Active || stuck[0].ID != active[0].ID {
+		t.Fatalf("stuck guards = %+v", stuck)
+	}
+	retry := request(http.MethodPost, "/v1/gateway/quotas/reset", `{"plan":"zcode"}`)
+	checkPublic(retry, http.StatusOK)
+	if !strings.Contains(retry.Body.String(), "reset guard requires manual clearance") {
+		t.Fatalf("ambiguous attempt was not guarded: %s", retry.Body)
+	}
+	completed := history("")
+	if len(completed) != 1 || completed[0].ID != pending[0].ID || completed[0].Outcome != "unverified" || completed[0].CompletedAt == nil {
+		t.Fatalf("completed history = %+v", completed)
+	}
+	if got := history("?plan=unknown"); len(got) != 0 {
+		t.Fatalf("plan filter returned %+v", got)
+	}
+	if got := history(fmt.Sprintf("?before=%d", completed[0].ID)); len(got) != 0 {
+		t.Fatalf("history before cursor returned %+v", got)
+	}
+	checkPublic(request(http.MethodPost, historyPath, "{}"), http.StatusMethodNotAllowed)
+	checkPublic(request(http.MethodGet, historyPath+"?limit=501", ""), http.StatusBadRequest)
+	checkPublic(request(http.MethodDelete, guardPath, ""), http.StatusNoContent)
+	if got := guards(); len(got) != 0 {
+		t.Fatalf("guards after clear = %+v", got)
+	}
+	checkPublic(request(http.MethodDelete, guardPath, ""), http.StatusNotFound)
+	if got := history(""); len(got) != 1 || got[0].Outcome != "unverified" {
+		t.Fatalf("history after clear = %+v", got)
+	}
 }

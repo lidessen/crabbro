@@ -306,18 +306,25 @@ func (r QuotaReminderSpec) LeadTimeDuration() time.Duration {
 	return DefaultQuotaReminderLeadTime
 }
 
-// AutoResetScopeFiveHour and AutoResetScopeWeekly name the redeemable windows.
+// Built-in reset scopes. Providers can also define their own scope names.
 const (
 	AutoResetScopeFiveHour = "fiveHour"
 	AutoResetScopeWeekly   = "weekly"
+	AutoResetScopeDaily    = "daily"
+	AutoResetScopeMonthly  = "monthly"
 )
+
+// ValidResetScope reports whether scope names a window rather than selecting any window.
+func ValidResetScope(scope string) bool {
+	return strings.TrimSpace(scope) != "" && !strings.ContainsRune(scope, 0)
+}
 
 // EffectiveAutoResetScopes returns the configured scopes (deduplicated),
 // defaulting to both supported windows when omitted.
 func (a AutoResetSpec) EffectiveAutoResetScopes() []string {
 	var out []string
 	for _, s := range a.Scopes {
-		if s != AutoResetScopeFiveHour && s != AutoResetScopeWeekly {
+		if !ValidResetScope(s) {
 			continue
 		}
 		dup := false

@@ -218,6 +218,7 @@ type RemoteQuotaJSON struct {
 	ExpiresAt          *time.Time          `json:"expiresAt,omitempty"`
 	Windows            []RemoteQuotaWindow `json:"windows,omitempty"`
 	Resets             []RemoteResetCoupon `json:"resets,omitempty"`
+	ResetListError     string              `json:"resetListError,omitempty"`
 	ResetsRemaining    int                 `json:"resetsRemaining"`
 	SoonestResetExpiry *time.Time          `json:"soonestResetExpiry,omitempty"`
 	SyncSource         string              `json:"syncSource"`
@@ -273,32 +274,35 @@ type GatewayKeyHealth struct {
 
 // GatewayPlanStatus is a redacted view of one configured plan and its live state.
 type GatewayPlanStatus struct {
-	SIWC                *GatewaySIWCRefs     `json:"siwc"`
-	RemoteQuota         *RemoteQuotaJSON     `json:"remoteQuota,omitempty"`
-	AutoReset           *PlanAutoResetSpec   `json:"autoReset,omitempty"`
-	DirectEnabled       bool                 `json:"directEnabled"`
-	DirectProfiles      []string             `json:"directProfiles,omitempty"`
-	ID                  string               `json:"id"`
-	Enabled             bool                 `json:"enabled"`
-	Description         string               `json:"description,omitempty"`
-	Billing             *PlanBilling         `json:"billing,omitempty"`
-	TransformSummary    string               `json:"transformSummary,omitempty"`
-	OffloadCount        int                  `json:"offloadCount,omitempty"`
-	Credential          string               `json:"credential"`
-	KeyState            *GatewayKeyHealth    `json:"keyState,omitempty"`
-	HasSecret           bool                 `json:"hasSecret"`
-	Endpoints           []string             `json:"endpoints"`
-	Models              []string             `json:"models"`
-	Healthy             bool                 `json:"healthy"`
-	CooldownUntil       *time.Time           `json:"cooldownUntil,omitempty"`
-	CooldownScope       string               `json:"cooldownScope,omitempty"`
-	LastError           string               `json:"lastError,omitempty"`
-	HistoricalLastError string               `json:"historicalLastError,omitempty"`
-	InFlight            int                  `json:"inFlight"`
-	ErrorEWMA           float64              `json:"errorEwma,omitempty"`
-	LatencyEWMAMs       float64              `json:"latencyEwmaMs,omitempty"`
-	Windows             []GatewayWindowUsage `json:"windows,omitempty"`
-	Nav                 []GatewayPlanNavLane `json:"nav,omitempty"`
+	SIWC                 *GatewaySIWCRefs      `json:"siwc"`
+	RemoteQuota          *RemoteQuotaJSON      `json:"remoteQuota,omitempty"`
+	SupportsReset        bool                  `json:"supportsReset"`
+	SupportedResetScopes []string              `json:"supportedResetScopes"`
+	QuotaReminder        PlanQuotaReminderSpec `json:"quotaReminder"`
+	AutoReset            *PlanAutoResetSpec    `json:"autoReset,omitempty"`
+	DirectEnabled        bool                  `json:"directEnabled"`
+	DirectProfiles       []string              `json:"directProfiles,omitempty"`
+	ID                   string                `json:"id"`
+	Enabled              bool                  `json:"enabled"`
+	Description          string                `json:"description,omitempty"`
+	Billing              *PlanBilling          `json:"billing,omitempty"`
+	TransformSummary     string                `json:"transformSummary,omitempty"`
+	OffloadCount         int                   `json:"offloadCount,omitempty"`
+	Credential           string                `json:"credential"`
+	KeyState             *GatewayKeyHealth     `json:"keyState,omitempty"`
+	HasSecret            bool                  `json:"hasSecret"`
+	Endpoints            []string              `json:"endpoints"`
+	Models               []string              `json:"models"`
+	Healthy              bool                  `json:"healthy"`
+	CooldownUntil        *time.Time            `json:"cooldownUntil,omitempty"`
+	CooldownScope        string                `json:"cooldownScope,omitempty"`
+	LastError            string                `json:"lastError,omitempty"`
+	HistoricalLastError  string                `json:"historicalLastError,omitempty"`
+	InFlight             int                   `json:"inFlight"`
+	ErrorEWMA            float64               `json:"errorEwma,omitempty"`
+	LatencyEWMAMs        float64               `json:"latencyEwmaMs,omitempty"`
+	Windows              []GatewayWindowUsage  `json:"windows,omitempty"`
+	Nav                  []GatewayPlanNavLane  `json:"nav,omitempty"`
 }
 
 // GatewayPlanNavLane is the live navigation-cost estimate of one model lane on
@@ -324,10 +328,21 @@ type GatewayPlanListResponse struct {
 
 // PlanAutoResetSpec is the sanitized opt-in auto-redeem policy of one plan.
 type PlanAutoResetSpec struct {
-	Enabled        bool     `json:"enabled"`
-	Scopes         []string `json:"scopes,omitempty"`
-	ExpiringWithin string   `json:"expiringWithin,omitempty"`
-	MinInterval    string   `json:"minInterval,omitempty"`
+	Enabled        bool                   `json:"enabled"`
+	Scopes         []string               `json:"scopes,omitempty"`
+	ExpiringWithin string                 `json:"expiringWithin,omitempty"`
+	MinInterval    string                 `json:"minInterval,omitempty"`
+	Safeguard      PlanResetSafeguardSpec `json:"safeguard"`
+}
+
+type PlanResetSafeguardSpec struct {
+	Enabled        bool    `json:"enabled"`
+	LeadTime       string  `json:"leadTime,omitempty"`
+	MinUsedPercent float64 `json:"minUsedPercent,omitempty"`
+}
+
+type PlanQuotaReminderSpec struct {
+	LeadTime string `json:"leadTime,omitempty"`
 }
 
 // GatewayRouteTargetStatus summarizes one target inside a route.
@@ -480,4 +495,32 @@ type GatewayProviderStatus struct {
 // GatewayProviderListResponse is returned by GET /v1/gateway/providers.
 type GatewayProviderListResponse struct {
 	Providers []GatewayProviderStatus `json:"providers"`
+}
+
+// GatewayResetHistoryEntry records an upstream redemption without provider identifiers.
+type GatewayResetHistoryEntry struct {
+	ID              int64      `json:"id"`
+	StartedAt       time.Time  `json:"startedAt"`
+	CompletedAt     *time.Time `json:"completedAt,omitempty"`
+	Plan            string     `json:"plan"`
+	Scope           string     `json:"scope"`
+	Automatic       bool       `json:"automatic"`
+	CouponExpiresAt *time.Time `json:"couponExpiresAt,omitempty"`
+	Outcome         string     `json:"outcome"` // pending, redeemed, or unverified
+}
+
+type GatewayResetHistoryResponse struct {
+	Attempts []GatewayResetHistoryEntry `json:"attempts"`
+}
+
+// GatewayResetGuard identifies a persisted single-shot redemption guard.
+type GatewayResetGuard struct {
+	ID     string `json:"id"`
+	Plan   string `json:"plan,omitempty"`
+	Scope  string `json:"scope,omitempty"`
+	Active bool   `json:"active"`
+}
+
+type GatewayResetGuardsResponse struct {
+	Guards []GatewayResetGuard `json:"guards"`
 }

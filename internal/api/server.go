@@ -152,6 +152,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/v1/gateway/providers", s.handleGatewayProviders)
 	s.mux.HandleFunc("/v1/gateway/quotas/refresh", s.handleGatewayQuotaRefresh)
 	s.mux.HandleFunc("/v1/gateway/quotas/reset", s.handleGatewayQuotaReset)
+	s.mux.HandleFunc("/v1/gateway/quotas/reset-history", s.handleGatewayResetHistory)
+	s.mux.HandleFunc("/v1/gateway/quotas/reset-guards", s.handleGatewayResetGuards)
+	s.mux.HandleFunc("/v1/gateway/quotas/reset-guards/{id}", s.handleGatewayResetGuardClear)
+
 	s.mux.HandleFunc("/v1/gateway/plans/", s.handleGatewayPlanAction)
 	s.mux.HandleFunc("/v1/gateway/routes", s.handleGatewayRoutes)
 	s.mux.HandleFunc("/v1/gateway/usage", s.handleGatewayUsage)

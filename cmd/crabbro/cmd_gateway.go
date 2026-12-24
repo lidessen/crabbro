@@ -487,17 +487,14 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 		return printAPI(cfg, http.MethodPost, "/v1/gateway/quotas/refresh", nil)
 	case "reset":
 		fs := flag.NewFlagSet("gateway quotas reset", flag.ContinueOnError)
-		scope := fs.String("scope", "", "Reset window scope (fiveHour|weekly; default soonest-expiring)")
+		scope := fs.String("scope", "", "Provider reset scope (default soonest-expiring)")
 		dryRun := fs.Bool("dry-run", false, "Select a coupon without redeeming it")
 		pretty := fs.Bool("pretty", false, "Human-readable output")
 		if err := fs.Parse(reorderFlags(fs, args[1:])); err != nil {
 			return err
 		}
-		if *scope != "" && *scope != "fiveHour" && *scope != "weekly" {
-			return fmt.Errorf("--scope must be fiveHour or weekly")
-		}
 		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: crabbro gateway quotas reset <plan> [--scope fiveHour|weekly] [--dry-run]")
+			return fmt.Errorf("usage: crabbro gateway quotas reset <plan> [--scope <scope>] [--dry-run]")
 		}
 		body, _ := json.Marshal(shared.GatewayQuotaResetRequest{
 			Plan:   fs.Arg(0),

@@ -200,10 +200,15 @@ func ValidatePlanBytesWithCatalog(filename, expectedID string, data []byte, reg 
 		if err != nil || d <= 0 {
 			diags = append(diags, shared.Diagnostic{File: filename, Path: fmt.Sprintf("$.limits.windows[%d].duration", i), Message: "invalid window duration"})
 		}
+		switch w.ResetSchedule {
+		case "", "rolling", "fixed", "hourly", "daily", "weekly", "monthly":
+		default:
+			diags = append(diags, shared.Diagnostic{File: filename, Path: fmt.Sprintf("$.limits.windows[%d].resetSchedule", i), Message: "invalid window reset schedule"})
+		}
 	}
 	for i, scope := range plan.AutoReset.Scopes {
-		if scope != AutoResetScopeFiveHour && scope != AutoResetScopeWeekly {
-			diags = append(diags, shared.Diagnostic{File: filename, Path: fmt.Sprintf("$.autoReset.scopes[%d]", i), Message: fmt.Sprintf("unknown reset scope %q (want fiveHour or weekly)", scope)})
+		if !ValidResetScope(scope) {
+			diags = append(diags, shared.Diagnostic{File: filename, Path: fmt.Sprintf("$.autoReset.scopes[%d]", i), Message: "reset scope must be non-empty and contain no NUL characters"})
 		}
 	}
 	if plan.AutoReset.ExpiringWithin != "" {

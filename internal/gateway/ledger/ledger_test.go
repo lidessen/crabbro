@@ -1,11 +1,15 @@
 package ledger
 
 import (
+	"context"
 	"database/sql"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 func TestAggregateWeightsNonzeroSamples(t *testing.T) {
@@ -72,6 +76,37 @@ func TestMigrateLegacyUsage(t *testing.T) {
 		if err != nil || got.Totals.Requests != 1 || got.Totals.Retries != 0 || got.Totals.OutputTokens != 20 || got.Totals.AvgTokensPerSec != 0 {
 			t.Fatalf("legacy totals = %+v, err = %v", got.Totals, err)
 		}
+		switch i {
+		case 0:
+			id, err := st.StartReset(context.Background(), api.GatewayResetHistoryEntry{
+				StartedAt: now, Plan: "p", Scope: "monthly", Automatic: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.FinishReset(id, now, false); err != nil {
+				t.Fatal(err)
+			}
+		case 1:
+			history, err := st.ResetHistory(context.Background(), "p", 0, 10)
+			if err != nil || len(history) != 1 || history[0].Outcome != "unverified" ||
+				!history[0].Automatic || history[0].Scope != "monthly" || history[0].CompletedAt == nil ||
+				history[0].StartedAt.UnixMilli() != now.UnixMilli() {
+				t.Fatalf("reopened reset history = %+v, err = %v", history, err)
+			}
+
+			rows, err := st.db.Query("SELECT * FROM gateway_reset_history")
+			if err != nil {
+				t.Fatal(err)
+			}
+			columns, err := rows.Columns()
+			rows.Close()
+			expected := []string{"id", "started_at", "completed_at", "plan_id", "scope", "automatic", "coupon_expires_at", "outcome"}
+			if err != nil || !slices.Equal(columns, expected) {
+				t.Fatalf("reset history columns = %v, err = %v", columns, err)
+			}
+		}
+
 		if err := st.Close(); err != nil {
 			t.Fatal(err)
 		}

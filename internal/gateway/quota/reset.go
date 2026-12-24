@@ -2,17 +2,15 @@ package quota
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	gatewayprovider "github.com/lidessen/crabbro/internal/gateway/provider"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 // ResetOutcome is the sanitized result of one redemption attempt. It is the
@@ -26,16 +24,16 @@ const attemptGuard = 30 * time.Second
 
 // resetGate serializes redemptions and tracks anti-double-spend cooldowns.
 type resetGate struct {
-	mu        sync.Mutex
-	locks     map[string]*sync.Mutex // single-flight per plan
-	last      map[string]time.Time   // last verified redemption per plan+scope
-	lasting   map[string]time.Time   // last attempt per plan+scope (any outcome)
-	uncertain map[string]bool        // unverified /use result per plan+scope
-	stateDir  string                 // persistent guards for interrupted requests
+	mu       sync.Mutex
+	locks    map[string]*sync.Mutex // single-flight per plan
+	last     map[string]time.Time   // last verified redemption per plan+scope
+	lasting  map[string]time.Time   // last attempt per plan+scope (any outcome)
+	active   map[string]bool        // durable guards owned by an in-flight redemption
+	stateDir string                 // persistent guards for interrupted requests
 }
 
 func newResetGate() *resetGate {
-	return &resetGate{locks: map[string]*sync.Mutex{}, last: map[string]time.Time{}, lasting: map[string]time.Time{}, uncertain: map[string]bool{}}
+	return &resetGate{locks: map[string]*sync.Mutex{}, last: map[string]time.Time{}, lasting: map[string]time.Time{}, active: map[string]bool{}}
 }
 
 func (g *resetGate) lock(planID string) *sync.Mutex {
@@ -52,7 +50,6 @@ func (g *resetGate) lock(planID string) *sync.Mutex {
 func (g *resetGate) noteRedeem(planID, scope string, at time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.uncertain, planID+"\x00"+scope)
 	g.last[planID+"\x00"+scope] = at
 	g.lasting[planID+"\x00"+scope] = at
 }
@@ -61,39 +58,6 @@ func (g *resetGate) noteAttempt(planID, scope string, at time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.lasting[planID+"\x00"+scope] = at
-}
-
-// An unverified /use result requires operator reconciliation before another
-// automatic redemption. A timer alone cannot establish whether it succeeded.
-func (g *resetGate) guardPath(planID, scope string) string {
-	sum := sha256.Sum256([]byte(planID + "\x00" + scope))
-	return filepath.Join(g.stateDir, hex.EncodeToString(sum[:]))
-}
-
-func (g *resetGate) persistUncertain(planID, scope string) error {
-	if err := os.MkdirAll(g.stateDir, 0700); err != nil {
-		return errors.New("reset guard unavailable")
-	}
-	if err := os.WriteFile(g.guardPath(planID, scope), []byte("pending\n"), 0600); err != nil {
-		return errors.New("reset guard unavailable")
-	}
-	return nil
-}
-
-func (g *resetGate) noteUncertain(planID, scope string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.uncertain[planID+"\x00"+scope] = true
-}
-
-func (g *resetGate) isUncertain(planID, scope string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.uncertain[planID+"\x00"+scope] {
-		return true
-	}
-	_, err := os.Stat(g.guardPath(planID, scope))
-	return err == nil || !errors.Is(err, os.ErrNotExist)
 }
 
 func (g *resetGate) lastRedeem(planID, scope string) (time.Time, bool) {
@@ -110,14 +74,35 @@ func (g *resetGate) lastAttempt(planID, scope string) (time.Time, bool) {
 	return t, ok
 }
 
-// NormalizeResetScope validates an operator-supplied scope. An empty scope
-// means "pick the soonest-expiring coupon across both windows".
+// NormalizeResetScope validates a scope. An empty request scope selects any window.
 func NormalizeResetScope(scope string) error {
-	switch scope {
-	case "", ScopeFiveHour, ScopeWeekly:
-		return nil
+	if scope != "" && !config.ValidResetScope(scope) {
+		return errors.New("reset scope must be non-empty and contain no NUL characters")
 	}
-	return fmt.Errorf("invalid scope %q (want fiveHour or weekly)", scope)
+	return nil
+}
+
+// ResetCapabilities reports the selected provider's support without fetching inventory.
+func (s *Syncer) ResetCapabilities(p *config.Plan) (bool, []string) {
+	scopes := []string{}
+	redeemer, target, ok := s.resolveRedeemer(p)
+	if !ok {
+		return false, scopes
+	}
+	if declared, ok := redeemer.(gatewayprovider.ResetScopeProvider); ok {
+		for _, scope := range declared.SupportedResetScopes(target) {
+			if config.ValidResetScope(scope) && !slices.Contains(scopes, scope) {
+				scopes = append(scopes, scope)
+			}
+		}
+	} else if q, ok := s.Get(p.ID); ok {
+		for _, coupon := range q.Resets {
+			if config.ValidResetScope(coupon.Scope) && !slices.Contains(scopes, coupon.Scope) {
+				scopes = append(scopes, coupon.Scope)
+			}
+		}
+	}
+	return true, scopes
 }
 
 func (s *Syncer) resolveRedeemer(p *config.Plan) (gatewayprovider.ResetRedeemer, gatewayprovider.TargetContext, bool) {
@@ -211,8 +196,8 @@ func (s *Syncer) AutoReset(ctx context.Context, plans map[string]*config.Plan, p
 		if !s.autoResetEligible(planID, scope, now) && !s.preExpirySafeguardEligible(planID, scope, policy.Safeguard, now) {
 			continue
 		}
-		out, err := s.redeem(ctx, p, scope, false, &policy)
-		if err != nil || !out.Redeemed {
+		out, _ := s.redeem(ctx, p, scope, false, &policy)
+		if !out.Redeemed {
 			continue // fail closed: no retry, no cooldown clearing
 		}
 		if s.OnAutoReset != nil {
@@ -374,6 +359,9 @@ func (s *Syncer) maybeAutoReset(p *config.Plan, q RemoteQuota) {
 	if _, _, ok := s.resolveRedeemer(p); !ok {
 		return
 	}
+	if q.ResetListError != "" {
+		return
+	}
 	now := s.now()
 	for _, scope := range p.AutoReset.EffectiveAutoResetScopes() {
 		if !p.AutoReset.AllowsAutoResetScope(scope) {
@@ -415,15 +403,16 @@ func (s *Syncer) redeem(ctx context.Context, p *config.Plan, scope string, dryRu
 	// Always re-read the coupon list: never redeem from cached state.
 	coupons, err := redeemer.ListResetCoupons(ctx, s.client, target, key)
 	if err != nil {
-		return out, err
+		return out, errors.New("reset coupon list fetch failed")
 	}
+	now = s.now()
 	horizon := time.Duration(0)
 	if policy != nil {
 		horizon = policy.ExpiringWithinDuration()
 	}
 	var matching []gatewayprovider.ResetCoupon
 	for _, cp := range coupons {
-		if scope != "" && cp.Scope != scope {
+		if !config.ValidResetScope(cp.Scope) || (scope != "" && cp.Scope != scope) {
 			continue
 		}
 		if cp.ExpiresAt != nil && !cp.ExpiresAt.After(now) {
@@ -436,7 +425,9 @@ func (s *Syncer) redeem(ctx context.Context, p *config.Plan, scope string, dryRu
 	}
 	out.CouponsAvailable = len(matching)
 	if len(matching) == 0 {
-		s.resets.noteAttempt(p.ID, scope, s.now())
+		if policy != nil {
+			s.resets.noteAttempt(p.ID, scope, s.now())
+		}
 		return out, ErrResetNoCoupons
 	}
 	pick := matching[0]
@@ -476,21 +467,41 @@ func (s *Syncer) redeem(ctx context.Context, p *config.Plan, scope string, dryRu
 	if dryRun {
 		return out, nil
 	}
-	// Record the pending attempt before sending /use, so a restart cannot
-	// turn an unknown outcome into a blind automatic retry.
-	if err := s.resets.persistUncertain(p.ID, pick.Scope); err != nil {
+	// Keep the exclusive guard through the upstream call and audit update.
+	if err := s.resets.beginGuard(p.ID, pick.Scope); err != nil {
 		return out, err
 	}
-	if err := redeemer.UseResetCoupon(ctx, s.client, target, key, pick); err != nil {
-		s.resets.noteAttempt(p.ID, pick.Scope, s.now())
-		s.resets.noteUncertain(p.ID, pick.Scope)
-		return out, err
+	removeGuard := false
+	defer func() { s.resets.endGuard(p.ID, pick.Scope, removeGuard) }()
+	var historyID int64
+	if s.ResetHistory != nil {
+		id, err := s.ResetHistory.StartReset(ctx, api.GatewayResetHistoryEntry{
+			StartedAt: s.now(), Plan: p.ID, Scope: pick.Scope,
+			Automatic: policy != nil, CouponExpiresAt: pick.ExpiresAt,
+		})
+		if err != nil {
+			removeGuard = true // No upstream request was sent.
+			return out, errors.New("reset history unavailable")
+		}
+		historyID = id
 	}
-	out.Redeemed = true
-	// Failure to remove the guard is safe: subsequent automatic attempts stop.
-	_ = os.Remove(s.resets.guardPath(p.ID, pick.Scope))
-	s.resets.noteRedeem(p.ID, pick.Scope, s.now())
-	// Immediately refresh remote quota so the plan reflects the reset window.
-	s.syncOne(ctx, p)
-	return out, nil
+
+	out.Redeemed = redeemer.UseResetCoupon(ctx, s.client, target, key, pick) == nil
+	finished := s.now()
+	s.resets.noteAttempt(p.ID, pick.Scope, finished)
+	if out.Redeemed {
+		s.resets.noteRedeem(p.ID, pick.Scope, finished)
+	}
+	var resultErr error
+	if s.ResetHistory != nil && s.ResetHistory.FinishReset(historyID, finished, out.Redeemed) != nil {
+		resultErr = errors.New("reset outcome could not be recorded")
+	} else if !out.Redeemed {
+		resultErr = errors.New("reset redemption could not be verified")
+	} else {
+		removeGuard = true
+	}
+	if out.Redeemed {
+		s.syncPlan(ctx, p, false)
+	}
+	return out, resultErr
 }

@@ -586,3 +586,22 @@ func TestTargetWeightOverridesCacheStickiness(t *testing.T) {
 		t.Fatalf("ToolLoop pin must survive target weights: %+v", sel.Decision.Candidates)
 	}
 }
+
+func TestMonthlyWindowBounds(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		now, since, reset time.Time
+	}{
+		{"leap February", time.Date(2024, 2, 15, 12, 0, 0, 0, time.UTC), time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)},
+		{"December rollover", time.Date(2026, 12, 16, 13, 0, 0, 0, time.FixedZone("UTC+1", 3600)), time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{"UTC boundary", time.Date(2027, 1, 1, 1, 0, 0, 0, time.FixedZone("UTC+1", 3600)), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			since, reset, ratio := windowBounds(config.WindowSpec{ResetSchedule: "monthly"}, 30*24*time.Hour, tt.now)
+			wantRatio := float64(tt.reset.Sub(tt.now)) / float64(tt.reset.Sub(tt.since))
+			if since != tt.since || reset != tt.reset || ratio != wantRatio {
+				t.Fatalf("bounds = %v to %v, ratio %v; want %v to %v, ratio %v", since, reset, ratio, tt.since, tt.reset, wantRatio)
+			}
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,5 +176,48 @@ func TestSyncSeparatePlanLogins(t *testing.T) {
 		if !ok || q.Stale || q.UsagePct == nil || *q.UsagePct != want {
 			t.Fatalf("%s: %+v", id, q)
 		}
+	}
+}
+
+func TestZcodeResetListFailureKeepsFreshWindows(t *testing.T) {
+	var fail atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/monitor/usage/quota/limit":
+			remaining := 80
+			if fail.Load() {
+				remaining = 30
+			}
+			fmt.Fprintf(w, `{"code":0,"data":{"limits":[{"unit":3,"usage":100,"remaining":%d}]}}`, remaining)
+		case "/api/biz/customer-package-reset/list":
+			if fail.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				fmt.Fprint(w, `{"recordId":51929384657,"grantType":"PRIVATE_GRANT"}`)
+				return
+			}
+			fmt.Fprint(w, `{"code":200,"data":{"fiveHourResets":[{"available":true,"recordId":12}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	s := newTestSyncer(t)
+	p := zcodePlan(upstream.URL, config.AutoResetSpec{})
+	plans := map[string]*config.Plan{p.ID: p}
+	s.Refresh(context.Background(), plans)
+	if q, _ := s.Get(p.ID); q.ResetsRemaining != 1 || q.ResetListError != "" {
+		t.Fatalf("initial quota = %+v", q)
+	}
+	fail.Store(true)
+	s.Refresh(context.Background(), plans)
+	q, _ := s.Get(p.ID)
+	if q.Stale || q.SyncSource != "live-api" || q.LastError != "" || q.ResetListError != "provider request failed" ||
+		q.UsagePct == nil || *q.UsagePct != 70 || len(q.Windows) != 1 || len(q.Resets) != 0 || q.ResetsRemaining != 0 {
+		t.Fatalf("quota after list failure = %+v", q)
+	}
+	fail.Store(false)
+	s.Refresh(context.Background(), plans)
+	if q, _ := s.Get(p.ID); q.ResetListError != "" || q.ResetsRemaining != 1 {
+		t.Fatalf("quota after recovery = %+v", q)
 	}
 }

@@ -55,6 +55,10 @@ func (zcodeModule) ProbeQuota(c context.Context, h *http.Client, t TargetContext
 	t.BaseURL = zcodeBase(t)
 	return probeEndpoint(c, h, t, k, "https://open.bigmodel.cn/api/monitor/usage/quota/limit", false, false, parseZcodeQuota)
 }
+func (zcodeModule) SupportedResetScopes(TargetContext) []string {
+	return []string{"fiveHour", "weekly"}
+}
+
 func (zcodeModule) ListResetCoupons(c context.Context, h *http.Client, t TargetContext, k string) ([]ResetCoupon, error) {
 	if h == nil {
 		h = DefaultQuotaHTTPClient()
@@ -197,7 +201,7 @@ func parseZcodeQuota(ctx context.Context, c *http.Client, endpoint, key string, 
 	}
 	coupons, err := listResetCoupons(ctx, c, strings.TrimSuffix(endpoint, "/api/monitor/usage/quota/limit"), key)
 	if err != nil {
-		return q, &SyncFetchError{Primary: &FetchError{Stage: "primary", Kind: "request"}}
+		q.ResetListError = err.Error()
 	}
 	now := time.Now()
 	for _, cp := range coupons {
@@ -245,15 +249,6 @@ func resetTypeForScope(scope string) string {
 	return "FIVE_HOUR"
 }
 
-// windowNameForScope maps an internal scope onto the sanitized window name
-// reported by provider quota snapshots.
-func windowNameForScope(scope string) string {
-	if scope == "weekly" {
-		return "Weekly"
-	}
-	return "5 hours"
-}
-
 // couponExpiry normalizes one entry's expiry, preferring an explicit
 // expiresAt and falling back to the naive Asia/Shanghai expireTime string.
 func couponExpiry(e resetEntry) *time.Time {
@@ -292,7 +287,7 @@ func listResetCoupons(ctx context.Context, c *http.Client, base, key string) ([]
 	if err := dec.Decode(&env); err != nil || env.Data == nil {
 		return nil, errors.New("invalid provider response")
 	}
-	if env.Code != 0 && env.Code != 200 {
+	if (env.Code != 0 && env.Code != 200) || (env.Success != nil && !*env.Success) {
 		return nil, errors.New("provider request failed")
 	}
 	var out []resetCoupon

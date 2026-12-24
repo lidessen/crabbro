@@ -114,6 +114,13 @@ type ResetRedeemer interface {
 	ListResetCoupons(context.Context, *http.Client, TargetContext, string) ([]ResetCoupon, error)
 	UseResetCoupon(context.Context, *http.Client, TargetContext, string, ResetCoupon) error
 }
+
+// ResetScopeProvider declares the reset scopes supported by a redeemer for
+// a target, independently of its current coupon inventory.
+type ResetScopeProvider interface {
+	SupportedResetScopes(TargetContext) []string
+}
+
 type SanitizedQuotaError interface {
 	error
 	SanitizedQuotaError() string

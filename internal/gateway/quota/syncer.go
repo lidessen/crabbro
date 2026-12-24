@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/ledger"
 	gatewayprovider "github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/pkg/api"
@@ -28,6 +29,9 @@ type Syncer struct {
 	values    map[string]RemoteQuota
 	refresh   sync.Mutex
 	resets    *resetGate
+
+	// ResetHistory is configured before the syncer starts.
+	ResetHistory *ledger.Store
 
 	// OnAutoReset is invoked after every verified automatic redemption. The
 	// gateway uses it to clear plan cooling and emit a sanitized event.
@@ -365,7 +369,7 @@ func (s *Syncer) Run(ctx context.Context, plans func() map[string]*config.Plan) 
 }
 
 func windowTrend(w QuotaWindow, now time.Time) *api.WindowTrend {
-	hours := map[string]float64{"5 hours": 5, "Weekly": 168, "Monthly": 720}[w.Name]
+	hours := map[string]float64{"5 hours": 5, "Daily": 24, "Weekly": 168, "Monthly": 720}[w.Name]
 	if hours == 0 || w.ResetAt == nil {
 		return nil
 	}

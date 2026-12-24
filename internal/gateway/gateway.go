@@ -110,6 +110,7 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 	rtr := router.New(secrets, sess, health, ldg)
 	qs := quota.New(secrets, opt.RootDir)
 	qs.SetProviders(reg)
+	qs.ResetHistory = ldg
 	rtr.Quotas = qs
 	exec := executor.New(rtr, secrets, ldg, sink)
 	exec.Providers = reg
@@ -138,18 +139,8 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 	}
 
 	rtr.DecisionCaller = gw.InvokeDecision
-	// Verified automatic redemptions clear plan cooling immediately so traffic
-	// resumes without waiting out the exhaustion cooldown.
-	qs.OnAutoReset = func(planID, scope string, out quota.ResetOutcome) {
-		if g := gw; g != nil {
-			g.Health.ResetCooldown(planID)
-			if g.Sink != nil {
-				g.Sink.Emit(shared.EventGatewayQuotaReset, "", map[string]any{
-					"plan":  planID,
-					"scope": scope,
-				})
-			}
-		}
+	qs.OnAutoReset = func(planID, scope string, _ quota.ResetOutcome) {
+		gw.quotaResetSucceeded(planID, scope)
 	}
 	// Expiry reminders are emitted at most once per coupon/window and reuse
 	// the existing event surface; only sanitized fields cross the boundary.
@@ -545,6 +536,7 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 				keyState.CoolingModels = append(keyState.CoolingModels, wire.GatewayModelCooldown{Model: model.Model, Until: model.Until, Reason: model.Reason})
 			}
 		}
+		supportsReset, resetScopes := g.Quotas.ResetCapabilities(p)
 		out = append(out, shared.GatewayPlanStatus{
 			ID: p.ID,
 			SIWC: func() *shared.GatewaySIWCRefs {
@@ -553,13 +545,17 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 				}
 				return &shared.GatewaySIWCRefs{SessionRef: p.SIWC.SessionRef, HostIDRef: p.SIWC.HostIDRef}
 			}(),
-			Enabled: p.IsEnabled(),
+			Enabled:              p.IsEnabled(),
+			SupportsReset:        supportsReset,
+			SupportedResetScopes: resetScopes,
+			QuotaReminder:        wire.PlanQuotaReminderSpec(p.QuotaReminder),
 			AutoReset: func() *shared.PlanAutoResetSpec {
-				if !p.AutoReset.Enabled {
+				if !p.AutoReset.Enabled && len(p.AutoReset.Scopes) == 0 && p.AutoReset.ExpiringWithin == "" && p.AutoReset.MinInterval == "" && p.AutoReset.Safeguard == (config.SafeguardSpec{}) {
 					return nil
 				}
 				return &shared.PlanAutoResetSpec{
-					Enabled:        true,
+					Enabled:        p.AutoReset.Enabled,
+					Safeguard:      wire.PlanResetSafeguardSpec(p.AutoReset.Safeguard),
 					Scopes:         p.AutoReset.EffectiveAutoResetScopes(),
 					ExpiringWithin: p.AutoReset.ExpiringWithin,
 					MinInterval:    p.AutoReset.MinInterval,
@@ -727,7 +723,7 @@ func (g *Gateway) ResetQuota(ctx context.Context, req shared.GatewayQuotaResetRe
 		out.Plan = req.Plan
 	}
 	if out.Redeemed {
-		g.Health.ResetCooldown(req.Plan)
+		g.quotaResetSucceeded(out.Plan, out.Scope)
 	}
 	statuses := g.Plans().Plans
 	for i := range statuses {
@@ -737,6 +733,13 @@ func (g *Gateway) ResetQuota(ctx context.Context, req shared.GatewayQuotaResetRe
 		}
 	}
 	return out
+}
+
+func (g *Gateway) quotaResetSucceeded(planID, scope string) {
+	g.Health.ResetCooldown(planID)
+	if g.Sink != nil {
+		g.Sink.Emit(shared.EventGatewayQuotaReset, "", map[string]any{"plan": planID, "scope": scope})
+	}
 }
 
 // Routes returns loaded gateway routes.

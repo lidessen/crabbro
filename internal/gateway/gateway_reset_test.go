@@ -139,7 +139,12 @@ func TestGatewayAutoResetClearsCooldown(t *testing.T) {
 	mu.Unlock()
 	waitUntil(t, "cooldown cleared", func() bool {
 		cooling, _, _ := gw.Health.IsPlanCooling("zcode", time.Now().UTC())
-		return !cooling
+		for _, event := range sink.snapshot() {
+			if strings.HasPrefix(event, string(shared.EventGatewayQuotaReset)) {
+				return !cooling
+			}
+		}
+		return false
 	})
 
 	events := sink.snapshot()
@@ -154,6 +159,11 @@ func TestGatewayAutoResetClearsCooldown(t *testing.T) {
 	}
 	if strings.Contains(resetEvents[0], "4242") || strings.Contains(resetEvents[0], "recordId") {
 		t.Fatalf("reset event leaks a coupon identifier: %v", resetEvents)
+	}
+
+	entries, err := gw.Ledger.ResetHistory(context.Background(), "zcode", 0, 10)
+	if err != nil || len(entries) != 1 || !entries[0].Automatic || entries[0].Outcome != "redeemed" {
+		t.Fatalf("automatic history = %+v, err = %v", entries, err)
 	}
 
 	// A failed redemption keeps the cooldown in place (fail closed).
@@ -269,7 +279,8 @@ func TestGatewayResetQuotaControlPath(t *testing.T) {
 	}))
 	defer server.Close()
 
-	gw, _ := newResetGateway(t, server.URL, config.AutoResetSpec{}, nil)
+	sink := &resetSink{}
+	gw, _ := newResetGateway(t, server.URL, config.AutoResetSpec{}, sink)
 
 	gw.Health.EnterPlanCooldown("zcode", "plan", "rate limited (429)", 5*time.Minute, time.Now().UTC())
 
@@ -290,6 +301,11 @@ func TestGatewayResetQuotaControlPath(t *testing.T) {
 		t.Fatalf("refreshed plan status missing: %+v", out.Status)
 	}
 
+	entries, err := gw.Ledger.ResetHistory(context.Background(), "zcode", 0, 10)
+	if err != nil || len(entries) != 1 || entries[0].Automatic || entries[0].Outcome != "redeemed" || entries[0].Scope != "weekly" {
+		t.Fatalf("manual history = %+v, err = %v", entries, err)
+	}
+
 	dry := gw.ResetQuota(context.Background(), shared.GatewayQuotaResetRequest{Plan: "zcode", Scope: "", DryRun: true})
 	if dry.Redeemed || dry.Error == "" {
 		t.Fatalf("dry-run on a drained inventory = %+v", dry)
@@ -297,4 +313,14 @@ func TestGatewayResetQuotaControlPath(t *testing.T) {
 	if unknown := gw.ResetQuota(context.Background(), shared.GatewayQuotaResetRequest{Plan: "ghost"}); unknown.Error == "" {
 		t.Fatalf("unknown plan accepted: %+v", unknown)
 	}
+	var events []string
+	for _, event := range sink.snapshot() {
+		if strings.HasPrefix(event, string(shared.EventGatewayQuotaReset)) {
+			events = append(events, event)
+		}
+	}
+	if len(events) != 1 || events[0] != "gateway_quota_resetmap[plan:zcode scope:weekly]" {
+		t.Fatalf("unexpected manual reset events: %v", events)
+	}
+
 }
