@@ -1,0 +1,332 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { createRuntime } from "meowjsx";
+import { createWebRenderer } from "meowjsx/web";
+import {
+  deleteSecret,
+  gatewayAction,
+  getGateway,
+  getRequest,
+  listSecrets,
+  loadSnapshot,
+  recordingState,
+  replayRequest,
+  saveSecret,
+  setRuleEnabled,
+  startRecording,
+  stopRecording,
+} from "../src/bridge";
+import { DaemonView } from "../src/blocks/daemon-view";
+import { GatewayView } from "../src/blocks/gateway-view";
+import { OffloadView } from "../src/blocks/offload-view";
+import { RequestsView, resetWorkbenchState, setReferenceMode } from "../src/blocks/requests-view";
+import { RulesView } from "../src/blocks/rules-view";
+import { SettingsView, refreshSettings } from "../src/blocks/settings-view";
+import { emptySnapshot, snapshot } from "../src/data";
+import { gatewaySnapshot, refreshGateway, runGatewayAction } from "../src/gateway-store";
+import { gatewaySection, selectGatewaySection } from "../src/navigation";
+import { resetPreviewBridgeState } from "../src/preview-bridge";
+import referenceData from "../src/reference-data";
+
+const renderer = createWebRenderer(createRuntime());
+const originalWindow = (globalThis as { window?: unknown }).window;
+const originalLocation = (globalThis as { location?: unknown }).location;
+const originalDev = (import.meta.env as Record<string, unknown>).DEV;
+const initialGatewaySnapshot = gatewaySnapshot.value;
+
+function installPreviewEnv(search = "?reference", dev: unknown = true) {
+  (import.meta.env as Record<string, unknown>).DEV = dev;
+  (globalThis as { location?: unknown }).location = { search };
+}
+
+function installMyGoSpy(handler?: (method: string, ...args: unknown[]) => Promise<unknown>) {
+  const calls: { method: string; args: unknown[] }[] = [];
+  (globalThis as { window?: unknown }).window = {
+    mygo: {
+      call: async <T,>(method: string, ...args: unknown[]): Promise<T> => {
+        calls.push({ method, args });
+        if (!handler) {
+          throw new Error(`Unexpected MyGo RPC call: ${method}`);
+        }
+        return (await handler(method, ...args)) as T;
+      },
+    },
+  };
+  return calls;
+}
+
+afterEach(() => {
+  resetPreviewBridgeState();
+  resetWorkbenchState();
+  snapshot.value = emptySnapshot;
+  gatewaySnapshot.value = initialGatewaySnapshot;
+  gatewaySection.value = "overview";
+  (import.meta.env as Record<string, unknown>).DEV = originalDev;
+  if (originalWindow === undefined) {
+    delete (globalThis as { window?: unknown }).window;
+  } else {
+    (globalThis as { window?: unknown }).window = originalWindow;
+  }
+  if (originalLocation === undefined) {
+    delete (globalThis as { location?: unknown }).location;
+  } else {
+    (globalThis as { location?: unknown }).location = originalLocation;
+  }
+});
+
+describe("DEV ?reference preview bridge completeness across all workspaces", () => {
+  test("provides connected snapshot and renders Daemon, Offload, Rules, and Requests cleanly", async () => {
+    installPreviewEnv("?reference", true);
+    const mygoCalls = installMyGoSpy();
+
+    const data = await loadSnapshot();
+    expect(data.connected).toBe(true);
+    expect(data.rulesAvailable).toBe(true);
+    expect(data.udsPath).toBe("~/.crabbro/proxy.sock");
+    expect(data.status.version).toBe("0.14.2-preview");
+    expect(data.status.proxyAddr).toBe("127.0.0.1:23880");
+    expect(data.status.gatewayAddr).toBe("127.0.0.1:23881");
+    expect(data.status.mitmCertInstalled).toBe(true);
+    expect(data.offloads.length).toBeGreaterThanOrEqual(3);
+    expect(data.rules.length).toBeGreaterThanOrEqual(5);
+    expect(data.requests.length).toBeGreaterThanOrEqual(4);
+
+    snapshot.value = data;
+
+    // Daemon workspace
+    const daemonHtml = renderer.renderToHtml(DaemonView());
+    expect(daemonHtml).toContain("Connected");
+    expect(daemonHtml).toContain("0.14.2-preview");
+    expect(daemonHtml).toContain("127.0.0.1:23880");
+    expect(daemonHtml).toContain("127.0.0.1:23881");
+    expect(daemonHtml).toContain("Trusted");
+    expect(daemonHtml).toContain("~/.crabbro/proxy.sock");
+
+    // Offload workspace (plan-managed read-only + file-backed toggle + dynamic target + captured hit)
+    const offloadHtml = renderer.renderToHtml(OffloadView());
+    expect(offloadHtml).toContain("Claude Code gateway offload");
+    expect(offloadHtml).toContain("Enabled · Managed by plan");
+    expect(offloadHtml).toContain("Cursor chat offload");
+    expect(offloadHtml).toContain("Disable rule");
+    expect(offloadHtml).toContain("Dynamic target");
+    expect(offloadHtml).toContain("Last captured hit");
+
+    // Rules workspace
+    const rulesHtml = renderer.renderToHtml(RulesView());
+    expect(rulesHtml).toContain("Claude Code gateway offload");
+    expect(rulesHtml).toContain("Strip telemetry headers");
+    expect(rulesHtml).toContain("Storefront upstream guard");
+
+    // Existing DEV ?reference Requests dataset remains preserved
+    setReferenceMode(referenceData);
+    const requestsHtml = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
+    expect(requestsHtml).toContain("req_01J9K4M8X2P7");
+    expect(requestsHtml).toContain("Claude Code · offload enabled");
+
+    // Toggling a rule updates both rules and offloads in preview state
+    const toggled = await setRuleEnabled("offload-cursor-chat", false);
+    expect(toggled).toMatchObject({ id: "offload-cursor-chat", enabled: false });
+    const refreshed = await loadSnapshot();
+    expect(refreshed.rules.find(r => r.id === "offload-cursor-chat")?.enabled).toBe(false);
+    expect(refreshed.offloads.find(o => o.id === "offload-cursor-chat")?.enabled).toBe(false);
+
+    expect(mygoCalls).toEqual([]);
+  });
+
+  test("provides realistic Gateway overview, plans, routes, and usage windows with interactive actions", async () => {
+    installPreviewEnv("?reference", true);
+    const mygoCalls = installMyGoSpy();
+    const callbacks = { onSelect: selectGatewaySection, onAction: runGatewayAction, onRefresh: refreshGateway };
+
+    await refreshGateway();
+    const gw24 = gatewaySnapshot.value;
+    expect(gw24.statusFreshness).toBe("fresh");
+    expect(gw24.plansFreshness).toBe("fresh");
+    expect(gw24.routesFreshness).toBe("fresh");
+    expect(gw24.usageFreshness).toBe("fresh");
+    expect(gw24.status.enabled).toBe(true);
+    expect(gw24.status.planCount).toBe(4);
+    expect(gw24.status.healthyPlans).toBe(3);
+    expect(gw24.status.routeCount).toBe(4);
+
+    // Overview
+    gatewaySection.value = "overview";
+    const overviewHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(overviewHtml).toContain("Enabled");
+    expect(overviewHtml).toContain("127.0.0.1:23881");
+    expect(overviewHtml).toContain("3 of 4 plans healthy · 4 routes");
+    expect(overviewHtml).toContain("1,244");
+
+    // Plans & Quotas
+    gatewaySection.value = "plans";
+    const plansHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(plansHtml).toContain("Anthropic Claude");
+    expect(plansHtml).toContain("AWS Bedrock");
+    expect(plansHtml).toContain("OpenAI Direct");
+    expect(plansHtml).toContain("Google Vertex AI");
+    expect(plansHtml).toContain("Billing: Unspecified");
+    expect(plansHtml).toContain("Cooling");
+    expect(plansHtml).toContain("Provider quota is stale");
+    expect(plansHtml).toContain("Redeem quota reset · 5h-burst");
+
+    // Routes
+    gatewaySection.value = "routes";
+    const routesHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(routesHtml).toContain("coding-main");
+    expect(routesHtml).toContain("realtime-eu");
+    expect(routesHtml).toContain("summary-fast");
+    expect(routesHtml).toContain("Fallback candidates configured");
+    expect(gw24.routes?.find(r => r.id === "coding-main")?.targets?.length).toBe(3);
+
+    // Usage windows scale consistently across 1h, 24h, 7d
+    const gw1h = await getGateway("1h");
+    const gw7d = await getGateway("7d");
+    expect(gw1h.usage.window).toBe("1h");
+    expect(gw7d.usage.window).toBe("7d");
+    expect(gw1h.usage.totals.requests).toBeLessThan(gw24.usage.totals.requests);
+    expect(gw24.usage.totals.requests).toBeLessThan(gw7d.usage.totals.requests);
+    expect(gw7d.usage.totals.totalTokens).toBe(gw7d.usage.totals.inputTokens + gw7d.usage.totals.outputTokens);
+
+    gatewaySection.value = "usage";
+    const usageHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(usageHtml).toContain("anthropic-pro");
+    expect(usageHtml).toContain("claude-sonnet-4-5");
+    expect(usageHtml).toContain("gpt-4.1-mini");
+
+    // Gateway actions mutate only in-memory preview state
+    await gatewayAction("resetPlanCooldown", { plan: "openai-direct" });
+    await gatewayAction("resetKeyCooldown", { plan: "openai-direct", key: "key_openai_org" });
+    await gatewayAction("refreshQuotas", undefined);
+    await gatewayAction("resetQuota", { plan: "anthropic-pro", scope: "5h-burst" });
+    const afterActions = await getGateway("24h");
+    expect(afterActions.status.healthyPlans).toBe(4);
+    expect(afterActions.plans?.find(p => p.id === "openai-direct")?.keyState?.state).toBe("ready");
+    expect(afterActions.plans?.find(p => p.id === "vertex-eu")?.quotaFreshness).toBe("fresh");
+    expect(afterActions.plans?.find(p => p.id === "anthropic-pro")?.resetScopes).toEqual([]);
+
+    await gatewayAction("setKeyDisabled", { plan: "openai-direct", key: "key_openai_org", disabled: true });
+    expect((await getGateway("24h")).plans?.find(p => p.id === "openai-direct")?.keyState?.state).toBe("disabled");
+
+    await gatewayAction("stop", undefined);
+    const stopped = await getGateway("24h");
+    expect(stopped.status.enabled).toBe(false);
+    expect(stopped.plans).toEqual([]);
+    expect(stopped.routes).toEqual([]);
+
+    await gatewayAction("start", undefined);
+    expect((await getGateway("24h")).status.enabled).toBe(true);
+
+    expect(mygoCalls).toEqual([]);
+  });
+
+  test("Settings renders simulated credential summaries without real access or persisting key inputs", async () => {
+    installPreviewEnv("?reference", true);
+    const mygoCalls = installMyGoSpy();
+
+    const storageWrites: string[] = [];
+    const mockStorage = {
+      setItem: (k: string, v: string) => storageWrites.push(`${k}=${v}`),
+      getItem: () => null,
+      removeItem: () => {},
+    };
+    const prevLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    const prevSessionStorage = (globalThis as { sessionStorage?: unknown }).sessionStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = mockStorage;
+    (globalThis as { sessionStorage?: unknown }).sessionStorage = mockStorage;
+
+    try {
+      const before = await listSecrets();
+      expect(before?.map(s => s.name)).toEqual([
+        "anthropic/primary",
+        "aws/bedrock-iam",
+        "openai/direct",
+        "google/vertex-sa",
+      ]);
+
+      await refreshSettings();
+      const settingsHtml = renderer.renderToHtml(SettingsView());
+      expect(settingsHtml).toContain("Stored credentials");
+      expect(settingsHtml).toContain("anthropic/primary");
+
+      // Secret/API key inputs MUST NOT be saved or persisted anywhere
+      const sensitiveValue = "sk-ant-api03-very-secret-test-value-never-persist";
+      await saveSecret("user-entered-key", sensitiveValue);
+      const afterSave = await listSecrets();
+      expect(afterSave).toEqual(before);
+      expect(JSON.stringify(afterSave)).not.toContain(sensitiveValue);
+      expect(JSON.stringify(afterSave)).not.toContain("user-entered-key");
+      expect(storageWrites).toEqual([]);
+
+      await deleteSecret("openai/direct");
+      const afterDelete = await listSecrets();
+      expect(afterDelete?.some(s => s.name === "openai/direct")).toBe(false);
+    } finally {
+      if (prevLocalStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+      else (globalThis as { localStorage?: unknown }).localStorage = prevLocalStorage;
+      if (prevSessionStorage === undefined) delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
+      else (globalThis as { sessionStorage?: unknown }).sessionStorage = prevSessionStorage;
+    }
+
+    expect(mygoCalls).toEqual([]);
+  });
+
+  test("executes zero MyGo RPC calls across request detail, replay, and recording bridge methods", async () => {
+    installPreviewEnv("?reference", true);
+    const mygoCalls = installMyGoSpy();
+
+    const detail = await getRequest("req_01J9K4M8X2P7");
+    expect(detail.request.attribution?.app).toBe("Claude Code");
+    expect(detail.request.gateway?.chosenPlan).toBe("bedrock-us-east");
+
+    const replay = await replayRequest("req_01J9K4M8X2P7");
+    expect(replay).toMatchObject({ requestId: "req_01J9K4M8X2P7", simulated: true });
+
+    expect(await recordingState()).toEqual({ recording: true, id: "preview-rec-01" });
+    expect(await stopRecording("preview-rec-01")).toEqual({ recording: false, id: "" });
+    expect(await startRecording()).toEqual({ recording: true, id: "preview-rec-01" });
+
+    expect(mygoCalls).toEqual([]);
+  });
+});
+
+describe("production & non-?reference isolation", () => {
+  test("when import.meta.env.DEV is false, ?reference falls through to real bridge and authentic offline state", async () => {
+    installPreviewEnv("?reference", false);
+
+    // Without window.mygo -> authentic offline disconnected state
+    (globalThis as { window?: unknown }).window = {};
+    expect(await loadSnapshot()).toEqual({ ...emptySnapshot, error: "Control connection unavailable" });
+    await expect(getGateway("24h")).rejects.toThrow("MyGo runtime unavailable");
+    await expect(listSecrets()).rejects.toThrow("MyGo runtime unavailable");
+
+    // With window.mygo -> calls real Bridge RPCs
+    const calls = installMyGoSpy(async method => {
+      if (method === "Bridge.Snapshot") {
+        return { ...emptySnapshot, connected: false, error: "daemon offline" };
+      }
+      if (method === "Bridge.RecordingState") {
+        return JSON.stringify({ recording: false, id: "" });
+      }
+      return null;
+    });
+
+    const snap = await loadSnapshot();
+    expect(snap).toEqual({ ...emptySnapshot, error: "daemon offline" });
+    expect(await recordingState()).toEqual({ recording: false, id: "" });
+    expect(calls.map(c => c.method)).toEqual(["Bridge.Snapshot", "Bridge.RecordingState"]);
+  });
+
+  test("when in DEV without ?reference, falls through to real bridge and authentic offline state", async () => {
+    installPreviewEnv("", true);
+
+    delete (globalThis as { window?: unknown }).window;
+    expect(await loadSnapshot()).toEqual({ ...emptySnapshot, error: "Control connection unavailable" });
+
+    const calls = installMyGoSpy(async method => {
+      if (method === "Bridge.ListSecrets") return [];
+      throw new Error(`unexpected ${method}`);
+    });
+
+    expect(await listSecrets()).toEqual([]);
+    expect(calls).toEqual([{ method: "Bridge.ListSecrets", args: [] }]);
+  });
+});

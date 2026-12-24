@@ -2,11 +2,37 @@ import { emptySnapshot, type Snapshot, type Rule } from "./data";
 import type { GatewayActions, GatewaySnapshot, GatewayTraceView, UsageWindow } from "./gateway-contract";
 
 declare global { interface Window { mygo?: { call<T>(method:string,...args:unknown[]):Promise<T> } } }
+
+type PreviewBridgeModule = typeof import("./preview-bridge");
+
+function isPreviewSearch(search = typeof location !== "undefined" ? location.search : ""): boolean {
+  return new URLSearchParams(search).has("reference");
+}
+
+async function getPreviewBridge(): Promise<PreviewBridgeModule | undefined> {
+  if (!import.meta.env.DEV) return undefined;
+  if (!isPreviewSearch()) return undefined;
+  return import("./preview-bridge");
+}
+
+async function withBridge<T>(
+  previewCall: (preview: PreviewBridgeModule) => Promise<T>,
+  liveCall: () => Promise<T>,
+): Promise<T> {
+  const preview = await getPreviewBridge();
+  if (preview) return previewCall(preview);
+  return liveCall();
+}
+
 function call<T>(method:string,...args:unknown[]):Promise<T> { if (!window.mygo) return Promise.reject(new Error("MyGo runtime unavailable")); return window.mygo.call<T>(`Bridge.${method}`,...args); }
-export async function loadSnapshot():Promise<Snapshot> { try { const result = await call<Snapshot>("Snapshot"); if (!result.connected) return {...emptySnapshot,error:result.error}; return {...result,requests:result.requests ?? [],rules:result.rules ?? [],offloads:result.offloads ?? []}; } catch (error) { return {...emptySnapshot,error:"Control connection unavailable"}; } }
-export const getRequest = (id:string) => call<RequestDetail>("GetRequest",id);
-export const setRuleEnabled = (id:string, enabled:boolean) => call<Rule>("SetRuleEnabled",id,enabled);
-export const replayRequest = (id:string) => call<unknown>("ReplayRequest",id);
+export async function loadSnapshot():Promise<Snapshot> {
+  const preview = await getPreviewBridge();
+  if (preview) return preview.loadSnapshot();
+  try { const result = await call<Snapshot>("Snapshot"); if (!result.connected) return {...emptySnapshot,error:result.error}; return {...result,requests:result.requests ?? [],rules:result.rules ?? [],offloads:result.offloads ?? []}; } catch (error) { return {...emptySnapshot,error:"Control connection unavailable"}; }
+}
+export const getRequest = (id:string) => withBridge(p => p.getRequest(id), () => call<RequestDetail>("GetRequest",id));
+export const setRuleEnabled = (id:string, enabled:boolean) => withBridge(p => p.setRuleEnabled(id, enabled), () => call<Rule>("SetRuleEnabled",id,enabled));
+export const replayRequest = (id:string) => withBridge(p => p.replayRequest(id), () => call<unknown>("ReplayRequest",id));
 
 export interface RequestDetail {
   request: { gateway?: GatewayTraceView; attribution?: { app?: string }; failureStage?: string; requestHeaders?: object; responseHeaders?: object };
@@ -16,12 +42,12 @@ export interface RequestDetail {
 }
 
 export interface SecretSummary { name: string; updatedAt: string; sizeBytes: number }
-export const getGateway = (window: UsageWindow) => call<GatewaySnapshot>("GatewaySnapshot", window);
+export const getGateway = (window: UsageWindow) => withBridge(p => p.getGateway(window), () => call<GatewaySnapshot>("GatewaySnapshot", window));
 export const gatewayAction = <K extends keyof GatewayActions>(kind: K, payload: GatewayActions[K]) =>
-  call<void>("GatewayAction", kind, payload ?? {});
-export const listSecrets = () => call<SecretSummary[] | null>("ListSecrets");
-export const saveSecret = (name: string, value: string) => call<void>("SaveSecret", name, value);
-export const deleteSecret = (name: string) => call<void>("DeleteSecret", name);
+  withBridge(p => p.gatewayAction(kind, payload), () => call<void>("GatewayAction", kind, payload ?? {}));
+export const listSecrets = () => withBridge(p => p.listSecrets(), () => call<SecretSummary[] | null>("ListSecrets"));
+export const saveSecret = (name: string, value: string) => withBridge(p => p.saveSecret(name, value), () => call<void>("SaveSecret", name, value));
+export const deleteSecret = (name: string) => withBridge(p => p.deleteSecret(name), () => call<void>("DeleteSecret", name));
 
 export interface RecordingState { recording: boolean; id: string }
 export function parseRecording(raw: string): RecordingState {
@@ -30,6 +56,6 @@ export function parseRecording(raw: string): RecordingState {
       (value.recording ? !value.id.trim() : value.id !== "")) throw new Error("Invalid recording response");
   return value;
 }
-export async function recordingState() { return parseRecording(await call<string>("RecordingState")); }
-export async function startRecording() { return parseRecording(await call<string>("StartRecording")); }
-export async function stopRecording(id: string) { return parseRecording(await call<string>("StopRecording", id)); }
+export async function recordingState() { return withBridge(p => p.recordingState(), async () => parseRecording(await call<string>("RecordingState"))); }
+export async function startRecording() { return withBridge(p => p.startRecording(), async () => parseRecording(await call<string>("StartRecording"))); }
+export async function stopRecording(id: string) { return withBridge(p => p.stopRecording(id), async () => parseRecording(await call<string>("StopRecording", id))); }

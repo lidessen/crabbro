@@ -1,0 +1,717 @@
+import type { RequestDetail, RecordingState, SecretSummary } from "./bridge";
+import type { OffloadRule, Rule, Snapshot } from "./data";
+import type {
+  ExchangeView,
+  GatewayActions,
+  GatewaySnapshot,
+  PlanView,
+  RouteView,
+  UsageBucketView,
+  UsageWindow,
+} from "./gateway-contract";
+
+const PREVIEW_UDS_PATH = "~/.crabbro/proxy.sock";
+
+function hoursFromNow(hours: number): string {
+  return new Date(Date.now() + hours * 3_600_000).toISOString();
+}
+
+function createInitialPlans(): PlanView[] {
+  return [
+    {
+      id: "anthropic-pro",
+      name: "Anthropic Claude",
+      description: "Primary Anthropic Messages API subscription",
+      billing: { kind: "subscription", cycle: "monthly", allowance: "tiered" },
+      billingSummary: "Subscription · Monthly · Tier 4",
+      state: "ready",
+      endpoints: ["https://api.anthropic.com"],
+      keyState: { id: "key_anthropic_primary", state: "ready" },
+      quotaWindows: [
+        {
+          name: "5h rolling",
+          remainingRatio: 0.72,
+          state: "ok",
+          timeLeftRatio: 0.61,
+          surplus: 0.11,
+          mode: "rolling",
+          resetAt: hoursFromNow(2),
+          source: "provider",
+        },
+        {
+          name: "Weekly cap",
+          remainingRatio: 0.41,
+          state: "ok",
+          timeLeftRatio: 0.35,
+          mode: "calendar",
+          resetAt: hoursFromNow(72),
+          source: "provider",
+        },
+      ],
+      quotaFreshness: "fresh",
+      resetScopes: ["5h-burst"],
+    },
+    {
+      id: "bedrock-us-east",
+      name: "AWS Bedrock",
+      description: "Cross-region Bedrock Claude failover capacity",
+      billing: { kind: "payg", cycle: "monthly", allowance: "metered" },
+      billingSummary: "Pay-as-you-go · Monthly · Metered",
+      state: "ready",
+      endpoints: ["https://bedrock-runtime.us-east-1.amazonaws.com"],
+      keyState: { id: "key_bedrock_iam", state: "ready" },
+      quotaWindows: [
+        {
+          name: "RPM budget",
+          remainingRatio: 0.24,
+          state: "warn",
+          timeLeftRatio: 0.45,
+          mode: "token-bucket",
+          resetAt: hoursFromNow(0.25),
+          source: "local-tracker",
+        },
+      ],
+      quotaFreshness: "fresh",
+    },
+    {
+      id: "openai-direct",
+      name: "OpenAI Direct",
+      description: "GPT-4.1 & Responses API workhorse",
+      billing: {
+        kind: "token-pass",
+        cycle: "one-time",
+        allowance: "expiring",
+        expiresAt: "2027-06-01T00:00:00Z",
+      },
+      billingSummary: "Token pass · One-time · Expiring",
+      state: "cooling",
+      endpoints: ["https://api.openai.com"],
+      keyState: { id: "key_openai_org", state: "cooling" },
+      quotaWindows: [
+        {
+          name: "Daily tokens",
+          remainingRatio: 0.11,
+          state: "critical",
+          timeLeftRatio: 0.28,
+          mode: "daily",
+          resetAt: hoursFromNow(6),
+          source: "provider",
+        },
+      ],
+      quotaFreshness: "fresh",
+    },
+    {
+      id: "vertex-eu",
+      name: "Google Vertex AI",
+      description: "EU regional Anthropic & Gemini fallback",
+      state: "ready",
+      endpoints: ["https://europe-west4-aiplatform.googleapis.com"],
+      keyState: { id: "key_vertex_sa", state: "ready" },
+      quotaWindows: [
+        {
+          name: "Minute quota",
+          remainingRatio: 0.89,
+          state: "ok",
+          mode: "sliding",
+          resetAt: hoursFromNow(0.05),
+          source: "provider",
+        },
+      ],
+      quotaFreshness: "stale",
+      lastQuotaError: "Provider quota endpoint returned HTTP 503 during background poll.",
+    },
+  ];
+}
+
+function createInitialRoutes(): RouteView[] {
+  return [
+    {
+      id: "coding-main",
+      name: "coding-main",
+      family: "anthropic",
+      preset: "quality-cache-quota",
+      priority: 10,
+      protocols: ["anthropic-messages", "openai-responses"],
+      enabled: true,
+      fallback: true,
+      targets: [
+        {
+          plan: "anthropic-pro",
+          model: "claude-sonnet-4-5",
+          endpointProtocol: "anthropic-messages",
+          priority: 100,
+          whenTier: ["reasoning", "coding"],
+          enabled: true,
+        },
+        {
+          plan: "bedrock-us-east",
+          model: "us.anthropic.claude-sonnet-4-5-v1",
+          endpointProtocol: "bedrock-converse",
+          priority: 80,
+          whenTier: ["coding", "fallback"],
+          enabled: true,
+        },
+        {
+          plan: "vertex-eu",
+          model: "claude-sonnet-4-5@20250929",
+          endpointProtocol: "vertex-anthropic",
+          priority: 60,
+          enabled: true,
+        },
+      ],
+    },
+    {
+      id: "realtime-eu",
+      name: "realtime-eu",
+      family: "openai",
+      preset: "low-latency",
+      priority: 20,
+      protocols: ["openai-chat", "openai-responses"],
+      enabled: true,
+      fallback: true,
+      targets: [
+        {
+          plan: "openai-direct",
+          model: "gpt-4.1-mini",
+          endpointProtocol: "openai-chat",
+          priority: 100,
+          whenTier: ["fast"],
+          enabled: true,
+        },
+        {
+          plan: "vertex-eu",
+          model: "gemini-2.5-flash",
+          endpointProtocol: "google-genai",
+          priority: 70,
+          enabled: true,
+        },
+      ],
+    },
+    {
+      id: "summary-fast",
+      name: "summary-fast",
+      family: "openai",
+      preset: "cost-optimized",
+      priority: 30,
+      protocols: ["openai-responses"],
+      enabled: true,
+      fallback: false,
+      targets: [
+        {
+          plan: "openai-direct",
+          model: "gpt-4.1-mini",
+          endpointProtocol: "openai-responses",
+          priority: 100,
+          enabled: true,
+        },
+      ],
+    },
+    {
+      id: "experimental-canary",
+      name: "experimental-canary",
+      family: "anthropic",
+      preset: "canary",
+      priority: 5,
+      protocols: ["anthropic-messages"],
+      enabled: false,
+      fallback: false,
+      targets: [
+        {
+          plan: "bedrock-us-east",
+          model: "us.anthropic.claude-haiku-4-5-v1",
+          endpointProtocol: "bedrock-converse",
+          priority: 50,
+          enabled: false,
+        },
+      ],
+    },
+  ];
+}
+
+function summarizeUsage(window: UsageWindow, buckets: UsageBucketView[], cacheHitRatio: number): GatewaySnapshot["usage"] {
+  const totals = buckets.reduce<UsageBucketView>(
+    (acc, bucket) => ({
+      plan: "",
+      model: "",
+      requests: acc.requests + bucket.requests,
+      errors: acc.errors + bucket.errors,
+      retries: (acc.retries ?? 0) + (bucket.retries ?? 0),
+      inputTokens: acc.inputTokens + bucket.inputTokens,
+      outputTokens: acc.outputTokens + bucket.outputTokens,
+      totalTokens: acc.totalTokens + bucket.totalTokens,
+      cacheHitRatio,
+    }),
+    { plan: "", model: "", requests: 0, errors: 0, retries: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheHitRatio },
+  );
+  return { window, totals, buckets };
+}
+
+const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
+  "1h": summarizeUsage(
+    "1h",
+    [
+      {
+        plan: "anthropic-pro",
+        model: "claude-sonnet-4-5",
+        requests: 48,
+        errors: 2,
+        retries: 2,
+        inputTokens: 142_000,
+        outputTokens: 38_400,
+        totalTokens: 180_400,
+        cacheHitRatio: 0.46,
+      },
+      {
+        plan: "bedrock-us-east",
+        model: "us.anthropic.claude-sonnet-4-5-v1",
+        requests: 12,
+        errors: 0,
+        retries: 0,
+        inputTokens: 34_800,
+        outputTokens: 9_600,
+        totalTokens: 44_400,
+        cacheHitRatio: 0.31,
+      },
+      {
+        plan: "openai-direct",
+        model: "gpt-4.1-mini",
+        requests: 35,
+        errors: 1,
+        retries: 1,
+        inputTokens: 58_200,
+        outputTokens: 14_900,
+        totalTokens: 73_100,
+        cacheHitRatio: 0.38,
+      },
+    ],
+    0.41,
+  ),
+  "24h": summarizeUsage(
+    "24h",
+    [
+      {
+        plan: "anthropic-pro",
+        model: "claude-sonnet-4-5",
+        requests: 642,
+        errors: 14,
+        retries: 16,
+        inputTokens: 1_940_000,
+        outputTokens: 485_000,
+        totalTokens: 2_425_000,
+        cacheHitRatio: 0.44,
+      },
+      {
+        plan: "bedrock-us-east",
+        model: "us.anthropic.claude-sonnet-4-5-v1",
+        requests: 128,
+        errors: 2,
+        retries: 1,
+        inputTokens: 392_000,
+        outputTokens: 108_000,
+        totalTokens: 500_000,
+        cacheHitRatio: 0.33,
+      },
+      {
+        plan: "openai-direct",
+        model: "gpt-4.1-mini",
+        requests: 410,
+        errors: 6,
+        retries: 4,
+        inputTokens: 690_000,
+        outputTokens: 174_000,
+        totalTokens: 864_000,
+        cacheHitRatio: 0.36,
+      },
+      {
+        plan: "vertex-eu",
+        model: "claude-sonnet-4-5@20250929",
+        requests: 64,
+        errors: 1,
+        retries: 0,
+        inputTokens: 184_000,
+        outputTokens: 46_000,
+        totalTokens: 230_000,
+        cacheHitRatio: 0.29,
+      },
+    ],
+    0.39,
+  ),
+  "7d": summarizeUsage(
+    "7d",
+    [
+      {
+        plan: "anthropic-pro",
+        model: "claude-sonnet-4-5",
+        requests: 4_120,
+        errors: 62,
+        retries: 78,
+        inputTokens: 12_840_000,
+        outputTokens: 3_210_000,
+        totalTokens: 16_050_000,
+        cacheHitRatio: 0.42,
+      },
+      {
+        plan: "bedrock-us-east",
+        model: "us.anthropic.claude-sonnet-4-5-v1",
+        requests: 890,
+        errors: 11,
+        retries: 9,
+        inputTokens: 2_610_000,
+        outputTokens: 710_000,
+        totalTokens: 3_320_000,
+        cacheHitRatio: 0.34,
+      },
+      {
+        plan: "openai-direct",
+        model: "gpt-4.1-mini",
+        requests: 2_740,
+        errors: 28,
+        retries: 19,
+        inputTokens: 4_480_000,
+        outputTokens: 1_190_000,
+        totalTokens: 5_670_000,
+        cacheHitRatio: 0.35,
+      },
+      {
+        plan: "vertex-eu",
+        model: "claude-sonnet-4-5@20250929",
+        requests: 430,
+        errors: 7,
+        retries: 4,
+        inputTokens: 1_240_000,
+        outputTokens: 315_000,
+        totalTokens: 1_555_000,
+        cacheHitRatio: 0.27,
+      },
+    ],
+    0.37,
+  ),
+};
+
+function createInitialRules(): Rule[] {
+  return [
+    { id: "offload-claude-code", name: "Claude Code gateway offload", enabled: true, priority: 100 },
+    { id: "offload-cursor-chat", name: "Cursor chat offload", enabled: true, priority: 90 },
+    { id: "offload-responses-dynamic", name: "Responses dynamic offload", enabled: false, priority: 80 },
+    { id: "strip-tracking-headers", name: "Strip telemetry headers", enabled: true, priority: 50 },
+    { id: "storefront-timeout-guard", name: "Storefront upstream guard", enabled: true, priority: 40 },
+  ];
+}
+
+function createInitialOffloads(): OffloadRule[] {
+  return [
+    {
+      id: "offload-claude-code",
+      name: "Claude Code gateway offload",
+      match: "POST api.anthropic.com/v1/messages",
+      targets: ["coding-main", "claude-sonnet-4-5"],
+      source: "gateway-plan",
+      enabled: true,
+    },
+    {
+      id: "offload-cursor-chat",
+      name: "Cursor chat offload",
+      match: "POST api.openai.com/v1/chat/completions",
+      targets: ["realtime-eu", "gpt-4.1-mini"],
+      source: "file",
+      enabled: true,
+    },
+    {
+      id: "offload-responses-dynamic",
+      name: "Responses dynamic offload",
+      match: "POST api.openai.com/v1/responses",
+      targets: ["${{ vars.target }}", "summary-fast"],
+      source: "file",
+      enabled: false,
+    },
+  ];
+}
+
+function createInitialRequests(): ExchangeView[] {
+  return [
+    {
+      id: "req_01J9K4M8X2P7",
+      sourceId: "Claude Code",
+      startedAt: "2026-12-23T14:32:08Z",
+      method: "POST",
+      url: "https://api.anthropic.com/v1/messages",
+      status: 200,
+      durationMs: 1240,
+      kind: "proxy",
+      gatewayRoute: "coding-main",
+      gatewayPlan: "bedrock-us-east",
+      gatewayModel: "us.anthropic.claude-sonnet-4-5-v1",
+      offloadAttempts: [{ ruleId: "offload-claude-code", outcome: "forwarded" }],
+      gatewayTrace: {
+        routeId: "coding-main",
+        chosenPlan: "bedrock-us-east",
+        chosenModel: "us.anthropic.claude-sonnet-4-5-v1",
+        attempts: [
+          { plan: "anthropic-pro", model: "claude-sonnet-4-5", status: 429, errorKind: "rate_limit_error", latencyMs: 180 },
+          { plan: "bedrock-us-east", model: "us.anthropic.claude-sonnet-4-5-v1", status: 200, latencyMs: 1060 },
+        ],
+      },
+    },
+    {
+      id: "req_01J9K3ZQ7A6V",
+      sourceId: "Storefront",
+      startedAt: "2026-12-23T14:31:37Z",
+      method: "GET",
+      url: "https://shop.example.test/api/cart",
+      status: 502,
+      durationMs: 6000,
+      kind: "proxy",
+    },
+    {
+      id: "req_01J9K3V2M5QD",
+      sourceId: "Cursor",
+      startedAt: "2026-12-23T14:31:12Z",
+      method: "POST",
+      url: "https://api.openai.com/v1/chat/completions",
+      status: 200,
+      durationMs: 640,
+      kind: "gateway",
+      gatewayRoute: "realtime-eu",
+      gatewayPlan: "openai-direct",
+      gatewayModel: "gpt-4.1-mini",
+      offloadAttempts: [{ ruleId: "offload-cursor-chat", outcome: "forwarded" }],
+      gatewayTrace: {
+        routeId: "realtime-eu",
+        chosenPlan: "openai-direct",
+        chosenModel: "gpt-4.1-mini",
+        attempts: [{ plan: "openai-direct", model: "gpt-4.1-mini", status: 200, latencyMs: 640 }],
+      },
+    },
+    {
+      id: "req_01J9K3R8T1WC",
+      sourceId: "Claude Code",
+      startedAt: "2026-12-23T14:30:46Z",
+      method: "POST",
+      url: "https://api.anthropic.com/v1/messages",
+      status: 200,
+      durationMs: 880,
+      kind: "proxy",
+      gatewayRoute: "coding-main",
+      gatewayPlan: "vertex-eu",
+      gatewayModel: "claude-sonnet-4-5@20250929",
+      offloadAttempts: [{ ruleId: "offload-claude-code", outcome: "forwarded" }],
+      gatewayTrace: {
+        routeId: "coding-main",
+        chosenPlan: "vertex-eu",
+        chosenModel: "claude-sonnet-4-5@20250929",
+        attempts: [
+          { plan: "anthropic-pro", model: "claude-sonnet-4-5", status: 429, errorKind: "rate_limit_error", latencyMs: 140 },
+          { plan: "vertex-eu", model: "claude-sonnet-4-5@20250929", status: 200, latencyMs: 740 },
+        ],
+      },
+    },
+  ];
+}
+
+function createInitialSecrets(): SecretSummary[] {
+  return [
+    { name: "anthropic/primary", updatedAt: "2026-12-20T10:15:00Z", sizeBytes: 108 },
+    { name: "aws/bedrock-iam", updatedAt: "2026-12-19T16:40:00Z", sizeBytes: 64 },
+    { name: "openai/direct", updatedAt: "2026-12-18T09:05:00Z", sizeBytes: 51 },
+    { name: "google/vertex-sa", updatedAt: "2026-12-15T14:22:00Z", sizeBytes: 2340 },
+  ];
+}
+
+interface PreviewState {
+  gatewayEnabled: boolean;
+  plans: PlanView[];
+  routes: RouteView[];
+  rules: Rule[];
+  offloads: OffloadRule[];
+  requests: ExchangeView[];
+  secrets: SecretSummary[];
+  recording: RecordingState;
+}
+
+function createPreviewState(): PreviewState {
+  return {
+    gatewayEnabled: true,
+    plans: createInitialPlans(),
+    routes: createInitialRoutes(),
+    rules: createInitialRules(),
+    offloads: createInitialOffloads(),
+    requests: createInitialRequests(),
+    secrets: createInitialSecrets(),
+    recording: { recording: true, id: "preview-rec-01" },
+  };
+}
+
+let state: PreviewState = createPreviewState();
+
+export function resetPreviewBridgeState() {
+  state = createPreviewState();
+}
+
+export async function loadSnapshot(): Promise<Snapshot> {
+  return {
+    connected: true,
+    udsPath: PREVIEW_UDS_PATH,
+    rulesAvailable: true,
+    status: {
+      version: "0.14.2-preview",
+      proxyAddr: "127.0.0.1:23880",
+      gatewayAddr: "127.0.0.1:23881",
+      mitmCertInstalled: true,
+      gatewayEnabled: state.gatewayEnabled,
+    },
+    offloads: state.offloads.map(rule => ({ ...rule, targets: [...rule.targets] })),
+    requests: state.requests.map(req => ({ ...req })),
+    rules: state.rules.map(rule => ({ ...rule })),
+  };
+}
+
+export async function getRequest(id: string): Promise<RequestDetail> {
+  const match = state.requests.find(req => req.id === id);
+  return {
+    request: {
+      gateway: match?.gatewayTrace,
+      attribution: { app: match?.sourceId ?? "Preview client" },
+      failureStage: match && match.status >= 400 ? "upstream_timeout" : undefined,
+      requestHeaders: { "content-type": "application/json", "x-crabbro-preview": "redacted" },
+      responseHeaders: { "content-type": "application/json" },
+    },
+    headers: { "x-crabbro-preview": "redacted" },
+    body: JSON.stringify({ preview: true, redacted: true }),
+    responseBody: JSON.stringify({ preview: true, status: match?.status ?? 200 }),
+  };
+}
+
+export async function setRuleEnabled(id: string, enabled: boolean): Promise<Rule> {
+  let updated: Rule | undefined;
+  state.rules = state.rules.map(rule => {
+    if (rule.id !== id) return rule;
+    updated = { ...rule, enabled };
+    return updated;
+  });
+  state.offloads = state.offloads.map(offload => {
+    if (offload.id !== id) return offload;
+    if (!updated) {
+      updated = { id: offload.id, name: offload.name, enabled, priority: 50 };
+    }
+    return { ...offload, enabled };
+  });
+  if (!updated) {
+    throw new Error(`Unknown preview rule: ${id}`);
+  }
+  return { ...updated };
+}
+
+export async function replayRequest(id: string): Promise<unknown> {
+  return { requestId: id, status: 200, durationMs: 420, simulated: true };
+}
+
+export async function getGateway(window: UsageWindow): Promise<GatewaySnapshot> {
+  const enabled = state.gatewayEnabled;
+  const healthyPlans = state.plans.filter(plan => plan.state === "ready").length;
+  return {
+    status: {
+      enabled,
+      listenAddr: "127.0.0.1:23881",
+      planCount: state.plans.length,
+      healthyPlans,
+      routeCount: state.routes.length,
+    },
+    statusFreshness: "fresh",
+    plans: enabled ? state.plans.map(plan => ({ ...plan })) : [],
+    plansFreshness: "fresh",
+    routes: enabled ? state.routes.map(route => ({ ...route })) : [],
+    routesFreshness: "fresh",
+    usage: USAGE_BY_WINDOW[window],
+    usageFreshness: "fresh",
+  };
+}
+
+export async function gatewayAction<K extends keyof GatewayActions>(
+  kind: K,
+  payload: GatewayActions[K],
+): Promise<void> {
+  switch (kind) {
+    case "start":
+      state.gatewayEnabled = true;
+      return;
+    case "stop":
+      state.gatewayEnabled = false;
+      return;
+    case "reload":
+      return;
+    case "refreshQuotas":
+      state.plans = state.plans.map(plan => ({
+        ...plan,
+        quotaFreshness: "fresh",
+        lastQuotaError: undefined,
+      }));
+      return;
+    case "resetPlanCooldown": {
+      const target = payload as GatewayActions["resetPlanCooldown"];
+      state.plans = state.plans.map(plan =>
+        plan.id === target.plan ? { ...plan, state: "ready" } : plan,
+      );
+      return;
+    }
+    case "resetKeyCooldown": {
+      const target = payload as GatewayActions["resetKeyCooldown"];
+      state.plans = state.plans.map(plan =>
+        plan.id === target.plan && plan.keyState?.id === target.key
+          ? { ...plan, keyState: { ...plan.keyState, state: "ready" } }
+          : plan,
+      );
+      return;
+    }
+    case "setKeyDisabled": {
+      const target = payload as GatewayActions["setKeyDisabled"];
+      state.plans = state.plans.map(plan =>
+        plan.id === target.plan && plan.keyState?.id === target.key
+          ? { ...plan, keyState: { ...plan.keyState, state: target.disabled ? "disabled" : "ready" } }
+          : plan,
+      );
+      return;
+    }
+    case "resetQuota": {
+      const target = payload as GatewayActions["resetQuota"];
+      state.plans = state.plans.map(plan => {
+        if (plan.id !== target.plan) return plan;
+        return {
+          ...plan,
+          quotaWindows: plan.quotaWindows.map(win => ({
+            ...win,
+            remainingRatio: 1,
+            state: "ok",
+          })),
+          resetScopes: (plan.resetScopes ?? []).filter(scope => scope !== target.scope),
+        };
+      });
+      return;
+    }
+  }
+}
+
+export async function listSecrets(): Promise<SecretSummary[]> {
+  return state.secrets.map(secret => ({ ...secret }));
+}
+
+export async function saveSecret(_name: string, _value: string): Promise<void> {
+  // Preview mode intentionally discards credential/API key inputs without storing or persisting them.
+}
+
+export async function deleteSecret(name: string): Promise<void> {
+  state.secrets = state.secrets.filter(secret => secret.name !== name);
+}
+
+export async function recordingState(): Promise<RecordingState> {
+  return { ...state.recording };
+}
+
+export async function startRecording(): Promise<RecordingState> {
+  state.recording = { recording: true, id: "preview-rec-01" };
+  return { ...state.recording };
+}
+
+export async function stopRecording(_id: string): Promise<RecordingState> {
+  state.recording = { recording: false, id: "" };
+  return { ...state.recording };
+}
