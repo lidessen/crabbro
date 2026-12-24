@@ -90,6 +90,7 @@ type ResetQuotaResult struct {
 type PlanView struct {
 	ID                   string                `json:"id"`
 	Name                 string                `json:"name"`
+	Provider             string                `json:"provider,omitempty"`
 	Description          string                `json:"description,omitempty"`
 	Billing              *api.PlanBilling      `json:"billing,omitempty"`
 	BillingSummary       string                `json:"billingSummary,omitempty"`
@@ -142,7 +143,7 @@ func formatRFC3339Ptr(t *time.Time) string {
 
 func planView(plan api.GatewayPlanStatus, now time.Time) PlanView {
 	view := PlanView{
-		ID: plan.ID, Name: plan.ID, Description: plan.Description,
+		ID: plan.ID, Name: plan.ID, Provider: plan.Provider, Description: plan.Description,
 		Billing: plan.Billing.Clone(), BillingSummary: plan.Billing.Summary(),
 		State: plan.StateAt(now), Endpoints: plan.Endpoints,
 		QuotaWindows:         make([]QuotaWindowView, 0),

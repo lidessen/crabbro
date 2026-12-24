@@ -7,12 +7,15 @@ import {
   PlanIcon,
   matchEndpointHost,
   matchPlanIdFallback,
+  matchProviderId,
   parseEndpointHost,
   resolvePlanProvider,
   type PlanProviderId,
 } from "../src/blocks/gateway/plan-icon";
 import { PLAN_ICON_GLYPHS } from "../src/blocks/gateway/plan-icon-paths";
+import { GatewayOverview } from "../src/blocks/gateway/overview";
 import { GatewayPlans, selectedPlanId } from "../src/blocks/gateway/plans";
+import { GatewayUsage } from "../src/blocks/gateway/usage";
 import type { GatewayCallbacks, GatewaySnapshot, PlanView } from "../src/gateway-contract";
 
 const renderer = createWebRenderer(createRuntime());
@@ -209,7 +212,29 @@ test("resolvePlanProvider enforces endpoint agreement and blocks conflicts or mi
   })).toBeNull();
 });
 
-test("conservative ID fallback runs ONLY when endpoints are missing or empty", () => {
+test("authoritative plan.provider metadata is reused before endpoints or ID fallback", () => {
+  expect(matchProviderId("deepseek")).toBe("deepseek");
+  expect(matchProviderId("zcode")).toBe("zhipu");
+  expect(matchProviderId("kimi-code-cn")).toBe("kimi");
+  expect(matchProviderId("minimax-cn")).toBe("minimax");
+  expect(matchProviderId("opencode-go")).toBe("opencode");
+  expect(matchProviderId("unknown-plugin")).toBeNull();
+
+  // Explicit provider metadata works even when plan ID is custom and endpoints are wire protocols.
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "team-primary", provider: "deepseek", endpoints: ["anthropic", "openai-chat"] }),
+  })).toBe("deepseek");
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "cn-coding", provider: "zcode", endpoints: ["anthropic", "openai-chat"] }),
+  })).toBe("zhipu");
+
+  // Unknown explicit provider metadata returns null (never overridden by plan ID).
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "anthropic-pro", provider: "custom-plugin", endpoints: ["anthropic"] }),
+  })).toBeNull();
+});
+
+test("conservative ID fallback runs when endpoints are missing, empty, or real wire protocol lists", () => {
   // Missing / empty / whitespace-only endpoints allow conservative ID fallback.
   expect(resolvePlanProvider({ plan: makePlan({ id: "anthropic-pro" }) })).toBe("anthropic");
   expect(resolvePlanProvider({ plan: makePlan({ id: "bedrock-us-east", endpoints: [] }) })).toBe("bedrock");
@@ -223,9 +248,41 @@ test("conservative ID fallback runs ONLY when endpoints are missing or empty", (
   expect(resolvePlanProvider({ id: "vercel" })).toBe("vercel");
   expect(resolvePlanProvider({ id: "commandcode" })).toBe("commandcode");
   expect(resolvePlanProvider({ id: "zenmux" })).toBe("zenmux");
-  expect(resolvePlanProvider({ id: "typesafe-jev" })).toBe("typesafe");
+  expect(resolvePlanProvider({ id: "typesafe-prod" })).toBe("typesafe");
 
-  // Unknown, spoofed, custom, or protocol-label endpoints MUST NOT fall back to ID.
+  // Real GatewayPlanStatus.Endpoints wire protocol lists allow conservative plan ID recognition
+  // (protocols themselves NEVER infer a brand).
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "deepseek", endpoints: ["anthropic", "openai-chat"] }),
+  })).toBe("deepseek");
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "deepseek-pro", endpoints: ["openai-chat", "openai-responses"] }),
+  })).toBe("deepseek");
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "anthropic-pro", endpoints: ["anthropic"] }),
+  })).toBe("anthropic");
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "openai-direct", endpoints: ["openai-chat", "openai-responses"] }),
+  })).toBe("openai");
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "zcode-main", endpoints: ["anthropic", "openai-chat"] }),
+  })).toBe("zhipu");
+
+  // Wire protocol names alone MUST NOT infer a brand for an unknown plan ID.
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "custom-relay", endpoints: ["anthropic"] }),
+  })).toBeNull();
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "my-proxy", endpoints: ["openai-chat", "openai-responses"] }),
+  })).toBeNull();
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "internal-gw", endpoints: ["gemini", "gemini-decisions"] }),
+  })).toBeNull();
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "decision-box", endpoints: ["typesafe-jev", "openai-decisions"] }),
+  })).toBeNull();
+
+  // Unknown, spoofed, custom, or mixed protocol+URL endpoints MUST NOT fall back to ID.
   expect(resolvePlanProvider({
     plan: makePlan({ id: "anthropic-pro", endpoints: ["https://custom-proxy.example.com"] }),
   })).toBeNull();
@@ -236,10 +293,10 @@ test("conservative ID fallback runs ONLY when endpoints are missing or empty", (
     plan: makePlan({ id: "bedrock-us-east", endpoints: ["https://127.0.0.1:8080"] }),
   })).toBeNull();
   expect(resolvePlanProvider({
-    plan: makePlan({ id: "anthropic-pro", endpoints: ["anthropic"] }),
+    plan: makePlan({ id: "deepseek", endpoints: ["openai-chat", "https://proxy.example.com/v1"] }),
   })).toBeNull();
   expect(resolvePlanProvider({
-    plan: makePlan({ id: "openai-direct", endpoints: ["openai-chat"] }),
+    plan: makePlan({ id: "deepseek", endpoints: ["unknown-protocol"] }),
   })).toBeNull();
 
   // No inference from model names, protocols, substrings, or excluded relays.
@@ -254,6 +311,7 @@ test("conservative ID fallback runs ONLY when endpoints are missing or empty", (
     "openai-responses",
     "openai-decisions",
     "gemini-decisions",
+    "typesafe-jev",
     "my-anthropic-mirror",
     "fake-openai",
     "not-bedrock",
@@ -413,5 +471,38 @@ test("GatewayPlans renders PlanIcon in list rows (16px) and detail header (18px)
     expect(spoofHtml).not.toContain('data-provider="anthropic" width="18"');
   } finally {
     selectedPlanId.value = prev;
+  }
+});
+
+test("Overview, Plans, and Usage use identical PlanIcon recognition with real protocol-shaped plans", () => {
+  const plans: PlanView[] = [
+    makePlan({ id: "deepseek", name: "deepseek", endpoints: ["anthropic", "openai-chat"] }),
+    makePlan({ id: "work-coding", name: "work-coding", provider: "zcode", endpoints: ["anthropic", "openai-chat"] }),
+    makePlan({ id: "custom-relay", name: "custom-relay", endpoints: ["anthropic", "openai-chat"] }),
+  ];
+  const snapshot: GatewaySnapshot = {
+    ...makeSnapshot(plans),
+    usage: {
+      window: "24h",
+      buckets: [
+        { plan: "deepseek", model: "deepseek-chat", requests: 12, errors: 0, inputTokens: 1000, outputTokens: 500, totalTokens: 1500 },
+        { plan: "work-coding", model: "glm-5", requests: 8, errors: 0, inputTokens: 800, outputTokens: 400, totalTokens: 1200 },
+        { plan: "custom-relay", model: "custom-1", requests: 4, errors: 0, inputTokens: 400, outputTokens: 200, totalTokens: 600 },
+      ],
+      totals: { plan: "", model: "", requests: 24, errors: 0, inputTokens: 2200, outputTokens: 1100, totalTokens: 3300 },
+    },
+  };
+
+  const overviewHtml = renderer.renderToHtml(GatewayOverview({ data: snapshot, actions: noopCallbacks, busy: false }));
+  const plansHtml = renderer.renderToHtml(GatewayPlans({ data: snapshot, actions: noopCallbacks, busy: false }));
+  const usageHtml = renderer.renderToHtml(GatewayUsage({ data: snapshot, actions: noopCallbacks, busy: false }));
+
+  for (const html of [overviewHtml, plansHtml, usageHtml]) {
+    expect(html).toContain('class="gw-plan-icon is-deepseek');
+    expect(html).toContain('data-provider="deepseek"');
+    expect(html).toContain('class="gw-plan-icon is-zhipu');
+    expect(html).toContain('data-provider="zhipu"');
+    expect(html).toContain('class="gw-plan-icon is-fallback');
+    expect(html).toContain('data-provider="unknown"');
   }
 });

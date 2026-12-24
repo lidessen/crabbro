@@ -59,3 +59,10 @@ test("reference data remains dev-only", () => {
   expect(requests).toContain("import.meta.env.DEV");
   expect(requests).toContain('import("../reference-data")');
 });
+
+test("Gateway Overview more-row buttons neutralize global button hover/press/shadow while keeping subtle feedback", () => {
+  const css = read("../src/blocks/gateway.css");
+  expect(css).toMatch(/#cb-pearl \.gw-more-row\s*\{[^}]*--control-hover:\s*transparent;[^}]*--control-press:\s*transparent;[^}]*--control-shadow:\s*none;/);
+  expect(css).toMatch(/#cb-pearl \.gw-more-row:enabled:hover,\s*#cb-pearl \.gw-more-row:enabled:active\s*\{[^}]*background-color:\s*transparent;[^}]*box-shadow:\s*none;[^}]*color:\s*var\(--ink\);/);
+  expect(css).toMatch(/#cb-pearl \.gw-more-row:enabled:hover \.ico\s*\{[^}]*transform:\s*translateX\(2px\);/);
+});

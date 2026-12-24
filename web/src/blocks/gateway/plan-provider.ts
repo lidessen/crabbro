@@ -81,8 +81,23 @@ const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const DNS_HOST_RE = /^[a-z0-9.-]+$/;
 
 /**
+ * Real Crabbro gateway wire protocol identifiers (`internal/gateway/protocol/protocol.go`).
+ * `GatewayPlanStatus.Endpoints` sends sorted protocol keys rather than raw upstream URLs.
+ * Protocol names themselves NEVER infer a provider brand.
+ */
+const WIRE_PROTOCOL_IDS: ReadonlySet<string> = new Set([
+  "openai-chat",
+  "openai-responses",
+  "anthropic",
+  "gemini",
+  "typesafe-jev",
+  "openai-decisions",
+  "gemini-decisions",
+]);
+
+/**
  * Bare protocol labels that must never trigger a provider fallback when passed
- * as an ID (keeps icon matching strictly independent of protocol names).
+ * as a plan ID (keeps icon matching strictly independent of protocol names).
  */
 const PROTOCOL_IDS: ReadonlySet<string> = new Set([
   "anthropic-messages",
@@ -91,6 +106,37 @@ const PROTOCOL_IDS: ReadonlySet<string> = new Set([
   "openai-decisions",
   "gemini",
   "gemini-decisions",
+  "typesafe-jev",
+]);
+
+/**
+ * Built-in Crabbro provider IDs and canonical aliases mapped to `PlanProviderId`.
+ */
+const PROVIDER_ID_MAP: ReadonlyMap<string, PlanProviderId> = new Map<string, PlanProviderId>([
+  ["anthropic", "anthropic"],
+  ["openai", "openai"],
+  ["bedrock", "bedrock"],
+  ["aws-bedrock", "bedrock"],
+  ["vertex", "vertex"],
+  ["vertex-ai", "vertex"],
+  ["gcp-vertex", "vertex"],
+  ["google", "google"],
+  ["deepseek", "deepseek"],
+  ["vercel", "vercel"],
+  ["kimi", "kimi"],
+  ["kimi-code-cn", "kimi"],
+  ["minimax", "minimax"],
+  ["minimax-cn", "minimax"],
+  ["xiaomi", "xiaomi"],
+  ["xiaomimimo", "xiaomi"],
+  ["zhipu", "zhipu"],
+  ["zcode", "zhipu"],
+  ["bigmodel", "zhipu"],
+  ["opencode", "opencode"],
+  ["opencode-go", "opencode"],
+  ["commandcode", "commandcode"],
+  ["zenmux", "zenmux"],
+  ["typesafe", "typesafe"],
 ]);
 
 /**
@@ -181,8 +227,19 @@ export function matchEndpointHost(host: string): PlanProviderId | null {
 }
 
 /**
+ * Match a sanitized backend provider identifier (e.g. `plan.provider`) against
+ * Crabbro's known provider set and built-in module IDs.
+ */
+export function matchProviderId(raw: string): PlanProviderId | null {
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) return null;
+  return PROVIDER_ID_MAP.get(normalized) ?? null;
+}
+
+/**
  * Conservative exact-or-delimited-prefix plan ID fallback.
- * Callers must ONLY invoke this when the plan has NO endpoints.
+ * Callers must ONLY invoke this when no authoritative provider metadata or
+ * non-protocol endpoint URLs are present.
  */
 export function matchPlanIdFallback(id: string): PlanProviderId | null {
   const normalized = id.trim().toLowerCase();
@@ -205,39 +262,51 @@ export function matchPlanIdFallback(id: string): PlanProviderId | null {
 }
 
 export interface ResolvePlanProviderInput {
-  plan?: Pick<PlanView, "id" | "endpoints">;
+  plan?: Pick<PlanView, "id" | "provider" | "endpoints">;
   id?: string;
 }
 
 /**
- * Resolve a provider strictly from a plan's endpoint URLs, falling back to a
- * conservative plan ID match ONLY when the plan has no endpoints.
- *
- * Security invariants:
- * - Every non-empty entry in `plan.endpoints` must parse as a valid HTTPS URL
- *   and resolve to the exact same known provider. Unknown endpoints, invalid
- *   URLs, protocol labels, and multi-provider conflicts always return `null`.
- * - A plan with an unknown/custom endpoint is NEVER overridden by an ID fallback.
+ * Resolve a provider brand for a plan:
+ * 1. Reuse authoritative sanitized `plan.provider` metadata when present.
+ *    An unrecognized custom provider returns `null` (never overridden by ID).
+ * 2. When `plan.endpoints` contains non-protocol entries (such as URLs),
+ *    require every entry to parse as a valid HTTPS URL and resolve to the exact
+ *    same known provider; unknown, spoofed, invalid, or mixed endpoints return
+ *    `null` and never fall back to plan ID.
+ * 3. When `plan.endpoints` is absent, empty, or contains only real Crabbro
+ *    wire protocol names (`openai-chat`, `openai-responses`, `anthropic`,
+ *    `gemini`, `typesafe-jev`, `openai-decisions`, `gemini-decisions`),
+ *    protocols never infer a brand — fall back conservatively to exact/boundary
+ *    plan ID matching.
  */
 export function resolvePlanProvider({ plan, id }: ResolvePlanProviderInput): PlanProviderId | null {
+  const explicitProvider = typeof plan?.provider === "string" ? plan.provider.trim() : "";
+  if (explicitProvider.length > 0) {
+    return matchProviderId(explicitProvider);
+  }
+
   const endpoints = (plan?.endpoints ?? [])
     .map(entry => (typeof entry === "string" ? entry.trim() : ""))
     .filter(entry => entry.length > 0);
 
   if (endpoints.length > 0) {
-    let agreed: PlanProviderId | null = null;
-    for (const raw of endpoints) {
-      const host = parseEndpointHost(raw);
-      if (!host) return null;
-      const provider = matchEndpointHost(host);
-      if (!provider) return null;
-      if (agreed === null) {
-        agreed = provider;
-      } else if (agreed !== provider) {
-        return null;
+    const allWireProtocols = endpoints.every(entry => WIRE_PROTOCOL_IDS.has(entry.toLowerCase()));
+    if (!allWireProtocols) {
+      let agreed: PlanProviderId | null = null;
+      for (const raw of endpoints) {
+        const host = parseEndpointHost(raw);
+        if (!host) return null;
+        const provider = matchEndpointHost(host);
+        if (!provider) return null;
+        if (agreed === null) {
+          agreed = provider;
+        } else if (agreed !== provider) {
+          return null;
+        }
       }
+      return agreed;
     }
-    return agreed;
   }
 
   const candidateId = plan?.id ?? id ?? "";

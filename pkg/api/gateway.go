@@ -283,6 +283,7 @@ type GatewayPlanStatus struct {
 	DirectEnabled        bool                  `json:"directEnabled"`
 	DirectProfiles       []string              `json:"directProfiles,omitempty"`
 	ID                   string                `json:"id"`
+	Provider             string                `json:"provider,omitempty"`
 	Enabled              bool                  `json:"enabled"`
 	Description          string                `json:"description,omitempty"`
 	Billing              *PlanBilling          `json:"billing,omitempty"`

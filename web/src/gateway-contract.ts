@@ -86,6 +86,7 @@ export interface ResetQuotaResult {
 export interface PlanView {
   id: string;
   name: string;
+  provider?: string;
   description?: string;
   billing?: PlanBilling;
   billingSummary?: string;

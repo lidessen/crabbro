@@ -538,7 +538,8 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 		}
 		supportsReset, resetScopes := g.Quotas.ResetCapabilities(p)
 		out = append(out, shared.GatewayPlanStatus{
-			ID: p.ID,
+			ID:       p.ID,
+			Provider: resolvePlanStatusProvider(p),
 			SIWC: func() *shared.GatewaySIWCRefs {
 				if p.SIWC == nil {
 					return nil

@@ -26,11 +26,12 @@ function createInitialPlans(): PlanView[] {
     {
       id: "anthropic-pro",
       name: "Anthropic Claude",
+      provider: "anthropic",
       description: "Primary Anthropic Messages API subscription",
       billing: { kind: "subscription", cycle: "monthly", allowance: "tiered" },
       billingSummary: "Subscription · Monthly · Tier 4",
       state: "ready",
-      endpoints: ["https://api.anthropic.com"],
+      endpoints: ["anthropic"],
       keyState: { id: "key_anthropic_primary", state: "ready" },
       quotaWindows: [
         {
@@ -90,11 +91,12 @@ function createInitialPlans(): PlanView[] {
     {
       id: "bedrock-us-east",
       name: "AWS Bedrock",
+      provider: "bedrock",
       description: "Cross-region Bedrock Claude failover capacity",
       billing: { kind: "payg", cycle: "monthly", allowance: "metered" },
       billingSummary: "Pay-as-you-go · Monthly · Metered",
       state: "ready",
-      endpoints: ["https://bedrock-runtime.us-east-1.amazonaws.com"],
+      endpoints: ["anthropic"],
       keyState: { id: "key_bedrock_iam", state: "ready" },
       quotaWindows: [
         {
@@ -114,6 +116,7 @@ function createInitialPlans(): PlanView[] {
     {
       id: "openai-direct",
       name: "OpenAI Direct",
+      provider: "openai",
       description: "GPT-4.1 & Responses API workhorse",
       billing: {
         kind: "token-pass",
@@ -123,7 +126,7 @@ function createInitialPlans(): PlanView[] {
       },
       billingSummary: "Token pass · One-time · Expiring",
       state: "cooling",
-      endpoints: ["https://api.openai.com"],
+      endpoints: ["openai-chat", "openai-responses"],
       keyState: { id: "key_openai_org", state: "cooling" },
       quotaWindows: [
         {
@@ -150,9 +153,10 @@ function createInitialPlans(): PlanView[] {
     {
       id: "vertex-eu",
       name: "Google Vertex AI",
+      provider: "vertex",
       description: "EU regional Anthropic & Gemini fallback",
       state: "ready",
-      endpoints: ["https://europe-west4-aiplatform.googleapis.com"],
+      endpoints: ["anthropic", "gemini"],
       keyState: { id: "key_vertex_sa", state: "ready" },
       quotaWindows: [
         {

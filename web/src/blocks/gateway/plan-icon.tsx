@@ -2,12 +2,12 @@ import type { PlanView } from "../../gateway-contract";
 import { PLAN_ICON_GLYPHS } from "./plan-icon-paths";
 import { resolvePlanProvider, type PlanProviderId } from "./plan-provider";
 
-export { PLAN_PROVIDERS, matchEndpointHost, matchPlanIdFallback, parseEndpointHost, resolvePlanProvider } from "./plan-provider";
+export { PLAN_PROVIDERS, matchEndpointHost, matchPlanIdFallback, matchProviderId, parseEndpointHost, resolvePlanProvider } from "./plan-provider";
 export type { PlanProviderId, PlanProviderMeta, ResolvePlanProviderInput } from "./plan-provider";
 
 export interface PlanIconProps {
-  /** Full or partial plan object; `endpoints` are matched strictly before any ID fallback. */
-  plan?: Pick<PlanView, "id" | "endpoints">;
+  /** Full or partial plan object; authoritative `provider` metadata and endpoint checks run before ID fallback. */
+  plan?: Pick<PlanView, "id" | "provider" | "endpoints">;
   /** Fallback plan identifier used only when `plan` is omitted or has no endpoints. */
   id?: string;
   /** Rendered icon width and height in CSS pixels. Defaults to 16. */
