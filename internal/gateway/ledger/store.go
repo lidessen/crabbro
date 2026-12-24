@@ -5,6 +5,7 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -189,6 +190,10 @@ WHERE plan_id = ? AND ts >= ?`,
 	return requests, tokens, err
 }
 
+// ErrTrendUnavailable indicates that usage totals succeeded while the optional
+// trend bucket query failed.
+var ErrTrendUnavailable = errors.New("usage trend unavailable")
+
 // TrendWindow defines the bucket count and width for a supported usage trend window.
 type TrendWindow struct {
 	Buckets int
@@ -213,14 +218,26 @@ type rowQueryer interface {
 	Query(query string, args ...any) (*sql.Rows, error)
 }
 
+type trendQueryFunc func(rowQueryer, TrendWindow, int64, int64, string) (*shared.GatewayUsageTrend, error)
+
 // Aggregate summarizes gateway accounting over [since, until] optionally filtered by plan.
 func (s *Store) Aggregate(window string, since, until time.Time, planFilter string) (shared.GatewayUsageResponse, error) {
-	return s.aggregate(s.db, window, since, until, false, planFilter)
+	if s == nil || s.db == nil {
+		return shared.GatewayUsageResponse{
+			Window:  window,
+			Since:   since.UTC(),
+			Until:   until.UTC(),
+			Buckets: []shared.GatewayUsageBucket{},
+		}, nil
+	}
+	return aggregateRows(s.db, window, since, until, false, planFilter)
 }
 
 // AggregateWithTrend summarizes gateway accounting over [until-window, until)
 // and populates equal-width current and optional previous trend buckets from a
-// single SQLite snapshot.
+// single SQLite snapshot. If totals succeed but the trend query fails, the
+// populated summary is returned with Trend nil and an error wrapping
+// ErrTrendUnavailable.
 func (s *Store) AggregateWithTrend(window string, until time.Time, planFilter string) (shared.GatewayUsageResponse, error) {
 	spec, ok := LookupTrendWindow(window)
 	if !ok {
@@ -249,13 +266,18 @@ func (s *Store) AggregateWithTrend(window string, until time.Time, planFilter st
 	}
 	defer tx.Rollback()
 
-	resp, err = s.aggregate(tx, window, since, end, true, planFilter)
+	return aggregateWithTrend(tx, spec, window, since, end, planFilter, queryTrend)
+}
+
+func aggregateWithTrend(q rowQueryer, spec TrendWindow, window string, since, end time.Time, planFilter string, trendFn trendQueryFunc) (shared.GatewayUsageResponse, error) {
+	resp, err := aggregateRows(q, window, since, end, true, planFilter)
 	if err != nil {
 		return resp, err
 	}
-	trend, err := queryTrend(tx, spec, startMs, endMs, planFilter)
+	trend, err := trendFn(q, spec, since.UTC().UnixMilli(), end.UTC().UnixMilli(), planFilter)
 	if err != nil {
-		return resp, err
+		resp.Trend = nil
+		return resp, fmt.Errorf("%w: %w", ErrTrendUnavailable, err)
 	}
 	resp.Trend = trend
 	return resp, nil
@@ -324,14 +346,14 @@ WHERE ts >= ? AND ts < ?`
 	return trend, nil
 }
 
-func (s *Store) aggregate(queryer rowQueryer, window string, since, until time.Time, exclusiveUntil bool, planFilter string) (shared.GatewayUsageResponse, error) {
+func aggregateRows(queryer rowQueryer, window string, since, until time.Time, exclusiveUntil bool, planFilter string) (shared.GatewayUsageResponse, error) {
 	resp := shared.GatewayUsageResponse{
 		Window:  window,
 		Since:   since.UTC(),
 		Until:   until.UTC(),
 		Buckets: []shared.GatewayUsageBucket{},
 	}
-	if s == nil || s.db == nil || queryer == nil {
+	if queryer == nil {
 		return resp, nil
 	}
 	upperOp := "<="

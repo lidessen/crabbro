@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/lidessen/crabbro/internal/gateway/ledger"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
 	"github.com/lidessen/crabbro/internal/shared"
@@ -256,7 +258,16 @@ func (s *Server) handleGatewayUsage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		resp, err = gw.Usage(window, plan)
 	}
+	writeGatewayUsage(w, window, includeTrend, resp, err)
+}
+
+func writeGatewayUsage(w http.ResponseWriter, window string, includeTrend bool, resp shared.GatewayUsageResponse, err error) {
 	if err != nil {
+		if includeTrend && errors.Is(err, ledger.ErrTrendUnavailable) {
+			log.Printf("api: gateway usage trend unavailable for window=%s: %v", window, err)
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
 		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, err.Error())
 		return
 	}

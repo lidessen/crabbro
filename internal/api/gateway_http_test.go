@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/lidessen/crabbro/internal/gateway"
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/ledger"
 	"github.com/lidessen/crabbro/internal/proxy"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
@@ -262,6 +265,55 @@ targets:
 	s.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"trend"`) {
 		t.Fatalf("nil gateway usage(trend) = %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestWriteGatewayUsageTrendDegradation(t *testing.T) {
+	var logs bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	summary := shared.GatewayUsageResponse{
+		Window: "24h",
+		Totals: shared.GatewayUsageBucket{Requests: 4, Retries: 1, Errors: 1, TotalTokens: 900},
+		Buckets: []shared.GatewayUsageBucket{
+			{Plan: "p1", Model: "m1", Requests: 4, Retries: 1, Errors: 1, TotalTokens: 900},
+		},
+	}
+	trendErr := fmt.Errorf("%w: %w", ledger.ErrTrendUnavailable, errors.New("trend boom"))
+
+	w := httptest.NewRecorder()
+	writeGatewayUsage(w, "24h", true, summary, trendErr)
+	if w.Code != http.StatusOK {
+		t.Fatalf("degraded status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), `"trend"`) || strings.Contains(w.Body.String(), "trend boom") {
+		t.Fatalf("degraded response should omit trend and internal error details: %s", w.Body.String())
+	}
+	var got shared.GatewayUsageResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Trend != nil || got.Totals != summary.Totals || len(got.Buckets) != 1 {
+		t.Fatalf("unexpected degraded response: %+v", got)
+	}
+	if logMsg := logs.String(); !strings.Contains(logMsg, "gateway usage trend unavailable") || !strings.Contains(logMsg, "window=24h") || !strings.Contains(logMsg, "trend boom") {
+		t.Fatalf("expected explicit safe log record, got %q", logMsg)
+	}
+
+	// Non-trend errors preserve the existing HTTP 400 error path.
+	w = httptest.NewRecorder()
+	writeGatewayUsage(w, "24h", true, shared.GatewayUsageResponse{}, errors.New("aggregate failed"))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "aggregate failed") {
+		t.Fatalf("aggregate error status = %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Trend error when trend was not requested does not degrade silently.
+	w = httptest.NewRecorder()
+	writeGatewayUsage(w, "24h", false, summary, trendErr)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("unexpected degradation without include=trend: %d %s", w.Code, w.Body.String())
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -479,5 +480,84 @@ func TestAggregateWithTrendEmptyAndPreviousOmission(t *testing.T) {
 	nilResp, err := nilStore.AggregateWithTrend("24h", end, "")
 	if err != nil || nilResp.Trend != nil || nilResp.Buckets == nil {
 		t.Fatalf("unexpected nil store response: %+v, err=%v", nilResp, err)
+	}
+}
+
+func TestNilAndEmptyStoreAggregate(t *testing.T) {
+	end := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	start := end.Add(-24 * time.Hour)
+
+	for _, tc := range []struct {
+		name string
+		st   *Store
+	}{
+		{name: "nil store", st: nil},
+		{name: "nil db", st: &Store{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agg, err := tc.st.Aggregate("24h", start, end, "")
+			if err != nil || agg.Window != "24h" || agg.Since != start || agg.Until != end || agg.Buckets == nil || len(agg.Buckets) != 0 || agg.Totals != (api.GatewayUsageBucket{}) {
+				t.Fatalf("Aggregate() = %+v, err=%v", agg, err)
+			}
+			trendResp, err := tc.st.AggregateWithTrend("24h", end, "")
+			if err != nil || trendResp.Window != "24h" || trendResp.Since != start || trendResp.Until != end || trendResp.Buckets == nil || len(trendResp.Buckets) != 0 || trendResp.Trend != nil {
+				t.Fatalf("AggregateWithTrend() = %+v, err=%v", trendResp, err)
+			}
+		})
+	}
+}
+
+func TestAggregateWithTrendPartialFailure(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "usage.db"), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	end := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	start := end.Add(-time.Hour)
+	for _, entry := range []UsageEntry{
+		{Timestamp: start.Add(5 * time.Minute), PlanID: "p1", Model: "m1", Status: 200, TotalTokens: 100},
+		{Timestamp: start.Add(10 * time.Minute), PlanID: "p1", Model: "m1", Status: 500, IsRetry: true, TotalTokens: 23},
+	} {
+		if err := st.Record(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	spec, ok := LookupTrendWindow("1h")
+	if !ok {
+		t.Fatal("missing 1h trend spec")
+	}
+	tx, err := st.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	trendBoom := errors.New("trend sql failed")
+	resp, err := aggregateWithTrend(tx, spec, "1h", start, end, "", func(rowQueryer, TrendWindow, int64, int64, string) (*api.GatewayUsageTrend, error) {
+		return nil, trendBoom
+	})
+	if !errors.Is(err, ErrTrendUnavailable) || !errors.Is(err, trendBoom) {
+		t.Fatalf("expected ErrTrendUnavailable wrapping trendBoom, got %v", err)
+	}
+	if resp.Trend != nil {
+		t.Fatalf("expected nil Trend on trend SQL failure, got %+v", resp.Trend)
+	}
+	if resp.Totals.Requests != 1 || resp.Totals.Retries != 1 || resp.Totals.Errors != 1 || resp.Totals.TotalTokens != 123 || len(resp.Buckets) != 1 {
+		t.Fatalf("expected intact totals and buckets on trend failure, got %+v", resp)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Primary aggregate SQL failure must keep returning its own error without ErrTrendUnavailable.
+	if _, err := st.db.Exec(`DROP TABLE gateway_usage`); err != nil {
+		t.Fatal(err)
+	}
+	_, aggErr := st.AggregateWithTrend("1h", end, "")
+	if aggErr == nil || errors.Is(aggErr, ErrTrendUnavailable) {
+		t.Fatalf("expected primary aggregate error without ErrTrendUnavailable, got %v", aggErr)
 	}
 }
