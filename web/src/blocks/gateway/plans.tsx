@@ -108,47 +108,13 @@ interface PairedQuotaWindows {
   extras: QuotaWindowEntry[];
 }
 
-interface ResetDisplay {
-  formatted: string;
-  relative: string;
-  expired: boolean;
-}
-
-function formatResetInfo(value?: string, nowMs = Date.now()): ResetDisplay | null {
-  if (!value) return null;
-  const time = new Date(value).getTime();
-  if (!Number.isFinite(time)) return null;
-  const formatted = new Date(time).toLocaleString();
-  const diffMs = time - nowMs;
-  if (diffMs <= 0) {
-    return { formatted, relative: "Expired", expired: true };
+function quotaToneRank(tone: QuotaTone): number {
+  switch (tone) {
+    case "bad": return 3;
+    case "warn": return 2;
+    case "ok": return 1;
+    default: return 0;
   }
-  const totalMinutes = Math.floor(diffMs / 60_000);
-  if (totalMinutes < 1) {
-    return { formatted, relative: "in <1m", expired: false };
-  }
-  if (totalMinutes < 60) {
-    return { formatted, relative: `in ${totalMinutes}m`, expired: false };
-  }
-  const totalHours = Math.floor(totalMinutes / 60);
-  const remMinutes = totalMinutes % 60;
-  if (totalHours < 48) {
-    return {
-      formatted,
-      relative: remMinutes > 0 ? `in ${totalHours}h ${remMinutes}m` : `in ${totalHours}h`,
-      expired: false,
-    };
-  }
-  const totalDays = Math.floor(totalHours / 24);
-  const remHours = totalHours % 24;
-  if (totalDays < 365) {
-    return {
-      formatted,
-      relative: remHours > 0 ? `in ${totalDays}d ${remHours}h` : `in ${totalDays}d`,
-      expired: false,
-    };
-  }
-  return { formatted, relative: "", expired: false };
 }
 
 function quotaTone(status: QuotaStatus, state?: QuotaWindowState): QuotaTone {
@@ -159,8 +125,58 @@ function quotaTone(status: QuotaStatus, state?: QuotaWindowState): QuotaTone {
 }
 
 function worstQuotaTone(a: QuotaTone, b: QuotaTone): QuotaTone {
-  const rank: Record<QuotaTone, number> = { bad: 3, warn: 2, ok: 1, unknown: 0 };
-  return rank[a] >= rank[b] ? a : b;
+  return quotaToneRank(a) >= quotaToneRank(b) ? a : b;
+}
+
+function entryRatio(entry: QuotaWindowEntry): number | null {
+  return entry.status.kind === "unknown" ? null : entry.status.ratio;
+}
+
+function isWorseOrTighter(
+  candidateTone: QuotaTone,
+  candidateRatio: number | null,
+  baselineTone: QuotaTone,
+  baselineRatio: number | null,
+): boolean {
+  if (candidateRatio === null) return false;
+  const candidateRank = quotaToneRank(candidateTone);
+  const baselineRank = quotaToneRank(baselineTone);
+  if (candidateRank > baselineRank) return true;
+  if (candidateRank < baselineRank) return false;
+  return baselineRatio === null || candidateRatio < baselineRatio;
+}
+
+function findWorstExtraEntry(
+  fiveHour: QuotaWindowEntry,
+  weekly: QuotaWindowEntry,
+  extras: readonly QuotaWindowEntry[],
+): QuotaWindowEntry | null {
+  const outerTone = quotaTone(fiveHour.status, fiveHour.quotaWindow.state);
+  const innerTone = quotaTone(weekly.status, weekly.quotaWindow.state);
+  const baselineTone = worstQuotaTone(outerTone, innerTone);
+  const outerRatio = entryRatio(fiveHour);
+  const innerRatio = entryRatio(weekly);
+  const baselineRatio = outerRatio === null
+    ? innerRatio
+    : innerRatio === null
+      ? outerRatio
+      : Math.min(outerRatio, innerRatio);
+
+  let best: QuotaWindowEntry | null = null;
+  let bestTone: QuotaTone = baselineTone;
+  let bestRatio: number | null = baselineRatio;
+
+  for (const extra of extras) {
+    const tone = quotaTone(extra.status, extra.quotaWindow.state);
+    const ratio = entryRatio(extra);
+    if (isWorseOrTighter(tone, ratio, bestTone, bestRatio)) {
+      best = extra;
+      bestTone = tone;
+      bestRatio = ratio;
+    }
+  }
+
+  return best;
 }
 
 /**
@@ -494,14 +510,9 @@ function scopeCounts(coupons: readonly ResetCouponView[]): [string, number][] {
 }
 
 function QuotaResetLine({ resetAt }: { resetAt?: string }) {
-  const info = formatResetInfo(resetAt);
-  if (!info) return null;
-  return (
-    <p class={`gw-quota-reset${info.expired ? " is-expired" : ""}`} data-expired={info.expired ? "true" : undefined}>
-      <span>{`Resets ${info.formatted}`}</span>
-      {info.relative ? <span class={`gw-quota-countdown${info.expired ? " is-expired" : ""}`}>{` · ${info.relative}`}</span> : null}
-    </p>
-  );
+  const reset = formatTime(resetAt);
+  if (!reset) return null;
+  return <p class="gw-quota-reset">{`Resets ${reset}`}</p>;
 }
 
 function DualQuotaLegendRow({
@@ -516,11 +527,11 @@ function DualQuotaLegendRow({
   detail?: boolean;
 }) {
   const tone = quotaTone(entry.status, entry.quotaWindow.state);
-  const resetInfo = formatResetInfo(entry.quotaWindow.resetAt);
+  const reset = formatTime(entry.quotaWindow.resetAt);
   const titleParts = [
     `${role === "outer" ? "Outer" : "Inner"} ring: ${entry.quotaWindow.name}`,
     entry.status.label,
-    resetInfo ? `Resets ${resetInfo.formatted}${resetInfo.relative ? ` (${resetInfo.relative})` : ""}` : "",
+    reset ? `Resets ${reset}` : "",
   ].filter(Boolean);
 
   if (!detail) {
@@ -1127,11 +1138,15 @@ export function GatewayPlans({ data, actions, busy }: {
                 const paired = pairPlanQuotaWindows(plan);
                 const hasDual = paired.fiveHour !== null && paired.weekly !== null;
                 const primary = primaryQuotaWindow(plan);
-                const primaryReset = formatResetInfo(primary.quotaWindow?.resetAt);
+                const primaryWindow = primary.quotaWindow ?? plan.quotaWindows[0] ?? null;
                 const active = selected?.id === plan.id;
+                const alertExtra = hasDual && paired.fiveHour && paired.weekly
+                  ? findWorstExtraEntry(paired.fiveHour, paired.weekly, paired.extras)
+                  : null;
+                const alertTone = alertExtra ? quotaTone(alertExtra.status, alertExtra.quotaWindow.state) : null;
                 const extraCount = hasDual
-                  ? paired.extras.length
-                  : Math.max(0, plan.quotaWindows.length - (primary.quotaWindow ? 1 : 0));
+                  ? paired.extras.length - (alertExtra ? 1 : 0)
+                  : Math.max(0, plan.quotaWindows.length - (primaryWindow ? 1 : 0));
                 return (
                   <button
                     type="button"
@@ -1163,6 +1178,31 @@ export function GatewayPlans({ data, actions, busy }: {
                         <span class="gw-plan-row-pair">
                           <DualQuotaLegendRow role="outer" entry={paired.fiveHour} shortLabel="5h" />
                           <DualQuotaLegendRow role="inner" entry={paired.weekly} shortLabel="Weekly" />
+                          {alertExtra && alertTone ? (
+                            mapSignal(theme, currentTheme => {
+                              const accent = quotaRingColor(alertTone, currentTheme === "dark");
+                              return (
+                                <span
+                                  class={`gw-quota-pair-alert is-${alertTone}`}
+                                  data-tone={alertTone}
+                                  title={`${alertExtra.quotaWindow.name}: ${alertExtra.status.label}`}
+                                >
+                                  <span
+                                    class="gw-quota-pair-alert-dot"
+                                    aria-hidden="true"
+                                    style={accent ? { background: accent } : undefined}
+                                  />
+                                  <span class="gw-quota-pair-alert-name">{alertExtra.quotaWindow.name}</span>
+                                  <span
+                                    class={`gw-quota-pair-alert-value is-${alertExtra.status.kind}`}
+                                    style={accent ? { color: accent } : undefined}
+                                  >
+                                    {conciseQuotaStatus(alertExtra.status)}
+                                  </span>
+                                </span>
+                              );
+                            })
+                          ) : null}
                           {extraCount > 0 ? (
                             <span class="gw-plan-row-more">{`+${extraCount} more`}</span>
                           ) : null}
@@ -1172,24 +1212,17 @@ export function GatewayPlans({ data, actions, busy }: {
                       <span class="gw-plan-row-quota">
                         <QuotaTrack
                           status={primary.status}
-                          state={primary.quotaWindow?.state}
-                          label={primary.quotaWindow?.name}
+                          state={primaryWindow?.state}
+                          label={primaryWindow?.name}
                           size="list"
                         />
                         <span class="gw-plan-row-single">
                           <span class={`gw-plan-row-meta is-${primary.status.kind}`}>
-                            {primary.quotaWindow ? `${primary.quotaWindow.name} · ` : ""}{primary.status.label}
+                            {primaryWindow ? `${primaryWindow.name} · ` : ""}{primary.status.label}
                           </span>
-                          {(primaryReset?.relative || extraCount > 0) ? (
+                          {extraCount > 0 ? (
                             <span class="gw-plan-row-sub">
-                              {primaryReset?.relative ? (
-                                <span class={primaryReset.expired ? "gw-quota-countdown is-expired" : undefined}>
-                                  {primaryReset.expired ? "Expired" : `Resets ${primaryReset.relative}`}
-                                </span>
-                              ) : null}
-                              {extraCount > 0 ? (
-                                <span class="gw-plan-row-more">{`+${extraCount} more`}</span>
-                              ) : null}
+                              <span class="gw-plan-row-more">{`+${extraCount} more`}</span>
                             </span>
                           ) : null}
                         </span>

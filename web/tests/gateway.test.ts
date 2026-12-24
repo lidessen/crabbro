@@ -1948,13 +1948,18 @@ test("QuotaTrack renders single/concentric dual SVG rings with independent theme
       expect(outerArc?.props?.stroke).toBe("#2f7a4b");
       expect(innerArc?.props?.stroke).toBe("#a93f37");
 
-      // Extra windows beyond 5h + weekly remain visible with their own single rings (warn amber + ok green).
+      // Extra windows beyond 5h + weekly remain visible in detail with their own single rings (warn amber + ok green).
       expect(html).toContain("Monthly");
       expect(html).toContain("RPM budget");
       expect(html).toContain('stroke="#a46b10"');
-      expect(html).toContain("in 2h");
-      expect(html).toContain('data-expired="true"');
-      expect(html).toContain("Expired");
+      // Detail reset line keeps absolute timestamp without relative countdown or Expired.
+      expect(html).toContain(`Resets ${new Date(soonReset).toLocaleString()}`);
+      expect(html).toContain(`Resets ${new Date(pastReset).toLocaleString()}`);
+      expect(html).not.toContain("in 2h");
+      expect(html).not.toContain('data-expired="true"');
+      expect(html).not.toContain("Expired");
+      expect(collectText(rows[0])).not.toContain("in 2h");
+      expect(collectText(rows[0])).not.toContain("Expired");
 
       // Switch to dark theme and confirm ring colors adapt harmoniously without changing global CSS tokens.
       theme.value = "dark";
@@ -1990,6 +1995,118 @@ test("QuotaTrack renders single/concentric dual SVG rings with independent theme
       const unknownTrack = findNodes(unknownDetailSvg, n => n.type === "circle" && String(n.props?.class ?? "").includes("gw-quota-ring-track"))[0];
       expect(unknownTrack?.props?.["stroke-dasharray"]).toBe("3 3");
       expect(collectText(unknownDetailSvg)).toContain("—");
+    });
+  } finally {
+    theme.value = prevTheme;
+  }
+});
+
+test("QuotaTrack list rows surface tighter/worse extra windows, preserve unknown window names, and count only unshown windows", () => {
+  const prevTheme = theme.value;
+  const resetAt = "2099-04-01T10:30:00Z";
+  const resetLabel = new Date(resetAt).toLocaleString();
+  const snapshot: GatewaySnapshot = {
+    ...fresh,
+    plans: [
+      {
+        id: "dual-extra-exhausted",
+        name: "Dual Extra Exhausted",
+        state: "ready",
+        quotaFreshness: "fresh",
+        quotaWindows: [
+          { name: "5h rolling", remainingRatio: 0.72, state: "ok", source: "provider", resetAt },
+          { name: "Weekly cap", remainingRatio: 0.8, state: "ok", source: "provider", resetAt },
+          { name: "Monthly", remainingRatio: 0, state: "critical", source: "provider", resetAt },
+          { name: "RPM budget", remainingRatio: 0.9, state: "ok", source: "local-tracker" },
+        ],
+      },
+      {
+        id: "dual-extra-warn-only",
+        name: "Dual Extra Warn Only",
+        state: "ready",
+        quotaFreshness: "fresh",
+        quotaWindows: [
+          { name: "5h rolling", remainingRatio: 0.72, state: "ok", source: "provider" },
+          { name: "Weekly cap", remainingRatio: 0.8, state: "ok", source: "provider" },
+          { name: "Monthly", remainingRatio: 0.24, state: "warn", source: "provider" },
+        ],
+      },
+      {
+        id: "single-unknown",
+        name: "Single Unknown",
+        state: "ready",
+        quotaFreshness: "stale",
+        quotaWindows: [
+          { name: "Daily tokens", remainingRatio: 0, state: "critical", source: "provider", resetAt },
+        ],
+      },
+      {
+        id: "multi-unknown",
+        name: "Multi Unknown",
+        state: "ready",
+        quotaFreshness: "unknown",
+        quotaWindows: [
+          { name: "Alpha window", source: "provider" },
+          { name: "Beta window", source: "provider" },
+        ],
+      },
+    ],
+  };
+
+  try {
+    theme.value = "light";
+    withGatewayState(snapshot, () => {
+      const tree = GatewayView(makeCallbacks());
+      const rows = planRows(tree);
+      expect(rows).toHaveLength(4);
+
+      // (a1) Dual ring + exhausted 3rd window + 1 healthy extra: surfaces Monthly Exhausted (bad) and shows +1 more (only unshown).
+      const exhaustedRow = rows[0];
+      const exhaustedRowText = collectText(exhaustedRow);
+      expect(exhaustedRowText).toContain("5h");
+      expect(exhaustedRowText).toContain("72%");
+      expect(exhaustedRowText).toContain("Weekly");
+      expect(exhaustedRowText).toContain("80%");
+      expect(exhaustedRowText).toContain("Monthly");
+      expect(exhaustedRowText).toContain("Exhausted");
+      expect(exhaustedRowText).toContain("+1 more");
+      expect(exhaustedRowText).not.toContain("+2 more");
+      const exhaustedAlert = findNodes(exhaustedRow, n => n.type === "span" && String(n.props?.class ?? "").includes("gw-quota-pair-alert"))[0];
+      expect(exhaustedAlert?.props?.["data-tone"]).toBe("bad");
+      expect(String(exhaustedAlert?.props?.class ?? "")).toContain("is-bad");
+
+      // (a2) Dual ring + single warn extra: surfaces Monthly 24% (warn) and omits +N more since all extras are shown.
+      const warnRow = rows[1];
+      const warnRowText = collectText(warnRow);
+      expect(warnRowText).toContain("Monthly");
+      expect(warnRowText).toContain("24%");
+      expect(warnRowText).not.toContain("more");
+      const warnAlert = findNodes(warnRow, n => n.type === "span" && String(n.props?.class ?? "").includes("gw-quota-pair-alert"))[0];
+      expect(warnAlert?.props?.["data-tone"]).toBe("warn");
+      expect(String(warnAlert?.props?.class ?? "")).toContain("is-warn");
+
+      // (b) Single unknown window preserves window name in row text + SVG aria-label and does NOT show +1 more.
+      const singleUnknownRow = rows[2];
+      const singleUnknownText = collectText(singleUnknownRow);
+      expect(singleUnknownText).toContain("Daily tokens · Unknown");
+      expect(singleUnknownText).not.toContain("more");
+      const singleUnknownSvg = findNodes(singleUnknownRow, n => n.type === "svg" && String(n.props?.class ?? "").includes("gw-quota-svg"))[0];
+      expect(singleUnknownSvg?.props?.["aria-label"]).toBe("Daily tokens: Unknown");
+
+      // (c) All-unknown multi-window plan preserves first window name + Unknown and counts only unshown (+1 more).
+      const multiUnknownRow = rows[3];
+      const multiUnknownText = collectText(multiUnknownRow);
+      expect(multiUnknownText).toContain("Alpha window · Unknown");
+      expect(multiUnknownText).toContain("+1 more");
+      expect(multiUnknownText).not.toContain("+2 more");
+      const multiUnknownSvg = findNodes(multiUnknownRow, n => n.type === "svg" && String(n.props?.class ?? "").includes("gw-quota-svg"))[0];
+      expect(multiUnknownSvg?.props?.["aria-label"]).toBe("Alpha window: Unknown");
+
+      // (d) Detail reset line displays absolute timestamp with no relative countdown or Expired.
+      const detailHtml = renderer.renderToHtml(tree);
+      expect(detailHtml).toContain(`Resets ${resetLabel}`);
+      expect(detailHtml).not.toContain("gw-quota-countdown");
+      expect(detailHtml).not.toContain("data-expired");
     });
   } finally {
     theme.value = prevTheme;
