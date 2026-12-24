@@ -15,8 +15,10 @@ import (
 	"net/netip"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/secret"
@@ -39,6 +41,7 @@ type quotaProbeSession struct {
 	allowPrivate   bool
 	authHeader     string
 	authPrefix     string
+	maxFetches     int
 
 	mu      sync.Mutex
 	fetches int
@@ -57,10 +60,20 @@ func (s *quotaProbeSession) getLastErr() string {
 	return s.lastErr
 }
 
+func (s *quotaProbeSession) fetchCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fetches
+}
+
 func (s *quotaProbeSession) acquireFetch() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fetches >= maxQuotaFetchesPerProbe {
+	limit := s.maxFetches
+	if limit <= 0 {
+		limit = maxQuotaFetchesPerProbe
+	}
+	if s.fetches >= limit {
 		return provider.SanitizedMessageError{Message: "quota fetch limit exceeded"}
 	}
 	s.fetches++
@@ -591,7 +604,364 @@ func sanitizePluginQuotaResult(m map[string]any, key string) api.RemoteQuotaJSON
 			q.Windows = append(q.Windows, w)
 		}
 	}
+	if rawResets, ok := m["resets"].([]any); ok {
+		for _, item := range rawResets {
+			rm, ok := item.(map[string]any)
+			if !ok || rm == nil {
+				continue
+			}
+			scope, _ := rm["scope"].(string)
+			scope = sanitizeResetScope(scope, key)
+			if scope == "" {
+				continue
+			}
+			// Drop provider-private fields (recordId, grantType, raw metadata);
+			// only scope and expiresAt may enter RemoteQuotaJSON.
+			q.Resets = append(q.Resets, api.RemoteResetCoupon{
+				Scope:     scope,
+				ExpiresAt: provider.FlexStamp(rm["expiresAt"]),
+			})
+		}
+	}
+	if errStr, ok := m["resetListError"].(string); ok {
+		q.ResetListError = sanitizeResetError(errStr, key)
+	}
+	if n, ok := provider.SafeNumber(m["resetsRemaining"]); ok && n >= 0 && n <= math.MaxInt32 && n == math.Trunc(n) {
+		q.ResetsRemaining = int(n)
+	} else if len(q.Resets) > 0 {
+		q.ResetsRemaining = len(q.Resets)
+	}
+	if exp := provider.FlexStamp(m["soonestResetExpiry"]); exp != nil {
+		q.SoonestResetExpiry = exp
+	} else {
+		for _, cp := range q.Resets {
+			if cp.ExpiresAt != nil && (q.SoonestResetExpiry == nil || cp.ExpiresAt.Before(*q.SoonestResetExpiry)) {
+				q.SoonestResetExpiry = cp.ExpiresAt
+			}
+		}
+	}
 	return q
+}
+
+func sanitizeResetScope(raw, key string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 80 {
+		return ""
+	}
+	if key != "" && strings.Contains(s, key) {
+		return ""
+	}
+	if strings.Contains(s, "@") || strings.Contains(s, "/Users/") || strings.Contains(s, "/home/") {
+		return ""
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	if secret.ScrubText(s, key) != s || provider.LooksLikeToken(s) {
+		return ""
+	}
+	return s
+}
+
+func sanitizeResetError(raw, key string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	const fallback = "reset coupon list fetch failed"
+	if key != "" && strings.Contains(s, key) {
+		return fallback
+	}
+	if len(s) > 120 || strings.Contains(s, "://") || strings.Contains(s, "@") ||
+		strings.Contains(s, "/Users/") || strings.Contains(s, "/home/") {
+		return fallback
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return fallback
+		}
+	}
+	if secret.ScrubText(s, key) != s || provider.LooksLikeToken(s) {
+		return fallback
+	}
+	return s
+}
+
+func parseResetCouponRecordID(v any, key string) json.Number {
+	var raw string
+	switch x := v.(type) {
+	case string:
+		raw = strings.TrimSpace(x)
+	case json.Number:
+		raw = strings.TrimSpace(x.String())
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return ""
+		}
+		if x == math.Trunc(x) && x >= math.MinInt64 && x <= math.MaxInt64 {
+			raw = strconv.FormatInt(int64(x), 10)
+		} else {
+			raw = strconv.FormatFloat(x, 'f', -1, 64)
+		}
+	default:
+		return ""
+	}
+	if raw == "" || len(raw) > 128 {
+		return ""
+	}
+	if key != "" && strings.Contains(raw, key) {
+		return ""
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	return json.Number(raw)
+}
+
+func sanitizeGrantType(v any, key string) string {
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > 64 {
+		return ""
+	}
+	if key != "" && strings.Contains(s, key) {
+		return ""
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	return s
+}
+
+func (m *pluginProviderModule) supportedResetScopes(provider.TargetContext) []string {
+	if len(m.runtime.SupportedResetScopes) == 0 {
+		return nil
+	}
+	return append([]string(nil), m.runtime.SupportedResetScopes...)
+}
+
+func (m *pluginProviderModule) openResetBrokerSession(target provider.TargetContext, c *http.Client, key string, maxFetches int) (PackageRecord, map[string]any, *quotaProbeSession, error) {
+	rec, cfg, err := m.manager.pluginConfigForCall(m.pluginID)
+	if err != nil {
+		return PackageRecord{}, nil, nil, provider.SanitizedMessageError{Message: "plugin is not enabled"}
+	}
+	if _, err := provider.ValidateQuotaBaseURL(target.BaseURL); err != nil {
+		return PackageRecord{}, nil, nil, provider.SanitizedMessageError{Message: "invalid endpoint"}
+	}
+	for _, epURL := range target.Endpoints {
+		if _, err := provider.ValidateQuotaBaseURL(epURL); err != nil {
+			return PackageRecord{}, nil, nil, provider.SanitizedMessageError{Message: "invalid endpoint"}
+		}
+	}
+	allowPrivate := hasPerm(rec.Permissions, "net:private")
+	allowedOrigins, defaultBase := buildQuotaOrigins(m.spec, m.runtime, target)
+	authHeader, authPrefix := resolveQuotaAuth(m.spec, m.runtime, target)
+	sess := &quotaProbeSession{
+		pluginID:       rec.ID,
+		client:         ssrfSafeQuotaClient(c, allowPrivate),
+		key:            key,
+		allowedOrigins: allowedOrigins,
+		defaultBase:    defaultBase,
+		allowPrivate:   allowPrivate,
+		authHeader:     authHeader,
+		authPrefix:     authPrefix,
+		maxFetches:     maxFetches,
+	}
+	return rec, cfg, sess, nil
+}
+
+func (m *pluginProviderModule) listResetCoupons(ctx context.Context, c *http.Client, target provider.TargetContext, key string) ([]provider.ResetCoupon, error) {
+	if len(m.runtime.SupportedResetScopes) == 0 {
+		return nil, provider.SanitizedMessageError{Message: "plan does not support reset coupons"}
+	}
+	rec, cfg, sess, err := m.openResetBrokerSession(target, c, key, maxQuotaFetchesPerProbe)
+	if err != nil {
+		return nil, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, MaxQuotaProbeTimeout)
+	defer cancel()
+	if err := m.manager.ensureHost(); err != nil {
+		return nil, provider.SanitizedMessageError{Message: "plugin host unavailable"}
+	}
+	callID, err := m.manager.newQuotaSession(sess)
+	if err != nil {
+		return nil, provider.SanitizedMessageError{Message: "reset session unavailable"}
+	}
+	defer m.manager.deleteQuotaSession(callID)
+
+	msg := map[string]any{
+		"type":        "provider.reset.list",
+		"package":     rec.ID,
+		"providerId":  m.spec.ID,
+		"quotaCallId": callID,
+		"target":      sanitizeTargetContext(target),
+	}
+
+	var reply map[string]any
+	for attempt := 0; ; attempt++ {
+		if err := m.manager.activateWithTimeout(callCtx, rec, cfg, MaxQuotaProbeTimeout); err != nil {
+			if !errors.Is(err, context.Canceled) {
+				_ = m.manager.terminate(rec.ID)
+			}
+			return nil, provider.SanitizedMessageError{Message: "reset coupon list fetch failed"}
+		}
+		reply, err = m.manager.roundTrip(callCtx, msg, MaxQuotaProbeTimeout)
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				_ = m.manager.terminate(rec.ID)
+			}
+			if last := sess.getLastErr(); last != "" {
+				return nil, provider.SanitizedMessageError{Message: last}
+			}
+			return nil, provider.SanitizedMessageError{Message: "reset coupon list timed out"}
+		}
+		errMsg, _ := reply["error"].(string)
+		if attempt == 0 && (errMsg == "plugin is not active" || errMsg == "plugin exited") {
+			m.manager.forget(rec.ID)
+			continue
+		}
+		if errMsg != "" {
+			if last := sess.getLastErr(); last != "" {
+				return nil, provider.SanitizedMessageError{Message: last}
+			}
+			return nil, provider.SanitizedMessageError{Message: "reset coupon list fetch failed"}
+		}
+		break
+	}
+
+	rawList, ok := reply["result"].([]any)
+	if !ok {
+		return nil, provider.SanitizedMessageError{Message: "invalid reset coupon list"}
+	}
+	out := make([]provider.ResetCoupon, 0, len(rawList))
+	for _, item := range rawList {
+		cm, ok := item.(map[string]any)
+		if !ok || cm == nil {
+			continue
+		}
+		rawScope, _ := cm["scope"].(string)
+		scope := sanitizeResetScope(rawScope, key)
+		if scope == "" {
+			continue
+		}
+		recordID := parseResetCouponRecordID(cm["recordId"], key)
+		if recordID == "" {
+			continue
+		}
+		out = append(out, provider.ResetCoupon{
+			Scope:     scope,
+			RecordID:  recordID,
+			GrantType: sanitizeGrantType(cm["grantType"], key),
+			ExpiresAt: provider.FlexStamp(cm["expiresAt"]),
+		})
+	}
+	return out, nil
+}
+
+func (m *pluginProviderModule) useResetCoupon(ctx context.Context, c *http.Client, target provider.TargetContext, key string, cp provider.ResetCoupon) error {
+	requestID, err := provider.NewResetRequestID()
+	if err != nil {
+		return provider.SanitizedMessageError{Message: "request id unavailable"}
+	}
+	return m.useResetCouponWithRequestID(ctx, c, target, key, cp, requestID)
+}
+
+func (m *pluginProviderModule) useResetCouponWithRequestID(ctx context.Context, c *http.Client, target provider.TargetContext, key string, cp provider.ResetCoupon, requestID string) error {
+	if len(m.runtime.SupportedResetScopes) == 0 {
+		return provider.SanitizedMessageError{Message: "plan does not support reset coupons"}
+	}
+	if strings.TrimSpace(requestID) == "" {
+		return provider.SanitizedMessageError{Message: "request id unavailable"}
+	}
+	if cp.RecordID == "" {
+		return provider.SanitizedMessageError{Message: "coupon is missing its provider identifier"}
+	}
+	rec, cfg, sess, err := m.openResetBrokerSession(target, c, key, 1)
+	if err != nil {
+		return err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, MaxQuotaProbeTimeout)
+	defer cancel()
+	if err := m.manager.ensureHost(); err != nil {
+		return provider.SanitizedMessageError{Message: "plugin host unavailable"}
+	}
+	callID, err := m.manager.newQuotaSession(sess)
+	if err != nil {
+		return provider.SanitizedMessageError{Message: "reset session unavailable"}
+	}
+	defer m.manager.deleteQuotaSession(callID)
+
+	couponPayload := map[string]any{
+		"scope":    cp.Scope,
+		"recordId": string(cp.RecordID),
+	}
+	if cp.GrantType != "" {
+		couponPayload["grantType"] = cp.GrantType
+	}
+	if cp.ExpiresAt != nil {
+		couponPayload["expiresAt"] = cp.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	msg := map[string]any{
+		"type":        "provider.reset.redeem",
+		"package":     rec.ID,
+		"providerId":  m.spec.ID,
+		"quotaCallId": callID,
+		"target":      sanitizeTargetContext(target),
+		"coupon":      couponPayload,
+		"requestId":   requestID,
+	}
+
+	var reply map[string]any
+	for attempt := 0; ; attempt++ {
+		if err := m.manager.activateWithTimeout(callCtx, rec, cfg, MaxQuotaProbeTimeout); err != nil {
+			if !errors.Is(err, context.Canceled) {
+				_ = m.manager.terminate(rec.ID)
+			}
+			return provider.SanitizedMessageError{Message: "reset request failed"}
+		}
+		reply, err = m.manager.roundTrip(callCtx, msg, MaxQuotaProbeTimeout)
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				_ = m.manager.terminate(rec.ID)
+			}
+			if last := sess.getLastErr(); last != "" {
+				return provider.SanitizedMessageError{Message: last}
+			}
+			return provider.SanitizedMessageError{Message: "reset request timed out"}
+		}
+		errMsg, _ := reply["error"].(string)
+		// Never retry a redemption once any brokered HTTP fetch has started.
+		if attempt == 0 && sess.fetchCount() == 0 && (errMsg == "plugin is not active" || errMsg == "plugin exited") {
+			m.manager.forget(rec.ID)
+			continue
+		}
+		if errMsg != "" {
+			if last := sess.getLastErr(); last != "" {
+				return provider.SanitizedMessageError{Message: last}
+			}
+			return provider.SanitizedMessageError{Message: "reset rejected by provider"}
+		}
+		break
+	}
+
+	result, ok := reply["result"].(map[string]any)
+	if !ok || result == nil {
+		return provider.SanitizedMessageError{Message: "invalid reset response"}
+	}
+	redeemed, ok := result["redeemed"].(bool)
+	if !ok || !redeemed {
+		return provider.SanitizedMessageError{Message: "reset rejected by provider"}
+	}
+	return nil
 }
 
 func lookupJSONField(root map[string]any, path string) any {

@@ -129,6 +129,28 @@ parentPort.on("message", async (msg) => {
       parentPort.postMessage({ type: "result", id: msg.id, result: result || null });
       return;
     }
+    if (msg.type === "provider.reset.list") {
+      const fn = plugin.providers?.[msg.providerId]?.listResetCoupons;
+      if (typeof fn !== "function") throw new Error("unknown provider listResetCoupons hook");
+      const result = await fn({
+        target: msg.target || {},
+        fetch: (url, opts) => broker("quota.fetch", { quotaCallId: msg.quotaCallId, url, ...(opts || {}) }),
+      });
+      parentPort.postMessage({ type: "result", id: msg.id, result: result ?? null });
+      return;
+    }
+    if (msg.type === "provider.reset.redeem") {
+      const fn = plugin.providers?.[msg.providerId]?.redeemResetCoupon;
+      if (typeof fn !== "function") throw new Error("unknown provider redeemResetCoupon hook");
+      const result = await fn({
+        target: msg.target || {},
+        coupon: msg.coupon || {},
+        requestId: msg.requestId || "",
+        fetch: (url, opts) => broker("quota.fetch", { quotaCallId: msg.quotaCallId, url, ...(opts || {}) }),
+      });
+      parentPort.postMessage({ type: "result", id: msg.id, result: result ?? null });
+      return;
+    }
     if (msg.type === "describe") {
       parentPort.postMessage({
         type: "result",

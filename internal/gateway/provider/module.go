@@ -115,6 +115,18 @@ type ResetRedeemer interface {
 	UseResetCoupon(context.Context, *http.Client, TargetContext, string, ResetCoupon) error
 }
 
+// ResetRequestIDRedeemer is an optional extension of ResetRedeemer that
+// receives a core-generated RFC 4122 UUID requestId for single-shot redemption.
+type ResetRequestIDRedeemer interface {
+	ResetRedeemer
+	UseResetCouponWithRequestID(context.Context, *http.Client, TargetContext, string, ResetCoupon, string) error
+}
+
+// NewResetRequestID returns a random RFC 4122 v4 UUID for one redemption attempt.
+func NewResetRequestID() (string, error) {
+	return newRequestID()
+}
+
 // ResetScopeProvider declares the reset scopes supported by a redeemer for
 // a target, independently of its current coupon inventory.
 type ResetScopeProvider interface {

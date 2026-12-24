@@ -169,6 +169,8 @@ function onDaemon(msg) {
     case "provider.auth.refresh":
     case "provider.adaptAttempt":
     case "provider.quota.probe":
+    case "provider.reset.list":
+    case "provider.reset.redeem":
       post(msg);
       return;
     case "brokerResult": {

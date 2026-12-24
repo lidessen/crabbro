@@ -273,6 +273,30 @@ func (q pluginQuotaProber) ProbeQuota(ctx context.Context, c *http.Client, targe
 	return q.mod.probeQuota(ctx, c, target, key)
 }
 
+type pluginResetRedeemer struct{ mod *pluginProviderModule }
+
+func (r pluginResetRedeemer) SupportedResetScopes(target provider.TargetContext) []string {
+	return r.mod.supportedResetScopes(target)
+}
+
+func (r pluginResetRedeemer) ListResetCoupons(ctx context.Context, c *http.Client, target provider.TargetContext, key string) ([]provider.ResetCoupon, error) {
+	return r.mod.listResetCoupons(ctx, c, target, key)
+}
+
+func (r pluginResetRedeemer) UseResetCoupon(ctx context.Context, c *http.Client, target provider.TargetContext, key string, cp provider.ResetCoupon) error {
+	return r.mod.useResetCoupon(ctx, c, target, key, cp)
+}
+
+func (r pluginResetRedeemer) UseResetCouponWithRequestID(ctx context.Context, c *http.Client, target provider.TargetContext, key string, cp provider.ResetCoupon, requestID string) error {
+	return r.mod.useResetCouponWithRequestID(ctx, c, target, key, cp, requestID)
+}
+
+var (
+	_ provider.ResetRedeemer          = pluginResetRedeemer{}
+	_ provider.ResetRequestIDRedeemer = pluginResetRedeemer{}
+	_ provider.ResetScopeProvider     = pluginResetRedeemer{}
+)
+
 func newPluginProviderModule(m *Manager, pluginID string, spec provider.ProviderSpec, rt ProviderRuntime) provider.Module {
 	base := &pluginProviderModule{
 		manager:  m,
@@ -280,14 +304,35 @@ func newPluginProviderModule(m *Manager, pluginID string, spec provider.Provider
 		spec:     spec.Clone(),
 		runtime:  rt,
 	}
+	base.runtime.SupportedResetScopes = append([]string(nil), rt.SupportedResetScopes...)
 	hasQuota := rt.HasQuotaProbe || rt.QuotaProbe != nil
+	hasReset := len(base.runtime.SupportedResetScopes) > 0
 	switch {
+	case rt.HasAttemptHook && hasQuota && hasReset:
+		return struct {
+			*pluginProviderModule
+			pluginAttemptAdapter
+			pluginQuotaProber
+			pluginResetRedeemer
+		}{base, pluginAttemptAdapter{base}, pluginQuotaProber{base}, pluginResetRedeemer{base}}
 	case rt.HasAttemptHook && hasQuota:
 		return struct {
 			*pluginProviderModule
 			pluginAttemptAdapter
 			pluginQuotaProber
 		}{base, pluginAttemptAdapter{base}, pluginQuotaProber{base}}
+	case rt.HasAttemptHook && hasReset:
+		return struct {
+			*pluginProviderModule
+			pluginAttemptAdapter
+			pluginResetRedeemer
+		}{base, pluginAttemptAdapter{base}, pluginResetRedeemer{base}}
+	case hasQuota && hasReset:
+		return struct {
+			*pluginProviderModule
+			pluginQuotaProber
+			pluginResetRedeemer
+		}{base, pluginQuotaProber{base}, pluginResetRedeemer{base}}
 	case rt.HasAttemptHook:
 		return struct {
 			*pluginProviderModule
@@ -298,6 +343,11 @@ func newPluginProviderModule(m *Manager, pluginID string, spec provider.Provider
 			*pluginProviderModule
 			pluginQuotaProber
 		}{base, pluginQuotaProber{base}}
+	case hasReset:
+		return struct {
+			*pluginProviderModule
+			pluginResetRedeemer
+		}{base, pluginResetRedeemer{base}}
 	default:
 		return base
 	}

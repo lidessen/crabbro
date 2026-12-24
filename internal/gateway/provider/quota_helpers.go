@@ -279,6 +279,7 @@ type SanitizedMessageError struct{ Message string }
 func (e SanitizedMessageError) Error() string               { return e.Message }
 func (e SanitizedMessageError) SanitizedQuotaError() string { return e.Message }
 func SafeLabel(s string) string                             { return safe(s) }
+func LooksLikeToken(s string) bool                          { return tokenLabel.MatchString(s) }
 func SafeNumber(v any) (float64, bool)                      { return number(v) }
 func ParseTimestamp(v any) *time.Time                       { return timestamp(v) }
 func ParseShanghaiStamp(v string) *time.Time                { return shanghaiStamp(v) }

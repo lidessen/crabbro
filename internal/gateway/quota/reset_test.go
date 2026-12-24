@@ -635,3 +635,50 @@ func TestLegacyResetGuardCanBeInspectedAndCleared(t *testing.T) {
 		t.Fatalf("legacy guard after clear: %v", err)
 	}
 }
+
+type requestIDResetModule struct {
+	gatewayprovider.SpecModule
+	live       []gatewayprovider.ResetCoupon
+	requestIDs []string
+}
+
+func (m *requestIDResetModule) ListResetCoupons(context.Context, *http.Client, gatewayprovider.TargetContext, string) ([]gatewayprovider.ResetCoupon, error) {
+	return m.live, nil
+}
+
+func (m *requestIDResetModule) UseResetCoupon(context.Context, *http.Client, gatewayprovider.TargetContext, string, gatewayprovider.ResetCoupon) error {
+	return errors.New("expected UseResetCouponWithRequestID")
+}
+
+func (m *requestIDResetModule) UseResetCouponWithRequestID(_ context.Context, _ *http.Client, _ gatewayprovider.TargetContext, _ string, _ gatewayprovider.ResetCoupon, requestID string) error {
+	m.requestIDs = append(m.requestIDs, requestID)
+	return nil
+}
+
+func TestSyncerPassesCoreGeneratedRequestIDToRedeemer(t *testing.T) {
+	now := time.Now()
+	exp := now.Add(time.Hour)
+	m := &requestIDResetModule{
+		SpecModule: gatewayprovider.SpecModule{ProviderSpec: gatewayprovider.ProviderSpec{ID: "reqid", DisplayName: "ReqID"}},
+		live:       []gatewayprovider.ResetCoupon{{Scope: ScopeFiveHour, RecordID: "1", ExpiresAt: &exp}},
+	}
+	s := newTestSyncer(t)
+	s.SetClock(func() time.Time { return now })
+	reg := gatewayprovider.NewEmptyRegistry()
+	if err := reg.RegisterModule(m); err != nil {
+		t.Fatal(err)
+	}
+	s.SetProviders(reg)
+	p := zcodePlan("https://example.com", config.AutoResetSpec{})
+	p.Provider = "reqid"
+	plans := map[string]*config.Plan{p.ID: p}
+	for i := 0; i < 2; i++ {
+		out, err := s.Reset(context.Background(), plans, p.ID, ScopeFiveHour, false)
+		if err != nil || !out.Redeemed {
+			t.Fatalf("Reset #%d failed: out=%+v err=%v", i, out, err)
+		}
+	}
+	if len(m.requestIDs) != 2 || len(m.requestIDs[0]) != 36 || len(m.requestIDs[1]) != 36 || m.requestIDs[0] == m.requestIDs[1] {
+		t.Fatalf("unexpected requestIDs: %+v", m.requestIDs)
+	}
+}

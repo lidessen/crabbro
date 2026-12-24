@@ -15,3 +15,25 @@ export async function runHook(plugin, fixture, phase) {
   if (!hook) return { match: false, actions: [] };
   return hook(ctx);
 }
+
+// runQuotaProbe dispatches a provider's probeQuota handler in-process.
+export async function runQuotaProbe(plugin, providerId, ctx) {
+  const fn = plugin && plugin.providers && plugin.providers[providerId] && plugin.providers[providerId].probeQuota;
+  if (typeof fn !== "function") throw new Error("unknown provider probeQuota hook");
+  return fn(ctx);
+}
+
+// runListResetCoupons dispatches a provider's listResetCoupons handler in-process.
+export async function runListResetCoupons(plugin, providerId, ctx) {
+  const fn = plugin && plugin.providers && plugin.providers[providerId] && plugin.providers[providerId].listResetCoupons;
+  if (typeof fn !== "function") throw new Error("unknown provider listResetCoupons hook");
+  return fn(ctx);
+}
+
+// runRedeemResetCoupon dispatches a provider's redeemResetCoupon handler in-process.
+// Core Syncer owns FEFO selection, UUID requestId generation, and replay guards.
+export async function runRedeemResetCoupon(plugin, providerId, ctx) {
+  const fn = plugin && plugin.providers && plugin.providers[providerId] && plugin.providers[providerId].redeemResetCoupon;
+  if (typeof fn !== "function") throw new Error("unknown provider redeemResetCoupon hook");
+  return fn(ctx);
+}

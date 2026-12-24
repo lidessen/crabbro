@@ -467,6 +467,10 @@ func (s *Syncer) redeem(ctx context.Context, p *config.Plan, scope string, dryRu
 	if dryRun {
 		return out, nil
 	}
+	requestID, err := gatewayprovider.NewResetRequestID()
+	if err != nil {
+		return out, errors.New("request id unavailable")
+	}
 	// Keep the exclusive guard through the upstream call and audit update.
 	if err := s.resets.beginGuard(p.ID, pick.Scope); err != nil {
 		return out, err
@@ -486,7 +490,11 @@ func (s *Syncer) redeem(ctx context.Context, p *config.Plan, scope string, dryRu
 		historyID = id
 	}
 
-	out.Redeemed = redeemer.UseResetCoupon(ctx, s.client, target, key, pick) == nil
+	if withID, ok := redeemer.(gatewayprovider.ResetRequestIDRedeemer); ok {
+		out.Redeemed = withID.UseResetCouponWithRequestID(ctx, s.client, target, key, pick, requestID) == nil
+	} else {
+		out.Redeemed = redeemer.UseResetCoupon(ctx, s.client, target, key, pick) == nil
+	}
 	finished := s.now()
 	s.resets.noteAttempt(p.ID, pick.Scope, finished)
 	if out.Redeemed {

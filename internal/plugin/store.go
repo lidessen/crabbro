@@ -47,12 +47,14 @@ type QuotaProbeSpec struct {
 	ResetAtField  string `json:"resetAtField,omitempty"`
 }
 
-// ProviderRuntime declares optional JS hook flags and declarative quota probe metadata.
+// ProviderRuntime declares optional JS hook flags, declarative quota probe metadata,
+// and supported reset coupon scopes.
 type ProviderRuntime struct {
-	HasAttemptHook bool            `json:"hasAttemptHook,omitempty"`
-	HasQuotaProbe  bool            `json:"hasQuotaProbe,omitempty"`
-	HasAuthHook    bool            `json:"hasAuthHook,omitempty"`
-	QuotaProbe     *QuotaProbeSpec `json:"quotaProbe,omitempty"`
+	HasAttemptHook       bool            `json:"hasAttemptHook,omitempty"`
+	HasQuotaProbe        bool            `json:"hasQuotaProbe,omitempty"`
+	HasAuthHook          bool            `json:"hasAuthHook,omitempty"`
+	QuotaProbe           *QuotaProbeSpec `json:"quotaProbe,omitempty"`
+	SupportedResetScopes []string        `json:"supportedResetScopes,omitempty"`
 }
 
 type diskState struct {
@@ -421,6 +423,31 @@ func validateQuotaProbeSpec(providerID string, qp *QuotaProbeSpec) error {
 	return nil
 }
 
+func validateSupportedResetScopes(providerID string, raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, scope := range raw {
+		s := strings.TrimSpace(scope)
+		if s == "" || len(s) > 80 {
+			return nil, fmt.Errorf("provider %q has invalid supportedResetScopes entry %q", providerID, scope)
+		}
+		for _, r := range s {
+			if r < 0x20 || r == 0x7f {
+				return nil, fmt.Errorf("provider %q has invalid supportedResetScopes entry %q", providerID, scope)
+			}
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
 func validHeaderName(s string) bool {
 	if s == "" {
 		return false
@@ -479,8 +506,13 @@ func readPackage(dir string) (packageMeta, error) {
 		if err := validateQuotaProbeSpec(p.ID, rt.QuotaProbe); err != nil {
 			return packageMeta{}, fmt.Errorf("invalid provider declaration: %w", err)
 		}
+		scopes, err := validateSupportedResetScopes(p.ID, rt.SupportedResetScopes)
+		if err != nil {
+			return packageMeta{}, fmt.Errorf("invalid provider declaration: %w", err)
+		}
+		rt.SupportedResetScopes = scopes
 		specs = append(specs, p)
-		if rt.HasAttemptHook || rt.HasQuotaProbe || rt.HasAuthHook || rt.QuotaProbe != nil {
+		if rt.HasAttemptHook || rt.HasQuotaProbe || rt.HasAuthHook || rt.QuotaProbe != nil || len(rt.SupportedResetScopes) > 0 {
 			runtimes[p.ID] = rt
 		}
 	}

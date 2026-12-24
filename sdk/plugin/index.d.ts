@@ -88,6 +88,40 @@ export interface ProviderQuotaWindow {
   resetAt?: string | number;
 }
 
+export interface ProviderResetCouponSummary {
+  scope: string;
+  expiresAt?: string | number;
+}
+
+export interface ProviderResetCoupon {
+  scope: string;
+  recordId: string | number;
+  grantType?: string;
+  expiresAt?: string | number;
+}
+
+export interface ProviderResetListContext {
+  target: ProviderTargetContext;
+  fetch(
+    url: string,
+    opts?: { method?: "GET" | "POST"; headers?: Record<string, string>; body?: string }
+  ): Promise<ProviderQuotaFetchResponse>;
+}
+
+export interface ProviderResetRedeemContext {
+  target: ProviderTargetContext;
+  coupon: ProviderResetCoupon;
+  requestId: string;
+  fetch(
+    url: string,
+    opts?: { method?: "GET" | "POST"; headers?: Record<string, string>; body?: string }
+  ): Promise<ProviderQuotaFetchResponse>;
+}
+
+export interface ProviderResetRedeemResult {
+  redeemed: boolean;
+}
+
 export interface ProviderQuotaResult {
   planTier?: string;
   balance?: string;
@@ -96,6 +130,10 @@ export interface ProviderQuotaResult {
   resetAt?: string | number;
   expiresAt?: string | number;
   windows?: ProviderQuotaWindow[];
+  resets?: ProviderResetCouponSummary[];
+  resetListError?: string;
+  resetsRemaining?: number;
+  soonestResetExpiry?: string | number;
 }
 
 export interface ProviderAuthHandler {
@@ -110,6 +148,8 @@ export interface PluginProvider {
   auth?: Record<string, ProviderAuthHandler>;
   adaptAttempt?(ctx: AttemptAdaptContext): Promise<AttemptAdaptResult | void> | AttemptAdaptResult | void;
   probeQuota?(ctx: ProviderQuotaContext): Promise<ProviderQuotaResult> | ProviderQuotaResult;
+  listResetCoupons?(ctx: ProviderResetListContext): Promise<ProviderResetCoupon[]> | ProviderResetCoupon[];
+  redeemResetCoupon?(ctx: ProviderResetRedeemContext): Promise<ProviderResetRedeemResult> | ProviderResetRedeemResult;
 }
 
 export interface ProviderEndpointManifest {
@@ -168,6 +208,7 @@ export interface ProviderManifestSpec {
   hasQuotaProbe?: boolean;
   hasAuthHook?: boolean;
   quotaProbe?: ProviderQuotaProbeManifest;
+  supportedResetScopes?: string[];
 }
 
 export interface Plugin {
