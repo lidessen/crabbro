@@ -1,3 +1,6 @@
+import { unwrap } from "meowjsx/signal";
+import { Table, type TableProps } from "meowtail/components";
+import { componentContent } from "./component-content";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createRuntime, type VNode } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
@@ -54,7 +57,8 @@ function visitNodes(node: unknown, visit: (vnode: VNode) => void) {
   }
   const vnode = node as VNode & { type?: unknown; props?: Record<string, unknown> };
   if (typeof vnode.type === "function") {
-    visitNodes((vnode.type as (props?: unknown) => unknown)(vnode.props ?? {}), visit);
+    visit(vnode);
+    visitNodes(componentContent(vnode), visit);
     return;
   }
   if (typeof vnode.type === "string") {
@@ -70,7 +74,7 @@ function collectText(node: unknown): string {
   if ("value" in node) return collectText((node as { value: unknown }).value);
   const vnode = node as VNode & { type?: unknown; props?: Record<string, unknown> };
   if (typeof vnode.type === "function") {
-    return collectText((vnode.type as (props?: unknown) => unknown)(vnode.props ?? {}));
+    return collectText(componentContent(vnode));
   }
   return collectText(vnode.props?.children);
 }
@@ -88,9 +92,9 @@ function findButtonByText(node: unknown, label: string): VNode | undefined {
 }
 
 function findRuleActionButton(node: unknown, ruleId: string): VNode | undefined {
-  const row = findNodes(node, n => n.type === "tr" && n.props?.["data-rule-id"] === ruleId)[0];
-  if (!row) return undefined;
-  return findNodes(row, n => n.type === "button")[0];
+  const table = findNodes(node, n => n.type === Table)[0];
+  const row = table && unwrap((table.props as TableProps).rows).find(row => row.id === ruleId);
+  return row && findNodes(row.cells, n => n.type === "button")[0];
 }
 
 function findOffloadActionButton(node: unknown, ruleName: string): VNode | undefined {

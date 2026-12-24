@@ -60,6 +60,10 @@
   max-width: 68ch;
 }
 
+#cb-pearl .ops-callout {
+  margin: 0 0 20px;
+}
+
 #cb-pearl .ops-actions {
   display: flex;
   align-items: center;
@@ -321,65 +325,24 @@
   gap: 12px;
 }
 
-#cb-pearl .ops-rules-table-wrap,
-#cb-pearl .ops-table-wrap {
-  width: 100%;
-  min-width: 0;
-  overflow-x: auto;
-}
-
-#cb-pearl .ops-rules-table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
-  background: transparent;
-}
-
-#cb-pearl .ops-rules-table th {
-  padding: 0 12px 10px;
-  background: transparent;
-  color: var(--muted);
-  font: 500 11.5px/16px var(--font);
-  text-align: left;
-  white-space: nowrap;
-}
-
-#cb-pearl .ops-rules-table td {
-  padding: 12px 12px;
-  color: var(--soft);
+#cb-pearl .ops-rules-table,
+#cb-pearl .ops-settings-table {
   font: 400 12px/18px var(--font);
-  vertical-align: middle;
-  overflow-wrap: anywhere;
 }
 
-#cb-pearl .ops-rules-table tbody tr:hover {
-  background: var(--glass-quiet);
+#cb-pearl .ops-rules-table[data-narrow="true"] td[data-label],
+#cb-pearl .ops-settings-table[data-narrow="true"] td[data-label] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
 }
 
-#cb-pearl .ops-rules-table th:first-child,
-#cb-pearl .ops-rules-table td:first-child {
-  padding-left: 0;
+#cb-pearl .ops-rules-table td[data-label]::before,
+#cb-pearl .ops-settings-table td[data-label]::before {
+  text-align: start;
 }
 
-#cb-pearl .ops-rules-table th:last-child,
-#cb-pearl .ops-rules-table td:last-child {
-  padding-right: 0;
-}
-
-#cb-pearl .ops-rules-col-status { width: 96px; }
-#cb-pearl .ops-rules-col-priority { width: 76px; }
-#cb-pearl .ops-rules-col-source { width: 132px; }
-#cb-pearl .ops-rules-col-action { width: 184px; }
-
-#cb-pearl .ops-rules-table .ops-rules-col-priority,
-#cb-pearl .ops-rules-table .ops-rules-priority {
-  text-align: right;
+#cb-pearl .ops-rules-priority {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
-}
-
-#cb-pearl .ops-rules-table .ops-rules-col-action {
-  text-align: right;
 }
 
 #cb-pearl .ops-rules-name {
@@ -691,60 +654,19 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   margin-left: auto;
 }
 
-#cb-pearl .ops-settings-table {
-  width: 100%;
-  table-layout: fixed;
-  border-collapse: collapse;
-  color: var(--soft);
-  background: transparent;
-}
-
-#cb-pearl .ops-settings-table th,
-#cb-pearl .ops-settings-table td {
-  padding: 12px 12px;
-  text-align: left;
-  vertical-align: middle;
-  overflow-wrap: anywhere;
-}
-
-#cb-pearl .ops-settings-table th:first-child,
-#cb-pearl .ops-settings-table td:first-child {
-  padding-left: 0;
-}
-
-#cb-pearl .ops-settings-table th:last-child,
-#cb-pearl .ops-settings-table td:last-child {
-  box-sizing: border-box;
-  width: 196px;
-  padding-right: 0;
-  text-align: right;
-}
-
-#cb-pearl .ops-settings-table thead th {
-  padding-top: 0;
-  padding-bottom: 10px;
-  color: var(--muted);
-  font: 500 11.5px/16px var(--font);
-  white-space: nowrap;
-}
-
-#cb-pearl .ops-settings-table tbody th {
+#cb-pearl .ops-credential-name {
   color: var(--ink);
   font: 600 13px/18px var(--mono);
 }
 
-#cb-pearl .ops-settings-table tbody td {
+#cb-pearl .ops-credential-updated {
   color: var(--muted);
-  font: 400 12px/18px var(--font);
   font-variant-numeric: tabular-nums;
-}
-
-#cb-pearl .ops-settings-table tbody tr:hover {
-  background: var(--glass-quiet);
 }
 
 /* Responsive layout */
@@ -801,23 +723,6 @@
   #cb-pearl .ops-daemon-value {
     justify-content: flex-start;
     text-align: left;
-    flex-wrap: wrap;
-  }
-
-  #cb-pearl .ops-rules-table {
-    min-width: 620px;
-  }
-
-  #cb-pearl .ops-settings-table {
-    min-width: 520px;
-  }
-
-  #cb-pearl .ops-settings-table th:last-child,
-  #cb-pearl .ops-settings-table td:last-child {
-    width: auto;
-  }
-
-  #cb-pearl .ops-settings-actions {
     flex-wrap: wrap;
   }
 }

@@ -1,3 +1,4 @@
+import { Callout, CalloutBody, CalloutTitle } from "meowtail/components";
 import { mapSignal, signal } from "meowjsx/signal";
 import { setRuleEnabled } from "../bridge";
 import { snapshot, type OffloadRule, type Request } from "../data";
@@ -68,7 +69,6 @@ export function OffloadView() {
     <header class="ops-header">
       <div class="ops-heading">
         <h1 class="ops-title"><ViewIcon view="offload"/>Offload</h1>
-        <p class="ops-subtitle">Routes matching proxy requests into Gateway targets.</p>
       </div>
       <div class="ops-actions">
         {mapSignal(busy, pending => <button type="button" class="ops-button" disabled={pending} onClick={() => refreshOffload()}>
@@ -77,6 +77,10 @@ export function OffloadView() {
         <a class="ops-button" href="#rules"><ViewIcon view="rules"/>Rules</a>
       </div>
     </header>
+    <Callout className="ops-callout">
+      <CalloutTitle>Gateway routing</CalloutTitle>
+      <CalloutBody>Routes matching proxy requests into Gateway targets.</CalloutBody>
+    </Callout>
     {mapSignal(feedback, message => message && <p class="ops-message ops-error" role="alert">{message}</p>)}
     {mapSignal(snapshot, data => {
       if (!data.connected) return <p class="ops-empty" role="status">Offline · Connect to crabbrod to see offload rules.</p>;

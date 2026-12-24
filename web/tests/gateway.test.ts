@@ -1,3 +1,5 @@
+import { Table, type TableProps } from "meowtail/components";
+import { componentContent } from "./component-content";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRuntime, type ReadableSignal, type VNode } from "meowjsx";
@@ -120,8 +122,7 @@ function collectText(node: unknown): string {
   if (Array.isArray(node)) return node.map(collectText).join("");
   if ("value" in node) return collectText((node as { value: unknown }).value);
   if ("type" in node && typeof (node as { type?: unknown }).type === "function") {
-    const vnode = node as { type: (props?: unknown) => unknown; props?: unknown };
-    return collectText(vnode.type(vnode.props ?? {}));
+    return collectText(componentContent(node as VNode));
   }
   if ("props" in node) {
     const props = (node as { props?: { children?: unknown; title?: unknown } }).props;
@@ -144,7 +145,8 @@ function findNodes(node: unknown, match: (vnode: VNode) => boolean): VNode[] {
     }
     const vnode = cur as VNode & { type?: unknown; props?: Record<string, unknown> };
     if (typeof vnode.type === "function") {
-      visit((vnode.type as (props?: unknown) => unknown)(vnode.props ?? {}));
+      if (match(vnode)) results.push(vnode);
+      visit(componentContent(vnode));
       return;
     }
     if (typeof vnode.type === "string") {
@@ -1438,27 +1440,28 @@ test("Gateway Usage breakdown table aligns real numbers and sizes share bars fro
   withUsageState(detailedUsage, () => {
     const tree = GatewayView(makeCallbacks());
     const html = renderer.renderToHtml(tree);
-    const table = findNodes(tree, n => n.type === "table" && String(n.props?.class ?? "").includes("gw-usage-table"));
-    expect(table).toHaveLength(1);
-    const head = collectText(findNodes(table[0], n => n.type === "thead")[0]);
-    expect(head).toContain("Plan");
-    expect(head).toContain("Model");
-    expect(head).toContain("Requests");
-    expect(head).toContain("Errors");
-    expect(head).toContain("Tokens");
-    expect(head).toContain("Share");
+    const [table] = findNodes(tree, n => n.type === Table);
+    const { columns, narrow } = table.props as TableProps;
+    expect(narrow).toBe("stack");
+    expect(columns.every(column => column.resizable === false)).toBe(true);
+    expect(html).toContain('<table aria-label="Usage breakdown"');
+    const labels = [...html.matchAll(/data-label="([^"]+)"/g)].map(([, label]) => label);
+    const headers = ["Plan", "Model", "Requests", "Errors", "Tokens", "Share"];
+    expect(labels).toEqual([...headers, ...headers]);
+    expect(columns.filter(column => column.align === "end").map(column => column.header))
+      .toEqual(["Requests", "Errors", "Tokens"]);
     expect(collectText(tree)).toContain("Share of tokens");
 
-    const rows = findNodes(table[0], n => n.type === "tr").slice(1);
+    const rows = html.split("<tr data-row-id=").slice(1).map(row => row.split("</tr>")[0]);
     expect(rows).toHaveLength(2);
-    expect(collectText(rows[0])).toContain("anthropic-pro");
-    expect(collectText(rows[0])).toContain("claude-sonnet-4-5");
-    expect(collectText(rows[0])).toContain("100");
-    expect(collectText(rows[0])).toContain("15,000");
-    expect(collectText(rows[1])).toContain("bedrock-us-east");
-    expect(collectText(rows[1])).toContain("us.anthropic.claude-sonnet-4-5-v1");
-    expect(collectText(rows[1])).toContain("28");
-    expect(collectText(rows[1])).toContain("4,500");
+    expect(rows[0]).toContain("anthropic-pro");
+    expect(rows[0]).toContain("claude-sonnet-4-5");
+    expect(rows[0]).toContain("100");
+    expect(rows[0]).toContain("15,000");
+    expect(rows[1]).toContain("bedrock-us-east");
+    expect(rows[1]).toContain("us.anthropic.claude-sonnet-4-5-v1");
+    expect(rows[1]).toContain("28");
+    expect(rows[1]).toContain("4,500");
     expect(html).not.toContain("undefined");
     expect(html).not.toContain("NaN");
 
@@ -1488,10 +1491,8 @@ test("Gateway Usage breakdown table aligns real numbers and sizes share bars fro
 
 test("Gateway Usage CSS constrains numeric columns and long identifiers without overflow", () => {
   const css = readFileSync(new URL("../src/blocks/gateway.css", import.meta.url), "utf8");
-  expect(css).toContain("#cb-pearl .gw-usage-table {\n  width: 100%;\n  table-layout: fixed;");
-  expect(css).toContain("font-variant-numeric: tabular-nums");
-  expect(css).toContain("#cb-pearl .gw-usage-col-num {\n  width: 12%;\n  text-align: right;");
-  expect(css).toContain("#cb-pearl .gw-usage-cell-num {\n  text-align: right;\n  font-family: var(--mono);\n  font-variant-numeric: tabular-nums;");
+  expect(css).toContain('#cb-pearl .gw-usage-table[data-narrow="true"] td[data-label]');
+  expect(css).toContain("#cb-pearl .gw-usage-cell-num {\n  font-family: var(--mono);\n  font-variant-numeric: tabular-nums;");
   expect(css).toContain("#cb-pearl .gw-usage-truncate {\n  display: block;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;");
   expect(css).not.toContain("gateway-actions");
   expect(css).not.toContain("gateway-metrics");

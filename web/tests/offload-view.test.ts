@@ -25,7 +25,8 @@ test("Offload keeps navigation available and hides stale controls when rules can
   expect(offline).toContain("#pearl-ico-route");
   expect(offline).toContain('href="#rules"');
   expect(offline).toContain("Refresh");
-  expect(offline).toContain("Offline");
+  expect(offline).toMatch(/<aside[^>]+aria-labelledby="[^"]+"[^>]*>.*Gateway routing.*Routes matching proxy requests.*<\/aside>/);
+  expect(offline).toMatch(/<p[^>]+role="status"[^>]*>Offline/);
   expect(offline).not.toContain(rule.name);
   snapshot.value = { ...live, rulesAvailable: false };
   expect(render()).toContain("rules are unavailable");

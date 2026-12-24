@@ -1,3 +1,5 @@
+import { Table, type TableProps } from "meowtail/components";
+import { componentContent } from "./component-content";
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRuntime, type VNode } from "meowjsx";
@@ -76,7 +78,8 @@ function visitNodes(node: unknown, visit: (vnode: VNode) => void) {
   }
   const vnode = node as VNode & { type?: unknown; props?: Record<string, unknown> };
   if (typeof vnode.type === "function") {
-    visitNodes((vnode.type as (props?: unknown) => unknown)(vnode.props ?? {}), visit);
+    visit(vnode);
+    visitNodes(componentContent(vnode), visit);
     return;
   }
   if (typeof vnode.type === "string") {
@@ -92,7 +95,7 @@ function collectText(node: unknown): string {
   if ("value" in node) return collectText((node as { value: unknown }).value);
   const vnode = node as VNode & { type?: unknown; props?: Record<string, unknown> };
   if (typeof vnode.type === "function") {
-    return collectText((vnode.type as (props?: unknown) => unknown)(vnode.props ?? {}));
+    return collectText(componentContent(vnode));
   }
   return collectText(vnode.props?.children);
 }
@@ -139,7 +142,13 @@ test("Rules renders compact table without fake match scope or raw scripts, and s
   snapshot.value = live;
   const html = render();
 
-  expect(html).toContain("<table");
+  const table = findNodes(RulesView(), n => n.type === Table)[0].props as TableProps;
+  expect(table.narrow).toBe("stack");
+  expect(table.columns.every(column => column.resizable === false)).toBe(true);
+  expect(html).toContain('<table aria-label="Rules"');
+  expect([...html.matchAll(/data-label="([^"]+)"/g)].slice(0, 5).map(([, label]) => label))
+    .toEqual(["Rule", "Status", "Priority", "Source", "Action"]);
+  expect(html).toMatch(/<aside[^>]+aria-labelledby="[^"]+"[^>]*>.*Rule evaluation.*Priority order.*<\/aside>/);
   expect(html).toContain(">Rule<");
   expect(html).toContain(">Status<");
   expect(html).toContain(">Priority<");
@@ -159,7 +168,7 @@ test("Rules renders compact table without fake match scope or raw scripts, and s
   expect(html).toContain("File");
 
   // Deterministic ascending priority order: 40, 50, 75, 100
-  const rows = html.split("<tr data-rule-id=").slice(1);
+  const rows = html.split("<tr data-row-id=").slice(1);
   expect(rows.map(row => row.split('"')[1])).toEqual([
     "timeout-guard",
     "strip-telemetry",
@@ -171,29 +180,25 @@ test("Rules renders compact table without fake match scope or raw scripts, and s
 test("Rules renders plan-managed and other managed rules read-only while non-managed rules can be toggled", () => {
   snapshot.value = live;
   const html = render();
-  const rows = html.split("<tr data-rule-id=").slice(1).map(part => part.split("</tr>")[0]);
+  const rows = html.split("<tr data-row-id=").slice(1).map(part => part.split("</tr>")[0]);
   const row = (id: string) => rows.find(part => part.startsWith(`"${id}"`))!;
 
   const planRow = row("offload-claude");
-  expect(planRow).toContain('data-managed="true"');
   expect(planRow).toContain(">Gateway plan<");
   expect(planRow).toContain(">Read-only · Managed by plan<");
   expect(planRow).not.toContain("<button");
 
   const customRow = row("partner-policy");
-  expect(customRow).toContain('data-managed="true"');
   expect(customRow).toContain(">partner-sync<");
   expect(customRow).toContain(">Read-only · Managed<");
   expect(customRow).not.toContain("<button");
 
   const fileRow = row("strip-telemetry");
-  expect(fileRow).toContain('data-managed="false"');
   expect(fileRow).toContain(">File<");
   expect(fileRow).toContain("#pearl-ico-switch");
   expect(fileRow).toContain(">Disable</button>");
 
   const apiRow = row("timeout-guard");
-  expect(apiRow).toContain('data-managed="false"');
   expect(apiRow).toContain(">Unspecified<");
   expect(apiRow).toContain(">Enable</button>");
 });
@@ -263,7 +268,7 @@ test("a pending toggle blocks duplicate writes and refreshes rules from the brid
   await pending;
 
   expect(calls).toEqual([["Bridge.SetRuleEnabled", fileRule.id, false], ["Bridge.Snapshot"]]);
-  const updatedRow = render().split('<tr data-rule-id="strip-telemetry"')[1].split("</tr>")[0];
+  const updatedRow = render().split('<tr data-row-id="strip-telemetry"')[1].split("</tr>")[0];
   expect(updatedRow).toContain(">Disabled<");
   expect(updatedRow).toContain(">Enable</button>");
 });

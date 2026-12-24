@@ -343,7 +343,7 @@ test("partial status errors and legacy execCommand clipboard fallback are handle
 test("operations.css preserves Offload/Rules styles, scopes all selectors under #cb-pearl, and uses only allowed tokens", () => {
   const css = readFileSync(new URL("../src/blocks/operations.css", import.meta.url), "utf8");
   expect(css).toContain("#cb-pearl .ops-policy");
-  expect(css).toContain("#cb-pearl .ops-rules-table");
+  expect(css).toContain('#cb-pearl .ops-rules-table[data-narrow="true"] td[data-label]');
   expect(css).toContain("#cb-pearl .ops-daemon-grid");
 
   const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");

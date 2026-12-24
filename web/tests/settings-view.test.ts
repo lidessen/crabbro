@@ -1,3 +1,5 @@
+import { Table, type TableProps } from "meowtail/components";
+import { componentContent } from "./component-content";
 import { afterEach, expect, test } from "bun:test";
 import { createRuntime, type VNode } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
@@ -19,7 +21,7 @@ function bridge(call: (method: string, ...args: unknown[]) => Promise<unknown>) 
   Object.assign(globalThis, { window: { mygo: { call } } });
 }
 
-function find(tag: string, label = "") {
+function find(tag: VNode["type"], label = "") {
   function visit(node: unknown): VNode | undefined {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) {
@@ -31,7 +33,7 @@ function find(tag: string, label = "") {
     }
     if ("value" in node) return visit(node.value);
     const vnode = node as VNode;
-    const children = vnode.props?.children;
+    const children = typeof vnode.type === "function" ? componentContent(vnode) : vnode.props?.children;
     if (vnode.type === tag && (!label || [children].flat().includes(label))) return vnode;
     return visit(children);
   }
@@ -69,6 +71,17 @@ test("lists only credential metadata and preserves stale rows without allowing w
   expect(render()).toContain("No credentials reported.");
   bridge(async () => [record, { ...record, name: "a".repeat(256), updatedAt: "" }]);
   await click("Refresh");
+  const table = find(Table) as TableProps;
+  expect(table.narrow).toBe("stack");
+  expect(table.columns.every(column => column.resizable === false)).toBe(true);
+  const html = render();
+  expect(html).toContain('<table aria-label="Stored credentials"');
+  expect([...html.matchAll(/data-label="([^"]+)"/g)].slice(0, 3).map(([, label]) => label))
+    .toEqual(["Credential name", "Updated", "Actions"]);
+  const aside = html.match(/<aside[^>]*>.*?<\/aside>/)?.[0];
+  expect(aside).toMatch(/aria-labelledby="([^"]+)".*id="\1".*>Secret storage</);
+  expect(aside).toContain("Secret values are never displayed.");
+  expect(aside).not.toMatch(/(?:aria-live|aria-atomic|role)=/);
   expect(render()).toContain(new Date(record.updatedAt).toLocaleString());
   expect(render()).toContain("Unavailable");
   expect(render()).not.toContain("<input");

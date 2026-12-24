@@ -1,3 +1,4 @@
+import { Callout, CalloutBody, CalloutTitle, Table, type TableColumn } from "meowtail/components";
 import { mapSignal, signal } from "meowjsx/signal";
 import { deleteSecret, listSecrets, saveSecret, type SecretSummary } from "../bridge";
 import { emptyAnswer, type Freshness } from "../gateway-contract";
@@ -13,6 +14,12 @@ interface SettingsState {
   message?: string;
   error?: boolean;
 }
+
+const credentialColumns: readonly TableColumn[] = [
+  { id: "name", header: "Credential name", width: 200, resizable: false },
+  { id: "updated", header: "Updated", width: 176, resizable: false },
+  { id: "actions", header: "Actions", minWidth: 180, align: "end", resizable: false },
+];
 
 const state = signal<SettingsState>({ records: [], freshness: "unknown" });
 let revision = 0;
@@ -107,13 +114,16 @@ export function SettingsView() {
         <header class="ops-header">
           <div class="ops-heading">
             <h1 class="ops-title"><ViewIcon view="settings"/>Stored credentials</h1>
-            <p class="ops-subtitle">API keys stored securely by crabbrod. Secret values are never displayed.</p>
           </div>
           <div class="ops-actions">
             <button type="button" class="ops-button ops-button-primary" disabled={disabled || !!editor} onClick={() => edit({ kind: "add" })}>Add credential</button>
             <button type="button" class="ops-button" disabled={!!pending || !!editor} onClick={() => refreshSettings()}><Icon name="replay"/>Refresh</button>
           </div>
         </header>
+        <Callout className="ops-callout">
+          <CalloutTitle>Secret storage</CalloutTitle>
+          <CalloutBody>API keys stored securely by crabbrod. Secret values are never displayed.</CalloutBody>
+        </Callout>
         {editor && credentialEditor(editor)}
         <div role="status" class={error ? "ops-settings-status ops-error" : "ops-settings-status"}>
           {message || (pending === "save" ? "Saving…" : pending === "delete" ? "Deleting…" : pending ? "Refreshing…" : "")}
@@ -121,17 +131,23 @@ export function SettingsView() {
         {freshness === "stale" && <p class="ops-message ops-error">Refresh failed. Showing the last successful result.</p>}
         {records.length === 0
           ? !pending && <p class="ops-empty">{freshness === "unknown" ? "Credentials are unavailable until crabbrod answers." : emptyAnswer("Credentials", freshness)}</p>
-          : <div class="ops-table-wrap"><table class="ops-settings-table">
-            <thead><tr><th>Credential name</th><th>Updated</th><th>Actions</th></tr></thead>
-            <tbody>{records.map(record => <tr>
-              <th scope="row">{record.name}</th>
-              <td>{updatedAt(record.updatedAt)}</td>
-              <td><div class="ops-settings-actions">
-                <button type="button" class="ops-button" disabled={disabled || !!editor} onClick={() => edit({ kind: "update", name: record.name })}>Update</button>
-                <button type="button" class="ops-button" disabled={disabled || !!editor} onClick={() => edit({ kind: "delete", name: record.name })}><Icon name="trash"/>Delete</button>
-              </div></td>
-            </tr>)}</tbody>
-          </table></div>}
+          : <Table
+            className="ops-settings-table"
+            aria-label="Stored credentials"
+            narrow="stack"
+            columns={credentialColumns}
+            rows={records.map(record => ({
+              id: record.name,
+              cells: [
+                <span class="ops-credential-name">{record.name}</span>,
+                <span class="ops-credential-updated">{updatedAt(record.updatedAt)}</span>,
+                <div class="ops-settings-actions">
+                  <button type="button" class="ops-button" disabled={disabled || !!editor} onClick={() => edit({ kind: "update", name: record.name })}>Update</button>
+                  <button type="button" class="ops-button" disabled={disabled || !!editor} onClick={() => edit({ kind: "delete", name: record.name })}><Icon name="trash"/>Delete</button>
+                </div>,
+              ],
+            }))}
+          />}
       </>;
     })}
   </section>;

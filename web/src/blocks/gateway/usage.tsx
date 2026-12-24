@@ -1,3 +1,4 @@
+import { Table, type TableColumn } from "meowtail/components";
 import { Icon } from "../workbench-icons";
 import { mapSignal } from "meowjsx/signal";
 import {
@@ -12,6 +13,15 @@ import { usageWindow } from "../../gateway-store";
 const windows: readonly UsageWindow[] = ["1h", "24h", "7d"];
 const count = new Intl.NumberFormat();
 const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
+
+const usageColumns: readonly TableColumn[] = [
+  { id: "plan", header: "Plan", width: 114, resizable: false },
+  { id: "model", header: "Model", width: 166, resizable: false },
+  { id: "requests", header: "Requests", width: 78, align: "end", resizable: false },
+  { id: "errors", header: "Errors", width: 66, align: "end", resizable: false },
+  { id: "tokens", header: "Tokens", width: 78, align: "end", resizable: false },
+  { id: "share", header: "Share", minWidth: 112, resizable: false },
+];
 
 function nonNegative(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
@@ -121,38 +131,28 @@ export function GatewayUsage({ data, actions, busy }: {
           </div>
           {buckets.length === 0
             ? <p class="gw-empty">{emptyAnswer("Usage buckets", data.usageFreshness, gatewayOff)}</p>
-            : <div class="gw-usage-table-wrap">
-              <table class="gw-usage-table">
-                <thead>
-                  <tr>
-                    <th scope="col" class="gw-usage-col-plan">Plan</th>
-                    <th scope="col" class="gw-usage-col-model">Model</th>
-                    <th scope="col" class="gw-usage-col-num">Requests</th>
-                    <th scope="col" class="gw-usage-col-num">Errors</th>
-                    <th scope="col" class="gw-usage-col-num">Tokens</th>
-                    <th scope="col" class="gw-usage-col-share">Share</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {buckets.map((bucket, index) => {
-                    const shareValue = shareTotal > 0
-                      ? nonNegative(shareBasis === "tokens" ? bucket.totalTokens : bucket.requests) / shareTotal
-                      : 0;
-                    const share = Math.min(1, shareValue);
-                    return (
-                      <tr key={`${bucket.plan}-${bucket.model}-${index}`}>
-                        <td class="gw-usage-cell-plan"><span class="gw-usage-truncate" title={bucket.plan}>{bucket.plan}</span></td>
-                        <td class="gw-usage-cell-model"><code class="gw-usage-truncate is-mono" title={bucket.model}>{bucket.model}</code></td>
-                        <td class="gw-usage-cell-num">{count.format(nonNegative(bucket.requests))}</td>
-                        <td class="gw-usage-cell-num">{count.format(nonNegative(bucket.errors))}</td>
-                        <td class="gw-usage-cell-num">{count.format(nonNegative(bucket.totalTokens))}</td>
-                        <td class="gw-usage-col-share"><ShareBar share={share} /></td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>}
+            : <Table
+              className="gw-usage-table"
+              aria-label="Usage breakdown"
+              narrow="stack"
+              columns={usageColumns}
+              rows={buckets.map((bucket, index) => {
+                const shareValue = shareTotal > 0
+                  ? nonNegative(shareBasis === "tokens" ? bucket.totalTokens : bucket.requests) / shareTotal
+                  : 0;
+                return {
+                  id: `${bucket.plan}-${bucket.model}-${index}`,
+                  cells: [
+                    <span class="gw-usage-truncate gw-usage-plan" title={bucket.plan}>{bucket.plan}</span>,
+                    <code class="gw-usage-truncate gw-usage-model" title={bucket.model}>{bucket.model}</code>,
+                    <span class="gw-usage-cell-num">{count.format(nonNegative(bucket.requests))}</span>,
+                    <span class="gw-usage-cell-num">{count.format(nonNegative(bucket.errors))}</span>,
+                    <span class="gw-usage-cell-num">{count.format(nonNegative(bucket.totalTokens))}</span>,
+                    <ShareBar share={Math.min(1, shareValue)} />,
+                  ],
+                };
+              })}
+            />}
         </section>
       </div>
     );

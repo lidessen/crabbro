@@ -1,3 +1,4 @@
+import { Callout, CalloutBody, CalloutTitle, Table, type TableColumn } from "meowtail/components";
 import { mapSignal, signal } from "meowjsx/signal";
 import { setRuleEnabled } from "../bridge";
 import { snapshot, type OffloadRule, type Rule } from "../data";
@@ -22,6 +23,14 @@ interface SourceInfo {
   managed: boolean;
   readOnlyLabel: string;
 }
+
+const ruleColumns: readonly TableColumn[] = [
+  { id: "rule", header: "Rule", width: 176, resizable: false },
+  { id: "status", header: "Status", width: 96, resizable: false },
+  { id: "priority", header: "Priority", width: 76, align: "end", resizable: false },
+  { id: "source", header: "Source", width: 132, resizable: false },
+  { id: "action", header: "Action", minWidth: 164, align: "end", resizable: false },
+];
 
 const feedback = signal("");
 const busy = signal(false);
@@ -103,7 +112,6 @@ export function RulesView() {
     <header class="ops-header">
       <div class="ops-heading">
         <h1 class="ops-title"><ViewIcon view="rules"/>Rules</h1>
-        <p class="ops-subtitle">Priority order, ownership source, and active state for proxy rules.</p>
       </div>
       <div class="ops-actions">
         {mapSignal(busy, pending => <button type="button" class="ops-button" disabled={pending} onClick={() => refreshRules()}>
@@ -112,6 +120,10 @@ export function RulesView() {
         <a class="ops-button" href="#offload"><ViewIcon view="offload"/>Offload</a>
       </div>
     </header>
+    <Callout className="ops-callout">
+      <CalloutTitle>Rule evaluation</CalloutTitle>
+      <CalloutBody>Priority order, ownership source, and active state for proxy rules.</CalloutBody>
+    </Callout>
     {mapSignal(feedback, message => message && <p class="ops-message ops-error" role="alert">{message}</p>)}
     {mapSignal(snapshot, data => {
       if (!data.connected) return <p class="ops-empty" role="status">Offline · Connect to crabbrod to see rules.</p>;
@@ -167,55 +179,44 @@ export function RulesView() {
               }}>Clear filters</button>
             </div>;
           }
-          return <div class="ops-rules-table-wrap">
-            <table class="ops-rules-table" aria-label="Rules">
-              <thead>
-                <tr>
-                  <th scope="col" class="ops-rules-col-rule">Rule</th>
-                  <th scope="col" class="ops-rules-col-status">Status</th>
-                  <th scope="col" class="ops-rules-col-priority">Priority</th>
-                  <th scope="col" class="ops-rules-col-source">Source</th>
-                  <th scope="col" class="ops-rules-col-action">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map(rule => {
-                  const title = ruleTitle(rule);
-                  const showId = title !== rule.id;
-                  const source = resolveRuleSource(rule, data.offloads);
-                  return <tr data-rule-id={rule.id} data-managed={source.managed ? "true" : "false"}>
-                    <td>
-                      <span class="ops-rules-name">{title}</span>
-                      {showId && <span class="ops-rules-id">{rule.id}</span>}
-                    </td>
-                    <td>
-                      <span class="ops-state" data-enabled={String(rule.enabled)}>
-                        {rule.enabled ? "Enabled" : "Disabled"}
-                      </span>
-                    </td>
-                    <td class="ops-rules-priority">{String(rule.priority)}</td>
-                    <td><span class="ops-rules-source">{source.label}</span></td>
-                    <td>
-                      <div class="ops-rules-action">
-                        {source.managed
-                          ? <span class="ops-rules-readonly">{source.readOnlyLabel}</span>
-                          : mapSignal(busy, pending => mapSignal(pendingRuleIds, pendingIds => (
-                              <button
-                                type="button"
-                                class="ops-button"
-                                disabled={pending || pendingIds.has(rule.id)}
-                                onClick={() => refreshRules(rule)}
-                              >
-                                <Icon name="switch"/>{rule.enabled ? "Disable" : "Enable"}
-                              </button>
-                            )))}
-                      </div>
-                    </td>
-                  </tr>;
-                })}
-              </tbody>
-            </table>
-          </div>;
+          return <Table
+            className="ops-rules-table"
+            aria-label="Rules"
+            narrow="stack"
+            columns={ruleColumns}
+            rows={visible.map(rule => {
+              const title = ruleTitle(rule);
+              const source = resolveRuleSource(rule, data.offloads);
+              return {
+                id: rule.id,
+                cells: [
+                  <div>
+                    <span class="ops-rules-name">{title}</span>
+                    {title !== rule.id && <span class="ops-rules-id">{rule.id}</span>}
+                  </div>,
+                  <span class="ops-state" data-enabled={String(rule.enabled)}>
+                    {rule.enabled ? "Enabled" : "Disabled"}
+                  </span>,
+                  <span class="ops-rules-priority">{String(rule.priority)}</span>,
+                  <span class="ops-rules-source">{source.label}</span>,
+                  <div class="ops-rules-action">
+                    {source.managed
+                      ? <span class="ops-rules-readonly">{source.readOnlyLabel}</span>
+                      : mapSignal(busy, pending => mapSignal(pendingRuleIds, pendingIds => (
+                          <button
+                            type="button"
+                            class="ops-button"
+                            disabled={pending || pendingIds.has(rule.id)}
+                            onClick={() => refreshRules(rule)}
+                          >
+                            <Icon name="switch"/>{rule.enabled ? "Disable" : "Enable"}
+                          </button>
+                        )))}
+                  </div>,
+                ],
+              };
+            })}
+          />;
         }))}
       </>;
     })}
