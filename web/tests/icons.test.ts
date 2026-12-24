@@ -1,5 +1,5 @@
-import { Shell } from "../src/blocks/shell";
-import { activeView } from "../src/navigation";
+import { isAbsolute } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRuntime } from "meowjsx";
@@ -10,13 +10,28 @@ import { GatewayView } from "../src/blocks/gateway-view";
 const renderer = createWebRenderer(createRuntime());
 const read = (path: string) => readFileSync(new URL(path, import.meta.url));
 
-test("the brand renders the original full-color native PNG inline", () => {
-  const png = read("../../cmd/crabbro-ui/logo.png");
-  expect(read("../../cmd/crabbro-web/logo.png")).toEqual(png);
-  expect(renderer.renderToHtml(Crab())).toContain(`<img class="crab" src="data:image/png;base64,${png.toString("base64")}"`);
-  for (const file of ["workbench.css", "styles.css"]) {
-    expect(read("../src/" + file).toString()).toMatch(/\.crab\s*\{[^}]*border-radius:\s*28%/);
-  }
+const pngPrefix = "data:image/png;base64,";
+const logoPath = fileURLToPath(new URL("../../cmd/crabbro-web/logo.png", import.meta.url));
+const original = read("../../cmd/crabbro-ui/logo.png");
+
+function logoBytes(src: string) {
+  if (src.startsWith(pngPrefix)) return Buffer.from(src.slice(pngPrefix.length), "base64");
+  expect(isAbsolute(src)).toBe(true);
+  return readFileSync(src);
+}
+
+test("both Bun inline asset representations preserve the original PNG bytes", () => {
+  const png = readFileSync(logoPath);
+  expect(logoBytes(logoPath)).toEqual(original);
+  expect(logoBytes(pngPrefix + png.toString("base64"))).toEqual(original);
+});
+
+test("the rounded brand renders the original full-color native PNG", () => {
+  const html = renderer.renderToHtml(Crab());
+  const src = html.match(/<img class="crab" src="([^"]+)"/)?.[1];
+  if (!src) throw new Error("Missing brand image source");
+  expect(logoBytes(src)).toEqual(original);
+  expect(read("../src/workbench.css").toString()).toMatch(/\.crab\s*\{[^}]*border-radius:\s*28%/);
 });
 
 test("Lucide symbols match native geometry and stroke", () => {
@@ -41,16 +56,5 @@ test("navigation links use the icons for their native functions", () => {
   const html = renderer.renderToHtml(GatewayView({onSelect() {}, async onAction() {}, async onRefresh() {}}));
   for (const [id, icon] of Object.entries({overview: "server", plans: "sliders", routes: "route", usage: "chart"})) {
     expect(html.split(`href="#gateway/${id}"`)[1].split("</a>")[0]).toContain(`href="#pearl-ico-${icon}"`);
-  }
-});
-
-test("other pages share the brand in the sidebar and page title", () => {
-  const saved = activeView.value;
-  try {
-    activeView.value = "gateway";
-    const html = renderer.renderToHtml(Shell());
-    expect(html.split(renderer.renderToHtml(Crab())).length - 1).toBe(2);
-  } finally {
-    activeView.value = saved;
   }
 });

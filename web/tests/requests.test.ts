@@ -1,18 +1,17 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRuntime } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
 import { emptySnapshot, searchQuery, selectedRequestId, snapshot, theme } from "../src/data";
+import { Shell, detectHostChrome } from "../src/blocks/shell";
 import { GatewayView } from "../src/blocks/gateway-view";
 import {
   RequestsView,
   activeFilter,
   askOpenSignal,
   buildTimelineNodes,
-  detectHostChrome,
   handleListKeyDown,
   isReferenceMode,
-  navOpenSignal,
   nextSelectedId,
   recordingErrorSignal,
   recordingSignal,
@@ -27,7 +26,7 @@ import {
   toggleRecording,
   visibleRows,
 } from "../src/blocks/requests-view";
-import { gatewaySection } from "../src/navigation";
+import { activeView, gatewaySection, type View } from "../src/navigation";
 import { gatewaySnapshot } from "../src/gateway-store";
 import referenceData from "../src/reference-data";
 import { buildInvestigationDraft, sanitizeUrlTarget, trafficFromRequest } from "../src/traffic";
@@ -48,7 +47,15 @@ function installMockMyGo(handler: (method: string, ...args: unknown[]) => Promis
   return calls;
 }
 
+let previousView: View;
+
+beforeEach(() => {
+  previousView = activeView.value;
+  activeView.value = "requests";
+});
+
 afterEach(() => {
+  activeView.value = previousView;
   resetWorkbenchState();
   snapshot.value = emptySnapshot;
   theme.value = "light";
@@ -82,16 +89,16 @@ describe("host chrome & macOS hidden titlebar scoping", () => {
   test("only sets desktop/titlebar data attributes when running inside a desktop host", () => {
     setReferenceMode(referenceData);
 
-    const browserHtml = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
+    const browserHtml = renderer.renderToHtml(Shell({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
     expect(browserHtml).not.toContain('data-host="desktop"');
     expect(browserHtml).not.toContain('data-titlebar="hidden-macos"');
 
-    const macDesktopHtml = renderer.renderToHtml(RequestsView({ chrome: { desktop: true, hiddenMacTitlebar: true } }));
+    const macDesktopHtml = renderer.renderToHtml(Shell({ chrome: { desktop: true, hiddenMacTitlebar: true } }));
     expect(macDesktopHtml).toContain('data-host="desktop"');
     expect(macDesktopHtml).toContain('data-titlebar="hidden-macos"');
 
     const linuxDesktopHtml = renderer.renderToHtml(
-      RequestsView({ chrome: { desktop: true, hiddenMacTitlebar: false } }),
+      Shell({ chrome: { desktop: true, hiddenMacTitlebar: false } }),
     );
     expect(linuxDesktopHtml).toContain('data-host="desktop"');
     expect(linuxDesktopHtml).not.toContain('data-titlebar="hidden-macos"');
@@ -105,50 +112,30 @@ describe("host chrome & macOS hidden titlebar scoping", () => {
   });
 });
 
-describe("navigation & search without extra default chrome", () => {
-  test("brand name exposes an accessible navigation menu with no extra select box", () => {
-    setReferenceMode(referenceData);
-
-    const closedHtml = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
-    expect(closedHtml).not.toContain("workbench-menu");
-    expect(closedHtml).toContain('class="brand-trigger"');
-    expect(closedHtml).toContain('aria-haspopup="menu"');
-    expect(closedHtml).toContain('aria-expanded="false"');
-    expect(closedHtml).not.toContain('id="workbench-nav-menu"');
-
-    navOpenSignal.value = true;
-    const openHtml = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
-    expect(openHtml).toContain('aria-expanded="true"');
-    expect(openHtml).toContain('id="workbench-nav-menu"');
-    expect(openHtml).toContain('role="menu"');
-    expect(openHtml).toContain('href="#requests" role="menuitem" aria-current="page"');
-    expect(openHtml).toContain('href="#gateway" role="menuitem"');
-    expect(openHtml).toContain('href="#settings" role="menuitem"');
-  });
-
+describe("Requests search", () => {
   test("search input is hidden by default and filters requests when opened", () => {
     setReferenceMode(referenceData);
 
-    const defaultHtml = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
+    const defaultHtml = renderer.renderToHtml(RequestsView());
     expect(defaultHtml).not.toContain('id="pearl-search-input"');
     expect(defaultHtml).not.toContain('class="foot-hint search-toggle"');
 
-    navOpenSignal.value = true;
+    expect(defaultHtml).toContain('aria-expanded="false" aria-controls="pearl-search-input"');
     searchOpenSignal.value = true;
     searchQuery.value = "cart";
-    const openHtml = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
+    const openHtml = renderer.renderToHtml(RequestsView());
     expect(openHtml).toContain('id="pearl-search-input"');
-    expect(openHtml).toContain('role="menuitem" aria-expanded="true" aria-controls="pearl-search-input"');
+    expect(openHtml).toContain('aria-expanded="true" aria-controls="pearl-search-input"');
     expect(visibleRows.value.map(r => r.id)).toEqual(["req_01J9K3ZQ7A6V"]);
   });
 });
 
 describe("MeowJSX explicit string ARIA attributes", () => {
-  test("RequestsView emits explicit true/false strings for all boolean ARIA attributes", () => {
+  test("Shell and RequestsView emit explicit true/false strings for all boolean ARIA attributes", () => {
     setReferenceMode(referenceData);
     theme.value = "light";
 
-    const html = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
+    const html = renderer.renderToHtml(Shell());
 
     // Recording switch
     expect(html).toContain('id="pearl-record-toggle" role="switch" aria-labelledby="pearl-record-label" aria-checked="true"');
@@ -174,7 +161,7 @@ describe("MeowJSX explicit string ARIA attributes", () => {
     theme.value = "dark";
     referenceRecordingSignal.value = false;
     askOpenSignal.value = true;
-    const flippedHtml = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
+    const flippedHtml = renderer.renderToHtml(Shell());
     expect(flippedHtml).toContain('data-appearance="night"');
     expect(flippedHtml).toContain('data-recording="off"');
     expect(flippedHtml).toContain('aria-checked="false"');
@@ -250,7 +237,7 @@ describe("?reference mode isolation & reference parity", () => {
     setReferenceMode(referenceData);
     askOpenSignal.value = true;
 
-    const html = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
+    const html = renderer.renderToHtml(Shell());
     expect(html).toContain("Claude Code · offload enabled");
     expect(html).toContain("Secrets redacted");
     expect(html).toContain("Route coding-main · failover");
@@ -265,7 +252,7 @@ describe("?reference mode isolation & reference parity", () => {
 
     // Selecting a direct 200 request renders the reference no-error copy
     selectedRequestId.value = "req_01J9K3V2M5QD";
-    const okHtml = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
+    const okHtml = renderer.renderToHtml(Shell());
     expect(okHtml).toContain("None — upstream returned 200 on the first attempt.");
     expect(okHtml).toContain("1 attempt");
   });
@@ -312,7 +299,7 @@ describe("?reference mode isolation & reference parity", () => {
     };
     installMockMyGo(async () => ({ request: {} }));
     await selectRequest("req_live_1");
-    const html = renderer.renderToHtml(RequestsView({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
+    const html = renderer.renderToHtml(Shell());
     for (const [filter, icon] of Object.entries({ all: "list", proxy: "route", gateway: "server", offload: "route" })) {
       expect(html.split(`data-filter="${filter}"`)[1].split("</button>")[0]).toContain(`href="#pearl-ico-${icon}"`);
     }
