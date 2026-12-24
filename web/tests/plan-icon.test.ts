@@ -1,0 +1,374 @@
+import { expect, test } from "bun:test";
+import { createRuntime } from "meowjsx";
+import { createWebRenderer } from "meowjsx/web";
+import {
+  PLAN_PROVIDERS,
+  PlanIcon,
+  matchEndpointHost,
+  matchPlanIdFallback,
+  parseEndpointHost,
+  resolvePlanProvider,
+  type PlanProviderId,
+} from "../src/blocks/gateway/plan-icon";
+import { PLAN_ICON_GLYPHS } from "../src/blocks/gateway/plan-icon-paths";
+import { GatewayPlans, selectedPlanId } from "../src/blocks/gateway/plans";
+import type { GatewayCallbacks, GatewaySnapshot, PlanView } from "../src/gateway-contract";
+
+const renderer = createWebRenderer(createRuntime());
+
+function makePlan(overrides: Partial<PlanView> = {}): PlanView {
+  return {
+    id: "custom-plan",
+    name: "Custom Plan",
+    state: "ready",
+    quotaWindows: [],
+    quotaFreshness: "unknown",
+    ...overrides,
+  };
+}
+
+function makeSnapshot(plans: PlanView[]): GatewaySnapshot {
+  return {
+    status: { enabled: true, listenAddr: ":23881", planCount: plans.length, healthyPlans: plans.length, routeCount: 0 },
+    statusFreshness: "fresh",
+    plans,
+    plansFreshness: "fresh",
+    routes: [],
+    routesFreshness: "fresh",
+    usage: {
+      window: "24h",
+      buckets: [],
+      totals: { plan: "", model: "", requests: 0, errors: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    },
+    usageFreshness: "fresh",
+  };
+}
+
+const noopCallbacks: GatewayCallbacks = {
+  onSelect: () => {},
+  onAction: async () => {},
+  onResetQuota: async (plan, scope, dryRun) => ({ plan, scope, dryRun, redeemed: false, couponsAvailable: 0 }),
+  onRefresh: async () => {},
+};
+
+test("parseEndpointHost normalizes valid HTTPS URLs and handles port/trailing dot/IP safely", () => {
+  expect(parseEndpointHost("https://api.anthropic.com")).toBe("api.anthropic.com");
+  expect(parseEndpointHost("  https://API.ANTHROPIC.COM/v1/messages?foo=bar  ")).toBe("api.anthropic.com");
+  expect(parseEndpointHost("https://api.openai.com:443/v1")).toBe("api.openai.com");
+  expect(parseEndpointHost("https://api.openai.com:8443/v1")).toBe("api.openai.com");
+  expect(parseEndpointHost("https://api.anthropic.com./v1")).toBe("api.anthropic.com");
+
+  // Reject invalid, non-HTTPS, credentialed, IP, backslash, and malformed hosts.
+  const rejected = [
+    "",
+    "   ",
+    "api.anthropic.com",
+    "//api.anthropic.com",
+    "http://api.anthropic.com",
+    "http://api.openai.com:80/v1",
+    "ftp://api.anthropic.com",
+    "javascript:alert(1)",
+    "https://api.anthropic.com@evil.com/v1",
+    "https://user:pass@api.openai.com/v1",
+    "https://api.anthropic.com\\@evil.com/v1",
+    "https://127.0.0.1:23881/v1",
+    "https://10.0.0.1/v1",
+    "https://[::1]:8080/v1",
+    "https://api.anthropic.com../v1",
+    "https://.api.anthropic.com/v1",
+    "https://api..anthropic.com/v1",
+    "not a url",
+    "anthropic",
+    "openai-chat",
+  ];
+  for (const raw of rejected) {
+    expect(parseEndpointHost(raw)).toBeNull();
+  }
+});
+
+test("matchEndpointHost matches exact official hosts and strict regional patterns", () => {
+  const cases: readonly (readonly [string, PlanProviderId])[] = [
+    ["api.anthropic.com", "anthropic"],
+    ["api.openai.com", "openai"],
+    ["bedrock-runtime.us-east-1.amazonaws.com", "bedrock"],
+    ["bedrock-runtime.us-west-2.amazonaws.com", "bedrock"],
+    ["bedrock-runtime.eu-central-1.amazonaws.com", "bedrock"],
+    ["bedrock-runtime.ap-northeast-1.amazonaws.com", "bedrock"],
+    ["bedrock-runtime.ap-southeast-2.amazonaws.com", "bedrock"],
+    ["bedrock-runtime.sa-east-1.amazonaws.com", "bedrock"],
+    ["bedrock-runtime.us-gov-west-1.amazonaws.com", "bedrock"],
+    ["bedrock-runtime-fips.us-east-1.amazonaws.com", "bedrock"],
+    ["bedrock-runtime.cn-north-1.amazonaws.com.cn", "bedrock"],
+    ["bedrock-runtime.cn-northwest-1.amazonaws.com.cn", "bedrock"],
+    ["aiplatform.googleapis.com", "vertex"],
+    ["us-central1-aiplatform.googleapis.com", "vertex"],
+    ["us-east5-aiplatform.googleapis.com", "vertex"],
+    ["europe-west4-aiplatform.googleapis.com", "vertex"],
+    ["asia-southeast1-aiplatform.googleapis.com", "vertex"],
+    ["northamerica-northeast1-aiplatform.googleapis.com", "vertex"],
+    ["generativelanguage.googleapis.com", "google"],
+    ["api.deepseek.com", "deepseek"],
+    ["ai-gateway.vercel.sh", "vercel"],
+    ["api.kimi.com", "kimi"],
+    ["api.minimaxi.com", "minimax"],
+    ["api.minimax.io", "minimax"],
+    ["open.bigmodel.cn", "zhipu"],
+    ["token-plan-cn.xiaomimimo.com", "xiaomi"],
+    ["token-plan-sg.xiaomimimo.com", "xiaomi"],
+    ["token-plan-ams.xiaomimimo.com", "xiaomi"],
+    ["opencode.ai", "opencode"],
+    ["api.commandcode.ai", "commandcode"],
+    ["zenmux.ai", "zenmux"],
+    ["api.typesafe.ai", "typesafe"],
+  ];
+
+  for (const [host, expected] of cases) {
+    expect(matchEndpointHost(host)).toBe(expected);
+  }
+});
+
+test("matchEndpointHost rejects lookalikes, spoofed domains, and loose subdomains", () => {
+  const spoofed = [
+    "evil-api.anthropic.com",
+    "api.anthropic.com.evil.com",
+    "anthropic.evil.com",
+    "sub.api.anthropic.com",
+    "api.openai.com.evil.com",
+    "evil-api.openai.com",
+    "openai.evil.com",
+    "my-openai.com",
+    "fake-deepseek.com",
+    "api.deepseek.com.attacker.test",
+    "evil-bedrock-runtime.us-east-1.amazonaws.com",
+    "bedrock-runtime.evil.amazonaws.com",
+    "bedrock-runtime.us-east-1.amazonaws.com.evil.com",
+    "bedrock-runtime.us-east-1.amazonaws.com.cn",
+    "bedrock-runtime.us-east-0.amazonaws.com",
+    "bedrock-runtime.a.b.amazonaws.com",
+    "s3.us-east-1.amazonaws.com",
+    "evil-aiplatform.googleapis.com",
+    "evil.us-central1-aiplatform.googleapis.com",
+    "us-central1-aiplatform.googleapis.com.evil.com",
+    "us-central1-evil.googleapis.com",
+    "storage.googleapis.com",
+    "evil-generativelanguage.googleapis.com",
+    "token-plan-.xiaomimimo.com",
+    "token-plan-evil-host.xiaomimimo.com",
+    "token-plan-a.b.xiaomimimo.com",
+    "evil-token-plan-cn.xiaomimimo.com",
+    "token-plan-cn.xiaomimimo.com.evil.com",
+    "api.minimaxi.com.evil.com",
+    "fake.opencode.ai",
+    "evil.zenmux.ai",
+  ];
+
+  for (const host of spoofed) {
+    expect(matchEndpointHost(host)).toBeNull();
+  }
+});
+
+test("resolvePlanProvider enforces endpoint agreement and blocks conflicts or mixed hosts", () => {
+  // Same provider across multiple official endpoints is allowed.
+  expect(resolvePlanProvider({
+    plan: makePlan({
+      id: "minimax-cn",
+      endpoints: ["https://api.minimaxi.com/anthropic", "https://api.minimax.io/v1"],
+    }),
+  })).toBe("minimax");
+
+  expect(resolvePlanProvider({
+    plan: makePlan({
+      id: "deepseek-direct",
+      endpoints: ["https://api.deepseek.com/anthropic", "https://api.deepseek.com/v1"],
+    }),
+  })).toBe("deepseek");
+
+  // Multi-provider conflict must return null even if ID matches one provider.
+  expect(resolvePlanProvider({
+    plan: makePlan({
+      id: "anthropic-pro",
+      endpoints: ["https://api.anthropic.com", "https://api.openai.com"],
+    }),
+  })).toBeNull();
+
+  // Mixing an official endpoint with a custom/unknown endpoint must return null.
+  expect(resolvePlanProvider({
+    plan: makePlan({
+      id: "anthropic-pro",
+      endpoints: ["https://api.anthropic.com", "https://proxy.example.com/v1"],
+    }),
+  })).toBeNull();
+
+  // Mixing an official endpoint with an invalid/non-HTTPS entry must return null.
+  expect(resolvePlanProvider({
+    plan: makePlan({
+      id: "openai-direct",
+      endpoints: ["https://api.openai.com/v1", "http://api.openai.com/v1"],
+    }),
+  })).toBeNull();
+});
+
+test("conservative ID fallback runs ONLY when endpoints are missing or empty", () => {
+  // Missing / empty / whitespace-only endpoints allow conservative ID fallback.
+  expect(resolvePlanProvider({ plan: makePlan({ id: "anthropic-pro" }) })).toBe("anthropic");
+  expect(resolvePlanProvider({ plan: makePlan({ id: "bedrock-us-east", endpoints: [] }) })).toBe("bedrock");
+  expect(resolvePlanProvider({ plan: makePlan({ id: "openai-direct", endpoints: ["", "   "] }) })).toBe("openai");
+  expect(resolvePlanProvider({ id: "vertex-eu" })).toBe("vertex");
+  expect(resolvePlanProvider({ id: "kimi-code-cn" })).toBe("kimi");
+  expect(resolvePlanProvider({ id: "minimax-cn" })).toBe("minimax");
+  expect(resolvePlanProvider({ id: "opencode-go" })).toBe("opencode");
+  expect(resolvePlanProvider({ id: "zcode" })).toBe("zhipu");
+  expect(resolvePlanProvider({ id: "xiaomi-sg" })).toBe("xiaomi");
+  expect(resolvePlanProvider({ id: "vercel" })).toBe("vercel");
+  expect(resolvePlanProvider({ id: "commandcode" })).toBe("commandcode");
+  expect(resolvePlanProvider({ id: "zenmux" })).toBe("zenmux");
+  expect(resolvePlanProvider({ id: "typesafe-jev" })).toBe("typesafe");
+
+  // Unknown, spoofed, custom, or protocol-label endpoints MUST NOT fall back to ID.
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "anthropic-pro", endpoints: ["https://custom-proxy.example.com"] }),
+  })).toBeNull();
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "openai-direct", endpoints: ["https://api.openai.com.evil.com"] }),
+  })).toBeNull();
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "bedrock-us-east", endpoints: ["https://127.0.0.1:8080"] }),
+  })).toBeNull();
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "anthropic-pro", endpoints: ["anthropic"] }),
+  })).toBeNull();
+  expect(resolvePlanProvider({
+    plan: makePlan({ id: "openai-direct", endpoints: ["openai-chat"] }),
+  })).toBeNull();
+
+  // No inference from model names, protocols, substrings, or excluded relays.
+  const nonMatches = [
+    "claude",
+    "claude-sonnet-4",
+    "gpt-4o",
+    "gemini",
+    "gemini-2.5-flash",
+    "anthropic-messages",
+    "openai-chat",
+    "openai-responses",
+    "openai-decisions",
+    "gemini-decisions",
+    "my-anthropic-mirror",
+    "fake-openai",
+    "not-bedrock",
+    "zenmux-jev",
+    "custom-relay",
+    "",
+  ];
+  for (const id of nonMatches) {
+    expect(matchPlanIdFallback(id)).toBeNull();
+  }
+});
+
+test("every verified glyph carries license attribution and renders offline monochrome SVG", () => {
+  const glyphEntries = Object.entries(PLAN_ICON_GLYPHS) as [PlanProviderId, NonNullable<(typeof PLAN_ICON_GLYPHS)[PlanProviderId]>][];
+  expect(glyphEntries.length).toBeGreaterThanOrEqual(10);
+
+  for (const [provider, glyph] of glyphEntries) {
+    expect(PLAN_PROVIDERS[provider]).toBeDefined();
+    expect(glyph.source.trim().length).toBeGreaterThan(0);
+    expect(glyph.license.trim().length).toBeGreaterThan(0);
+    expect(glyph.viewBox).toMatch(/^\d+ \d+ \d+ \d+$/);
+    expect(glyph.paths.length).toBeGreaterThan(0);
+
+    const html = renderer.renderToHtml(PlanIcon({ id: provider, title: PLAN_PROVIDERS[provider].label }));
+    expect(html).toContain(`data-provider="${provider}"`);
+    expect(html).toContain(`class="gw-plan-icon is-${provider}"`);
+    expect(html).toContain('width="16"');
+    expect(html).toContain('height="16"');
+    expect(html).toContain('fill="currentColor"');
+    expect(html).toContain('role="img"');
+    expect(html).toContain(`<title>${PLAN_PROVIDERS[provider].label}</title>`);
+    expect(html).not.toContain("#pearl-ico-server");
+
+    // Strictly offline and monochrome (no URLs, embedded images, hex/rgb/hsl colors, or plate backgrounds).
+    expect(html).not.toMatch(/https?:\/\//i);
+    expect(html).not.toMatch(/<img|<image|<feImage|xlink:href=/i);
+    expect(html).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    expect(html).not.toMatch(/rgba?\(|hsla?\(/i);
+    expect(html).not.toMatch(/background\s*:/i);
+  }
+});
+
+test("PlanIcon supports custom size/className, decorative defaults, and neutral fallback", () => {
+  const decorative = renderer.renderToHtml(PlanIcon({
+    plan: makePlan({ id: "anthropic-pro", endpoints: ["https://api.anthropic.com"] }),
+    size: 18,
+    className: "extra-cls",
+  }));
+  expect(decorative).toContain('class="gw-plan-icon is-anthropic extra-cls"');
+  expect(decorative).toContain('width="18"');
+  expect(decorative).toContain('height="18"');
+  expect(decorative).toContain('aria-hidden="true"');
+  expect(decorative).not.toContain("role=");
+
+  const unknownFallback = renderer.renderToHtml(PlanIcon({
+    plan: makePlan({ id: "anthropic-pro", endpoints: ["https://custom.example.com"] }),
+    size: 18,
+  }));
+  expect(unknownFallback).toContain('class="gw-plan-icon is-fallback"');
+  expect(unknownFallback).toContain('data-provider="unknown"');
+  expect(unknownFallback).toContain('href="#pearl-ico-server"');
+  expect(unknownFallback).toContain('stroke="currentColor"');
+  expect(unknownFallback).toContain('width="18"');
+  expect(unknownFallback).toContain('height="18"');
+
+  // Recognized presets without a verified compact monochrome glyph fall back cleanly to neutral server icon.
+  for (const glyphless of ["zhipu", "opencode", "commandcode", "zenmux", "typesafe"] as const) {
+    const html = renderer.renderToHtml(PlanIcon({ id: glyphless }));
+    expect(html).toContain('class="gw-plan-icon is-fallback"');
+    expect(html).toContain(`data-provider="${glyphless}"`);
+    expect(html).toContain('href="#pearl-ico-server"');
+  }
+});
+
+test("GatewayPlans renders PlanIcon in list rows (16px) and detail header (18px) with safe fallbacks", () => {
+  const plans: PlanView[] = [
+    makePlan({ id: "anthropic-pro", name: "Anthropic Claude", endpoints: ["https://api.anthropic.com"] }),
+    makePlan({ id: "bedrock-us-east", name: "AWS Bedrock", endpoints: ["https://bedrock-runtime.us-east-1.amazonaws.com"] }),
+    makePlan({ id: "openai-direct", name: "OpenAI Direct", endpoints: ["https://api.openai.com"] }),
+    makePlan({ id: "vertex-eu", name: "Google Vertex AI", endpoints: ["https://europe-west4-aiplatform.googleapis.com"] }),
+    makePlan({ id: "anthropic-spoof", name: "Spoofed Proxy", endpoints: ["https://api.anthropic.com.evil.com"] }),
+    makePlan({ id: "openai-custom", name: "Custom Relay", endpoints: ["https://relay.internal.example/v1"] }),
+  ];
+
+  const prev = selectedPlanId.value;
+  selectedPlanId.value = "anthropic-pro";
+  try {
+    const html = renderer.renderToHtml(GatewayPlans({
+      data: makeSnapshot(plans),
+      actions: noopCallbacks,
+      busy: false,
+    }));
+
+    // List rows render 16px brand icons for official endpoints and fallback for spoofed/custom.
+    expect(html).toContain('class="gw-plan-icon is-anthropic" data-provider="anthropic" width="16" height="16"');
+    expect(html).toContain('class="gw-plan-icon is-bedrock" data-provider="bedrock" width="16" height="16"');
+    expect(html).toContain('class="gw-plan-icon is-openai" data-provider="openai" width="16" height="16"');
+    expect(html).toContain('class="gw-plan-icon is-vertex" data-provider="vertex" width="16" height="16"');
+
+    // Detail header renders 18px icon for the selected plan.
+    expect(html).toContain('class="gw-plan-icon is-anthropic" data-provider="anthropic" width="18" height="18"');
+
+    // Spoofed and custom plans render the neutral fallback icon (never overridden by ID).
+    const fallbackMatches = html.match(/class="gw-plan-icon is-fallback" data-provider="unknown" width="16" height="16"/g) ?? [];
+    expect(fallbackMatches.length).toBe(2);
+
+    // Selecting the spoofed plan shows the neutral fallback at 18px in the detail pane too.
+    selectedPlanId.value = "anthropic-spoof";
+    const spoofHtml = renderer.renderToHtml(GatewayPlans({
+      data: makeSnapshot(plans),
+      actions: noopCallbacks,
+      busy: false,
+    }));
+    expect(spoofHtml).toContain('class="gw-plan-icon is-fallback" data-provider="unknown" width="18" height="18"');
+    expect(spoofHtml).not.toContain('data-provider="anthropic" width="18"');
+  } finally {
+    selectedPlanId.value = prev;
+  }
+});

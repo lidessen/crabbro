@@ -1,4 +1,5 @@
 import { Icon } from "../workbench-icons";
+import { PlanIcon } from "./plan-icon";
 import { mapSignal, signal } from "meowjsx/signal";
 import { theme } from "../../data";
 import {
@@ -1072,7 +1073,10 @@ function PlanDetail({ plan, data, disabled, busy, actions }: {
     <div class="gw-plan-detail-body">
       <header class="gw-plan-detail-head">
         <div class="gw-plan-detail-title">
-          <h2 class="gw-heading">{plan.name}</h2>
+          <h2 class="gw-heading" style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+            <PlanIcon plan={plan} size={18} />
+            <span>{plan.name}</span>
+          </h2>
           <StateBadge state={plan.state} />
         </div>
         {plan.description ? <p class="gw-plan-description">{plan.description}</p> : null}
@@ -1159,7 +1163,10 @@ export function GatewayPlans({ data, actions, busy }: {
                     }}
                   >
                     <span class="gw-plan-row-head">
-                      <span class="gw-plan-row-name">{plan.name}</span>
+                      <span class="gw-plan-row-name" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                        <PlanIcon plan={plan} size={16} />
+                        <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{plan.name}</span>
+                      </span>
                       <StateBadge state={plan.state} />
                     </span>
                     {hasDual && paired.fiveHour && paired.weekly ? (
