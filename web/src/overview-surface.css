@@ -1,16 +1,38 @@
 /* The toolbar and scrolling workspace share one stationary sheet of grain. */
 #app[data-overview-surface] #cb-pearl {
-  --base: #e8ebf0;
-  --sky: #dce6ee;
-  --glow: #fffdf8;
-  --warm: #f3efea;
-  --muted: #565f70;
-  --bad: #a33731;
-  --glass: #ffffff57;
-  --highlight: #ffffffa8;
-  --rim: #ffffffd9;
-  --shade: #2232511c;
-  --focus: #4057c7;
+  --base: #e5eaee;
+  --sky: #d9e3ea;
+  --glow: #f6f4ef;
+  --warm: #eeeae2;
+  --ink: #23323e;
+  --soft: rgb(35 50 62 / .84);
+  --muted: rgb(35 50 62 / .73);
+  --ink-disabled: rgb(35 50 62 / .54);
+  --aqua: #316675;
+  --bad: #8c4942;
+  --focus: #2b5e6d;
+  --surface: #eef1f2;
+  --lift: #e7ecef;
+  --sel: rgb(46 66 78 / .07);
+  --pick: #f3f5f5;
+  --line: rgb(35 50 62 / .11);
+  --mark: rgb(56 76 89 / .34);
+  --glass: rgb(244 246 245 / .4);
+  --glass-quiet: rgb(244 246 245 / .22);
+  --glass-disabled: rgb(244 246 245 / .18);
+  --highlight: rgb(246 247 246 / .66);
+  --accent-soft: color-mix(in srgb, var(--aqua) 11%, var(--glass));
+  --accent-hover: color-mix(in srgb, var(--aqua) 14%, var(--highlight));
+  --rim: rgb(246 247 246 / .85);
+  --rim-rest: rgb(246 247 246 / .26);
+  --shade: rgb(32 48 60 / .11);
+  --shade-rest: rgb(32 48 60 / .033);
+  --shadow-rest: inset 0 1px var(--rim-rest), 0 1px 3px var(--shade-rest);
+  --shadow-active: inset 0 1px var(--rim), 0 1px 3px var(--shade);
+  --switch-off: rgb(48 66 78 / .24);
+  --switch-off-hover: rgb(48 66 78 / .3);
+  --switch-thumb: #f2f3f0;
+  --switch-thumb-on: #f2f3f0;
   --gutter: clamp(18px, 3vw, 42px);
   height: 100vh;
   min-height: 0;
@@ -22,17 +44,37 @@
     linear-gradient(145deg, var(--glow) 25%, var(--base) 80%);
 
   &[data-appearance="night"] {
-    --base: #181a20;
-    --sky: #293443;
-    --glow: #1c2028;
-    --warm: #302b2b;
-    --muted: #afb6c3;
-    --bad: #ffa19a;
-    --glass: #ffffff10;
-    --highlight: #ffffff20;
-    --rim: #ffffff26;
-    --shade: #0004;
-    --focus: #b0bcff;
+    --base: #1a212a;
+    --sky: #283645;
+    --glow: #202934;
+    --warm: #292a31;
+    --ink: #d7dfe6;
+    --soft: rgb(215 223 230 / .84);
+    --muted: rgb(215 223 230 / .73);
+    --ink-disabled: rgb(215 223 230 / .52);
+    --aqua: #78adbd;
+    --bad: #da9f97;
+    --focus: #84b7c7;
+    --surface: #202832;
+    --lift: #242e39;
+    --sel: rgb(214 226 236 / .08);
+    --pick: #2d3844;
+    --line: rgb(214 226 236 / .12);
+    --mark: rgb(186 202 214 / .3);
+    --glass: rgb(214 226 236 / .075);
+    --glass-quiet: rgb(214 226 236 / .038);
+    --glass-disabled: rgb(214 226 236 / .035);
+    --highlight: rgb(214 226 236 / .135);
+    --accent-soft: color-mix(in srgb, var(--aqua) 15%, var(--glass));
+    --accent-hover: color-mix(in srgb, var(--aqua) 18%, var(--highlight));
+    --rim: rgb(214 228 238 / .15);
+    --rim-rest: rgb(214 228 238 / .045);
+    --shade: rgb(14 20 27 / .27);
+    --shade-rest: rgb(14 20 27 / .08);
+    --switch-off: rgb(198 214 226 / .2);
+    --switch-off-hover: rgb(198 214 226 / .26);
+    --switch-thumb: #d5dee5;
+    --switch-thumb-on: #1c2630;
   }
 
   &::before {
@@ -77,30 +119,132 @@
   & .capture { padding-left: 0; }
   & .gw-shell .ico { margin: 0; }
 
-  & :is(.workspace-nav a, .gw-tab, .modes button) {
+  /* Controls rest lightly with subtle translucent fills and ~70% softer rim/shadow. */
+  & :is(.workspace-nav a, .gw-tab) {
+    background: var(--glass-quiet);
+    border: 0;
+    color: var(--muted);
+    box-shadow: var(--shadow-rest);
+  }
+
+  & .modes {
+    background: var(--glass-quiet);
+    border: 0;
+    box-shadow: var(--shadow-rest);
+  }
+
+  & .modes button {
     background: transparent;
+    border: 0;
+    color: var(--muted);
     box-shadow: none;
   }
 
-  & :is(.gw-btn, .gw-link-btn, .typebox, a[aria-current], .modes button[aria-pressed=true]) {
+  & :is(.gw-btn, .gw-link-btn, .typebox) {
     background: var(--glass);
     border: 0;
     color: var(--ink);
-    box-shadow: inset 0 1px var(--rim), 0 1px 3px var(--shade);
+    box-shadow: var(--shadow-rest);
   }
 
-  & :is(.gw-btn-primary, a[aria-current]) {
-    background: color-mix(in srgb, var(--aqua) 10%, var(--glass));
+  & :is(.gw-link-btn, .typebox) {
+    color: var(--soft);
   }
 
-  & :is(a, button:enabled, .typebox):not(.record-control):hover {
+  & .gw-btn-primary {
+    background: var(--accent-soft);
+    color: var(--ink);
+    box-shadow: var(--shadow-rest);
+  }
+
+  & a[aria-current] {
+    background: var(--accent-soft);
+    color: var(--ink);
+    box-shadow: var(--shadow-active);
+  }
+
+  & .modes button[aria-pressed=true] {
     background: var(--highlight);
     color: var(--ink);
+    box-shadow: var(--shadow-active);
+  }
+
+  & .switch-track {
+    background: var(--switch-off);
+    border: 0;
+    box-shadow: var(--shadow-rest);
+  }
+
+  & .switch-thumb {
+    background: var(--switch-thumb);
+    box-shadow: 0 1px 2px var(--shade-rest);
+  }
+
+  & .record-control[aria-checked=true] .switch-track {
+    background: var(--aqua);
+    box-shadow: var(--shadow-active);
+  }
+
+  & .record-control[aria-checked=true] .switch-thumb {
+    background: var(--switch-thumb-on);
+    box-shadow: 0 1px 2px var(--shade);
+  }
+
+  & :is(.gw-btn, .gw-link-btn):disabled {
+    opacity: 1;
+    background: var(--glass-disabled);
+    color: var(--ink-disabled);
+    box-shadow: none;
+  }
+
+  & .record-control:disabled {
+    opacity: 1;
+  }
+
+  & .record-control:disabled .switch-track {
+    background: var(--glass-disabled);
+    box-shadow: none;
+  }
+
+  & .record-control:disabled .switch-thumb {
+    background: var(--ink-disabled);
+    box-shadow: none;
+  }
+
+  & :is(a, button:enabled, .typebox):not(.record-control):hover,
+  & .typebox:focus-within {
+    background: var(--highlight);
+    color: var(--ink);
+    box-shadow: var(--shadow-active);
+  }
+
+  & :is(.gw-btn-primary:enabled, a[aria-current]):not(.record-control):hover {
+    background: var(--accent-hover);
+  }
+
+  & .record-control:enabled:hover .switch-track {
+    background: var(--switch-off-hover);
+    box-shadow: var(--shadow-active);
+  }
+
+  & .record-control:enabled[aria-checked=true]:hover .switch-track {
+    background: color-mix(in srgb, var(--aqua) 88%, var(--highlight));
+    box-shadow: var(--shadow-active);
   }
 
   & :is(a, button:enabled, .typebox):not(.record-control):active {
     background: var(--glass);
-    box-shadow: inset 0 1px 3px var(--shade);
+    box-shadow: var(--shadow-rest);
+  }
+
+  & :is(a[aria-current], .gw-btn-primary:enabled):not(.record-control):active {
+    background: var(--accent-soft);
+    box-shadow: var(--shadow-active);
+  }
+
+  & .modes button[aria-pressed=true]:active {
+    background: var(--highlight);
+    box-shadow: var(--shadow-active);
   }
 
   & :is(a, button):focus-visible, & .typebox:focus-within {
@@ -108,8 +252,12 @@
     outline-offset: 3px;
   }
 
+  & .record-control:focus-visible .switch-track {
+    outline: none;
+  }
+
   @media (prefers-reduced-motion: no-preference) {
-    & :is(a, .gw-btn, .gw-link-btn, .modes button, .typebox) {
+    & :is(a, .gw-btn, .gw-link-btn, .modes, .modes button, .typebox, .switch-track) {
       transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
     }
   }
