@@ -73,20 +73,24 @@ test("Offload renders plan-managed rules read-only and lets file-backed rules be
     ],
   };
   try {
-    const [, , offloadList] = OffloadView().props.children as [VNode, unknown, ReadableSignal<ReadableSignal<VNode>>];
-    const [plan, file, legacy] = offloadList.value.value.props.children as VNode[];
-    const controls = (panel: VNode) => {
-      const [, status, , toggle] = panel.props.children as [VNode, VNode, unknown, VNode | false];
-      return { label: (status.props.children as string[]).join(""), toggle };
-    };
+    const html = createWebRenderer(createRuntime()).renderToHtml(OffloadView());
+    const policies = html.split("<article").slice(1).map(part => part.split("</article>")[0]);
+    const policy = (name: string) => policies.find(part => part.includes(`>${name}</h2>`))!;
+    const plan = policy("Plan rule");
+    expect(plan).toContain(">Enabled · Managed by plan<");
+    expect(plan).not.toContain("<button");
 
-    expect(controls(plan)).toEqual({ label: "Enabled · Managed by plan", toggle: false });
-    expect(controls(file)).toMatchObject({
-      label: "Disabled", toggle: { type: "button", props: { disabled: false, children: [{ type: Icon, props: { name: "switch" } }, "Enable rule"] } },
-    });
-    expect(controls(legacy)).toMatchObject({
-      label: "Enabled", toggle: { type: "button", props: { disabled: false, children: [{ type: Icon, props: { name: "switch" } }, "Disable rule"] } },
-    });
+    for (const [name, state, action] of [
+      ["File rule", "Disabled", "Enable rule"],
+      ["Legacy rule", "Enabled", "Disable rule"],
+    ]) {
+      const row = policy(name);
+      expect(row).toContain(`>${state}<`);
+      expect(row).not.toContain("Managed by plan");
+      expect(row).toContain("#pearl-ico-switch");
+      expect(row).toContain(`>${action}</button>`);
+      expect(row).not.toContain("disabled");
+    }
   } finally {
     snapshot.value = previous;
   }
