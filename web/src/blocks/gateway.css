@@ -734,6 +734,18 @@
   min-width: 0;
 }
 
+@media (min-width: 641px) {
+  #cb-pearl .gw-plans-detail {
+    position: sticky;
+    top: 12px;
+    max-height: calc(100vh - 104px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--mark) transparent;
+  }
+}
+
 #cb-pearl .gw-plan-detail-body {
   display: flex;
   flex-direction: column;
@@ -1560,6 +1572,10 @@
   font: 400 12.5px/18px var(--font);
 }
 
+#cb-pearl .gw-usage-table th:last-child {
+  width: 150px;
+}
+
 #cb-pearl .gw-usage-table[data-narrow="true"] td[data-label] {
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
 }
@@ -1571,6 +1587,7 @@
 #cb-pearl .gw-usage-cell-num {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 #cb-pearl .gw-usage-truncate {

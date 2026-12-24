@@ -16,7 +16,7 @@ interface SettingsState {
 }
 
 const credentialColumns: readonly TableColumn[] = [
-  { id: "name", header: "Credential name", width: 200, resizable: false },
+  { id: "name", header: "Credential name", width: 280, resizable: false },
   { id: "updated", header: "Updated", width: 176, resizable: false },
   { id: "actions", header: "Actions", minWidth: 180, align: "end", resizable: false },
 ];
@@ -139,7 +139,7 @@ export function SettingsView() {
             rows={records.map(record => ({
               id: record.name,
               cells: [
-                <span class="ops-credential-name">{record.name}</span>,
+                <span class="ops-credential-name" title={record.name}>{record.name}</span>,
                 <span class="ops-credential-updated">{updatedAt(record.updatedAt)}</span>,
                 <div class="ops-settings-actions">
                   <button type="button" class="ops-button" disabled={disabled || !!editor} onClick={() => edit({ kind: "update", name: record.name })}>Update</button>

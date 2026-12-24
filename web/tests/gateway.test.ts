@@ -1444,6 +1444,11 @@ test("Gateway Usage breakdown table aligns real numbers and sizes share bars fro
     const { columns, narrow } = table.props as TableProps;
     expect(narrow).toBe("stack");
     expect(columns.every(column => column.resizable === false)).toBe(true);
+    const columnWidths = Object.fromEntries(columns.map(column => [column.id, column.width]));
+    expect(columnWidths.plan).toBeGreaterThanOrEqual(150);
+    expect(columnWidths.model).toBeGreaterThanOrEqual(220);
+    expect(columnWidths.tokens).toBeGreaterThanOrEqual(136);
+    expect(columnWidths.share).toBeLessThanOrEqual(150);
     expect(html).toContain('<table aria-label="Usage breakdown"');
     const labels = [...html.matchAll(/data-label="([^"]+)"/g)].map(([, label]) => label);
     const headers = ["Plan", "Model", "Requests", "Errors", "Tokens", "Share"];
@@ -1492,11 +1497,18 @@ test("Gateway Usage breakdown table aligns real numbers and sizes share bars fro
 test("Gateway Usage CSS constrains numeric columns and long identifiers without overflow", () => {
   const css = readFileSync(new URL("../src/blocks/gateway.css", import.meta.url), "utf8");
   expect(css).toContain('#cb-pearl .gw-usage-table[data-narrow="true"] td[data-label]');
-  expect(css).toContain("#cb-pearl .gw-usage-cell-num {\n  font-family: var(--mono);\n  font-variant-numeric: tabular-nums;");
+  expect(css).toContain("#cb-pearl .gw-usage-cell-num {\n  font-family: var(--mono);\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;");
+  expect(css).toMatch(/#cb-pearl \.gw-usage-table th:last-child \{\n  width: \d+px;\n\}/);
   expect(css).toContain("#cb-pearl .gw-usage-truncate {\n  display: block;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;");
   expect(css).not.toContain("gateway-actions");
   expect(css).not.toContain("gateway-metrics");
   expect(css).not.toContain("gateway-table");
+});
+
+test("Gateway Plans detail pane is viewport-bounded sticky on wide screens only", () => {
+  const css = readFileSync(new URL("../src/blocks/gateway.css", import.meta.url), "utf8");
+  expect(css).toMatch(/@media \(min-width: 641px\) \{\n  #cb-pearl \.gw-plans-detail \{\n    position: sticky;\n    top: 12px;\n    max-height: calc\(100vh - 104px\);\n    overflow-y: auto;/);
+  expect(css).toContain("#cb-pearl .gw-plans,\n  #cb-pearl .gw-routes {\n    grid-template-columns: 1fr;\n  }");
 });
 
 test("Gateway Usage renders honest empty, offline, stale, and window-mismatch states", () => {

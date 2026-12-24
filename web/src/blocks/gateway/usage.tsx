@@ -15,12 +15,12 @@ const count = new Intl.NumberFormat();
 const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
 
 const usageColumns: readonly TableColumn[] = [
-  { id: "plan", header: "Plan", width: 114, resizable: false },
-  { id: "model", header: "Model", width: 166, resizable: false },
-  { id: "requests", header: "Requests", width: 78, align: "end", resizable: false },
-  { id: "errors", header: "Errors", width: 66, align: "end", resizable: false },
-  { id: "tokens", header: "Tokens", width: 78, align: "end", resizable: false },
-  { id: "share", header: "Share", minWidth: 112, resizable: false },
+  { id: "plan", header: "Plan", width: 150, resizable: false },
+  { id: "model", header: "Model", width: 220, resizable: false },
+  { id: "requests", header: "Requests", width: 96, align: "end", resizable: false },
+  { id: "errors", header: "Errors", width: 78, align: "end", resizable: false },
+  { id: "tokens", header: "Tokens", width: 136, align: "end", resizable: false },
+  { id: "share", header: "Share", width: 150, resizable: false },
 ];
 
 function nonNegative(value: number): number {

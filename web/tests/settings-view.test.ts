@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Table, type TableProps } from "meowtail/components";
 import { componentContent } from "./component-content";
 import { afterEach, expect, test } from "bun:test";
@@ -74,6 +75,9 @@ test("lists only credential metadata and preserves stale rows without allowing w
   const table = find(Table) as TableProps;
   expect(table.narrow).toBe("stack");
   expect(table.columns.every(column => column.resizable === false)).toBe(true);
+  expect(table.columns.find(column => column.id === "name")?.width).toBeGreaterThanOrEqual(280);
+  const css = readFileSync(new URL("../src/blocks/operations.css", import.meta.url), "utf8");
+  expect(css).toContain("#cb-pearl .ops-credential-name {\n  display: block;\n  min-width: 0;\n  color: var(--ink);\n  font: 600 13px/18px var(--mono);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}");
   const html = render();
   expect(html).toContain('<table aria-label="Stored credentials"');
   expect([...html.matchAll(/data-label="([^"]+)"/g)].slice(0, 3).map(([, label]) => label))

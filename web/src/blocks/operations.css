@@ -660,8 +660,13 @@
 }
 
 #cb-pearl .ops-credential-name {
+  display: block;
+  min-width: 0;
   color: var(--ink);
   font: 600 13px/18px var(--mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 #cb-pearl .ops-credential-updated {
