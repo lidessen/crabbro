@@ -1,6 +1,57 @@
 import { readFile } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
-import { marked, type Tokens } from "marked";
+import { marked, type Token, type Tokens } from "marked";
+import { createRuntime, h } from "meowjsx";
+import { renderToHtmlWithRuntime } from "meowjsx/web";
+import { Callout, CalloutBody, CalloutTitle, createMeowtail } from "meowtail";
+
+type CalloutTone = "note" | "tip" | "warning" | "danger";
+
+const ADMONITIONS: Readonly<Record<string, { tone: CalloutTone; title: string }>> = {
+  NOTE: { tone: "note", title: "Note" },
+  TIP: { tone: "tip", title: "Tip" },
+  WARNING: { tone: "warning", title: "Warning" },
+  DANGER: { tone: "danger", title: "Danger" },
+  CAUTION: { tone: "danger", title: "Caution" },
+  IMPORTANT: { tone: "note", title: "Important" },
+};
+
+const ADMONITION_MARKER = /^\[!(NOTE|TIP|WARNING|DANGER|CAUTION|IMPORTANT)\](?:[ \t]+([^\n]*))?(?:\n|$)/i;
+
+function stripAdmonitionMarker(tokens: Token[]): { tone: CalloutTone; title: string; bodyTokens: Token[] } | null {
+  const first = tokens[0];
+  if (!first || first.type !== "paragraph") return null;
+  const paragraph = first as Tokens.Paragraph;
+  const match = ADMONITION_MARKER.exec(paragraph.text);
+  if (!match) return null;
+  const spec = ADMONITIONS[match[1].toUpperCase()];
+  if (!spec) return null;
+
+  let remaining = match[0].length;
+  const inlineTokens: Token[] = [];
+  for (const child of paragraph.tokens ?? []) {
+    if (remaining <= 0) {
+      inlineTokens.push(child);
+      continue;
+    }
+    if (remaining >= child.raw.length) {
+      remaining -= child.raw.length;
+      continue;
+    }
+    if (child.type !== "text") return null;
+    const tail = child.raw.slice(remaining);
+    inlineTokens.push({ type: "text", raw: tail, text: tail });
+    remaining = 0;
+  }
+
+  const bodyTokens: Token[] = [];
+  if (inlineTokens.length > 0) {
+    const raw = inlineTokens.map((token) => token.raw).join("");
+    bodyTokens.push({ ...paragraph, raw, text: raw, tokens: inlineTokens });
+  }
+  bodyTokens.push(...tokens.slice(1));
+  return { tone: spec.tone, title: match[2]?.trim() || spec.title, bodyTokens };
+}
 
 export const groups = ["Getting Started", "Reference", "Architecture"] as const;
 export const catalog = [
@@ -55,24 +106,47 @@ export function rewriteMarkdown(markdown: string, source: string, root: string):
   }).join("\n");
 }
 
+export function renderDocMarkdown(body: string): string {
+  const counts = new Map<string, number>();
+  let calloutCount = 0;
+  let runtime: ReturnType<typeof createRuntime> | undefined;
+  const renderer = new marked.Renderer();
+  renderer.heading = function (token: Tokens.Heading): string {
+    const text = this.parser.parseInline(token.tokens);
+    const plain = text.replace(/<[^>]*>/g, "").replace(/&(?:amp|lt|gt|quot|#39);/g, "");
+    const base = plain.toLowerCase().replace(/[^\p{L}\p{N}\p{M}_\-\s]/gu, "").replace(/ /g, "-");
+    let id = base;
+    let count = counts.get(base) ?? 0;
+    while (counts.has(id)) id = `${base}-${++count}`;
+    counts.set(base, count);
+    counts.set(id, counts.get(id) ?? 0);
+    return `<h${token.depth} id="${id}">${text}</h${token.depth}>\n`;
+  };
+  renderer.blockquote = function (token: Tokens.Blockquote): string {
+    const admonition = stripAdmonitionMarker(token.tokens);
+    if (!admonition) return `<blockquote>\n${this.parser.parse(token.tokens)}</blockquote>\n`;
+    const bodyHtml = this.parser.parse(admonition.bodyTokens);
+    runtime ??= createRuntime({ plugins: [createMeowtail()] });
+    const titleId = `callout-title-${++calloutCount}`;
+    const html = renderToHtmlWithRuntime(
+      runtime,
+      h(
+        Callout,
+        { tone: admonition.tone },
+        h(CalloutTitle, { id: titleId }, admonition.title),
+        bodyHtml ? h(CalloutBody, { dangerouslySetInnerHTML: { __html: bodyHtml } }) : null,
+      ),
+    );
+    return `${html}\n`;
+  };
+  return marked.parse(body, { renderer, async: false });
+}
+
 export async function loadDocs(root: string): Promise<Doc[]> {
   return Promise.all(catalog.map(async ([slug, file, title, group]) => {
     const source = resolve(root, file);
     const markdown = rewriteMarkdown(await readFile(source, "utf8"), source, root);
     const body = markdown.replace(/^\s*#\s+[^\n]+\n+/, "");
-    const counts = new Map<string, number>();
-    const renderer = new marked.Renderer();
-    renderer.heading = function (token: Tokens.Heading): string {
-      const text = this.parser.parseInline(token.tokens);
-      const plain = text.replace(/<[^>]*>/g, "").replace(/&(?:amp|lt|gt|quot|#39);/g, "");
-      const base = plain.toLowerCase().replace(/[^\p{L}\p{N}\p{M}_\-\s]/gu, "").replace(/ /g, "-");
-      let id = base;
-      let count = counts.get(base) ?? 0;
-      while (counts.has(id)) id = `${base}-${++count}`;
-      counts.set(base, count);
-      counts.set(id, counts.get(id) ?? 0);
-      return `<h${token.depth} id="${id}">${text}</h${token.depth}>\n`;
-    };
-    return { slug, title, group, markdown, html: await marked.parse(body, { renderer }) };
+    return { slug, title, group, markdown, html: renderDocMarkdown(body) };
   }));
 }

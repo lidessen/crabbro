@@ -2,7 +2,10 @@
 
 ## Enable HTTPS interception
 
-MITM is off by default. Enable it in the desktop app's Daemon page or run `crabbro mitm enable`. An empty allowlist intercepts nothing; use `crabbro mitm allow add <host>` to add a domain pattern. Install the root CA with `crabbro mitm install-ca`, which asks for confirmation before changing the system trust store.
+MITM is off by default. Enable it in the desktop app's Daemon page or run `crabbro mitm enable`. An empty allowlist intercepts nothing; use `crabbro mitm allow add <host>` to add a domain pattern.
+
+> [!WARNING] Installing the root CA changes system trust
+> Install the root CA with `crabbro mitm install-ca`, which asks for confirmation before changing the system trust store.
 
 To persist the policy, save `~/.crabbro/mitm.yaml` beside the control socket:
 
@@ -15,7 +18,8 @@ deny:
   - private.example.com
 ```
 
-The daemon reads this file at startup. Deny takes precedence over allow; runtime MITM commands change the running policy, so update the file to retain those changes. Denied domains remain opaque tunnels. A failed MITM handshake is not downgraded to a tunnel.
+> [!NOTE]
+> The daemon reads `~/.crabbro/mitm.yaml` at startup. Deny takes precedence over allow; runtime MITM commands change the running policy, so update the file to retain those changes. Denied domains remain opaque tunnels. A failed MITM handshake is not downgraded to a tunnel.
 
 ## HTTP/2 and WebSockets
 

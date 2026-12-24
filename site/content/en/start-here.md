@@ -11,7 +11,10 @@ From a checkout with Go 1.27.3 or newer, run:
 crabbro daemon start
 ```
 
-On macOS the installer builds Crabbro.app and links the CLI; on Linux it installs the CLI. It does not trust the MITM CA or change the system proxy. Installer options include `--app-dir ~/Applications`, `--prefix ~/.local/bin`, `--no-cli-link`, `--no-restart`, `--dry-run`, and `--uninstall`.
+On macOS the installer builds Crabbro.app and links the CLI; on Linux it installs the CLI. Installer options include `--app-dir ~/Applications`, `--prefix ~/.local/bin`, `--no-cli-link`, `--no-restart`, `--dry-run`, and `--uninstall`.
+
+> [!NOTE] Safe by default
+> The installer does not trust the MITM CA or change the system proxy.
 
 Alternatively, install the binaries on your PATH:
 
