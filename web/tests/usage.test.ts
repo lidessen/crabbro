@@ -18,8 +18,20 @@ import {
   usageRankingDimension,
   usageRankingExpanded,
   usageRankingSort,
+  usageTableView,
 } from "../src/blocks/gateway/usage";
-import { buildRanking, filterBuckets, nonNegative, normalizeLabel, shareWidth } from "../src/blocks/gateway/usage-model";
+import {
+  buildRanking,
+  cacheHitRate,
+  filterBuckets,
+  nonNegative,
+  normalizeLabel,
+  optionalNumber,
+  shareWidth,
+  sumOptional,
+} from "../src/blocks/gateway/usage-model";
+import { costCoverage, estimateCost, formatUsd, pricingAsOf, rateForModel } from "../src/blocks/gateway/usage-pricing";
+import { getGateway } from "../src/preview-bridge";
 
 const renderer = createWebRenderer(createRuntime());
 const callbacks: GatewayCallbacks = {
@@ -73,6 +85,7 @@ function withUsage<T>(snapshot: GatewaySnapshot, run: () => T): T {
   const prevSort = usageRankingSort.value;
   const prevFilter = usageFilter.value;
   const prevExpanded = usageRankingExpanded.value;
+  const prevView = usageTableView.value;
   gatewaySnapshot.value = snapshot;
   gatewaySection.value = "usage";
   gatewayBusy.value = false;
@@ -81,6 +94,7 @@ function withUsage<T>(snapshot: GatewaySnapshot, run: () => T): T {
   usageRankingSort.value = "tokens";
   usageFilter.value = null;
   usageRankingExpanded.value = false;
+  usageTableView.value = "usage";
   try {
     return run();
   } finally {
@@ -92,6 +106,7 @@ function withUsage<T>(snapshot: GatewaySnapshot, run: () => T): T {
     usageRankingSort.value = prevSort;
     usageFilter.value = prevFilter;
     usageRankingExpanded.value = prevExpanded;
+    usageTableView.value = prevView;
   }
 }
 
@@ -342,7 +357,7 @@ test("Gateway Usage handles empty data, legacy/missing fields, zero totals, and 
     expect(detailRows(GatewayView(callbacks))).toHaveLength(2);
     expect(cellText(detailRows(GatewayView(callbacks))[0], 0)).toBe("Unknown plan");
     expect(cellText(detailRows(GatewayView(callbacks))[0], 1)).toBe("Unknown model");
-    expect(cellText(detailRows(GatewayView(callbacks))[1], 2)).toBe("0");
+    expect(cellText(detailRows(GatewayView(callbacks))[1], 2)).toBe("—");
   });
 
   expect(nonNegative(-4)).toBe(0);
@@ -407,4 +422,274 @@ test("Gateway Usage CSS keeps the single surface, 16px PlanIcon slot, tabular nu
   expect(css).toContain("#cb-pearl .gw-usage .gw-section-bar.gw-usage-bar {");
   expect(source).not.toContain("PlanIcon");
   expect(source).not.toContain("gw-card");
+});
+
+function summaryText(tree: unknown): string {
+  const dl = findNodes(tree, n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"))[0];
+  return collectText(dl).replace(/\s+/g, " ");
+}
+
+function detailColumns(tree: unknown): readonly { id: string; header: string; align?: string; width?: number }[] {
+  const [table] = findNodes(tree, n => n.type === Table);
+  return (table?.props?.columns as readonly { id: string; header: string; align?: string; width?: number }[]) ?? [];
+}
+
+const richBuckets: UsageBucketView[] = [
+  {
+    plan: "Alpha", model: "claude-sonnet-4-5", requests: 80, errors: 2, retries: 3,
+    inputTokens: 1_000_000, outputTokens: 200_000, totalTokens: 1_920_000,
+    cacheReadTokens: 500_000, cacheWriteTokens: 200_000, reasoningTokens: 40_000,
+    avgTtftMs: 320, avgDurationMs: 1_840, avgTokensPerSec: 42.5,
+  },
+  {
+    plan: "Beta", model: "gpt-4.1-mini", requests: 20, errors: 0, retries: 1,
+    inputTokens: 1_000_000, outputTokens: 200_000, totalTokens: 1_700_000,
+    cacheReadTokens: 500_000, reasoningTokens: 50_000,
+    avgTtftMs: 210, avgDurationMs: 980, avgTokensPerSec: 96.4,
+  },
+];
+
+function richSnapshot(overrides: Partial<GatewaySnapshot["usage"]> = {}): GatewaySnapshot {
+  return usageSnapshot({
+    window: "24h",
+    totals: {
+      plan: "", model: "", requests: 100, retries: 4, errors: 2,
+      inputTokens: 2_000_000, outputTokens: 400_000, totalTokens: 3_620_000,
+      cacheReadTokens: 1_000_000, cacheHitRatio: 0.99,
+      // Backend sample-weighted aggregates: NOT the simple mean (42.5 + 96.4) / 2 = 69.45.
+      avgTokensPerSec: 64.2, avgTtftMs: 415, avgDurationMs: 1_670,
+    },
+    buckets: richBuckets,
+    ...overrides,
+  });
+}
+
+test("Gateway Usage 4-group summary uses backend-weighted speed, cache hit denominator, and — for absent fields", () => {
+  withUsage(richSnapshot(), () => {
+    const text = summaryText(GatewayView(callbacks));
+    expect(text).toContain("Total Tokens 3,620,000");
+    expect(text).toContain("Requests 100");
+    expect(text).toContain("Generation Speed 64.2 tok/s");
+    expect(text).toContain("TTFT / 首响应延迟 415 ms");
+    expect(text).toContain("Cache Read Hit Rate 33.3%");
+    expect(text).toContain("Cache Read Tokens 1,000,000");
+    expect(text).toContain("API-Equivalent Estimate $7.67");
+    expect(text).toContain("Coverage 2 / 2 · Priced");
+    expect(text).not.toContain("69.5 tok/s");
+    expect(text).not.toContain("99%");
+    const health = findNodes(GatewayView(callbacks), n => String(n.props?.class ?? "").includes("gw-usage-health"))[0];
+    expect(collectText(health).replace(/\s+/g, " ")).toContain("Retries 4");
+    expect(collectText(health).replace(/\s+/g, " ")).toContain("Errors 2");
+
+    // Missing/null optional fields are never coerced to zero.
+    gatewaySnapshot.value = richSnapshot({
+      totals: {
+        ...richSnapshot().usage.totals,
+        avgTokensPerSec: undefined,
+        avgTtftMs: null as unknown as number,
+        cacheReadTokens: undefined,
+      },
+    });
+    const missing = summaryText(GatewayView(callbacks));
+    expect(missing).toContain("Generation Speed —");
+    expect(missing).toContain("TTFT / 首响应延迟 —");
+    expect(missing).toContain("Cache Read Hit Rate —");
+    expect(missing).toContain("Cache Read Tokens —");
+    expect(missing).toContain("2 / 2 · Priced");
+    expect(missing).not.toContain("0 tok/s");
+    expect(missing).not.toContain("0 ms");
+  });
+
+  // Cache hit rate formula: cacheReadTokens / (inputTokens + cacheReadTokens).
+  expect(cacheHitRate(100, 300)).toBe(0.75);
+  expect(cacheHitRate(0, 0)).toBeNull();
+  expect(cacheHitRate(100, undefined)).toBeNull();
+  expect(cacheHitRate(null, 300)).toBeNull();
+  expect(cacheHitRate(100, -1)).toBeNull();
+  expect(optionalNumber(undefined)).toBeNull();
+  expect(optionalNumber(null)).toBeNull();
+  expect(optionalNumber(Number.NaN)).toBeNull();
+  expect(optionalNumber(-5)).toBeNull();
+  expect(optionalNumber(0)).toBe(0);
+  expect(sumOptional(richBuckets, "cacheWriteTokens")).toBeNull();
+});
+
+test("Gateway Usage pricing uses exact public rates, 1.25x Claude cache write, and no double-counting", () => {
+  // OpenAI: inputTokens excludes cached reads and outputTokens includes reasoning tokens.
+  expect(estimateCost({
+    plan: "p", model: "gpt-4.1-mini", requests: 1, errors: 0,
+    inputTokens: 1_000_000, cacheReadTokens: 500_000, outputTokens: 200_000,
+    reasoningTokens: 50_000, totalTokens: 1_750_000,
+  }).usd).toBeCloseTo(0.77, 8);
+
+  expect(rateForModel("gpt-5.4")?.inputPerM).toBe(2.5);
+  expect(rateForModel("gpt-5.4")?.cacheReadPerM).toBe(0.25);
+  expect(rateForModel("gpt-5.4")?.outputPerM).toBe(15);
+  expect(rateForModel("gpt-5.4-mini")?.outputPerM).toBe(4.5);
+  expect(rateForModel("gpt-5-mini")?.inputPerM).toBe(0.25);
+  expect(rateForModel("gpt-5.2")?.outputPerM).toBe(14);
+
+  // Anthropic Claude: 5-min cache write = 1.25 * $3 = $3.75 per 1M; reasoning stays in output.
+  const claude = estimateCost({
+    plan: "p", model: "claude-sonnet-4-5", requests: 1, errors: 0,
+    inputTokens: 1_000_000, cacheReadTokens: 500_000, cacheWriteTokens: 200_000,
+    outputTokens: 200_000, reasoningTokens: 40_000, totalTokens: 1_940_000,
+  });
+  expect(claude.usd).toBeCloseTo(6.90, 8);
+  expect(claude.basis).toContain("1.25× 5-min cache write");
+  expect(rateForModel("claude-sonnet-4-6")?.inputPerM).toBe(3);
+  expect(rateForModel("claude-haiku-4-5")?.outputPerM).toBe(5);
+  expect(rateForModel("claude-opus-4-6")?.inputPerM).toBe(5);
+
+  // Exact Bedrock / Vertex Sonnet 4.5 aliases found in this repo.
+  for (const alias of ["us.anthropic.claude-sonnet-4-5-v1", "claude-sonnet-4-5@20250929", "anthropic.claude-sonnet-4-5-20250929-v1:0"]) {
+    const estimate = estimateCost({
+      plan: "p", model: alias, requests: 1, errors: 0,
+      inputTokens: 100_000, cacheReadTokens: 20_000, cacheWriteTokens: 10_000,
+      outputTokens: 10_000, totalTokens: 140_000,
+    });
+    expect(estimate.usd).toBeCloseTo(0.4935, 8);
+    expect(estimate.status).toBe("priced");
+  }
+
+  // Unknown models and missing token fields are never guessed or coerced to zero.
+  expect(rateForModel("gpt-5.4-turbo-preview")).toBeNull();
+  expect(estimateCost({ plan: "p", model: "mystery-model-v9", requests: 1, errors: 0,
+    inputTokens: 1000, cacheReadTokens: 100, outputTokens: 100, totalTokens: 1200 }).status).toBe("unpriced");
+  expect(estimateCost({ plan: "p", model: "gpt-4.1-mini", requests: 1, errors: 0,
+    inputTokens: 1000, outputTokens: 100, totalTokens: 1100 })).toMatchObject({
+    status: "unpriced", usd: null, basis: "Unpriced · missing token fields",
+  });
+
+  expect(formatUsd(null)).toBe("—");
+  expect(formatUsd(undefined)).toBe("—");
+  expect(formatUsd(0)).toBe("$0.00");
+  expect(formatUsd(0.0099)).toBe("<$0.01");
+  expect(formatUsd(0.01)).toBe("$0.01");
+  expect(formatUsd(8.67)).toBe("$8.67");
+  expect(costCoverage([]).label).toBe("—");
+  expect(costCoverage([{ usd: null, card: null, status: "unpriced", basis: "" }]).label).toBe("0 / 1 · Unpriced");
+  expect(costCoverage([
+    { usd: 0.77, card: null, status: "priced", basis: "" },
+    { usd: null, card: null, status: "unpriced", basis: "" },
+  ]).label).toBe("1 / 2 · Partial");
+});
+
+test("Gateway Usage renders Partial and Unpriced coverage states with methodology disclosure", () => {
+  const unknown = {
+    plan: "Beta", model: "future-model-unknown", requests: 5, errors: 0,
+    inputTokens: 10_000, cacheReadTokens: 2_000, outputTokens: 1_000, totalTokens: 13_000,
+  };
+  withUsage(richSnapshot({ buckets: [...richBuckets, unknown] }), () => {
+    const tree = GatewayView(callbacks);
+    const text = summaryText(tree);
+    // 6.90 + 0.77 = 7.67 across 3 rows (2 priced).
+    expect(text).toContain("API-Equivalent Estimate $7.67");
+    expect(text).toContain("Coverage 2 / 3 · Partial");
+    const html = renderer.renderToHtml(tree);
+    expect(html).toContain(pricingAsOf);
+    expect(html).toContain("https://developers.openai.com/api/docs/models/");
+    expect(html).toContain("https://platform.claude.com/docs/en/about-claude/pricing");
+    expect(html).toContain("1.25×");
+    expect(html).toContain("not actual billing");
+    buttonByText(tree, "Cost", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
+    const costRows = detailRows(GatewayView(callbacks));
+    expect(costRows).toHaveLength(3);
+    expect(cellText(costRows[0], 2)).toBe("$6.90");
+    expect(cellText(costRows[0], 4)).toContain("1.25× 5-min cache write");
+    expect(cellText(costRows[1], 2)).toBe("$0.77");
+    expect(cellText(costRows[2], 2)).toBe("—");
+    expect(cellText(costRows[2], 4)).toBe("Unpriced · no exact rate");
+  });
+
+  withUsage(richSnapshot({ buckets: [unknown] }), () => {
+    const text = summaryText(GatewayView(callbacks));
+    expect(text).toContain("API-Equivalent Estimate —");
+    expect(text).toContain("Coverage 0 / 1 · Unpriced");
+  });
+});
+
+test("Gateway Usage detail column groups switch Usage, Performance, and Cost without crowding at 1040px", () => {
+  withUsage(richSnapshot(), () => {
+    const initial = GatewayView(callbacks);
+    expect(detailColumns(initial).map(c => c.header)).toEqual([
+      "Plan", "Model", "Requests", "Tokens", "Input", "Output", "Reasoning",
+      "Cache Read", "Cache Write", "Retries", "Errors",
+    ]);
+    expect(detailColumns(initial).reduce((s, c) => s + (c.width ?? 0), 0)).toBeLessThanOrEqual(978);
+    expect(detailColumns(initial).filter(c => c.align === "end").length).toBe(9);
+    const usageRows = detailRows(initial);
+    expect(cellText(usageRows[0], 6)).toBe("40,000");
+    expect(cellText(usageRows[0], 7)).toBe("500,000");
+    expect(cellText(usageRows[0], 8)).toBe("200,000");
+    expect(cellText(usageRows[0], 9)).toBe("3");
+    expect(cellText(usageRows[0], 10)).toBe("2");
+
+    buttonByText(initial, "Performance", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
+    const perf = GatewayView(callbacks);
+    expect(detailColumns(perf).map(c => c.header)).toEqual([
+      "Plan", "Model", "Requests", "Speed (tok/s)", "TTFT", "Avg duration",
+    ]);
+    expect(detailColumns(perf).reduce((s, c) => s + (c.width ?? 0), 0)).toBeLessThanOrEqual(978);
+    const perfRows = detailRows(perf);
+    expect(cellText(perfRows[0], 3)).toBe("42.5 tok/s");
+    expect(cellText(perfRows[0], 4)).toBe("320 ms");
+    expect(cellText(perfRows[0], 5)).toBe("1,840 ms");
+    expect(cellText(perfRows[1], 3)).toBe("96.4 tok/s");
+
+    buttonByText(perf, "Cost", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
+    const cost = GatewayView(callbacks);
+    expect(detailColumns(cost).map(c => c.header)).toEqual([
+      "Plan", "Model", "API-Eq. USD", "Total tokens", "Pricing basis",
+    ]);
+    expect(detailColumns(cost).reduce((s, c) => s + (c.width ?? 0), 0)).toBeLessThanOrEqual(978);
+    expect(cellText(detailRows(cost)[0], 2)).toBe("$6.90");
+    expect(cellText(detailRows(cost)[1], 2)).toBe("$0.77");
+  });
+});
+
+test("Gateway Usage filter scope labels scoped numbers and never averages per-row averages", () => {
+  withUsage(richSnapshot(), () => {
+    const initial = GatewayView(callbacks);
+    expect(summaryText(initial)).toContain("Generation Speed 64.2 tok/s");
+    expect(summaryText(initial)).toContain("TTFT / 首响应延迟 415 ms");
+
+    rankRows(initial)[0]?.props?.onClick?.({} as MouseEvent);
+    const scoped = GatewayView(callbacks);
+    const text = collectText(scoped).replace(/\s+/g, " ");
+    expect(text).toContain("筛选标明范围 · Filtered scope: Plan · Alpha");
+    expect(summaryText(scoped)).toContain("Total Tokens 1,920,000");
+    expect(summaryText(scoped)).toContain("Requests 80");
+    expect(summaryText(scoped)).toContain("Generation Speed —");
+    expect(summaryText(scoped)).toContain("TTFT / 首响应延迟 —");
+    expect(summaryText(scoped)).toContain("Cache Read Hit Rate 33.3%");
+    expect(summaryText(scoped)).toContain("API-Equivalent Estimate $6.90");
+    expect(summaryText(scoped)).toContain("Coverage 1 / 1 · Priced");
+    expect(text).not.toContain("69.5 tok/s");
+    expect(detailRows(scoped).map(row => cellText(row, 0))).toEqual(["Alpha"]);
+
+    const scopeBanner = findNodes(scoped, n => String(n.props?.class ?? "").includes("gw-usage-scope"))[0];
+    const scopeClear = findNodes(scopeBanner, n => n.type === "button")[0];
+    scopeClear?.props?.onClick?.({} as MouseEvent);
+    expect(usageFilter.value).toBeNull();
+    expect(summaryText(GatewayView(callbacks))).toContain("Generation Speed 64.2 tok/s");
+  });
+});
+
+test("Preview bridge usage fixture carries optional performance/token fields while preserving counts and totals", async () => {
+  const gw = await getGateway("24h");
+  expect(gw.usage.buckets).toHaveLength(4);
+  const sum = (field: "requests" | "totalTokens" | "inputTokens" | "outputTokens" | "cacheReadTokens") =>
+    gw.usage.buckets.reduce((total, bucket) => total + (bucket[field] ?? 0), 0);
+  expect(gw.usage.totals.requests).toBe(sum("requests"));
+  expect(gw.usage.totals.totalTokens).toBe(sum("totalTokens"));
+  expect(gw.usage.totals.inputTokens).toBe(sum("inputTokens"));
+  expect(gw.usage.totals.cacheReadTokens).toBe(sum("cacheReadTokens"));
+  expect(gw.usage.buckets.every(b => typeof b.avgTtftMs === "number" &&
+    typeof b.avgDurationMs === "number" && typeof b.avgTokensPerSec === "number" &&
+    typeof b.cacheReadTokens === "number")).toBe(true);
+  const weightedTtft = gw.usage.buckets.reduce((acc, b) => acc + (b.avgTtftMs ?? 0) * b.requests, 0) / sum("requests");
+  expect(gw.usage.totals.avgTtftMs).toBeCloseTo(weightedTtft, 6);
+  expect(gw.usage.totals.avgTokensPerSec).toBeGreaterThan(0);
+  expect(cacheHitRate(gw.usage.totals.inputTokens, gw.usage.totals.cacheReadTokens)).toBeCloseTo(0.4045, 3);
 });

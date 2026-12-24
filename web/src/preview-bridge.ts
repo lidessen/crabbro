@@ -420,6 +420,29 @@ function summarizeUsage(
     }),
     { plan: "", model: "", requests: 0, errors: 0, retries: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheHitRatio },
   );
+  // Offline sample: optional token breakdowns and request-weighted performance aggregates.
+  const sumOptional = (field: "cacheReadTokens" | "cacheWriteTokens" | "reasoningTokens") => {
+    let sum = 0;
+    for (const b of buckets) {
+      const value = b[field];
+      if (typeof value !== "number") return undefined;
+      sum += value;
+    }
+    return sum;
+  };
+  const weight = buckets.reduce((sum, b) => sum + b.requests, 0);
+  const weighted = (field: "avgTtftMs" | "avgDurationMs" | "avgTokensPerSec") =>
+    weight > 0 && buckets.every(b => typeof b[field] === "number")
+      ? buckets.reduce((sum, b) => sum + (b[field] ?? 0) * b.requests, 0) / weight
+      : undefined;
+  Object.assign(totals, {
+    cacheReadTokens: sumOptional("cacheReadTokens"),
+    cacheWriteTokens: sumOptional("cacheWriteTokens"),
+    reasoningTokens: sumOptional("reasoningTokens"),
+    avgTtftMs: weighted("avgTtftMs"),
+    avgDurationMs: weighted("avgDurationMs"),
+    avgTokensPerSec: weighted("avgTokensPerSec"),
+  });
   return { window, totals, buckets, trend: buildPreviewTrend(window, totals, prevTotals) };
 }
 
@@ -437,6 +460,12 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         outputTokens: 38_400,
         totalTokens: 180_400,
         cacheHitRatio: 0.46,
+        cacheReadTokens: 121_000,
+        cacheWriteTokens: 18_000,
+        reasoningTokens: 8_600,
+        avgTtftMs: 420,
+        avgDurationMs: 2_450,
+        avgTokensPerSec: 56.8,
       },
       {
         plan: "bedrock-us-east",
@@ -448,6 +477,12 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         outputTokens: 9_600,
         totalTokens: 44_400,
         cacheHitRatio: 0.31,
+        cacheReadTokens: 15_600,
+        cacheWriteTokens: 3_200,
+        reasoningTokens: 2_100,
+        avgTtftMs: 610,
+        avgDurationMs: 3_120,
+        avgTokensPerSec: 48.2,
       },
       {
         plan: "openai-direct",
@@ -459,6 +494,10 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         outputTokens: 14_900,
         totalTokens: 73_100,
         cacheHitRatio: 0.38,
+        cacheReadTokens: 35_600,
+        avgTtftMs: 260,
+        avgDurationMs: 1_180,
+        avgTokensPerSec: 92.5,
       },
     ],
     0.41,
@@ -477,6 +516,12 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         outputTokens: 485_000,
         totalTokens: 2_425_000,
         cacheHitRatio: 0.44,
+        cacheReadTokens: 1_522_000,
+        cacheWriteTokens: 214_000,
+        reasoningTokens: 118_000,
+        avgTtftMs: 435,
+        avgDurationMs: 2_380,
+        avgTokensPerSec: 58.4,
       },
       {
         plan: "bedrock-us-east",
@@ -488,6 +533,12 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         outputTokens: 108_000,
         totalTokens: 500_000,
         cacheHitRatio: 0.33,
+        cacheReadTokens: 193_000,
+        cacheWriteTokens: 41_000,
+        reasoningTokens: 24_000,
+        avgTtftMs: 625,
+        avgDurationMs: 3_050,
+        avgTokensPerSec: 49.1,
       },
       {
         plan: "openai-direct",
@@ -499,6 +550,10 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         outputTokens: 174_000,
         totalTokens: 864_000,
         cacheHitRatio: 0.36,
+        cacheReadTokens: 388_000,
+        avgTtftMs: 255,
+        avgDurationMs: 1_140,
+        avgTokensPerSec: 94.6,
       },
       {
         plan: "vertex-eu",
@@ -510,6 +565,12 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         outputTokens: 46_000,
         totalTokens: 230_000,
         cacheHitRatio: 0.29,
+        cacheReadTokens: 75_000,
+        cacheWriteTokens: 12_000,
+        reasoningTokens: 10_500,
+        avgTtftMs: 690,
+        avgDurationMs: 3_340,
+        avgTokensPerSec: 45.7,
       },
     ],
     0.39,
@@ -528,6 +589,12 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         outputTokens: 3_210_000,
         totalTokens: 16_050_000,
         cacheHitRatio: 0.42,
+        cacheReadTokens: 9_285_000,
+        cacheWriteTokens: 1_420_000,
+        reasoningTokens: 780_000,
+        avgTtftMs: 430,
+        avgDurationMs: 2_410,
+        avgTokensPerSec: 57.2,
       },
       {
         plan: "bedrock-us-east",
@@ -539,6 +606,12 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         outputTokens: 710_000,
         totalTokens: 3_320_000,
         cacheHitRatio: 0.34,
+        cacheReadTokens: 1_342_000,
+        cacheWriteTokens: 286_000,
+        reasoningTokens: 155_000,
+        avgTtftMs: 620,
+        avgDurationMs: 3_080,
+        avgTokensPerSec: 48.5,
       },
       {
         plan: "openai-direct",
@@ -550,6 +623,10 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         outputTokens: 1_190_000,
         totalTokens: 5_670_000,
         cacheHitRatio: 0.35,
+        cacheReadTokens: 2_412_000,
+        avgTtftMs: 250,
+        avgDurationMs: 1_150,
+        avgTokensPerSec: 96.1,
       },
       {
         plan: "vertex-eu",
@@ -561,6 +638,12 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         outputTokens: 315_000,
         totalTokens: 1_555_000,
         cacheHitRatio: 0.27,
+        cacheReadTokens: 458_000,
+        cacheWriteTokens: 79_000,
+        reasoningTokens: 68_000,
+        avgTtftMs: 675,
+        avgDurationMs: 3_260,
+        avgTokensPerSec: 46.8,
       },
     ],
     0.37,

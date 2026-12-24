@@ -1,4 +1,4 @@
-import { Table, type TableColumn } from "meowtail/components";
+import { Table, type TableColumn, type TableRow } from "meowtail/components";
 import { Icon } from "../workbench-icons";
 import { mapSignal, signal } from "meowjsx/signal";
 import "./usage.css";
@@ -12,63 +12,86 @@ import {
 import { usageWindow } from "../../gateway-store";
 import {
   buildRanking,
+  cacheHitRate,
   filterBuckets,
-  metricValue,
-  nonNegative,
+  formatDuration,
+  formatPercent,
+  formatSpeed,
   normalizeLabel,
+  optionalNumber,
   shareWidth,
+  sumField,
+  sumOptional,
   type RankingItem,
   type UsageRankingDimension,
   type UsageRankingFilter,
   type UsageRankingSort,
 } from "./usage-model";
+import {
+  costCoverage,
+  estimateCost,
+  formatUsd,
+  pricingAsOf,
+  pricingSources,
+  type CostEstimate,
+} from "./usage-pricing";
+
+export type UsageTableView = "usage" | "performance" | "cost";
 
 const windows: readonly UsageWindow[] = ["1h", "24h", "7d"];
+const tableViews: readonly UsageTableView[] = ["usage", "performance", "cost"];
 const rankingLimit = 6;
 const count = new Intl.NumberFormat();
 const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
-const zeroTotals: UsageBucketView = {
-  plan: "", model: "", requests: 0, errors: 0, retries: 0,
-  inputTokens: 0, outputTokens: 0, totalTokens: 0,
-};
 
 /** Local view state survives refreshes; only explicit user interaction writes it. */
 export const usageRankingDimension = signal<UsageRankingDimension>("plans");
 export const usageRankingSort = signal<UsageRankingSort>("tokens");
 export const usageFilter = signal<UsageRankingFilter | null>(null);
 export const usageRankingExpanded = signal(false);
+export const usageTableView = signal<UsageTableView>("usage");
 
+// Column widths keep each group readable within a 1040px viewport (no horizontal crowding).
 const usageColumns: readonly TableColumn[] = [
-  { id: "plan", header: "Plan", width: 160, resizable: false },
-  { id: "model", header: "Model", width: 240, resizable: false },
-  { id: "requests", header: "Requests", width: 90, align: "end", resizable: false },
-  { id: "errors", header: "Errors", width: 76, align: "end", resizable: false },
-  { id: "tokens", header: "Tokens", width: 136, align: "end", resizable: false },
-  { id: "share", header: "Share", width: 148, resizable: false },
+  { id: "plan", header: "Plan", width: 104, resizable: false },
+  { id: "model", header: "Model", width: 160, resizable: false },
+  { id: "requests", header: "Requests", width: 66, align: "end", resizable: false },
+  { id: "tokens", header: "Tokens", width: 92, align: "end", resizable: false },
+  { id: "input", header: "Input", width: 86, align: "end", resizable: false },
+  { id: "output", header: "Output", width: 82, align: "end", resizable: false },
+  { id: "reasoning", header: "Reasoning", width: 82, align: "end", resizable: false },
+  { id: "cacheRead", header: "Cache Read", width: 86, align: "end", resizable: false },
+  { id: "cacheWrite", header: "Cache Write", width: 86, align: "end", resizable: false },
+  { id: "retries", header: "Retries", width: 54, align: "end", resizable: false },
+  { id: "errors", header: "Errors", width: 54, align: "end", resizable: false },
 ];
 
-function ShareBar({ share }: { share: number }) {
-  return (
-    <span class="gw-usage-cell-share">
-      <span class="gw-usage-share-bar" aria-hidden="true">
-        <span class="gw-usage-share-fill" style={{ width: shareWidth(share) }} />
-      </span>
-      <span class="gw-usage-share-pct">{percent.format(share)}</span>
-    </span>
-  );
-}
+const performanceColumns: readonly TableColumn[] = [
+  { id: "plan", header: "Plan", width: 150, resizable: false },
+  { id: "model", header: "Model", width: 250, resizable: false },
+  { id: "requests", header: "Requests", width: 100, align: "end", resizable: false },
+  { id: "speed", header: "Speed (tok/s)", width: 150, align: "end", resizable: false },
+  { id: "ttft", header: "TTFT", width: 130, align: "end", resizable: false },
+  { id: "duration", header: "Avg duration", width: 160, align: "end", resizable: false },
+];
 
-function UsageTotals({ totals }: { totals: UsageBucketView }) {
-  const totalTokens = nonNegative(totals.totalTokens);
-  return (
-    <dl class="gw-usage-totals" aria-label="Usage totals">
-      <div class="gw-usage-total"><dt>Requests</dt><dd>{count.format(nonNegative(totals.requests))}</dd></div>
-      <div class="gw-usage-total"><dt>Retries</dt><dd>{count.format(nonNegative(totals.retries))}</dd></div>
-      <div class="gw-usage-total"><dt>Errors</dt><dd class={nonNegative(totals.errors) > 0 ? "is-error" : undefined}>{count.format(nonNegative(totals.errors))}</dd></div>
-      <div class="gw-usage-total"><dt>Tokens</dt><dd>{count.format(totalTokens)}</dd></div>
-      <div class="gw-usage-total"><dt>Cache hit rate</dt><dd>{totalTokens > 0 ? percent.format(nonNegative(totals.cacheHitRatio)) : "—"}</dd></div>
-    </dl>
-  );
+const costColumns: readonly TableColumn[] = [
+  { id: "plan", header: "Plan", width: 140, resizable: false },
+  { id: "model", header: "Model", width: 220, resizable: false },
+  { id: "usd", header: "API-Eq. USD", width: 130, align: "end", resizable: false },
+  { id: "tokens", header: "Total tokens", width: 120, align: "end", resizable: false },
+  { id: "basis", header: "Pricing basis", width: 240, resizable: false },
+];
+
+const columnsByView: Readonly<Record<UsageTableView, readonly TableColumn[]>> = {
+  usage: usageColumns,
+  performance: performanceColumns,
+  cost: costColumns,
+};
+
+function formatCount(value: number | null | undefined): string {
+  const num = optionalNumber(value);
+  return num === null ? "—" : count.format(num);
 }
 
 function UsageNotices({ data, selected }: { data: GatewaySnapshot; selected: UsageWindow }) {
@@ -194,136 +217,276 @@ function UsageRanking({
   );
 }
 
+function detailTableRows(buckets: readonly UsageBucketView[], view: UsageTableView): TableRow[] {
+  return buckets.map((bucket, index) => {
+    const plan = normalizeLabel(bucket?.plan, "Unknown plan");
+    const model = normalizeLabel(bucket?.model, "Unknown model");
+    const id = `${plan}-${model}-${index}`;
+    if (view === "performance") {
+      return {
+        id,
+        cells: [
+          <span class="gw-usage-truncate gw-usage-plan" title={plan}>{plan}</span>,
+          <code class="gw-usage-truncate gw-usage-model" title={model}>{model}</code>,
+          <span class="gw-usage-cell-num">{formatCount(bucket?.requests)}</span>,
+          <span class="gw-usage-cell-num">{formatSpeed(bucket?.avgTokensPerSec)}</span>,
+          <span class="gw-usage-cell-num">{formatDuration(bucket?.avgTtftMs)}</span>,
+          <span class="gw-usage-cell-num">{formatDuration(bucket?.avgDurationMs)}</span>,
+        ],
+      };
+    }
+    if (view === "cost") {
+      const estimate = estimateCost(bucket);
+      return {
+        id,
+        cells: [
+          <span class="gw-usage-truncate gw-usage-plan" title={plan}>{plan}</span>,
+          <code class="gw-usage-truncate gw-usage-model" title={model}>{model}</code>,
+          <span class={`gw-usage-cell-num${estimate.status === "priced" ? "" : " is-unpriced"}`}>{formatUsd(estimate.usd)}</span>,
+          <span class="gw-usage-cell-num">{formatCount(bucket?.totalTokens)}</span>,
+          <span class="gw-usage-truncate gw-usage-basis" title={estimate.basis}>{estimate.basis}</span>,
+        ],
+      };
+    }
+    return {
+      id,
+      cells: [
+        <span class="gw-usage-truncate gw-usage-plan" title={plan}>{plan}</span>,
+        <code class="gw-usage-truncate gw-usage-model" title={model}>{model}</code>,
+        <span class="gw-usage-cell-num">{formatCount(bucket?.requests)}</span>,
+        <span class="gw-usage-cell-num">{formatCount(bucket?.totalTokens)}</span>,
+        <span class="gw-usage-cell-num">{formatCount(bucket?.inputTokens)}</span>,
+        <span class="gw-usage-cell-num">{formatCount(bucket?.outputTokens)}</span>,
+        <span class="gw-usage-cell-num">{formatCount(bucket?.reasoningTokens)}</span>,
+        <span class="gw-usage-cell-num">{formatCount(bucket?.cacheReadTokens)}</span>,
+        <span class="gw-usage-cell-num">{formatCount(bucket?.cacheWriteTokens)}</span>,
+        <span class="gw-usage-cell-num">{formatCount(bucket?.retries)}</span>,
+        <span class="gw-usage-cell-num">{formatCount(bucket?.errors)}</span>,
+      ],
+    };
+  });
+}
+
+function PricingDisclosure() {
+  return (
+    <details class="gw-usage-disclosure">
+      <summary>API-equivalent methodology &amp; rate sources · as of {pricingAsOf}</summary>
+      <p>
+        Estimates use fixed public direct standard API rates (USD per 1M tokens) matched by exact model ID;
+        unknown models are Unpriced. Subscription and token-pack plans are valued at API-equivalent rates,
+        not actual billing. Excludes cloud provider markups, batch discounts, long-context surcharges, and tool fees.
+        OpenAI inputTokens already excludes cached reads and outputTokens includes reasoning tokens;
+        Claude output tokens include reasoning tokens; Claude 5-minute cache writes assume a 1.25× input price.
+        Rates as of {pricingAsOf}.
+      </p>
+      <p>
+        Sources: {pricingSources.map((source, index) => (
+          <span key={source.label}>
+            {index > 0 ? " · " : ""}
+            <a href={source.href} target="_blank" rel="noreferrer">{source.label}</a>
+          </span>
+        ))}
+      </p>
+    </details>
+  );
+}
+
 export function GatewayUsage({ data, actions, busy }: {
   data: GatewaySnapshot;
   actions: GatewayCallbacks;
   busy: boolean;
 }) {
   return mapSignal(usageWindow, selected => mapSignal(usageRankingDimension, dimension =>
-    mapSignal(usageRankingSort, sort => mapSignal(usageFilter, filter => mapSignal(usageRankingExpanded, expanded => {
-      const usage = data.usage;
-      const window = usage?.window || "";
-      const buckets = usage?.buckets ?? [];
-      const totals = usage?.totals ?? zeroTotals;
-      const tokenTotal = buckets.reduce((sum, bucket) => sum + nonNegative(bucket?.totalTokens), 0);
-      const requestTotal = buckets.reduce((sum, bucket) => sum + nonNegative(bucket?.requests), 0);
-      const shareBasis = tokenTotal > 0 ? "tokens" : "requests";
-      const shareTotal = tokenTotal > 0 ? tokenTotal : requestTotal;
-      const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
-      const items = buildRanking(buckets, dimension, sort);
-      const activeFilter = filter && filter.dimension === dimension && items.some(item => item.key === filter.key)
-        ? filter
-        : null;
-      const detailBuckets = filterBuckets(buckets, activeFilter);
+    mapSignal(usageRankingSort, sort => mapSignal(usageFilter, filter => mapSignal(usageRankingExpanded, expanded =>
+      mapSignal(usageTableView, view => {
+        const usage = data.usage;
+        const window = usage?.window || "";
+        const buckets = usage?.buckets ?? [];
+        const totals = usage?.totals;
+        const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
+        const items = buildRanking(buckets, dimension, sort);
+        const activeFilter = filter && filter.dimension === dimension && items.some(item => item.key === filter.key)
+          ? filter
+          : null;
+        const detailBuckets = filterBuckets(buckets, activeFilter);
 
-      const clearFilter = () => { usageFilter.value = null; };
-      const toggleFilter = (key: string) => {
-        usageFilter.value = activeFilter?.key === key ? null : { dimension, key };
-      };
+        // Summary numbers follow the active filter scope. Backend-weighted speed/TTFT
+        // have no sample weights for a subset, so they are shown as "—" rather than
+        // computing a mathematically invalid average of per-row averages.
+        const scoped = activeFilter !== null;
+        const scopeBuckets = scoped ? detailBuckets : buckets;
+        const scopeEstimates: CostEstimate[] = scopeBuckets.map(estimateCost);
+        const pricedSum = scopeEstimates.reduce((sum, e) => sum + (e.usd ?? 0), 0);
+        const hasPriced = scopeEstimates.some(e => e.status === "priced");
+        const coverage = costCoverage(scopeEstimates);
 
-      return (
-        <div class="gw-usage gw-usage-layout">
-          <div class="gw-section-bar gw-usage-bar">
-            <div class="gw-section-title-group">
-              <Icon name="chart" />
-              <span class="gw-section-label">Usage</span>
-              <span class="gw-pill">{window || "range unconfirmed"}</span>
-            </div>
-            <div class="gw-usage-windows" role="group" aria-label="Usage window">
-              {windows.map(range => (
-                <button
-                  type="button"
-                  class={`gw-usage-window${selected === range ? " is-selected" : ""}`}
-                  aria-pressed={selected === range ? "true" : "false"}
-                  disabled={busy}
-                  key={range}
-                  onClick={() => {
-                    if (range === usageWindow.value) return;
-                    usageWindow.value = range;
-                    usageFilter.value = null;
-                    void actions.onRefresh();
-                  }}
-                >{range}</button>
-              ))}
-            </div>
-          </div>
+        const summaryTokens = scoped
+          ? (detailBuckets.length > 0 ? sumField(detailBuckets, "totalTokens") : null)
+          : optionalNumber(totals?.totalTokens);
+        const summaryRequests = scoped
+          ? (detailBuckets.length > 0 ? sumField(detailBuckets, "requests") : null)
+          : optionalNumber(totals?.requests);
+        const summaryRetries = scoped
+          ? (detailBuckets.length > 0 ? sumField(detailBuckets, "retries") : null)
+          : optionalNumber(totals?.retries);
+        const summaryErrors = scoped
+          ? (detailBuckets.length > 0 ? sumField(detailBuckets, "errors") : null)
+          : optionalNumber(totals?.errors);
+        const summarySpeed = scoped ? null : optionalNumber(totals?.avgTokensPerSec);
+        const summaryTtft = scoped ? null : optionalNumber(totals?.avgTtftMs);
+        const summaryCacheHit = scoped
+          ? cacheHitRate(sumField(detailBuckets, "inputTokens"), sumOptional(detailBuckets, "cacheReadTokens"))
+          : cacheHitRate(optionalNumber(totals?.inputTokens), optionalNumber(totals?.cacheReadTokens));
+        const summaryCacheRead = scoped
+          ? sumOptional(detailBuckets, "cacheReadTokens")
+          : optionalNumber(totals?.cacheReadTokens);
 
-          <UsageNotices data={data} selected={selected} />
+        const clearFilter = () => { usageFilter.value = null; };
+        const toggleFilter = (key: string) => {
+          usageFilter.value = activeFilter?.key === key ? null : { dimension, key };
+        };
 
-          {window ? <UsageTotals totals={totals} /> : null}
-
-          {buckets.length > 0 ? <UsageRanking
-            items={items}
-            dimension={dimension}
-            sort={sort}
-            filter={activeFilter}
-            busy={busy}
-            expanded={expanded}
-            onDimension={next => {
-              if (next === dimension) return;
-              usageRankingDimension.value = next;
-              usageFilter.value = null;
-              usageRankingExpanded.value = false;
-            }}
-            onSort={next => { usageRankingSort.value = next; }}
-            onSelect={toggleFilter}
-            onToggleExpand={() => { usageRankingExpanded.value = !usageRankingExpanded.value; }}
-          /> : null}
-
-          <section class="gw-usage-detail" aria-label="Usage by plan and model">
-            <div class="gw-usage-section-head">
-              <div class="gw-usage-head-group">
-                <span class="gw-usage-section-title">Plan &amp; model breakdown</span>
-                <span class="gw-usage-count">{detailBuckets.length}</span>
+        return (
+          <div class="gw-usage gw-usage-layout">
+            <div class="gw-section-bar gw-usage-bar">
+              <div class="gw-section-title-group">
+                <Icon name="chart" />
+                <span class="gw-section-label">Usage</span>
+                <span class="gw-pill">{window || "range unconfirmed"}</span>
+                <span class="gw-usage-health" aria-label="Retries and errors">
+                  <span>Retries <strong>{formatCount(summaryRetries)}</strong></span>
+                  <span class="gw-usage-health-sep" aria-hidden="true">·</span>
+                  <span class={summaryErrors !== null && summaryErrors > 0 ? "is-error" : undefined}>
+                    Errors <strong>{formatCount(summaryErrors)}</strong>
+                  </span>
+                </span>
               </div>
-              <div class="gw-usage-head-right">
-                {activeFilter ? (
-                  <div class="gw-usage-filter" role="status">
-                    <span class="gw-usage-filter-label">
-                      {activeFilter.dimension === "plans" ? "Plan" : "Model"}: <strong>{activeFilter.key}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      class="gw-usage-filter-clear"
-                      aria-label="Clear filter"
-                      onClick={clearFilter}
-                    >Clear filter ×</button>
+              <div class="gw-usage-windows" role="group" aria-label="Usage window">
+                {windows.map(range => (
+                  <button
+                    type="button"
+                    class={`gw-usage-window${selected === range ? " is-selected" : ""}`}
+                    aria-pressed={selected === range ? "true" : "false"}
+                    disabled={busy}
+                    key={range}
+                    onClick={() => {
+                      if (range === usageWindow.value) return;
+                      usageWindow.value = range;
+                      usageFilter.value = null;
+                      void actions.onRefresh();
+                    }}
+                  >{range}</button>
+                ))}
+              </div>
+            </div>
+
+            <UsageNotices data={data} selected={selected} />
+
+            {activeFilter ? (
+              <div class="gw-usage-scope" role="status">
+                <span class="gw-usage-scope-label">筛选标明范围 · Filtered scope:</span>{" "}
+                <strong>{activeFilter.dimension === "plans" ? "Plan" : "Model"} · {activeFilter.key}</strong>
+                <button type="button" class="gw-usage-filter-clear" aria-label="Clear filter" onClick={clearFilter}>
+                  Clear filter ×
+                </button>
+              </div>
+            ) : null}
+
+            {window ? (
+              <dl class="gw-usage-totals" aria-label="Usage totals">
+                <div class="gw-usage-total">
+                  <dt class="gw-usage-total-label">Total Tokens</dt>
+                  <dd class="gw-usage-total-value">{formatCount(summaryTokens)}</dd>
+                  <dd class="gw-usage-total-sub"><span>Requests</span><span class="gw-usage-total-sub-value">{formatCount(summaryRequests)}</span></dd>
+                </div>
+                <div class="gw-usage-total">
+                  <dt class="gw-usage-total-label">Generation Speed</dt>
+                  <dd class="gw-usage-total-value">{formatSpeed(summarySpeed)}</dd>
+                  <dd class="gw-usage-total-sub"><span>TTFT / 首响应延迟</span><span class="gw-usage-total-sub-value">{formatDuration(summaryTtft)}</span></dd>
+                </div>
+                <div class="gw-usage-total">
+                  <dt class="gw-usage-total-label">Cache Read Hit Rate</dt>
+                  <dd class="gw-usage-total-value">{formatPercent(summaryCacheHit)}</dd>
+                  <dd class="gw-usage-total-sub"><span>Cache Read Tokens</span><span class="gw-usage-total-sub-value">{formatCount(summaryCacheRead)}</span></dd>
+                </div>
+                <div class="gw-usage-total">
+                  <dt class="gw-usage-total-label">API-Equivalent Estimate</dt>
+                  <dd class="gw-usage-total-value">{hasPriced ? formatUsd(pricedSum) : "—"}</dd>
+                  <dd class="gw-usage-total-sub"><span>Coverage</span><span class="gw-usage-total-sub-value">{coverage.label}</span></dd>
+                </div>
+              </dl>
+            ) : null}
+
+            {buckets.length > 0 ? <UsageRanking
+              items={items}
+              dimension={dimension}
+              sort={sort}
+              filter={activeFilter}
+              busy={busy}
+              expanded={expanded}
+              onDimension={next => {
+                if (next === dimension) return;
+                usageRankingDimension.value = next;
+                usageFilter.value = null;
+                usageRankingExpanded.value = false;
+              }}
+              onSort={next => { usageRankingSort.value = next; }}
+              onSelect={toggleFilter}
+              onToggleExpand={() => { usageRankingExpanded.value = !usageRankingExpanded.value; }}
+            /> : null}
+
+            <section class="gw-usage-detail" aria-label="Usage by plan and model">
+              <div class="gw-usage-section-head">
+                <div class="gw-usage-head-group">
+                  <span class="gw-usage-section-title">Plan &amp; model breakdown</span>
+                  <span class="gw-usage-count">{detailBuckets.length}</span>
+                </div>
+                <div class="gw-usage-head-right">
+                  {activeFilter ? (
+                    <div class="gw-usage-filter" role="status">
+                      <span class="gw-usage-filter-label">
+                        {activeFilter.dimension === "plans" ? "Plan" : "Model"}: <strong>{activeFilter.key}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        class="gw-usage-filter-clear"
+                        aria-label="Clear filter"
+                        onClick={clearFilter}
+                      >Clear filter ×</button>
+                    </div>
+                  ) : null}
+                  <div class="gw-usage-seg" role="group" aria-label="Detail columns">
+                    {tableViews.map(group => (
+                      <button
+                        type="button"
+                        key={group}
+                        class={`gw-usage-seg-btn${view === group ? " is-selected" : ""}`}
+                        aria-pressed={view === group ? "true" : "false"}
+                        disabled={busy}
+                        onClick={() => { usageTableView.value = group; }}
+                      >{group === "usage" ? "Usage" : group === "performance" ? "Performance" : "Cost"}</button>
+                    ))}
                   </div>
-                ) : null}
-                <span class="gw-usage-detail-meta">Share of {shareBasis}</span>
+                </div>
               </div>
-            </div>
-            {buckets.length === 0
-              ? <p class="gw-empty">{emptyAnswer("Usage buckets", data.usageFreshness, gatewayOff)}</p>
-              : activeFilter && detailBuckets.length === 0
-                ? <p class="gw-usage-empty-filter">
-                    No usage buckets for {activeFilter.key} in this window.{" "}
-                    <button type="button" class="gw-usage-filter-clear" onClick={clearFilter}>Clear filter</button>
-                  </p>
-                : <Table
-                  className="gw-usage-table"
-                  aria-label="Usage breakdown"
-                  narrow="stack"
-                  columns={usageColumns}
-                  rows={detailBuckets.map((bucket, index) => {
-                    const plan = normalizeLabel(bucket?.plan, "Unknown plan");
-                    const model = normalizeLabel(bucket?.model, "Unknown model");
-                    const shareValue = shareTotal > 0 ? metricValue(bucket, shareBasis) / shareTotal : 0;
-                    return {
-                      id: `${plan}-${model}-${index}`,
-                      cells: [
-                        <span class="gw-usage-truncate gw-usage-plan" title={plan}>{plan}</span>,
-                        <code class="gw-usage-truncate gw-usage-model" title={model}>{model}</code>,
-                        <span class="gw-usage-cell-num">{count.format(nonNegative(bucket?.requests))}</span>,
-                        <span class="gw-usage-cell-num">{count.format(nonNegative(bucket?.errors))}</span>,
-                        <span class="gw-usage-cell-num">{count.format(nonNegative(bucket?.totalTokens))}</span>,
-                        <ShareBar share={Math.min(1, shareValue)} />,
-                      ],
-                    };
-                  })}
-                />}
-          </section>
-        </div>
-      );
-    })))));
+              {buckets.length === 0
+                ? <p class="gw-empty">{emptyAnswer("Usage buckets", data.usageFreshness, gatewayOff)}</p>
+                : activeFilter && detailBuckets.length === 0
+                  ? <p class="gw-usage-empty-filter">
+                      No usage buckets for {activeFilter.key} in this window.{" "}
+                      <button type="button" class="gw-usage-filter-clear" onClick={clearFilter}>Clear filter</button>
+                    </p>
+                  : <Table
+                    className="gw-usage-table"
+                    aria-label="Usage breakdown"
+                    narrow="stack"
+                    columns={columnsByView[view]}
+                    rows={detailTableRows(detailBuckets, view)}
+                  />}
+            </section>
+
+            <PricingDisclosure />
+          </div>
+        );
+      }))))));
 }

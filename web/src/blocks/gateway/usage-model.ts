@@ -22,6 +22,56 @@ export function nonNegative(value: number | null | undefined): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
+/** Preserve absence: never coerce missing, null, negative, or non-finite values to zero. */
+export function optionalNumber(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** Cache hit rate uses cacheReadTokens / (inputTokens + cacheReadTokens). */
+export function cacheHitRate(inputTokens: number | null | undefined, cacheReadTokens: number | null | undefined): number | null {
+  const input = optionalNumber(inputTokens);
+  const cacheRead = optionalNumber(cacheReadTokens);
+  if (input === null || cacheRead === null || input < 0 || cacheRead < 0) return null;
+  const denom = input + cacheRead;
+  return denom > 0 ? cacheRead / denom : null;
+}
+
+/** Sum a required numeric field across buckets. */
+export function sumField(buckets: readonly UsageBucketView[], field: "requests" | "errors" | "retries" | "inputTokens" | "outputTokens" | "totalTokens"): number {
+  return buckets.reduce((sum, bucket) => sum + nonNegative(bucket?.[field]), 0);
+}
+
+/** Sum an optional numeric field; returns null if any bucket is missing it. */
+export function sumOptional(buckets: readonly UsageBucketView[], field: "cacheReadTokens" | "cacheWriteTokens" | "reasoningTokens"): number | null {
+  if (buckets.length === 0) return null;
+  let sum = 0;
+  for (const bucket of buckets) {
+    const value = optionalNumber(bucket?.[field]);
+    if (value === null || value < 0) return null;
+    sum += value;
+  }
+  return sum;
+}
+
+const speedFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const durationFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const percentFormatter = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
+
+export function formatSpeed(value: number | null | undefined): string {
+  const speed = optionalNumber(value);
+  return speed === null ? "—" : `${speedFormatter.format(speed)} tok/s`;
+}
+
+export function formatDuration(value: number | null | undefined): string {
+  const ms = optionalNumber(value);
+  return ms === null ? "—" : `${durationFormatter.format(ms)} ms`;
+}
+
+export function formatPercent(value: number | null | undefined): string {
+  const ratio = optionalNumber(value);
+  return ratio === null ? "—" : percentFormatter.format(ratio);
+}
+
 export function normalizeLabel(value: string | null | undefined, fallback: string): string {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : fallback;
 }

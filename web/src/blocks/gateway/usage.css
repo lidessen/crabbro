@@ -11,14 +11,71 @@
   gap: 10px;
 }
 
-/* Summary metrics: typographic strip with one quiet baseline, no per-cell frames. */
+#cb-pearl .gw-usage-health {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+#cb-pearl .gw-usage-health strong {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--soft);
+}
+
+#cb-pearl .gw-usage-health .is-error,
+#cb-pearl .gw-usage-health .is-error strong {
+  color: var(--bad);
+}
+
+#cb-pearl .gw-usage-health-sep {
+  color: var(--line);
+}
+
+/* Filter scope banner: summary numbers are scoped to the active plan/model. */
+#cb-pearl .gw-usage-scope {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+  padding: 5px 9px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--ink);
+}
+
+#cb-pearl .gw-usage-scope-label {
+  color: var(--muted);
+}
+
+#cb-pearl .gw-usage-scope .gw-usage-filter-clear {
+  margin-inline-start: auto;
+}
+
+/* 4 aligned metric groups: one primary value + one compact secondary value. */
 #cb-pearl .gw-usage .gw-usage-totals {
-  gap: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 22px;
   padding-bottom: 14px;
   border-bottom: 1px solid var(--line);
 }
 
-#cb-pearl .gw-usage .gw-usage-total dt {
+#cb-pearl .gw-usage .gw-usage-total {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+#cb-pearl .gw-usage .gw-usage-total-label {
   font-size: 11px;
   line-height: 15px;
   font-weight: 500;
@@ -26,10 +83,42 @@
   color: var(--muted);
 }
 
-#cb-pearl .gw-usage .gw-usage-total dd {
+#cb-pearl .gw-usage .gw-usage-total-value {
   margin-top: 3px;
-  font: 500 20px/25px var(--font);
+  font: 500 21px/26px var(--font);
+  font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#cb-pearl .gw-usage .gw-usage-total-sub {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted);
+  min-width: 0;
+}
+
+#cb-pearl .gw-usage .gw-usage-total-sub > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#cb-pearl .gw-usage .gw-usage-total-sub-value {
+  flex: none;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--soft);
+  white-space: nowrap;
 }
 
 /* Shared section heading rhythm for the ranking and detail sections. */
@@ -76,7 +165,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Compact segmented switches for dimension and sort. */
+/* Compact segmented switches for dimension, sort, and detail column groups. */
 #cb-pearl .gw-usage-seg {
   display: inline-flex;
   align-items: center;
@@ -107,7 +196,7 @@
   color: var(--ink);
 }
 
-/* Compact horizontal ranking with a 16px leading slot reserved for PlanIcon. */
+/* Compact horizontal ranking with a 16px leading slot reserved for the plan icon. */
 #cb-pearl .gw-usage-rank-list {
   display: flex;
   flex-direction: column;
@@ -285,16 +374,18 @@
 }
 
 #cb-pearl .gw-usage .gw-usage-table th {
-  padding: 6px 10px;
+  padding: 6px 7px;
   border-bottom: 1px solid var(--line);
-  font: 500 11px/15px var(--font);
-  letter-spacing: 0.03em;
+  font: 500 10.5px/14px var(--font);
+  letter-spacing: 0.025em;
   text-transform: uppercase;
   color: var(--muted);
 }
 
 #cb-pearl .gw-usage .gw-usage-table td {
-  padding: 7px 10px;
+  padding: 7px 7px;
+  font-size: 11.5px;
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -304,21 +395,48 @@
   font-variant-numeric: tabular-nums;
 }
 
+#cb-pearl .gw-usage .gw-usage-cell-num {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#cb-pearl .gw-usage .gw-usage-cell-num.is-unpriced {
+  color: var(--muted);
+}
+
+#cb-pearl .gw-usage .gw-usage-basis {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted);
+}
+
 #cb-pearl .gw-usage-table[data-narrow="true"] td[data-label] {
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
 }
 
-#cb-pearl .gw-usage .gw-usage-share-bar {
-  height: 4px;
-  background: var(--sel);
+/* Quiet methodology disclosure below the detail table. */
+#cb-pearl .gw-usage-disclosure {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+  min-width: 0;
 }
 
-#cb-pearl .gw-usage .gw-usage-share-fill {
-  background: color-mix(in srgb, var(--aqua) 55%, var(--mark));
+#cb-pearl .gw-usage-disclosure summary {
+  display: inline-block;
+  color: var(--soft);
+  cursor: pointer;
 }
 
-#cb-pearl .gw-usage .gw-usage-share-pct {
-  width: 44px;
+#cb-pearl .gw-usage-disclosure p {
+  margin: 6px 0 0;
+  max-width: 820px;
+  overflow-wrap: anywhere;
+}
+
+#cb-pearl .gw-usage-disclosure a {
+  color: var(--aqua);
 }
 
 @media (max-width: 760px) {

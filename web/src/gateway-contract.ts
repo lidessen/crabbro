@@ -178,6 +178,12 @@ export interface UsageBucketView {
   outputTokens: number;
   totalTokens: number;
   cacheHitRatio?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+  avgTtftMs?: number;
+  avgDurationMs?: number;
+  avgTokensPerSec?: number;
 }
 
 export interface GatewaySnapshot {

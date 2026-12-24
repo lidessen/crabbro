@@ -1363,10 +1363,6 @@ function usageWindowButtons(tree: unknown): VNode[] {
   return findNodes(tree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-window"));
 }
 
-function usageShareFills(tree: unknown): VNode[] {
-  return findNodes(tree, n => n.type === "span" && String(n.props?.class ?? "").includes("gw-usage-share-fill"));
-}
-
 test("Gateway Usage window switcher exposes aria-pressed, disables when busy, and keeps selection across refreshes", () => {
   withUsageState(detailedUsage, () => {
     let refreshes = 0;
@@ -1412,22 +1408,26 @@ test("Gateway Usage window switcher exposes aria-pressed, disables when busy, an
   });
 });
 
-test("Gateway Usage totals strip uses real production fields and — when totalTokens is zero", () => {
+test("Gateway Usage 4-group summary shows real production fields, retries/errors, and — when absent", () => {
   withUsageState(detailedUsage, () => {
     const tree = GatewayView(makeCallbacks());
     const totals = findNodes(tree, n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"));
     expect(totals).toHaveLength(1);
     const text = collectText(totals[0]);
+    expect(text).toContain("Total Tokens");
+    expect(text).toContain("19,500");
     expect(text).toContain("Requests");
     expect(text).toContain("128");
-    expect(text).toContain("Retries");
-    expect(text).toContain("3");
-    expect(text).toContain("Errors");
-    expect(text).toContain("2");
-    expect(text).toContain("Tokens");
-    expect(text).toContain("19,500");
-    expect(text).toContain("Cache hit rate");
-    expect(text).toContain("42%");
+    expect(text).toContain("Generation Speed");
+    expect(text).toContain("TTFT / 首响应延迟");
+    expect(text).toContain("Cache Read Hit Rate");
+    expect(text).toContain("Cache Read Tokens");
+    expect(text).toContain("API-Equivalent Estimate");
+    expect(text).toContain("Coverage");
+    expect(text).toContain("0 / 2 · Unpriced");
+    expect(collectText(tree)).toContain("Retries");
+    expect(collectText(tree)).toContain("Errors");
+    expect(collectText(tree)).toContain("2");
 
     const zeroTokens = {
       ...detailedUsage,
@@ -1440,13 +1440,13 @@ test("Gateway Usage totals strip uses real production fields and — when totalT
     gatewaySnapshot.value = zeroTokens;
     const zeroText = collectText(findNodes(GatewayView(makeCallbacks()),
       n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"))[0]);
-    expect(zeroText).toContain("Cache hit rate");
+    expect(zeroText).toContain("Cache Read Hit Rate");
     expect(zeroText).toContain("—");
     expect(zeroText).not.toContain("42%");
   });
 });
 
-test("Gateway Usage breakdown table aligns real numbers and sizes share bars from actual token share", () => {
+test("Gateway Usage detail table fits 1040px and aligns real numbers without overflow", () => {
   withUsageState(detailedUsage, () => {
     const tree = GatewayView(makeCallbacks());
     const html = renderer.renderToHtml(tree);
@@ -1454,18 +1454,13 @@ test("Gateway Usage breakdown table aligns real numbers and sizes share bars fro
     const { columns, narrow } = table.props as TableProps;
     expect(narrow).toBe("stack");
     expect(columns.every(column => column.resizable === false)).toBe(true);
-    const columnWidths = Object.fromEntries(columns.map(column => [column.id, column.width]));
-    expect(columnWidths.plan).toBeGreaterThanOrEqual(150);
-    expect(columnWidths.model).toBeGreaterThanOrEqual(220);
-    expect(columnWidths.tokens).toBeGreaterThanOrEqual(136);
-    expect(columnWidths.share).toBeLessThanOrEqual(150);
+    expect(columns.reduce((sum, column) => sum + (column.width ?? 0), 0)).toBeLessThanOrEqual(978);
     expect(html).toContain('<table aria-label="Usage breakdown"');
     const labels = [...html.matchAll(/data-label="([^"]+)"/g)].map(([, label]) => label);
-    const headers = ["Plan", "Model", "Requests", "Errors", "Tokens", "Share"];
+    const headers = columns.map(column => String(column.header));
     expect(labels).toEqual([...headers, ...headers]);
     expect(columns.filter(column => column.align === "end").map(column => column.header))
-      .toEqual(["Requests", "Errors", "Tokens"]);
-    expect(collectText(tree)).toContain("Share of tokens");
+      .toEqual(["Requests", "Tokens", "Input", "Output", "Reasoning", "Cache Read", "Cache Write", "Retries", "Errors"]);
 
     const rows = html.split("<tr data-row-id=").slice(1).map(row => row.split("</tr>")[0]);
     expect(rows).toHaveLength(2);
@@ -1480,27 +1475,9 @@ test("Gateway Usage breakdown table aligns real numbers and sizes share bars fro
     expect(html).not.toContain("undefined");
     expect(html).not.toContain("NaN");
 
-    // 15,000 / 19,500 = 76.9%, 4,500 / 19,500 = 23.1%.
-    const fills = usageShareFills(tree);
+    // Ranking shares still use token totals: 15,000 / 19,500 = 76.9%, 4,500 / 19,500 = 23.1%.
+    const fills = findNodes(tree, n => n.type === "span" && String(n.props?.class ?? "").includes("gw-usage-rank-fill"));
     expect(fills.map(f => (f.props?.style as { width?: string })?.width)).toEqual(["76.9%", "23.1%"]);
-    const shares = findNodes(tree, n => n.type === "span" && String(n.props?.class ?? "").includes("gw-usage-share-pct"));
-    expect(shares.map(s => collectText(s).trim())).toEqual(["76.9%", "23.1%"]);
-
-    // Zero-token buckets fall back to real request share.
-    gatewaySnapshot.value = {
-      ...detailedUsage,
-      usage: {
-        ...detailedUsage.usage,
-        totals: { ...detailedUsage.usage.totals, totalTokens: 0 },
-        buckets: [
-          { ...detailedUsage.usage.buckets![0], requests: 30, totalTokens: 0 },
-          { ...detailedUsage.usage.buckets![1], requests: 10, totalTokens: 0 },
-        ],
-      },
-    };
-    const fallback = GatewayView(makeCallbacks());
-    expect(collectText(fallback)).toContain("Share of requests");
-    expect(usageShareFills(fallback).map(f => (f.props?.style as { width?: string })?.width)).toEqual(["75%", "25%"]);
   });
 });
 
