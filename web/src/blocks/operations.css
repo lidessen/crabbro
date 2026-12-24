@@ -112,3 +112,177 @@
   font-family: var(--font);
   font-variant-numeric: tabular-nums;
 }
+
+/* Rules workspace */
+#cb-pearl .ops-rules-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--lift);
+}
+
+#cb-pearl .ops-rules-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 340px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 12px/16px var(--font);
+}
+
+#cb-pearl .ops-rules-input::placeholder { color: var(--muted); }
+#cb-pearl .ops-rules-input:focus-visible { outline: 2px solid var(--aqua); outline-offset: 1px; }
+
+#cb-pearl .ops-rules-filters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+#cb-pearl .ops-rules-filter {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: 500 12px/16px var(--font);
+  cursor: pointer;
+}
+
+#cb-pearl .ops-rules-filter:hover {
+  color: var(--ink);
+  background: var(--sel);
+}
+
+#cb-pearl .ops-rules-filter[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: var(--edge);
+}
+
+#cb-pearl .ops-rules-filter:focus-visible {
+  outline: 2px solid var(--aqua);
+  outline-offset: 2px;
+}
+
+#cb-pearl .ops-rules-count {
+  margin-left: auto;
+  flex: none;
+  font: 11px/16px var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+#cb-pearl .ops-rules-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+#cb-pearl .ops-rules-table-wrap {
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+#cb-pearl .ops-rules-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+#cb-pearl .ops-rules-table th {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font: 600 11px/16px var(--font);
+  text-align: left;
+  white-space: nowrap;
+}
+
+#cb-pearl .ops-rules-table td {
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--soft);
+  font: 12px/18px var(--font);
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+#cb-pearl .ops-rules-table tbody tr:hover { background: var(--lift); }
+
+#cb-pearl .ops-rules-table th:first-child,
+#cb-pearl .ops-rules-table td:first-child { padding-left: 20px; }
+
+#cb-pearl .ops-rules-table th:last-child,
+#cb-pearl .ops-rules-table td:last-child { padding-right: 20px; }
+
+#cb-pearl .ops-rules-col-status { width: 96px; }
+#cb-pearl .ops-rules-col-priority { width: 72px; }
+#cb-pearl .ops-rules-col-source { width: 124px; }
+#cb-pearl .ops-rules-col-action { width: 176px; }
+
+#cb-pearl .ops-rules-table .ops-rules-col-priority,
+#cb-pearl .ops-rules-table .ops-rules-priority {
+  text-align: right;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+#cb-pearl .ops-rules-table .ops-rules-col-action { text-align: right; }
+
+#cb-pearl .ops-rules-name {
+  display: block;
+  font: 600 13px/18px var(--font);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+#cb-pearl .ops-rules-id {
+  display: block;
+  margin-top: 1px;
+  font: 11px/15px var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+#cb-pearl .ops-rules-source {
+  display: inline-block;
+  color: var(--soft);
+}
+
+#cb-pearl .ops-rules-action {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 28px;
+}
+
+#cb-pearl .ops-rules-readonly {
+  font: 500 11px/16px var(--font);
+  color: var(--muted);
+  text-align: right;
+}
+
+@media (max-width: 700px) {
+  #cb-pearl .ops-rules-toolbar { padding: 10px 14px; }
+  #cb-pearl .ops-rules-input { max-width: none; }
+  #cb-pearl .ops-rules-table th:first-child,
+  #cb-pearl .ops-rules-table td:first-child { padding-left: 14px; }
+  #cb-pearl .ops-rules-table th:last-child,
+  #cb-pearl .ops-rules-table td:last-child { padding-right: 14px; }
+}
