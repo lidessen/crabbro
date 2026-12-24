@@ -26,6 +26,12 @@ const badSummaryWithGrant: ProviderResetCouponSummary = {
   grantType: "PROMO",
 };
 
+const badCouponWithNumericID: ProviderResetCoupon = {
+  scope: "fiveHour",
+  // @ts-expect-error recordId must be a string to preserve >53-bit IDs
+  recordId: 42,
+};
+
 const quota: ProviderQuotaResult = {
   planTier: "pro",
   resets: [summary],
@@ -66,5 +72,6 @@ const plugin: Plugin = {
 
 void badSummaryWithID;
 void badSummaryWithGrant;
+void badCouponWithNumericID;
 void manifest;
 void plugin;

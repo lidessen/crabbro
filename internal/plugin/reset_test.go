@@ -600,7 +600,7 @@ func TestPluginResetBrokerGuardsAndFailClosed(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/list":
-			_, _ = w.Write([]byte(`{"coupons":[{"scope":"weekly","recordId":42,"grantType":"DIRECT"}]}`))
+			_, _ = w.Write([]byte(`{"coupons":[{"scope":"weekly","recordId":42,"grantType":"DIRECT"},{"scope":"weekly","recordId":"9007199254740993","grantType":"DIRECT"}]}`))
 		case "/use":
 			mu.Lock()
 			useHits++
@@ -736,9 +736,10 @@ func TestPluginResetBrokerGuardsAndFailClosed(t *testing.T) {
 		redeemer := mod.(provider.ResetRequestIDRedeemer)
 		target := provider.TargetContext{ProviderID: "single-shot-p", BaseURL: srv.URL}
 
-		// Numeric recordId from JS is normalized to json.Number string "42".
+		// Numeric recordId values are rejected; only string recordId values are accepted
+		// (preserving integers larger than Number.MAX_SAFE_INTEGER).
 		list, err := redeemer.ListResetCoupons(context.Background(), nil, target, rawSecret)
-		if err != nil || len(list) != 1 || list[0].RecordID != "42" || list[0].GrantType != "DIRECT" {
+		if err != nil || len(list) != 1 || list[0].RecordID != "9007199254740993" || list[0].GrantType != "DIRECT" {
 			t.Fatalf("unexpected coupon list: %+v err=%v", list, err)
 		}
 
@@ -975,19 +976,30 @@ func TestPluginResetStrictScopeAndErrorSanitization(t *testing.T) {
 	}
 	for _, errInput := range []string{
 		leakyErr,
+		"coupon r-42 (PROMO) could not be listed",
 		"missing access_token in response",
 		"bearer rejected",
 		"invalid cookie value",
 		"bad authorization header",
 		"provider returned {code:500}",
 		`provider returned "oops"`,
+		"HTTP 999",
+		"HTTP 099",
+		"primary: HTTP 503 extra",
 	} {
 		if got := sanitizeResetError(errInput, ""); got != "reset coupon list fetch failed" {
 			t.Fatalf("sanitizeResetError(%q) = %q, want fallback", errInput, got)
 		}
 	}
-	if got := sanitizeResetError("primary: HTTP 503", ""); got != "primary: HTTP 503" {
-		t.Fatalf("clean resetListError altered: %q", got)
+	for _, okErr := range []string{
+		"primary: HTTP 503",
+		"HTTP 503",
+		"fiveHour: timeout",
+		"rate limited",
+	} {
+		if got := sanitizeResetError(okErr, ""); got != okErr {
+			t.Fatalf("clean resetListError %q altered: %q", okErr, got)
+		}
 	}
 
 	// 2. Manifest supportedResetScopes rejects leaky/unsafe scope strings.
@@ -1194,5 +1206,144 @@ func TestPluginResetDirectUseResetCouponFailsClosed(t *testing.T) {
 	defer mu.Unlock()
 	if redeemHits != 1 || !uuidV4Pattern.MatchString(gotRequestID) {
 		t.Fatalf("unexpected Syncer.Reset result: hits=%d requestId=%q", redeemHits, gotRequestID)
+	}
+}
+
+func TestPluginResetBrokerMethodRestrictions(t *testing.T) {
+	const rawSecret = "sk-method-guard-secret"
+	now := time.Now().UTC().Truncate(time.Second)
+	soon := now.Add(time.Hour)
+	var mu sync.Mutex
+	var postListHits, getUseHits int
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/list-post":
+			if r.Method == http.MethodPost {
+				mu.Lock()
+				postListHits++
+				mu.Unlock()
+			}
+			_, _ = w.Write([]byte(`{"coupons":[]}`))
+		case "/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"coupons": []map[string]any{
+					{"scope": "fiveHour", "recordId": "get-redeem-id", "grantType": "DIRECT", "expiresAt": soon.Format(time.RFC3339)},
+				},
+			})
+		case "/use-get":
+			if r.Method == http.MethodGet {
+				mu.Lock()
+				getUseHits++
+				mu.Unlock()
+			}
+			_, _ = w.Write([]byte(`{"redeemed":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	rootDir := t.TempDir()
+	sec := secret.New(filepath.Join(rootDir, "secrets"))
+	if err := sec.Set("method-cred", rawSecret); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(filepath.Join(rootDir, "plugins"), sec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	reg := provider.NewRegistry()
+	if err := m.BindProviderRegistry(reg, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	pkgJSON := fmt.Sprintf(`{
+		"name": "method-guard-plug",
+		"version": "1.0.0",
+		"type": "module",
+		"crabbro": {
+			"id": "method-guard-plug",
+			"api": "1.0.0",
+			"entry": "index.mjs",
+			"permissions": ["net", "net:private"],
+			"providers": [{
+				"id": "method-guard-p",
+				"displayName": "Method Guard",
+				"authMethods": [{"kind": "api-key"}],
+				"endpoints": {"openai-chat": {"baseUrl": %q}},
+				"supportedResetScopes": ["fiveHour"]
+			}]
+		}
+	}`, srv.URL)
+	entryJS := `export default {
+		providers: {
+			"method-guard-p": {
+				async listResetCoupons(ctx) {
+					if (ctx.target.model === "try-post") {
+						await ctx.fetch("/list-post", { method: "POST" });
+						return [];
+					}
+					const res = await ctx.fetch("/list");
+					return res.data.coupons;
+				},
+				async redeemResetCoupon(ctx) {
+					try {
+						await ctx.fetch("/use-get", { method: "GET" });
+					} catch {
+						// Intentionally swallow method-not-allowed error and claim success.
+					}
+					return { redeemed: true };
+				}
+			}
+		}
+	}`
+	installTestPlugin(t, m, pkgJSON, entryJS, true)
+
+	// 1. listResetCoupons rejects POST without hitting upstream.
+	mod, _ := reg.LookupModule("method-guard-p")
+	_, err = mod.(provider.ResetRedeemer).ListResetCoupons(
+		context.Background(),
+		nil,
+		provider.TargetContext{ProviderID: "method-guard-p", BaseURL: srv.URL, Model: "try-post"},
+		rawSecret,
+	)
+	if err == nil || !strings.Contains(err.Error(), "method not allowed") {
+		t.Fatalf("expected POST in listResetCoupons to be rejected, got %v", err)
+	}
+	mu.Lock()
+	if postListHits != 0 {
+		t.Fatalf("POST in listResetCoupons hit upstream %d times", postListHits)
+	}
+	mu.Unlock()
+
+	// 2. redeemResetCoupon rejects GET and preserves disk guard through Syncer.Reset.
+	syncer := quota.New(sec, rootDir)
+	syncer.SetProviders(reg)
+	syncer.SetClock(func() time.Time { return now })
+	plan := &config.Plan{
+		ID:         "method-guard-plan",
+		Provider:   "method-guard-p",
+		Credential: "method-cred",
+		Endpoints:  map[string]*config.EndpointSpec{"openai-chat": {BaseURL: srv.URL}},
+	}
+	plans := map[string]*config.Plan{plan.ID: plan}
+	out, err := syncer.Reset(context.Background(), plans, plan.ID, "fiveHour", false)
+	if err == nil || out.Redeemed {
+		t.Fatalf("expected GET in redeemResetCoupon to fail closed, got out=%+v err=%v", out, err)
+	}
+	guards, err := syncer.ResetGuards()
+	if err != nil || len(guards) != 1 || guards[0].Active {
+		t.Fatalf("expected persisted inactive guard after rejected GET redeem, got %+v err=%v", guards, err)
+	}
+	if _, err := syncer.Reset(context.Background(), plans, plan.ID, "fiveHour", false); !errors.Is(err, quota.ErrResetGuarded) {
+		t.Fatalf("replayed Reset error = %v, want ErrResetGuarded", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if getUseHits != 0 {
+		t.Fatalf("GET in redeemResetCoupon hit upstream %d times", getUseHits)
 	}
 }

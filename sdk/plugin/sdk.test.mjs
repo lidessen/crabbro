@@ -57,14 +57,15 @@ test("runListResetCoupons and runRedeemResetCoupon dispatch with target, coupon,
   };
 
   const target = { providerId: "partner", planId: "p1", credentialRef: "c1", protocol: "openai-chat", baseUrl: "https://partner.example", model: "" };
+  const largeId = "9007199254740993";
   const coupons = await runListResetCoupons(plugin, "partner", {
     target,
     fetch: async (url) => {
       assert.equal(url, "/resets/list");
-      return { status: 200, body: "{}", data: { coupons: [{ scope: "weekly", recordId: "7001", grantType: "DIRECT" }] } };
+      return { status: 200, body: "{}", data: { coupons: [{ scope: "weekly", recordId: largeId, grantType: "DIRECT" }] } };
     },
   });
-  assert.deepEqual(coupons, [{ scope: "weekly", recordId: "7001", grantType: "DIRECT" }]);
+  assert.deepEqual(coupons, [{ scope: "weekly", recordId: largeId, grantType: "DIRECT" }]);
 
   const reqId = "123e4567-e89b-42d3-a456-426614174000";
   const redeemed = await runRedeemResetCoupon(plugin, "partner", {
@@ -74,14 +75,14 @@ test("runListResetCoupons and runRedeemResetCoupon dispatch with target, coupon,
     fetch: async (url, opts) => {
       assert.equal(url, "/resets/use");
       assert.equal(opts.method, "POST");
-      assert.deepEqual(JSON.parse(opts.body), { recordId: "7001", requestId: reqId });
+      assert.deepEqual(JSON.parse(opts.body), { recordId: largeId, requestId: reqId });
       return { status: 200, body: "{}", data: { ok: true } };
     },
   });
   assert.deepEqual(redeemed, { redeemed: true });
   assert.deepEqual(calls, [
     ["list", "partner"],
-    ["redeem", "7001", reqId],
+    ["redeem", largeId, reqId],
   ]);
 });
 

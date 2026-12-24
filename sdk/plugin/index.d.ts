@@ -95,7 +95,7 @@ export interface ProviderResetCouponSummary {
 
 export interface ProviderResetCoupon {
   scope: string;
-  recordId: string | number;
+  recordId: string;
   grantType?: string;
   expiresAt?: string | number;
 }
