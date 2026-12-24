@@ -61,7 +61,7 @@ function credentialEditor(editor: Editor) {
     return <div class="ops-settings-editor">
       <strong>Delete credential “{editor.name}”?</strong>
       <div class="ops-settings-actions">{cancel}
-        <button class="ops-button ops-settings-danger" onClick={() => mutate(editor, () => deleteSecret(editor.name))}>
+        <button type="button" class="ops-button ops-settings-danger" onClick={() => mutate(editor, () => deleteSecret(editor.name))}>
           <Icon name="trash"/>Confirm delete
         </button>
       </div>
@@ -89,7 +89,7 @@ function credentialEditor(editor: Editor) {
       : <strong>Update “{editor.name}”</strong>}
     <label>New API key value<input name="value" type="password" autocomplete="new-password" required/></label>
     <div class="ops-settings-actions">{cancel}
-      <button type="submit" class="ops-button"><Icon name="save"/>Save</button>
+      <button type="submit" class="ops-button ops-button-primary"><Icon name="save"/>Save</button>
     </div>
   </form>;
 }
@@ -105,9 +105,14 @@ export function SettingsView() {
       const disabled = freshness !== "fresh" || !!pending;
       return <>
         <header class="ops-header">
-          <h1 class="ops-title"><ViewIcon view="settings"/>Stored credentials</h1>
-          <button class="ops-button" disabled={disabled || !!editor} onClick={() => edit({ kind: "add" })}>Add credential</button>
-          <button class="ops-button" disabled={!!pending || !!editor} onClick={() => refreshSettings()}><Icon name="replay"/>Refresh</button>
+          <div class="ops-heading">
+            <h1 class="ops-title"><ViewIcon view="settings"/>Stored credentials</h1>
+            <p class="ops-subtitle">API keys stored securely by crabbrod. Secret values are never displayed.</p>
+          </div>
+          <div class="ops-actions">
+            <button type="button" class="ops-button ops-button-primary" disabled={disabled || !!editor} onClick={() => edit({ kind: "add" })}>Add credential</button>
+            <button type="button" class="ops-button" disabled={!!pending || !!editor} onClick={() => refreshSettings()}><Icon name="replay"/>Refresh</button>
+          </div>
         </header>
         {editor && credentialEditor(editor)}
         <div role="status" class={error ? "ops-settings-status ops-error" : "ops-settings-status"}>
@@ -115,18 +120,18 @@ export function SettingsView() {
         </div>
         {freshness === "stale" && <p class="ops-message ops-error">Refresh failed. Showing the last successful result.</p>}
         {records.length === 0
-          ? !pending && <p class="ops-message">{freshness === "unknown" ? "Credentials are unavailable until crabbrod answers." : emptyAnswer("Credentials", freshness)}</p>
-          : <table class="ops-settings-table">
+          ? !pending && <p class="ops-empty">{freshness === "unknown" ? "Credentials are unavailable until crabbrod answers." : emptyAnswer("Credentials", freshness)}</p>
+          : <div class="ops-table-wrap"><table class="ops-settings-table">
             <thead><tr><th>Credential name</th><th>Updated</th><th>Actions</th></tr></thead>
             <tbody>{records.map(record => <tr>
               <th scope="row">{record.name}</th>
               <td>{updatedAt(record.updatedAt)}</td>
               <td><div class="ops-settings-actions">
-                <button class="ops-button" disabled={disabled || !!editor} onClick={() => edit({ kind: "update", name: record.name })}>Update</button>
-                <button class="ops-button" disabled={disabled || !!editor} onClick={() => edit({ kind: "delete", name: record.name })}><Icon name="trash"/>Delete</button>
+                <button type="button" class="ops-button" disabled={disabled || !!editor} onClick={() => edit({ kind: "update", name: record.name })}>Update</button>
+                <button type="button" class="ops-button" disabled={disabled || !!editor} onClick={() => edit({ kind: "delete", name: record.name })}><Icon name="trash"/>Delete</button>
               </div></td>
             </tr>)}</tbody>
-          </table>}
+          </table></div>}
       </>;
     })}
   </section>;

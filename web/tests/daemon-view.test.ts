@@ -359,8 +359,11 @@ test("operations.css preserves Offload/Rules styles, scopes all selectors under 
   }
 
   const allowedVars = new Set([
-    "--ink", "--muted", "--soft", "--surface", "--lift", "--sel",
-    "--line", "--aqua", "--bad", "--edge", "--font", "--mono",
+    "--ink", "--muted", "--soft", "--ink-disabled",
+    "--glass", "--glass-quiet", "--glass-disabled", "--highlight",
+    "--accent-soft", "--accent-hover", "--shadow-rest", "--shadow-active",
+    "--line", "--mark", "--aqua", "--bad", "--focus",
+    "--gutter", "--font", "--mono",
   ]);
   for (const [, name] of stripped.matchAll(/var\((--[a-z0-9-]+)\)/g)) {
     expect(allowedVars.has(name)).toBe(true);

@@ -99,19 +99,24 @@ async function refreshRules(ruleToToggle?: RuleRecord) {
 }
 
 export function RulesView() {
-  return <section class="ops-page" aria-label="Rules">
+  return <section class="ops-page ops-rules" aria-label="Rules">
     <header class="ops-header">
-      <h1 class="ops-title"><ViewIcon view="rules"/>Rules</h1>
-      {mapSignal(busy, pending => <button type="button" class="ops-button" disabled={pending} onClick={() => refreshRules()}>
-        <Icon name="replay"/>Refresh
-      </button>)}
-      <a class="ops-button" href="#offload"><ViewIcon view="offload"/>Offload</a>
+      <div class="ops-heading">
+        <h1 class="ops-title"><ViewIcon view="rules"/>Rules</h1>
+        <p class="ops-subtitle">Priority order, ownership source, and active state for proxy rules.</p>
+      </div>
+      <div class="ops-actions">
+        {mapSignal(busy, pending => <button type="button" class="ops-button" disabled={pending} onClick={() => refreshRules()}>
+          <Icon name="replay"/>Refresh
+        </button>)}
+        <a class="ops-button" href="#offload"><ViewIcon view="offload"/>Offload</a>
+      </div>
     </header>
     {mapSignal(feedback, message => message && <p class="ops-message ops-error" role="alert">{message}</p>)}
     {mapSignal(snapshot, data => {
-      if (!data.connected) return <p class="ops-message" role="status">Offline · Connect to crabbrod to see rules.</p>;
-      if (!data.rulesAvailable) return <p class="ops-message" role="status">Rules are unavailable. Refresh to try again.</p>;
-      if (!data.rules.length) return <p class="ops-message" role="status">No rules reported.</p>;
+      if (!data.connected) return <p class="ops-empty" role="status">Offline · Connect to crabbrod to see rules.</p>;
+      if (!data.rulesAvailable) return <p class="ops-empty" role="status">Rules are unavailable. Refresh to try again.</p>;
+      if (!data.rules.length) return <p class="ops-empty" role="status">No rules reported.</p>;
 
       const rules = data.rules as RuleRecord[];
       return <>
@@ -154,7 +159,7 @@ export function RulesView() {
         {mapSignal(query, q => mapSignal(statusFilter, currentStatus => {
           const visible = filterRules(rules, data.offloads, q, currentStatus);
           if (!visible.length) {
-            return <div class="ops-message ops-rules-empty" role="status">
+            return <div class="ops-empty ops-rules-empty" role="status">
               <span>No rules match the current filter.</span>
               <button type="button" class="ops-button" onClick={() => {
                 query.value = "";

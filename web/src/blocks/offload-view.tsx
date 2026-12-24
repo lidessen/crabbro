@@ -64,51 +64,71 @@ function latestHits(requests: Request[]) {
 }
 
 export function OffloadView() {
-  return <section class="ops-page" aria-label="Offload">
+  return <section class="ops-page ops-offload" aria-label="Offload">
     <header class="ops-header">
-      <h1 class="ops-title"><ViewIcon view="offload"/>Offload</h1>
-      {mapSignal(busy, pending => <button class="ops-button" disabled={pending} onClick={() => refreshOffload()}>
-        <Icon name="replay"/>Refresh
-      </button>)}
-      <a class="ops-button" href="#rules"><ViewIcon view="rules"/>Rules</a>
+      <div class="ops-heading">
+        <h1 class="ops-title"><ViewIcon view="offload"/>Offload</h1>
+        <p class="ops-subtitle">Routes matching proxy requests into Gateway targets.</p>
+      </div>
+      <div class="ops-actions">
+        {mapSignal(busy, pending => <button type="button" class="ops-button" disabled={pending} onClick={() => refreshOffload()}>
+          <Icon name="replay"/>Refresh
+        </button>)}
+        <a class="ops-button" href="#rules"><ViewIcon view="rules"/>Rules</a>
+      </div>
     </header>
     {mapSignal(feedback, message => message && <p class="ops-message ops-error" role="alert">{message}</p>)}
     {mapSignal(snapshot, data => {
-      if (!data.connected) return <p class="ops-message" role="status">Offline · Connect to crabbrod to see offload rules.</p>;
-      if (!data.rulesAvailable) return <p class="ops-message" role="status">Offload rules are unavailable. Refresh to try again.</p>;
-      if (!data.offloads.length) return <p class="ops-message" role="status">No offload rules reported.</p>;
+      if (!data.connected) return <p class="ops-empty" role="status">Offline · Connect to crabbrod to see offload rules.</p>;
+      if (!data.rulesAvailable) return <p class="ops-empty" role="status">Offload rules are unavailable. Refresh to try again.</p>;
+      if (!data.offloads.length) return <p class="ops-empty" role="status">No offload rules reported.</p>;
 
       const hits = latestHits(data.requests);
-      return data.offloads.map(rule => {
-        const managedByPlan = rule.source === "gateway-plan";
-        const hit = hits.get(rule.id);
-        const targets = rule.targets.map(target => !target || target.includes("${{") ? "Dynamic target" : target);
-        return <article class="ops-policy" aria-label={rule.name}>
-          <div class="ops-policy-heading">
-            <h2 class="ops-name">{rule.name}</h2>
-            <span class="ops-state" data-enabled={String(rule.enabled)}>
-              {rule.enabled ? "Enabled" : "Disabled"}{managedByPlan ? " · Managed by plan" : ""}
-            </span>
-            {!managedByPlan && mapSignal(busy, pending => mapSignal(pendingRuleIds, pendingIds => (
-              <button class="ops-button" disabled={pending || pendingIds.has(rule.id)} onClick={() => refreshOffload(rule)}>
-                <Icon name="switch"/>{rule.enabled ? "Disable rule" : "Enable rule"}
-              </button>
-            )))}
-          </div>
-          <dl class="ops-flow">
-            <div><dt>Proxy match</dt><dd>{rule.match}</dd></div>
-            <div class="ops-target"><dt>Gateway target</dt><dd>{targets.join(" · ") || "Unavailable"}</dd></div>
-            <div class="ops-hit"><dt>Last captured hit</dt><dd>
-              {hit ? <>
-                <span class={hit.status >= 400 ? "ops-error" : ""}>
-                  {[hit.outcome, hit.status > 0 ? `HTTP ${hit.status}` : ""].filter(Boolean).join(" · ") || "Result unavailable"}
+      const enabledCount = data.offloads.filter(rule => rule.enabled).length;
+      const planManagedCount = data.offloads.filter(rule => rule.source === "gateway-plan").length;
+      const summary = [
+        `${enabledCount} of ${data.offloads.length} enabled`,
+        ...(planManagedCount ? [`${planManagedCount} plan-managed`] : []),
+      ].join(" · ");
+
+      return <>
+        <div class="ops-section-head">
+          <span class="ops-group-title">Policies</span>
+          <span class="ops-meta">{summary}</span>
+        </div>
+        <div class="ops-offload-list">
+          {data.offloads.map(rule => {
+            const managedByPlan = rule.source === "gateway-plan";
+            const hit = hits.get(rule.id);
+            const targets = rule.targets.map(target => !target || target.includes("${{") ? "Dynamic target" : target);
+            return <article class="ops-policy" aria-label={rule.name}>
+              <div class="ops-policy-heading">
+                <h2 class="ops-name">{rule.name}</h2>
+                <span class="ops-state" data-enabled={String(rule.enabled)}>
+                  {rule.enabled ? "Enabled" : "Disabled"}{managedByPlan ? " · Managed by plan" : ""}
                 </span>
-                <span class="ops-time">{Number.isFinite(hit.time) ? new Date(hit.time).toLocaleString() : "Time unavailable"}</span>
-              </> : "No hits yet"}
-            </dd></div>
-          </dl>
-        </article>;
-      });
+                {!managedByPlan && mapSignal(busy, pending => mapSignal(pendingRuleIds, pendingIds => (
+                  <button type="button" class="ops-button" disabled={pending || pendingIds.has(rule.id)} onClick={() => refreshOffload(rule)}>
+                    <Icon name="switch"/>{rule.enabled ? "Disable rule" : "Enable rule"}
+                  </button>
+                )))}
+              </div>
+              <dl class="ops-flow">
+                <div><dt>Proxy match</dt><dd class="ops-mono-val">{rule.match}</dd></div>
+                <div class="ops-target"><dt>Gateway target</dt><dd class="ops-mono-val">{targets.join(" · ") || "Unavailable"}</dd></div>
+                <div class="ops-hit"><dt>Last captured hit</dt><dd>
+                  {hit ? <>
+                    <span class={hit.status >= 400 ? "ops-error" : ""}>
+                      {[hit.outcome, hit.status > 0 ? `HTTP ${hit.status}` : ""].filter(Boolean).join(" · ") || "Result unavailable"}
+                    </span>
+                    <span class="ops-time">{Number.isFinite(hit.time) ? new Date(hit.time).toLocaleString() : "Time unavailable"}</span>
+                  </> : "No hits yet"}
+                </dd></div>
+              </dl>
+            </article>;
+          })}
+        </div>
+      </>;
     })}
   </section>;
 }

@@ -220,10 +220,15 @@ function CopyButton({ copyKey, value, elementId, label }: {
 export function DaemonView() {
   return <section class="ops-page ops-daemon" aria-label="Daemon">
     <header class="ops-header">
-      <h1 class="ops-title"><ViewIcon view="daemon"/>Daemon</h1>
-      {mapSignal(busy, pending => <button type="button" class="ops-button" disabled={pending} onClick={() => refreshDaemon()}>
-        <Icon name="replay"/>Refresh
-      </button>)}
+      <div class="ops-heading">
+        <h1 class="ops-title"><ViewIcon view="daemon"/>Daemon</h1>
+        <p class="ops-subtitle">Connection health, service endpoints, and runtime diagnostics.</p>
+      </div>
+      <div class="ops-actions">
+        {mapSignal(busy, pending => <button type="button" class="ops-button" disabled={pending} onClick={() => refreshDaemon()}>
+          <Icon name="replay"/>Refresh
+        </button>)}
+      </div>
     </header>
     {mapSignal(feedback, message => message && <p class="ops-message ops-error" role="alert">{message}</p>)}
     {mapSignal(snapshot, data => {
@@ -374,7 +379,10 @@ export function DaemonView() {
             </section>
           </div>
 
-          <section class="ops-daemon-panel" aria-label="Control & runtime">
+          <section class="ops-daemon-panel ops-daemon-runtime" aria-label="Control & runtime">
+            <div class="ops-daemon-panel-head">
+              <h2 class="ops-daemon-panel-title"><Icon name="terminal"/>Control &amp; runtime</h2>
+            </div>
             <dl class="ops-daemon-facts">
               <div class="ops-daemon-row">
                 <dt class="ops-daemon-label">Control socket</dt>
