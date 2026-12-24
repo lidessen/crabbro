@@ -109,6 +109,52 @@ describe("markdown admonitions", () => {
     expect(html).toContain(">Title only</strong>");
   });
 
+  test("prevents ID collisions between headings and callout titles in either order", () => {
+    const md = [
+      "## Callout title 1",
+      "",
+      "> [!NOTE] First callout",
+      "> Body one.",
+      "",
+      "## Callout title 1",
+      "",
+      "> [!TIP] Second callout",
+      "> Body two.",
+      "",
+      "## Callout title 2",
+      "",
+      "## Callout title 3",
+    ].join("\n");
+
+    const html = renderDocMarkdown(md);
+    const allIds = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(allIds).size).toBe(allIds.length);
+
+    const calloutPairs = [
+      ...html.matchAll(/<aside[^>]*aria-labelledby="([^"]+)"[^>]*data-slot="callout"[^>]*>[\s\S]*?<strong[^>]*id="([^"]+)"[^>]*data-slot="callout-title"[^>]*>([^<]+)<\/strong>/g),
+    ];
+    expect(calloutPairs).toHaveLength(2);
+    for (const [, labelledBy, titleId, titleText] of calloutPairs) {
+      expect(labelledBy).toBe(titleId);
+      expect(["First callout", "Second callout"]).toContain(titleText);
+      const ownerTag = [...html.matchAll(new RegExp(`<([a-z0-9]+)\\b[^>]*\\bid="${titleId}"[^>]*>`, "gi"))];
+      expect(ownerTag).toHaveLength(1);
+      expect(ownerTag[0][1].toLowerCase()).toBe("strong");
+    }
+
+    const headingBeforeCallout = renderDocMarkdown("## Callout title 1\n\n> [!NOTE]\n> After heading.");
+    const headingAfterCallout = renderDocMarkdown("> [!NOTE]\n> Before heading.\n\n## Callout title 1");
+    for (const sample of [headingBeforeCallout, headingAfterCallout]) {
+      const ids = [...sample.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+      expect(ids).toHaveLength(2);
+      expect(new Set(ids).size).toBe(2);
+      const labelledBy = sample.match(/aria-labelledby="([^"]+)"/)?.[1];
+      const titleId = sample.match(/<strong[^>]*id="([^"]+)"[^>]*data-slot="callout-title"/)?.[1];
+      expect(labelledBy).toBeDefined();
+      expect(labelledBy).toBe(titleId);
+    }
+  });
+
   test("renders admonitions in https-and-mitm.md and start-here.md while keeping raw markdown", async () => {
     const docs = await loadDocs(repoRoot);
     const httpsDoc = docs.find((doc) => doc.slug === "https-and-mitm");

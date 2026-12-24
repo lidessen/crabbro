@@ -107,6 +107,7 @@ export function rewriteMarkdown(markdown: string, source: string, root: string):
 }
 
 export function renderDocMarkdown(body: string): string {
+  const usedIds = new Set<string>();
   const counts = new Map<string, number>();
   let calloutCount = 0;
   let runtime: ReturnType<typeof createRuntime> | undefined;
@@ -117,9 +118,9 @@ export function renderDocMarkdown(body: string): string {
     const base = plain.toLowerCase().replace(/[^\p{L}\p{N}\p{M}_\-\s]/gu, "").replace(/ /g, "-");
     let id = base;
     let count = counts.get(base) ?? 0;
-    while (counts.has(id)) id = `${base}-${++count}`;
+    while (usedIds.has(id)) id = `${base}-${++count}`;
     counts.set(base, count);
-    counts.set(id, counts.get(id) ?? 0);
+    usedIds.add(id);
     return `<h${token.depth} id="${id}">${text}</h${token.depth}>\n`;
   };
   renderer.blockquote = function (token: Tokens.Blockquote): string {
@@ -127,7 +128,9 @@ export function renderDocMarkdown(body: string): string {
     if (!admonition) return `<blockquote>\n${this.parser.parse(token.tokens)}</blockquote>\n`;
     const bodyHtml = this.parser.parse(admonition.bodyTokens);
     runtime ??= createRuntime({ plugins: [createMeowtail()] });
-    const titleId = `callout-title-${++calloutCount}`;
+    let titleId = `callout-title-${++calloutCount}`;
+    while (usedIds.has(titleId)) titleId = `callout-title-${++calloutCount}`;
+    usedIds.add(titleId);
     const html = renderToHtmlWithRuntime(
       runtime,
       h(
