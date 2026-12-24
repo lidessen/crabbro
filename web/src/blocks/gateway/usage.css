@@ -1,4 +1,4 @@
-/* Gateway Usage surface: calm, low-contrast single sheet with full-width breakdown.
+/* Gateway Usage surface: calm, flat single-sheet breakdown with in-place drilldown.
    Scoped strictly under #cb-pearl and using only shared surface tokens. */
 
 #cb-pearl .gw-usage.gw-usage-layout {
@@ -134,7 +134,7 @@
   color: var(--soft);
 }
 
-/* Breakdown section header, search, and perspective toggle. */
+/* Breakdown section header, breadcrumb, search, and perspective toggle. */
 #cb-pearl .gw-usage-breakdown {
   display: flex;
   flex-direction: column;
@@ -148,6 +148,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 12px;
+  min-height: 26px;
   min-width: 0;
 }
 
@@ -170,6 +171,81 @@
   font: 500 11.5px/16px var(--font);
   font-variant-numeric: tabular-nums;
   color: var(--muted);
+}
+
+#cb-pearl .gw-usage-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  font: 500 13px/18px var(--font);
+}
+
+#cb-pearl .gw-usage-crumb-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: none;
+  --control-hover: var(--row-hover, color-mix(in srgb, var(--ink) 4%, transparent));
+  --control-press: var(--row-press, color-mix(in srgb, var(--ink) 7%, transparent));
+  --control-shadow: none;
+  color: var(--muted);
+  font: 500 13px/18px var(--font);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#cb-pearl .gw-usage-crumb-btn + .gw-usage-crumb-sep + .gw-usage-crumb-btn {
+  margin-left: 0;
+}
+
+#cb-pearl .gw-usage-crumb-btn:enabled:hover {
+  background-color: var(--row-hover, color-mix(in srgb, var(--ink) 3.5%, transparent));
+  box-shadow: none;
+  color: var(--ink);
+}
+
+#cb-pearl .gw-usage-crumb-btn:enabled:active {
+  background-color: var(--row-press, color-mix(in srgb, var(--ink) 7%, transparent));
+  box-shadow: none;
+  color: var(--ink);
+}
+
+#cb-pearl .gw-usage-crumb-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+#cb-pearl .gw-usage-crumb-sep {
+  color: var(--muted);
+  user-select: none;
+}
+
+#cb-pearl .gw-usage-crumb-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font: 600 13px/18px var(--font);
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#cb-pearl .gw-usage-crumb-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--soft);
 }
 
 #cb-pearl .gw-usage-search {
@@ -252,7 +328,7 @@
   color: var(--ink);
 }
 
-/* Full-width 6-column breakdown list: no card frame, no header background, subtle hairlines. */
+/* Flat 6-column breakdown table: strictly 1 line per row (~38px), no card frame or shadows. */
 #cb-pearl .gw-usage-list {
   display: flex;
   flex-direction: column;
@@ -260,16 +336,15 @@
 }
 
 #cb-pearl .gw-usage-list-head,
-#cb-pearl .gw-usage-row,
-#cb-pearl .gw-usage-subrow {
+#cb-pearl .gw-usage-row {
   display: grid;
   grid-template-columns:
-    minmax(220px, 2.35fr)
-    minmax(144px, 1.35fr)
-    minmax(72px, 0.65fr)
-    minmax(122px, 1.15fr)
-    minmax(68px, 0.65fr)
-    minmax(82px, 0.75fr);
+    minmax(180px, 2.2fr)
+    minmax(150px, 1.45fr)
+    minmax(66px, 0.6fr)
+    minmax(94px, 0.85fr)
+    minmax(62px, 0.55fr)
+    minmax(92px, 0.85fr);
   align-items: center;
   gap: 0 14px;
   min-width: 0;
@@ -328,20 +403,28 @@
 
 #cb-pearl .gw-usage-row {
   width: 100%;
+  min-height: 38px;
   padding: 8px 8px;
   border: 0;
+  border-radius: 0;
   background: transparent;
   box-shadow: none;
   color: var(--ink);
-  font: 400 12.5px/17px var(--font);
+  font: 400 12.5px/20px var(--font);
   font-style: normal;
   font-variant-numeric: tabular-nums;
   text-align: left;
   cursor: pointer;
 }
 
-#cb-pearl .gw-usage-row-wrap.is-expanded .gw-usage-row {
-  background: var(--row-expanded, color-mix(in srgb, var(--aqua) 6%, transparent));
+#cb-pearl .gw-usage-row:enabled:hover {
+  background-color: var(--row-hover, color-mix(in srgb, var(--ink) 3.5%, transparent));
+  box-shadow: none;
+}
+
+#cb-pearl .gw-usage-row:enabled:active {
+  background-color: var(--row-press, color-mix(in srgb, var(--ink) 7%, transparent));
+  box-shadow: none;
 }
 
 #cb-pearl .gw-usage-row:focus-visible {
@@ -360,31 +443,6 @@
   gap: 8px;
 }
 
-#cb-pearl .gw-usage-row-chevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 12px;
-  height: 12px;
-  flex: none;
-  color: var(--muted);
-  transition: color 120ms cubic-bezier(.22, 1, .36, 1);
-}
-
-#cb-pearl .gw-usage-row:enabled:hover .gw-usage-row-chevron,
-#cb-pearl .gw-usage-row:enabled:active .gw-usage-row-chevron {
-  color: var(--ink);
-}
-
-#cb-pearl .gw-usage-row-wrap.is-expanded .gw-usage-row-chevron {
-  color: var(--aqua);
-}
-
-#cb-pearl .gw-usage-row-chevron .ico {
-  width: 12px;
-  height: 12px;
-}
-
 #cb-pearl .gw-usage-row-icon {
   display: inline-flex;
   align-items: center;
@@ -395,47 +453,56 @@
   color: var(--soft);
 }
 
-#cb-pearl .gw-usage-model-icon {
-  width: 15px;
-  height: 15px;
-  stroke-width: 1.75;
-}
-
-#cb-pearl .gw-usage-identity-text {
+#cb-pearl .gw-usage-identity-line {
   display: flex;
-  flex-direction: column;
+  align-items: baseline;
+  gap: 8px;
   min-width: 0;
-  gap: 1px;
+  flex: 1;
 }
 
 #cb-pearl .gw-usage-identity-primary {
-  font: 500 12.5px/16px var(--font);
+  font: 500 12.5px/20px var(--font);
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
-#cb-pearl .gw-usage-identity-secondary {
-  font: 400 11.5px/15px var(--font);
+#cb-pearl .gw-usage-identity-meta {
+  font: 400 11.5px/20px var(--font);
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex: 0 10 auto;
+  min-width: 0;
 }
 
 #cb-pearl .gw-usage-cell-tokens {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
-#cb-pearl .gw-usage-tokens-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
+#cb-pearl .gw-usage-bar-track {
+  display: block;
+  width: 36px;
+  height: 3px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--sel);
+  overflow: hidden;
+}
+
+#cb-pearl .gw-usage-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--aqua) 55%, var(--mark));
 }
 
 #cb-pearl .gw-usage-num-strong {
@@ -448,6 +515,8 @@
 }
 
 #cb-pearl .gw-usage-num-muted {
+  min-width: 38px;
+  text-align: right;
   font-family: var(--font);
   font-style: normal;
   font-variant-numeric: tabular-nums;
@@ -456,32 +525,15 @@
   white-space: nowrap;
 }
 
-#cb-pearl .gw-usage-bar-track {
-  display: block;
-  width: 100%;
-  height: 3px;
-  border-radius: 999px;
-  background: var(--sel);
-  overflow: hidden;
-}
-
-#cb-pearl .gw-usage-bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--aqua) 62%, var(--mark));
-}
-
 #cb-pearl .gw-usage-cell-end {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  align-items: baseline;
+  justify-content: flex-end;
   text-align: right;
 }
 
-#cb-pearl .gw-usage-cell-speed,
 #cb-pearl .gw-usage-cell-cost {
-  gap: 1px;
+  gap: 5px;
 }
 
 #cb-pearl .gw-usage-num {
@@ -496,113 +548,93 @@
   color: var(--muted);
 }
 
-#cb-pearl .gw-usage-num-sub {
-  font: 400 11px/15px var(--font);
+#cb-pearl .gw-usage-cost-partial {
+  font: 400 11px/16px var(--font);
   font-style: normal;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   white-space: nowrap;
 }
 
-/* Expanded child breakdown rows: flat, aligned to parent columns, light indent, shadow-free. */
-#cb-pearl .gw-usage-children {
-  background: color-mix(in srgb, var(--sel) 36%, transparent);
-  border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+/* In-place pair detail view: calm single surface, zero nested cards or shadows. */
+#cb-pearl .gw-usage-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   min-width: 0;
 }
 
-#cb-pearl .gw-usage-raw-id {
-  font: 400 11px/15px var(--mono);
-  color: var(--soft);
-}
-
-#cb-pearl .gw-usage-subrow-wrap {
-  border-top: 1px solid color-mix(in srgb, var(--line) 40%, transparent);
+#cb-pearl .gw-usage-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
   min-width: 0;
 }
 
-#cb-pearl .gw-usage-subrow-wrap:first-child {
-  border-top: 0;
-}
-
-#cb-pearl .gw-usage-subrow {
-  width: 100%;
-  padding: 7px 8px;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  --control-hover: var(--row-hover, color-mix(in srgb, var(--ink) 4%, transparent));
-  --control-press: var(--row-press, color-mix(in srgb, var(--ink) 7%, transparent));
-  --control-shadow: none;
-  color: var(--ink);
-  font: 400 12px/16px var(--font);
-  font-style: normal;
-  font-variant-numeric: tabular-nums;
-  text-align: left;
-  cursor: pointer;
-}
-
-#cb-pearl .gw-usage-subrow-wrap.is-expanded > .gw-usage-subrow {
-  background: var(--row-expanded, color-mix(in srgb, var(--aqua) 6%, transparent));
-  --control-hover: var(--row-expanded-hover, color-mix(in srgb, var(--aqua) 9%, transparent));
-  --control-press: var(--row-expanded-press, color-mix(in srgb, var(--aqua) 12%, transparent));
-}
-
-#cb-pearl .gw-usage-subrow:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-  border-radius: 4px;
-}
-
-#cb-pearl .gw-usage-subrow-identity {
-  padding-left: 20px;
-  gap: 7px;
-}
-
-#cb-pearl .gw-usage-subrow:enabled:hover .gw-usage-row-chevron,
-#cb-pearl .gw-usage-subrow:enabled:active .gw-usage-row-chevron {
-  color: var(--ink);
-}
-
-#cb-pearl .gw-usage-subrow-wrap.is-expanded .gw-usage-row-chevron {
-  color: var(--aqua);
-}
-
-#cb-pearl .gw-usage-subrow-icon {
+#cb-pearl .gw-usage-detail-identity {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  flex: none;
-  color: var(--soft);
-}
-
-#cb-pearl .gw-usage-subrow-text {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 7px;
   min-width: 0;
 }
 
-#cb-pearl .gw-usage-subrow-label {
-  font: 500 12px/16px var(--font);
+#cb-pearl .gw-usage-detail-plan {
+  font: 600 13.5px/18px var(--font);
   color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+#cb-pearl .gw-usage-detail-model {
+  font: 500 13px/18px var(--font);
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+#cb-pearl .gw-usage-detail-share {
+  font: 400 11.5px/16px var(--font);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+#cb-pearl .gw-usage-detail-summary {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 45%, transparent);
+  min-width: 0;
+}
+
+#cb-pearl .gw-usage-detail-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+#cb-pearl .gw-usage-detail-kpi dt {
+  font: 400 11px/15px var(--font);
+  color: var(--muted);
   white-space: nowrap;
 }
 
-/* Keyboard-accessible expandable row detail panel. */
-#cb-pearl .gw-usage-row-detail {
-  padding: 10px 12px 12px 44px;
-  background: color-mix(in srgb, var(--sel) 55%, transparent);
-  border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
-  min-width: 0;
+#cb-pearl .gw-usage-detail-kpi dd {
+  margin: 0;
+  font: 500 13px/18px var(--font);
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
 }
 
-#cb-pearl .gw-usage-row-detail.is-nested {
-  padding-left: 60px;
+#cb-pearl .gw-usage-detail-kpi dd.is-unpriced {
+  color: var(--muted);
 }
 
 #cb-pearl .gw-usage-detail-grid {
@@ -645,8 +677,7 @@
   align-items: baseline;
   flex-wrap: wrap;
   gap: 6px 18px;
-  margin: 10px 0 0;
-  padding-top: 8px;
+  padding-top: 10px;
   border-top: 1px solid color-mix(in srgb, var(--line) 45%, transparent);
   font: 400 11.5px/16px var(--font);
   color: var(--soft);
@@ -661,6 +692,11 @@
 
 #cb-pearl .gw-usage-detail-basis-label {
   color: var(--muted);
+}
+
+#cb-pearl .gw-usage-raw-id {
+  font: 400 11px/15px var(--mono);
+  color: var(--soft);
 }
 
 #cb-pearl .gw-usage-empty-filter {
@@ -722,16 +758,23 @@
 
 @media (max-width: 860px) {
   #cb-pearl .gw-usage-list-head,
-  #cb-pearl .gw-usage-row,
-  #cb-pearl .gw-usage-subrow {
+  #cb-pearl .gw-usage-row {
     grid-template-columns:
-      minmax(160px, 2fr)
-      minmax(110px, 1.2fr)
-      minmax(58px, 0.6fr)
-      minmax(100px, 1fr)
-      minmax(56px, 0.6fr)
-      minmax(68px, 0.7fr);
+      minmax(140px, 1.9fr)
+      minmax(118px, 1.3fr)
+      minmax(52px, 0.55fr)
+      minmax(82px, 0.85fr)
+      minmax(52px, 0.55fr)
+      minmax(76px, 0.8fr);
     gap: 0 10px;
+  }
+
+  #cb-pearl .gw-usage-bar-track {
+    width: 24px;
+  }
+
+  #cb-pearl .gw-usage-detail-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   #cb-pearl .gw-usage-detail-grid {
@@ -745,19 +788,18 @@
     row-gap: 14px;
   }
 
+  #cb-pearl .gw-usage-search-input {
+    width: 164px;
+  }
+
   #cb-pearl .gw-usage-list-head {
     display: none;
   }
 
-  #cb-pearl .gw-usage-row,
-  #cb-pearl .gw-usage-subrow {
+  #cb-pearl .gw-usage-row {
     grid-template-columns: minmax(0, 1fr) auto;
-    row-gap: 6px;
-    padding: 10px 6px;
-  }
-
-  #cb-pearl .gw-usage-subrow-identity {
-    padding-left: 12px;
+    row-gap: 4px;
+    padding: 9px 6px;
   }
 
   #cb-pearl .gw-usage-cell-identity {
@@ -766,10 +808,10 @@
 
   #cb-pearl .gw-usage-cell-tokens {
     grid-column: 1 / -1;
+    justify-content: flex-start;
   }
 
-  #cb-pearl .gw-usage-row-detail,
-  #cb-pearl .gw-usage-row-detail.is-nested {
-    padding: 10px 8px 12px 12px;
+  #cb-pearl .gw-usage-detail-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

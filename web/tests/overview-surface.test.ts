@@ -98,10 +98,9 @@ test("Gateway flat rows, sort headers, heading links, and inline disclosures nev
     /:where\(\.gw-usage-row\):focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus\);[^}]*outline-offset:\s*-2px;/,
   );
 
-  // Usage rows use flat surface tokens rather than --sel, and brighten chevron on hover/active/expanded.
+  // Usage rows and drilldown breadcrumbs use flat surface tokens rather than --sel or lifted shadows.
   expect(usageCss).not.toMatch(/\.gw-usage-row:hover\s*\{[^}]*background:\s*var\(--sel\)/);
-  expect(usageCss).toMatch(/\.gw-usage-row:enabled:hover \.gw-usage-row-chevron,\s*#cb-pearl \.gw-usage-row:enabled:active \.gw-usage-row-chevron\s*\{[^}]*color:\s*var\(--ink\);/);
-  expect(usageCss).toMatch(/\.gw-usage-row-wrap\.is-expanded \.gw-usage-row-chevron\s*\{[^}]*color:\s*var\(--aqua\);/);
+  expect(usageCss).toMatch(/#cb-pearl \.gw-usage-crumb-btn\s*\{[^}]*box-shadow:\s*none;[^}]*--control-hover:[^;]+;[^}]*--control-press:[^;]+;[^}]*--control-shadow:\s*none;/);
 
   // Heading links get subtle icon feedback without button highlight/shadow.
   expect(gatewayCss).toMatch(/#cb-pearl \.gw-pane-title-link:enabled:hover \.ico\s*\{[^}]*color:\s*var\(--ink\);/);

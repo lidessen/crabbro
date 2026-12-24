@@ -603,3 +603,67 @@ export function buildUsageGroups(
 
   return { groups, totalGroupCount };
 }
+
+export interface UsageDrilldownResult {
+  readonly group: UsageGroupItem;
+  readonly pairs: readonly UsagePairItem[];
+  readonly totalPairCount: number;
+}
+
+/**
+ * Filter and sort a drilled-down group's opposite-dimension pairs in place while
+ * preserving full-window token shares.
+ */
+export function filterAndSortDrilldownPairs(
+  group: UsageGroupItem,
+  query: string,
+  sortKey: UsageSortKey,
+  sortDir: UsageSortDir,
+): UsageDrilldownResult {
+  const normalizedQuery = query.trim().toLowerCase();
+  const perspective = group.perspective;
+  const matching = normalizedQuery === ""
+    ? group.children
+    : group.children.filter(pair =>
+      perspective === "plans"
+        ? pair.modelLabel.toLowerCase().includes(normalizedQuery)
+        : (
+          pair.rawPlan.toLowerCase().includes(normalizedQuery) ||
+          pair.planLabel.toLowerCase().includes(normalizedQuery) ||
+          (pair.plan?.name?.toLowerCase().includes(normalizedQuery) ?? false)
+        ),
+    );
+
+  const pairs = [...matching].sort((a, b) =>
+    compareSortableItems(
+      {
+        name: perspective === "plans" ? a.modelLabel : a.planLabel,
+        secondaryName: perspective === "plans" ? a.rawPlan : a.modelLabel,
+        id: a.id,
+        totalTokens: a.totalTokens,
+        requests: a.requests,
+        speed: a.speed,
+        cacheHit: a.cacheHit,
+        costUsd: a.cost.usd,
+      },
+      {
+        name: perspective === "plans" ? b.modelLabel : b.planLabel,
+        secondaryName: perspective === "plans" ? b.rawPlan : b.modelLabel,
+        id: b.id,
+        totalTokens: b.totalTokens,
+        requests: b.requests,
+        speed: b.speed,
+        cacheHit: b.cacheHit,
+        costUsd: b.cost.usd,
+      },
+      sortKey,
+      sortDir,
+    ),
+  );
+
+  return {
+    group,
+    pairs,
+    totalPairCount: group.children.length,
+  };
+}

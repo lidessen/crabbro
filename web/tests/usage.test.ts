@@ -13,8 +13,11 @@ import {
 import { gatewayBusy, gatewaySnapshot, usageWindow } from "../src/gateway-store";
 import { gatewaySection } from "../src/navigation";
 import {
-  usageExpandedPair,
-  usageExpandedRow,
+  usageDetailPair,
+  usageDrillGroup,
+  usageDrillQuery,
+  usageDrillSortDir,
+  usageDrillSortKey,
   usagePerspective,
   usageQuery,
   usageSortDir,
@@ -25,6 +28,7 @@ import {
   aggregateWeightedSpeed,
   buildUsageGroups,
   cacheHitRate,
+  filterAndSortDrilldownPairs,
   formatCompactTokens,
   nonNegative,
   normalizeLabel,
@@ -98,8 +102,11 @@ function withUsage<T>(snapshot: GatewaySnapshot, run: () => T): T {
   const prevSortKey = usageSortKey.value;
   const prevSortDir = usageSortDir.value;
   const prevQuery = usageQuery.value;
-  const prevExpanded = usageExpandedRow.value;
-  const prevExpandedPair = usageExpandedPair.value;
+  const prevDrillGroup = usageDrillGroup.value;
+  const prevDrillQuery = usageDrillQuery.value;
+  const prevDrillSortKey = usageDrillSortKey.value;
+  const prevDrillSortDir = usageDrillSortDir.value;
+  const prevDetailPair = usageDetailPair.value;
   gatewaySnapshot.value = snapshot;
   gatewaySection.value = "usage";
   gatewayBusy.value = false;
@@ -108,8 +115,11 @@ function withUsage<T>(snapshot: GatewaySnapshot, run: () => T): T {
   usageSortKey.value = "tokens";
   usageSortDir.value = "desc";
   usageQuery.value = "";
-  usageExpandedRow.value = null;
-  usageExpandedPair.value = null;
+  usageDrillGroup.value = null;
+  usageDrillQuery.value = "";
+  usageDrillSortKey.value = "tokens";
+  usageDrillSortDir.value = "desc";
+  usageDetailPair.value = null;
   try {
     return run();
   } finally {
@@ -121,8 +131,11 @@ function withUsage<T>(snapshot: GatewaySnapshot, run: () => T): T {
     usageSortKey.value = prevSortKey;
     usageSortDir.value = prevSortDir;
     usageQuery.value = prevQuery;
-    usageExpandedRow.value = prevExpanded;
-    usageExpandedPair.value = prevExpandedPair;
+    usageDrillGroup.value = prevDrillGroup;
+    usageDrillQuery.value = prevDrillQuery;
+    usageDrillSortKey.value = prevDrillSortKey;
+    usageDrillSortDir.value = prevDrillSortDir;
+    usageDetailPair.value = prevDetailPair;
   }
 }
 
@@ -178,21 +191,12 @@ function sortButton(tree: unknown, key: string): VNode | undefined {
   return findNodes(tree, n => n.type === "button" && n.props?.["data-sort-key"] === key)[0];
 }
 
-function breakdownRowWraps(tree: unknown): VNode[] {
-  return findNodes(tree, n => n.type === "div" && String(n.props?.class ?? "").includes("gw-usage-row-wrap"));
-}
-
 function breakdownRows(tree: unknown): VNode[] {
   return findNodes(tree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-row"));
 }
 
-function breakdownSubrows(tree: unknown): VNode[] {
-  return findNodes(tree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-subrow"));
-}
-
-function subrowLabel(row: VNode): string {
-  const el = findNodes(row, n => String(n.props?.class ?? "").includes("gw-usage-subrow-label"))[0];
-  return collectText(el).trim();
+function crumbButtons(tree: unknown): VNode[] {
+  return findNodes(tree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-crumb-btn"));
 }
 
 function rowPrimary(row: VNode): string {
@@ -201,7 +205,7 @@ function rowPrimary(row: VNode): string {
 }
 
 function rowSecondary(row: VNode): string {
-  const el = findNodes(row, n => String(n.props?.class ?? "").includes("gw-usage-identity-secondary"))[0];
+  const el = findNodes(row, n => String(n.props?.class ?? "").includes("gw-usage-identity-meta"))[0];
   return collectText(el).trim();
 }
 
@@ -317,33 +321,47 @@ test("Gateway Usage search filters at sub-item level while preserving full-windo
   });
 });
 
-test("Gateway Usage breakdown row expands child pairs and per-pair details, toggles accordion state, and resets on window switch", () => {
+test("Gateway Usage breakdown drills down in-place with breadcrumbs, skips single-pair level, preserves root state, and resets on window switch", () => {
   let refreshes = 0;
   const onRefresh = async () => { refreshes += 1; };
   withUsage(usageSnapshot(), () => {
+    // Set custom root search and sort before drilling down to verify restoration.
+    usageSortKey.value = "requests";
+    usageSortDir.value = "desc";
     const initial = GatewayView({ ...callbacks, onRefresh });
     const rows = breakdownRows(initial);
-    expect(rows.every(r => r.props?.["aria-expanded"] === "false")).toBe(true);
-    expect(findNodes(initial, n => String(n.props?.class ?? "").includes("gw-usage-row-detail"))).toHaveLength(0);
+    expect(findNodes(initial, n => String(n.props?.class ?? "").includes("gw-usage-detail"))).toHaveLength(0);
+    // Single-line rows do not stack TTFT inline.
+    expect(collectText(rows[0])).not.toContain("TTFT");
 
-    // Expand multi-model plan Alpha -> shows 2 aligned child model subrows.
+    // Click multi-model plan Alpha -> replaces table in-place with reverse-dimension Models table.
     rows[0]?.props?.onClick?.({} as MouseEvent);
-    const expanded = GatewayView({ ...callbacks, onRefresh });
-    const wraps = breakdownRowWraps(expanded);
-    expect(String(wraps[0]?.props?.class)).toContain("is-expanded");
-    expect(breakdownRows(expanded)[0]?.props?.["aria-expanded"]).toBe("true");
-    expect(breakdownRows(expanded)[1]?.props?.["aria-expanded"]).toBe("false");
+    const drilled = GatewayView({ ...callbacks, onRefresh });
+    expect(usageDrillGroup.value).toBe("plan:Alpha");
+    expect(usageDetailPair.value).toBeNull();
+    expect(collectText(sortButton(drilled, "name")).trim()).toBe("Model");
+    const crumbs = crumbButtons(drilled);
+    expect(crumbs.map(c => collectText(c).trim())).toEqual(["Plans"]);
+    expect(collectText(findNodes(drilled, n => String(n.props?.class ?? "").includes("gw-usage-breadcrumb"))[0]).replace(/\s+/g, " "))
+      .toContain("Plans › Alpha");
 
-    const subrows = breakdownSubrows(expanded);
-    expect(subrows).toHaveLength(2);
-    expect(subrows.map(subrowLabel)).toEqual(["claude-sonnet-4-5", "claude-haiku-4-5"]);
+    const childRows = breakdownRows(drilled);
+    expect(childRows).toHaveLength(2);
+    expect(childRows.map(rowPrimary)).toEqual(["claude-sonnet-4-5", "claude-haiku-4-5"]);
 
-    // Click first child subrow to inspect full (Alpha, claude-sonnet-4-5) pair details.
-    subrows[0]?.props?.onClick?.({} as MouseEvent);
-    const pairExpanded = GatewayView({ ...callbacks, onRefresh });
-    const detail = findNodes(pairExpanded, n => String(n.props?.class ?? "").includes("gw-usage-row-detail"))[0];
+    // Filter and sort within drilldown without mutating root sort/query.
+    usageDrillQuery.value = "haiku";
+    const filteredDrill = GatewayView({ ...callbacks, onRefresh });
+    expect(breakdownRows(filteredDrill).map(rowPrimary)).toEqual(["claude-haiku-4-5"]);
+    usageDrillQuery.value = "";
+
+    // Click first child row to enter in-place pair detail.
+    breakdownRows(GatewayView({ ...callbacks, onRefresh }))[0]?.props?.onClick?.({} as MouseEvent);
+    const detailTree = GatewayView({ ...callbacks, onRefresh });
+    const detail = findNodes(detailTree, n => String(n.props?.class ?? "").includes("gw-usage-detail"))[0];
     expect(detail?.props?.role).toBe("region");
     const detailText = collectText(detail).replace(/\s+/g, " ");
+    expect(detailText).toContain("TTFT 320 ms");
     expect(detailText).toContain("Input 10,000");
     expect(detailText).toContain("Output 5,000");
     expect(detailText).toContain("Cache Read 4,000");
@@ -352,34 +370,47 @@ test("Gateway Usage breakdown row expands child pairs and per-pair details, togg
     expect(detailText).toContain("Retries 2");
     expect(detailText).toContain("Errors 4");
     expect(detailText).toContain("Avg Duration 1,400 ms");
+    expect(detailText).toContain("Plan ID Alpha");
     expect(detailText).toContain("Pricing basis");
     expect(detailText).toContain("1.25× 5-min cache write");
+    expect(crumbButtons(detailTree).map(c => collectText(c).trim())).toEqual(["Plans", "Alpha"]);
 
     // Errors > 0 receives is-error highlight.
     const errorDd = findNodes(detail, n => n.type === "dd" && String(n.props?.class ?? "").includes("is-error"));
     expect(errorDd).toHaveLength(1);
     expect(collectText(errorDd[0]).trim()).toBe("4");
 
-    // Clicking single-model row Beta switches expansion and opens its pair detail directly.
-    breakdownRows(pairExpanded)[1]?.props?.onClick?.({} as MouseEvent);
-    const secondExpanded = GatewayView({ ...callbacks, onRefresh });
-    expect(breakdownRows(secondExpanded)[0]?.props?.["aria-expanded"]).toBe("false");
-    expect(breakdownRows(secondExpanded)[1]?.props?.["aria-expanded"]).toBe("true");
-    const secondDetail = findNodes(secondExpanded, n => String(n.props?.class ?? "").includes("gw-usage-row-detail"))[0];
+    // Clicking parent crumb returns to drilldown; clicking root crumb returns to root with original sort preserved.
+    crumbButtons(detailTree)[1]?.props?.onClick?.({} as MouseEvent);
+    expect(usageDetailPair.value).toBeNull();
+    expect(usageDrillGroup.value).toBe("plan:Alpha");
+    crumbButtons(GatewayView({ ...callbacks, onRefresh }))[0]?.props?.onClick?.({} as MouseEvent);
+    expect(usageDrillGroup.value).toBeNull();
+    expect(usageSortKey.value).toBe("requests");
+    expect(usageSortDir.value).toBe("desc");
+
+    // Clicking single-model row Beta skips intermediate list and opens pair detail directly.
+    breakdownRows(GatewayView({ ...callbacks, onRefresh }))[1]?.props?.onClick?.({} as MouseEvent);
+    const directDetailTree = GatewayView({ ...callbacks, onRefresh });
+    expect(usageDrillGroup.value).toBeNull();
+    expect(usageDetailPair.value).toBe("Beta::gpt-4.1-mini");
+    expect(crumbButtons(directDetailTree).map(c => collectText(c).trim())).toEqual(["Plans"]);
+    const secondDetail = findNodes(directDetailTree, n => String(n.props?.class ?? "").includes("gw-usage-detail"))[0];
     expect(collectText(secondDetail).replace(/\s+/g, " ")).toContain("OpenAI · gpt-4.1-mini");
 
-    // Clicking the expanded row again collapses it.
-    breakdownRows(secondExpanded)[1]?.props?.onClick?.({} as MouseEvent);
-    expect(usageExpandedRow.value).toBeNull();
-    expect(findNodes(GatewayView({ ...callbacks, onRefresh }), n => String(n.props?.class ?? "").includes("gw-usage-row-detail"))).toHaveLength(0);
+    // Returning from single-pair detail goes straight back to root.
+    crumbButtons(directDetailTree)[0]?.props?.onClick?.({} as MouseEvent);
+    expect(usageDetailPair.value).toBeNull();
+    expect(usageDrillGroup.value).toBeNull();
 
-    // Switching time window clears any open row expansion.
+    // Switching time window clears drilldown/detail state.
     breakdownRows(GatewayView({ ...callbacks, onRefresh }))[0]?.props?.onClick?.({} as MouseEvent);
-    expect(usageExpandedRow.value).not.toBeNull();
+    expect(usageDrillGroup.value).toBe("plan:Alpha");
     buttonByText(GatewayView({ ...callbacks, onRefresh }), "1h", "gw-usage-window")?.props?.onClick?.({} as MouseEvent);
     expect(usageWindow.value).toBe("1h");
     expect(refreshes).toBe(1);
-    expect(usageExpandedRow.value).toBeNull();
+    expect(usageDrillGroup.value).toBeNull();
+    expect(usageDetailPair.value).toBeNull();
   });
 });
 
@@ -671,21 +702,22 @@ test("Gateway Usage renders Partial and Unpriced coverage states with methodolog
 
     const rows = breakdownRows(tree);
     expect(rows).toHaveLength(2);
-    // Alpha: single priced model ($6.90). Beta: 2 models (1 priced $0.77 + 1 unpriced -> partial).
+    // Alpha: single priced model ($6.90). Beta: 2 models (1 priced $0.77 + 1 unpriced -> partial 1/2).
     expect(collectText(rows[0])).toContain("$6.90");
     expect(collectText(rows[1])).toContain("$0.77");
-    expect(collectText(rows[1])).toContain("1/2 priced");
+    expect(collectText(rows[1])).toContain("1/2");
 
-    // Expanding single-model Alpha directly surfaces exact pricing basis.
+    // Clicking single-model Alpha directly opens its pair detail with exact pricing basis.
     rows[0]?.props?.onClick?.({} as MouseEvent);
     expect(collectText(findNodes(GatewayView(callbacks), n => String(n.props?.class ?? "").includes("gw-usage-detail-basis"))[0]))
       .toContain("1.25× 5-min cache write");
 
-    // Expanding multi-model Beta shows its 2 child models; clicking the unpriced one shows its basis.
+    // Returning and clicking multi-model Beta drills into its 2 models; clicking unpriced one shows its basis.
+    crumbButtons(GatewayView(callbacks))[0]?.props?.onClick?.({} as MouseEvent);
     breakdownRows(GatewayView(callbacks))[1]?.props?.onClick?.({} as MouseEvent);
-    const betaSubrows = breakdownSubrows(GatewayView(callbacks));
-    expect(betaSubrows).toHaveLength(2);
-    betaSubrows[1]?.props?.onClick?.({} as MouseEvent);
+    const betaModels = breakdownRows(GatewayView(callbacks));
+    expect(betaModels).toHaveLength(2);
+    betaModels[1]?.props?.onClick?.({} as MouseEvent);
     expect(collectText(findNodes(GatewayView(callbacks), n => String(n.props?.class ?? "").includes("gw-usage-detail-basis"))[0]))
       .toContain("Unpriced · no exact rate");
   });
@@ -731,7 +763,7 @@ test("Preview bridge usage fixture carries optional performance/token fields whi
   }
 });
 
-test("Gateway Usage renders PlanIcon in Plans view and neutral model icon (with per-plan PlanIcons on expand) in Models view", async () => {
+test("Gateway Usage renders PlanIcon in Plans view and omits repeated generic icons in Models view", async () => {
   const gw = await getGateway("24h");
   withUsage(gw, () => {
     const plansTree = GatewayView(callbacks);
@@ -743,10 +775,10 @@ test("Gateway Usage renders PlanIcon in Plans view and neutral model icon (with 
 
     buttonByText(plansTree, "Models", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
     const modelHtml = breakdownRows(GatewayView(callbacks)).map(row => renderer.renderToHtml(row)).join("\n");
-    // Top-level Model rows never impersonate an arbitrary Plan's brand icon.
+    // Top-level Model rows never repeat generic icons or impersonate an arbitrary Plan's brand icon.
     expect(modelHtml).not.toContain('data-provider="anthropic"');
     expect(modelHtml).not.toContain('data-provider="openai"');
-    expect(modelHtml).toContain("gw-usage-model-icon");
+    expect(modelHtml).not.toContain("gw-usage-row-icon");
   });
 });
 
@@ -923,43 +955,52 @@ test("Gateway Usage resolves official built-in plan names, multi-subscription su
     "CommandCode (cc-alt)",
   ]);
 
-  // Render check: no full-row Plan ID bar in Plans expand, no duplicate raw ID suffix in Models subrows;
-  // raw ID remains accessible via title and keyboard-expandable pair detail panel.
+  // Drilldown helper filters and sorts opposite dimension cleanly.
+  const drillFiltered = filterAndSortDrilldownPairs(modelsRes.groups[0], "work", "tokens", "desc");
+  expect(drillFiltered.totalPairCount).toBe(3);
+  expect(drillFiltered.pairs.map(p => p.planLabel)).toEqual(["CommandCode · work"]);
+
+  // Render check: flat single-line rows, in-place drilldown with breadcrumbs, raw ID in title and PairDetailView.
   withUsage(usageSnapshot({ buckets: multiPlanBuckets }, { plans }), () => {
     const planTree = GatewayView(callbacks);
     const planRows = breakdownRows(planTree);
     expect(planRows.map(rowPrimary)).toEqual([
       "CommandCode", "CommandCode · work", "OpenCode Go", "MiniMax China", "Kimi Code China",
     ]);
+    const planHtml = renderer.renderToHtml(planTree);
+    expect(planHtml).toContain('title="CommandCode (commandcode)"');
+    expect(planHtml).toContain("1/2");
+    expect(planHtml).not.toContain("gw-usage-subrow");
+
+    // Drill into CommandCode -> shows reverse-dimension Models table (no repeated icons).
     planRows[0]?.props?.onClick?.({} as MouseEvent);
-    const expandedPlanTree = GatewayView(callbacks);
-    const expandedPlanHtml = renderer.renderToHtml(expandedPlanTree);
-    expect(expandedPlanHtml).toContain("CommandCode");
-    expect(expandedPlanHtml).toContain('title="CommandCode (commandcode)"');
-    expect(expandedPlanHtml).toContain("1/2 priced");
-    expect(expandedPlanHtml).not.toContain("gw-usage-group-meta");
-    // Expanding child pair in Plans view exposes raw Plan ID inside PairDetailPanel.
-    breakdownSubrows(expandedPlanTree)[0]?.props?.onClick?.({} as MouseEvent);
+    const drillPlanTree = GatewayView(callbacks);
+    const drillPlanHtml = renderer.renderToHtml(drillPlanTree);
+    expect(drillPlanHtml).toContain("Plans");
+    expect(drillPlanHtml).toContain("CommandCode");
+    expect(breakdownRows(drillPlanTree).map(rowPrimary)).toEqual(["claude-sonnet-4-6", "kimi-k2.5"]);
+    // Clicking a child model opens PairDetailView with raw Plan ID.
+    breakdownRows(drillPlanTree)[0]?.props?.onClick?.({} as MouseEvent);
     const planPairDetailHtml = renderer.renderToHtml(GatewayView(callbacks));
     expect(planPairDetailHtml).toContain("Plan ID");
     expect(planPairDetailHtml).toContain("gw-usage-raw-id");
     expect(planPairDetailHtml).toContain("commandcode");
 
+    // Switch to Models perspective and drill into claude-sonnet-4-6 -> shows separate Plans with PlanIcons.
     buttonByText(GatewayView(callbacks), "Models", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
     const modelTree = GatewayView(callbacks);
+    expect(collectText(breakdownRows(modelTree)[0])).toContain("3 plans");
     breakdownRows(modelTree)[0]?.props?.onClick?.({} as MouseEvent);
-    const expandedModelTree = GatewayView(callbacks);
-    const expandedModelHtml = renderer.renderToHtml(expandedModelTree);
-    expect(expandedModelHtml).toContain("3 plans");
-    expect(expandedModelHtml).toContain('data-provider="commandcode"');
-    expect(expandedModelHtml).toContain('data-provider="opencode"');
-    expect(breakdownSubrows(expandedModelTree).map(subrowLabel)).toEqual([
+    const drillModelTree = GatewayView(callbacks);
+    const drillModelHtml = renderer.renderToHtml(drillModelTree);
+    expect(drillModelHtml).toContain('data-provider="commandcode"');
+    expect(drillModelHtml).toContain('data-provider="opencode"');
+    expect(breakdownRows(drillModelTree).map(rowPrimary)).toEqual([
       "CommandCode", "CommandCode · work", "OpenCode Go",
     ]);
-    expect(expandedModelHtml).not.toContain('class="gw-usage-subrow-id"');
-    expect(expandedModelHtml).toContain('title="CommandCode · work (commandcode-work)"');
-    // Expanding child pair in Models view also exposes raw Plan ID inside PairDetailPanel.
-    breakdownSubrows(expandedModelTree)[1]?.props?.onClick?.({} as MouseEvent);
+    expect(drillModelHtml).toContain('title="CommandCode · work (commandcode-work)"');
+    // Clicking CommandCode · work opens PairDetailView with raw Plan ID.
+    breakdownRows(drillModelTree)[1]?.props?.onClick?.({} as MouseEvent);
     const modelPairDetailHtml = renderer.renderToHtml(GatewayView(callbacks));
     expect(modelPairDetailHtml).toContain("Plan ID");
     expect(modelPairDetailHtml).toContain("commandcode-work");
