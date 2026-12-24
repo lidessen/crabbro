@@ -318,8 +318,8 @@ func TestPluginResetEndToEndThroughSyncer(t *testing.T) {
 						"planTier": "pro",
 						"windows":  []map[string]any{{"name": "5 hours", "usagePct": 100}},
 						"resets": []map[string]any{
-							{"scope": "fiveHour", "expiresAt": later.Format(time.RFC3339), "recordId": "9001", "grantType": "PROMO_SECRET"},
-							{"scope": "fiveHour", "expiresAt": soon.Format(time.RFC3339), "recordId": "9002", "grantType": "DIRECT_SECRET"},
+							{"scope": "fiveHour", "expiresAt": later.Format(time.RFC3339), "recordId": "priv-coupon-9001", "grantType": "PROMO_SECRET"},
+							{"scope": "fiveHour", "expiresAt": soon.Format(time.RFC3339), "recordId": "priv-coupon-9002", "grantType": "DIRECT_SECRET"},
 						},
 						"resetListError": errMsg,
 					}
@@ -330,10 +330,10 @@ func TestPluginResetEndToEndThroughSyncer(t *testing.T) {
 					mu.Unlock()
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"coupons": []map[string]any{
-							{"scope": "fiveHour", "recordId": "7001", "grantType": "EXPIRED_GRANT", "expiresAt": expired.Format(time.RFC3339)},
-							{"scope": "fiveHour", "recordId": "7002", "grantType": "LATER_GRANT", "expiresAt": later.Format(time.RFC3339)},
-							{"scope": "fiveHour", "recordId": "7003", "grantType": "SOONEST_GRANT", "expiresAt": soon.Format(time.RFC3339)},
-							{"scope": "weekly", "recordId": "7004", "grantType": "WEEKLY_GRANT", "expiresAt": soon.Format(time.RFC3339)},
+							{"scope": "fiveHour", "recordId": "priv-coupon-7001", "grantType": "EXPIRED_GRANT", "expiresAt": expired.Format(time.RFC3339)},
+							{"scope": "fiveHour", "recordId": "priv-coupon-7002", "grantType": "LATER_GRANT", "expiresAt": later.Format(time.RFC3339)},
+							{"scope": "fiveHour", "recordId": "priv-coupon-7003", "grantType": "SOONEST_GRANT", "expiresAt": soon.Format(time.RFC3339)},
+							{"scope": "weekly", "recordId": "priv-coupon-7004", "grantType": "WEEKLY_GRANT", "expiresAt": soon.Format(time.RFC3339)},
 						},
 					})
 				case "/resets/use":
@@ -493,7 +493,7 @@ func TestPluginResetEndToEndThroughSyncer(t *testing.T) {
 				t.Fatalf("unexpected snapshot resets: %+v", snap)
 			}
 			snapJSON, _ := json.Marshal(snap)
-			for _, leak := range []string{"9001", "9002", "PROMO_SECRET", "DIRECT_SECRET", rawSecret} {
+			for _, leak := range []string{"priv-coupon-9001", "priv-coupon-9002", "PROMO_SECRET", "DIRECT_SECRET", rawSecret} {
 				if strings.Contains(string(snapJSON), leak) {
 					t.Fatalf("snapshot JSON leaked %q: %s", leak, snapJSON)
 				}
@@ -531,7 +531,7 @@ func TestPluginResetEndToEndThroughSyncer(t *testing.T) {
 			}
 			call := redeemCalls[0]
 			mu.Unlock()
-			if call["recordId"] != "7003" || call["grantType"] != "SOONEST_GRANT" || call["scope"] != "fiveHour" {
+			if call["recordId"] != "priv-coupon-7003" || call["grantType"] != "SOONEST_GRANT" || call["scope"] != "fiveHour" {
 				t.Fatalf("unexpected redeem payload: %+v", call)
 			}
 			reqID, _ := call["requestId"].(string)
@@ -539,7 +539,7 @@ func TestPluginResetEndToEndThroughSyncer(t *testing.T) {
 				t.Fatalf("expected RFC 4122 v4 UUID requestId, got %q", reqID)
 			}
 			outJSON, _ := json.Marshal(out)
-			for _, leak := range []string{"7003", "SOONEST_GRANT", reqID, rawSecret} {
+			for _, leak := range []string{"priv-coupon-7003", "SOONEST_GRANT", reqID, rawSecret} {
 				if strings.Contains(string(outJSON), leak) {
 					t.Fatalf("Reset outcome JSON leaked %q: %s", leak, outJSON)
 				}
@@ -574,7 +574,7 @@ func TestPluginResetEndToEndThroughSyncer(t *testing.T) {
 				t.Fatalf("unexpected reset history: %+v", attempts)
 			}
 			histJSON, _ := json.Marshal(attempts)
-			for _, leak := range []string{"7001", "7002", "7003", "7004", "SOONEST_GRANT", "LATER_GRANT", reqID, rawSecret} {
+			for _, leak := range []string{"priv-coupon-7001", "priv-coupon-7002", "priv-coupon-7003", "priv-coupon-7004", "SOONEST_GRANT", "LATER_GRANT", reqID, rawSecret} {
 				if strings.Contains(string(histJSON), leak) {
 					t.Fatalf("reset history leaked %q: %s", leak, histJSON)
 				}
