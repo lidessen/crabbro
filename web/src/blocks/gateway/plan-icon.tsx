@@ -79,6 +79,7 @@ export function PlanIcon({ plan, id, size = 16, className, title }: PlanIconProp
       height={dim}
       viewBox={glyph.viewBox}
       fill="currentColor"
+      fill-rule={glyph.fillRule}
       style={iconStyle}
       role={decorative ? undefined : "img"}
       aria-label={label}
@@ -93,14 +94,6 @@ export function PlanIcon({ plan, id, size = 16, className, title }: PlanIconProp
           fill-rule={path.fillRule}
           clip-rule={path.clipRule}
           transform={path.transform}
-        />
-      ))}
-      {glyph.circles?.map((circle, index) => (
-        <circle
-          key={`c-${index}`}
-          cx={String(circle.cx)}
-          cy={String(circle.cy)}
-          r={String(circle.r)}
         />
       ))}
     </svg>

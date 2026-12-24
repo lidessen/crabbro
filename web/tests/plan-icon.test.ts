@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { createRuntime } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
 import {
@@ -265,15 +266,37 @@ test("conservative ID fallback runs ONLY when endpoints are missing or empty", (
   }
 });
 
-test("every verified glyph carries license attribution and renders offline monochrome SVG", () => {
+test("every official glyph carries direct provenance, MIT notice, exact SVG attrs, and renders offline monochrome SVG", () => {
+  const pathsSource = readFileSync(new URL("../src/blocks/gateway/plan-icon-paths.ts", import.meta.url), "utf8");
+  expect(pathsSource).toContain("Copyright (c) 2023 LobeHub");
+  expect(pathsSource).toContain("Permission is hereby granted, free of charge");
+  expect(pathsSource).toContain("THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND");
+
+  const lobeProviders: readonly PlanProviderId[] = [
+    "openai",
+    "bedrock",
+    "deepseek",
+    "kimi",
+    "minimax",
+    "zhipu",
+    "opencode",
+    "commandcode",
+    "zenmux",
+  ];
+  const simpleIconProviders: readonly PlanProviderId[] = [
+    "anthropic",
+    "vertex",
+    "google",
+    "vercel",
+    "xiaomi",
+  ];
+
   const glyphEntries = Object.entries(PLAN_ICON_GLYPHS) as [PlanProviderId, NonNullable<(typeof PLAN_ICON_GLYPHS)[PlanProviderId]>][];
-  expect(glyphEntries.length).toBeGreaterThanOrEqual(10);
+  expect(glyphEntries.length).toBe(lobeProviders.length + simpleIconProviders.length);
 
   for (const [provider, glyph] of glyphEntries) {
     expect(PLAN_PROVIDERS[provider]).toBeDefined();
-    expect(glyph.source.trim().length).toBeGreaterThan(0);
-    expect(glyph.license.trim().length).toBeGreaterThan(0);
-    expect(glyph.viewBox).toMatch(/^\d+ \d+ \d+ \d+$/);
+    expect(glyph.viewBox).toBe("0 0 24 24");
     expect(glyph.paths.length).toBeGreaterThan(0);
 
     const html = renderer.renderToHtml(PlanIcon({ id: provider, title: PLAN_PROVIDERS[provider].label }));
@@ -281,10 +304,22 @@ test("every verified glyph carries license attribution and renders offline monoc
     expect(html).toContain(`class="gw-plan-icon is-${provider}"`);
     expect(html).toContain('width="16"');
     expect(html).toContain('height="16"');
+    expect(html).toContain('viewBox="0 0 24 24"');
     expect(html).toContain('fill="currentColor"');
     expect(html).toContain('role="img"');
     expect(html).toContain(`<title>${PLAN_PROVIDERS[provider].label}</title>`);
     expect(html).not.toContain("#pearl-ico-server");
+
+    if (lobeProviders.includes(provider)) {
+      expect(glyph.license).toBe("MIT");
+      expect(glyph.source).toMatch(/^https:\/\/github\.com\/lobehub\/lobe-icons\/blob\/master\/packages\/static-svg\/icons\/[a-z0-9-]+\.svg$/);
+      expect(glyph.fillRule).toBe("evenodd");
+      expect(html).toContain('fill-rule="evenodd"');
+    } else {
+      expect(simpleIconProviders).toContain(provider);
+      expect(glyph.license).toBe("CC0-1.0");
+      expect(glyph.source).toMatch(/^https:\/\/github\.com\/simple-icons\/simple-icons\/blob\/develop\/icons\/[a-z0-9-]+\.svg$/);
+    }
 
     // Strictly offline and monochrome (no URLs, embedded images, hex/rgb/hsl colors, or plate backgrounds).
     expect(html).not.toMatch(/https?:\/\//i);
@@ -293,6 +328,16 @@ test("every verified glyph carries license attribution and renders offline monoc
     expect(html).not.toMatch(/rgba?\(|hsla?\(/i);
     expect(html).not.toMatch(/background\s*:/i);
   }
+
+  // Verify exact preserved per-path attributes on Lobe Icons entries with clip-rule / transform.
+  const commandcodeHtml = renderer.renderToHtml(PlanIcon({ id: "commandcode" }));
+  expect(commandcodeHtml).toContain('clip-rule="evenodd"');
+  const zenmuxHtml = renderer.renderToHtml(PlanIcon({ id: "zenmux" }));
+  expect(zenmuxHtml).toContain('clip-rule="evenodd"');
+  expect(zenmuxHtml).toContain('transform="scale(0.15)"');
+  const kimiHtml = renderer.renderToHtml(PlanIcon({ id: "kimi" }));
+  expect((kimiHtml.match(/<path /g) ?? []).length).toBe(2);
+  expect(kimiHtml).not.toContain("<circle");
 });
 
 test("PlanIcon supports custom size/className, decorative defaults, and neutral fallback", () => {
@@ -318,13 +363,11 @@ test("PlanIcon supports custom size/className, decorative defaults, and neutral 
   expect(unknownFallback).toContain('width="18"');
   expect(unknownFallback).toContain('height="18"');
 
-  // Recognized presets without a verified compact monochrome glyph fall back cleanly to neutral server icon.
-  for (const glyphless of ["zhipu", "opencode", "commandcode", "zenmux", "typesafe"] as const) {
-    const html = renderer.renderToHtml(PlanIcon({ id: glyphless }));
-    expect(html).toContain('class="gw-plan-icon is-fallback"');
-    expect(html).toContain(`data-provider="${glyphless}"`);
-    expect(html).toContain('href="#pearl-ico-server"');
-  }
+  // Recognized preset without an official monochrome static SVG in Lobe Icons falls back cleanly to neutral server icon.
+  const typesafeFallback = renderer.renderToHtml(PlanIcon({ id: "typesafe" }));
+  expect(typesafeFallback).toContain('class="gw-plan-icon is-fallback"');
+  expect(typesafeFallback).toContain('data-provider="typesafe"');
+  expect(typesafeFallback).toContain('href="#pearl-ico-server"');
 });
 
 test("GatewayPlans renders PlanIcon in list rows (16px) and detail header (18px) with safe fallbacks", () => {
