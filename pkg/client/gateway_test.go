@@ -2,20 +2,118 @@ package client
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/api"
 	"github.com/lidessen/crabbro/internal/capture"
 	"github.com/lidessen/crabbro/internal/gateway"
+	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/ring"
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
 	pkgapi "github.com/lidessen/crabbro/pkg/api"
 )
+
+func TestClientGatewayResetBank(t *testing.T) {
+	const plan = "zcode"
+	var redemptions atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/biz/customer-package-reset/list":
+			fmt.Fprint(w, `{"code":200,"data":{"fiveHourResets":[{"recordId":42,"available":true}]}}`)
+		case "/api/biz/customer-package-reset/use":
+			redemptions.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	secrets := secret.New(t.TempDir())
+	if err := secrets.Set("zcode_key", "fixture-value"); err != nil {
+		t.Fatal(err)
+	}
+	gw, err := gateway.New(gateway.Options{RootDir: t.TempDir()}, secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gw.Stop() }()
+	gw.Config.Snapshot().AllPlans[plan] = &config.Plan{
+		ID: plan, Credential: "zcode_key",
+		Endpoints: map[string]*config.EndpointSpec{"anthropic": {BaseURL: upstream.URL}},
+	}
+	srv := api.New("", "", nil, nil, nil, nil, rule.NewRuleStore(), rule.NewRuleEngine(), "", nil)
+	srv.Gateway = gw
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	c := New(Options{BaseURL: ts.URL})
+	ctx := context.Background()
+
+	req := pkgapi.GatewayQuotaResetRequest{Plan: plan, Scope: "fiveHour", DryRun: true}
+	dryRun, err := c.ResetGatewayQuota(ctx, req)
+	if err != nil || !dryRun.DryRun || dryRun.Redeemed || dryRun.Error != "" ||
+		dryRun.Plan != plan || dryRun.Scope != req.Scope || dryRun.CouponsAvailable != 1 || redemptions.Load() != 0 {
+		t.Fatalf("dry run = %+v, err = %v, upstream redemptions = %d", dryRun, err, redemptions.Load())
+	}
+	history, err := c.GatewayResetHistory(ctx, "", 0, 0)
+	if err != nil || len(history.Attempts) != 0 {
+		t.Fatalf("history after dry run = %+v, err = %v", history, err)
+	}
+
+	req.DryRun = false
+	failed, err := c.ResetGatewayQuota(ctx, req)
+	if err != nil || failed.DryRun || failed.Redeemed || failed.Error != "reset redemption could not be verified" ||
+		failed.Status == nil || failed.Status.ID != plan || redemptions.Load() != 1 {
+		t.Fatalf("failed redemption = %+v, err = %v, upstream redemptions = %d", failed, err, redemptions.Load())
+	}
+	history, err = c.GatewayResetHistory(ctx, plan, 0, 1)
+	if err != nil || len(history.Attempts) != 1 {
+		t.Fatalf("filtered history = %+v, err = %v", history, err)
+	}
+	attempt := history.Attempts[0]
+	if attempt.ID <= 0 || attempt.Plan != plan || attempt.Scope != req.Scope ||
+		attempt.Outcome != "unverified" || attempt.Automatic || attempt.StartedAt.IsZero() || attempt.CompletedAt == nil {
+		t.Fatalf("attempt = %+v", attempt)
+	}
+	history, err = c.GatewayResetHistory(ctx, plan, attempt.ID, 1)
+	if err != nil || len(history.Attempts) != 0 {
+		t.Fatalf("history before %d = %+v, err = %v", attempt.ID, history, err)
+	}
+	history, err = c.GatewayResetHistory(ctx, "other & plan", 0, 0)
+	if err != nil || len(history.Attempts) != 0 {
+		t.Fatalf("history for another plan = %+v, err = %v", history, err)
+	}
+	var apiErr *APIError
+	if _, err := c.GatewayResetHistory(ctx, "", 0, 501); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("out-of-range history limit error = %v", err)
+	}
+
+	guards, err := c.ListGatewayResetGuards(ctx)
+	if err != nil || len(guards) != 1 || guards[0].ID == "" ||
+		guards[0].Plan != plan || guards[0].Scope != req.Scope || guards[0].Active {
+		t.Fatalf("guards = %+v, err = %v", guards, err)
+	}
+	id := guards[0].ID
+	if err := c.ClearGatewayResetGuard(ctx, id); err != nil {
+		t.Fatalf("clear guard: %v", err)
+	}
+	guards, err = c.ListGatewayResetGuards(ctx)
+	if err != nil || len(guards) != 0 {
+		t.Fatalf("guards after clear = %+v, err = %v", guards, err)
+	}
+	if err := c.ClearGatewayResetGuard(ctx, id); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+		t.Fatalf("second clear error = %v", err)
+	}
+}
 
 func TestClientGatewayAndSecrets(t *testing.T) {
 	dir := t.TempDir()

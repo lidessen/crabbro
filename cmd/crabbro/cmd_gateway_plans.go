@@ -86,7 +86,16 @@ func printGatewayPlanPretty(w io.Writer, p shared.GatewayPlanStatus, now time.Ti
 		fmt.Fprintf(w, "  historical error: %s (time & model not reported)\n", p.HistoricalLastError)
 	}
 	fmt.Fprintf(w, "  direct: %s\n", direct)
+	fmt.Fprintf(w, "  supportsReset: %t", p.SupportsReset)
+	if len(p.SupportedResetScopes) > 0 {
+		fmt.Fprintf(w, " scopes=%s", strings.Join(p.SupportedResetScopes, ","))
+	}
+	fmt.Fprintln(w)
 	if ar := p.AutoReset; ar != nil {
+		state := "off"
+		if ar.Enabled {
+			state = "on"
+		}
 		horizon := ar.ExpiringWithin
 		if horizon == "" {
 			horizon = "any"
@@ -95,8 +104,23 @@ func printGatewayPlanPretty(w io.Writer, p shared.GatewayPlanStatus, now time.Ti
 		if interval == "" {
 			interval = "5m"
 		}
-		fmt.Fprintf(w, "  autoReset: on scopes=%s expiringWithin=%s minInterval=%s\n",
-			strings.Join(ar.Scopes, ","), horizon, interval)
+		fmt.Fprintf(w, "  autoReset: %s scopes=%s expiringWithin=%s minInterval=%s\n",
+			state, strings.Join(ar.Scopes, ","), horizon, interval)
+		guard := ar.Safeguard
+		leadTime := guard.LeadTime
+		if leadTime == "" {
+			leadTime = "default"
+		}
+		minUsed := "default"
+		if guard.MinUsedPercent != 0 {
+			minUsed = fmt.Sprintf("%g", guard.MinUsedPercent)
+		}
+		fmt.Fprintf(w, "    safeguard: enabled=%t leadTime=%s minUsedPercent=%s\n", guard.Enabled, leadTime, minUsed)
+	} else {
+		fmt.Fprintln(w, "  autoReset: off")
+	}
+	if p.QuotaReminder.LeadTime != "" {
+		fmt.Fprintf(w, "  quotaReminder: leadTime=%s\n", p.QuotaReminder.LeadTime)
 	}
 	if q := p.RemoteQuota; q != nil {
 		fmt.Fprintf(w, "  remote balance=%s resets=%d source=%s stale=%t", q.Balance, q.ResetsRemaining, q.SyncSource, q.Stale)

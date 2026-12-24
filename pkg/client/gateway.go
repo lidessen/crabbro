@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	"github.com/lidessen/crabbro/pkg/api"
 )
@@ -192,9 +193,50 @@ func (c *Client) RefreshGatewayQuotas(ctx context.Context) ([]api.GatewayPlanSta
 
 // ResetGatewayQuota redeems at most one reset coupon via
 // POST /v1/gateway/quotas/reset. An empty scope picks the soonest-expiring
-// coupon across both windows; dryRun selects without redeeming.
+// coupon; DryRun selects without redeeming. Runtime failures are reported in
+// the response's Error field even when the HTTP request succeeds.
 func (c *Client) ResetGatewayQuota(ctx context.Context, req api.GatewayQuotaResetRequest) (api.GatewayQuotaResetResponse, error) {
 	var out api.GatewayQuotaResetResponse
 	err := c.postJSON(ctx, "/v1/gateway/quotas/reset", req, &out)
 	return out, err
+}
+
+// GatewayResetHistory lists reset attempts. Empty plan and zero before and
+// limit leave the corresponding filters unset.
+func (c *Client) GatewayResetHistory(ctx context.Context, plan string, before int64, limit int) (api.GatewayResetHistoryResponse, error) {
+	q := url.Values{}
+	if plan != "" {
+		q.Set("plan", plan)
+	}
+	if before != 0 {
+		q.Set("before", strconv.FormatInt(before, 10))
+	}
+	if limit != 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	path := "/v1/gateway/quotas/reset-history"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var out api.GatewayResetHistoryResponse
+	err := c.getJSON(ctx, path, &out)
+	if out.Attempts == nil {
+		out.Attempts = []api.GatewayResetHistoryEntry{}
+	}
+	return out, err
+}
+
+// ListGatewayResetGuards is GET /v1/gateway/quotas/reset-guards.
+func (c *Client) ListGatewayResetGuards(ctx context.Context) ([]api.GatewayResetGuard, error) {
+	var out api.GatewayResetGuardsResponse
+	err := c.getJSON(ctx, "/v1/gateway/quotas/reset-guards", &out)
+	if out.Guards == nil {
+		out.Guards = []api.GatewayResetGuard{}
+	}
+	return out.Guards, err
+}
+
+// ClearGatewayResetGuard is DELETE /v1/gateway/quotas/reset-guards/{id}.
+func (c *Client) ClearGatewayResetGuard(ctx context.Context, id string) error {
+	return c.methodJSON(ctx, http.MethodDelete, "/v1/gateway/quotas/reset-guards/"+url.PathEscape(id), nil, nil)
 }

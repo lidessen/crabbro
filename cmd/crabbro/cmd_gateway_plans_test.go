@@ -135,3 +135,61 @@ func TestGatewayPlanSetMergesAndValidates(t *testing.T) {
 		t.Fatalf("expected empty billing clear payload, got %+v", gotReq.Billing)
 	}
 }
+
+func TestGatewayPlansResetPolicyPretty(t *testing.T) {
+	plans := api.GatewayPlanListResponse{Plans: []api.GatewayPlanStatus{
+		{
+			ID: "configured-off", SupportsReset: true, SupportedResetScopes: []string{"fiveHour", "weekly"},
+			AutoReset: &api.PlanAutoResetSpec{
+				Scopes: []string{"weekly"}, ExpiringWithin: "2h", MinInterval: "10m",
+				Safeguard: api.PlanResetSafeguardSpec{Enabled: false, LeadTime: "45m", MinUsedPercent: 62.5},
+			},
+			QuotaReminder: api.PlanQuotaReminderSpec{LeadTime: "36h"},
+		},
+		{
+			ID: "configured-on", SupportsReset: true,
+			AutoReset: &api.PlanAutoResetSpec{Enabled: true, Safeguard: api.PlanResetSafeguardSpec{
+				Enabled: true, LeadTime: "20m", MinUsedPercent: 90,
+			}},
+		},
+		{ID: "unconfigured"},
+	}}
+	server, cfg := newTestServer(map[string]http.HandlerFunc{
+		"/v1/gateway/plans": func(w http.ResponseWriter, r *http.Request) { writeStatus(w, plans) },
+	})
+	defer server.Close()
+
+	list := captureStdout(func() {
+		if err := cmdGateway(cfg, []string{"plans", "--pretty"}); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, tc := range []struct {
+		plan string
+		want []string
+	}{
+		{"configured-off", []string{
+			"supportsReset: true scopes=fiveHour,weekly",
+			"autoReset: off scopes=weekly expiringWithin=2h minInterval=10m",
+			"safeguard: enabled=false leadTime=45m minUsedPercent=62.5",
+			"quotaReminder: leadTime=36h",
+		}},
+		{"configured-on", []string{"autoReset: on", "safeguard: enabled=true leadTime=20m minUsedPercent=90"}},
+		{"unconfigured", []string{"supportsReset: false", "autoReset: off"}},
+	} {
+		t.Run(tc.plan, func(t *testing.T) {
+			var show bytes.Buffer
+			if err := gatewayPlanShow(cfg, []string{tc.plan, "--pretty"}, &show); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(list, show.String()) {
+				t.Errorf("pretty list lacks %s rendering:\n%s", tc.plan, show.String())
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(show.String(), want) {
+					t.Errorf("plan show missing %q:\n%s", want, show.String())
+				}
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lidessen/crabbro/internal/shared"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 func splitTrustedProxies(raw string) []string {
@@ -390,15 +392,24 @@ func reorderFlags(fs *flag.FlagSet, args []string) []string {
 	return append(flags, positional...)
 }
 
-// gatewayQuotas implements `crabbro gateway quotas <refresh|reset>`.
+const gatewayQuotasUsage = `Usage:
+  crabbro gateway quotas [trend] [--json]
+  crabbro gateway quotas refresh
+  crabbro gateway quotas reset <plan> [--scope <scope>] [--dry-run] [--pretty]
+  crabbro gateway quotas reset-history [--plan <id>] [--before <id>] [--limit <n>] [--json]
+  crabbro gateway quotas reset-guards [list | clear <id>] [--json]`
+
 func gatewayQuotas(cfg *clientConfig, args []string) error {
-	if len(args) == 0 || args[0] == "trend" || args[0] == "--json" {
+	if len(args) == 0 || args[0] == "trend" || strings.HasPrefix(args[0], "-") {
 		if len(args) > 0 && args[0] == "trend" {
 			args = args[1:]
 		}
 		fs := flag.NewFlagSet("gateway quotas", flag.ContinueOnError)
+		fs.Usage = func() { fmt.Fprintln(fs.Output(), gatewayQuotasUsage) }
 		asJSON := fs.Bool("json", false, "JSON output")
-		if err := fs.Parse(args); err != nil {
+		if err := fs.Parse(args); err == flag.ErrHelp {
+			return nil
+		} else if err != nil {
 			return err
 		}
 		if fs.NArg() != 0 {
@@ -428,22 +439,28 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 				continue
 			}
 			q := p.RemoteQuota
+			coupons := "coupons=unsupported"
+			if p.SupportsReset {
+				coupons = "coupons=unknown"
+			}
 			if q == nil {
-				fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\tunknown\t-\n", p.ID)
+				fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\tunknown\t%s\n", p.ID, coupons)
 				continue
 			}
-			details := q.Balance
-			if q.ResetsRemaining > 0 {
-				details += fmt.Sprintf(" coupons=%d", q.ResetsRemaining)
+			if q.ResetListError != "" {
+				coupons = "coupons=unavailable (reset list error: " + q.ResetListError + ")"
+			} else if p.SupportsReset || q.ResetsRemaining > 0 {
+				coupons = fmt.Sprintf("coupons=%d", q.ResetsRemaining)
 				if q.SoonestResetExpiry != nil {
-					details += " expires=" + q.SoonestResetExpiry.Format(time.RFC3339)
+					coupons += " soonest expiry=" + q.SoonestResetExpiry.Format(time.RFC3339)
 				}
 			}
+			details := strings.TrimSpace(q.Balance + " " + coupons)
 			if q.Stale {
-				details += " stale: " + q.LastError
-			}
-			if details == "" {
-				details = "-"
+				details += " (stale)"
+				if q.LastError != "" {
+					details += " " + q.LastError
+				}
 			}
 			if len(q.Windows) == 0 {
 				fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\tunknown\t%s\n", p.ID, details)
@@ -463,12 +480,29 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 					reset = d.Round(time.Minute).String()
 				}
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.ID, w.Name, pct(w.UsagePct), elapsed, projected, reset, status, details)
+				details = ""
 			}
 		}
 		if err := tw.Flush(); err != nil {
 			return err
 		}
 		printed := false
+		for _, p := range out.Plans {
+			if p.Enabled && p.RemoteQuota != nil {
+				for _, coupon := range p.RemoteQuota.Resets {
+					if !printed {
+						fmt.Println("RESET COUPONS:")
+						printed = true
+					}
+					expiry := "unknown"
+					if coupon.ExpiresAt != nil {
+						expiry = coupon.ExpiresAt.Format(time.RFC3339)
+					}
+					fmt.Printf("  %s: scope=%s expires=%s\n", p.ID, coupon.Scope, expiry)
+				}
+			}
+		}
+		printed = false
 		for _, p := range out.Plans {
 			if p.Enabled && p.RemoteQuota != nil {
 				for _, reminder := range p.RemoteQuota.Reminders {
@@ -485,6 +519,10 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 	switch args[0] {
 	case "refresh":
 		return printAPI(cfg, http.MethodPost, "/v1/gateway/quotas/refresh", nil)
+	case "reset-history":
+		return gatewayResetHistory(cfg, args[1:], os.Stdout)
+	case "reset-guards":
+		return gatewayResetGuards(cfg, args[1:], os.Stdout)
 	case "reset":
 		fs := flag.NewFlagSet("gateway quotas reset", flag.ContinueOnError)
 		scope := fs.String("scope", "", "Provider reset scope (default soonest-expiring)")
@@ -541,6 +579,107 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 	default:
 		return fmt.Errorf("unknown gateway quotas subcommand: %s", args[0])
 	}
+}
+
+func gatewayResetHistory(cfg *clientConfig, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("gateway quotas reset-history", flag.ContinueOnError)
+	fs.SetOutput(out)
+	plan := fs.String("plan", "", "Filter attempts by plan ID")
+	before := fs.Int64("before", 0, "Show attempts before this history ID")
+	limit := fs.Int("limit", 0, "Maximum number of attempts (daemon default when omitted)")
+	asJSON := fs.Bool("json", false, "JSON output")
+	if err := fs.Parse(args); err == flag.ErrHelp {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected reset-history arguments")
+	}
+	if cfg.UDSExplicit && cfg.UDS == "" {
+		return fmt.Errorf("explicit Unix socket path is empty")
+	}
+	history, err := cfg.apiClient().GatewayResetHistory(context.Background(), *plan, *before, *limit)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(out).Encode(history)
+	}
+	if len(history.Attempts) == 0 {
+		_, err := fmt.Fprintln(out, "No reset attempts.")
+		return err
+	}
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tPLAN\tSCOPE\tTRIGGER\tOUTCOME\tSTARTED\tCOMPLETED\tCOUPON EXPIRY")
+	for _, a := range history.Attempts {
+		trigger, completed, expiry := "manual", "-", "-"
+		if a.Automatic {
+			trigger = "automatic"
+		}
+		if a.CompletedAt != nil {
+			completed = a.CompletedAt.Format(time.RFC3339)
+		}
+		if a.CouponExpiresAt != nil {
+			expiry = a.CouponExpiresAt.Format(time.RFC3339)
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			a.ID, a.Plan, a.Scope, trigger, a.Outcome, a.StartedAt.Format(time.RFC3339), completed, expiry)
+	}
+	return tw.Flush()
+}
+
+func gatewayResetGuards(cfg *clientConfig, args []string, out io.Writer) error {
+	const usage = "crabbro gateway quotas reset-guards [list | clear <id>] [--json]"
+	fs := flag.NewFlagSet("gateway quotas reset-guards", flag.ContinueOnError)
+	fs.SetOutput(out)
+	fs.Usage = func() { fmt.Fprintln(out, "Usage:", usage) }
+	asJSON := fs.Bool("json", false, "JSON output")
+	if err := fs.Parse(reorderFlags(fs, args)); err == flag.ErrHelp {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	list := fs.NArg() == 0 || fs.NArg() == 1 && fs.Arg(0) == "list"
+	clear := fs.NArg() == 2 && fs.Arg(0) == "clear" && fs.Arg(1) != ""
+	if !list && !clear {
+		return fmt.Errorf("usage: %s", usage)
+	}
+	if cfg.UDSExplicit && cfg.UDS == "" {
+		return fmt.Errorf("explicit Unix socket path is empty")
+	}
+	c, ctx := cfg.apiClient(), context.Background()
+	if clear {
+		id := fs.Arg(1)
+		if err := c.ClearGatewayResetGuard(ctx, id); err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(out).Encode(struct {
+				ID      string `json:"id"`
+				Cleared bool   `json:"cleared"`
+			}{ID: id, Cleared: true})
+		}
+		_, err := fmt.Fprintf(out, "Cleared reset guard %s.\n", id)
+		return err
+	}
+	guards, err := c.ListGatewayResetGuards(ctx)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(out).Encode(api.GatewayResetGuardsResponse{Guards: guards})
+	}
+	if len(guards) == 0 {
+		_, err := fmt.Fprintln(out, "No reset guards.")
+		return err
+	}
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tPLAN\tSCOPE\tACTIVE")
+	for _, guard := range guards {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%t\n", guard.ID, guard.Plan, guard.Scope, guard.Active)
+	}
+	return tw.Flush()
 }
 
 func gatewayPlansJSON(cfg *clientConfig, args []string, render func([]byte)) error {
