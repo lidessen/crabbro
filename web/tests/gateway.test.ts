@@ -1413,21 +1413,23 @@ test("Gateway Usage 4-group summary shows real production fields, retries/errors
     const tree = GatewayView(makeCallbacks());
     const totals = findNodes(tree, n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"));
     expect(totals).toHaveLength(1);
-    const text = collectText(totals[0]);
+    const text = collectText(totals[0]).replace(/\s+/g, " ");
     expect(text).toContain("Total Tokens");
-    expect(text).toContain("19,500");
-    expect(text).toContain("Requests");
-    expect(text).toContain("128");
+    expect(text).toContain("19.5K");
+    expect(text).toContain("In / Out");
     expect(text).toContain("Generation Speed");
     expect(text).toContain("TTFT");
-    expect(text).toContain("Cache Read Hit Rate");
-    expect(text).toContain("Cache Read Tokens");
-    expect(text).toContain("API-Equivalent Estimate");
+    expect(text).toContain("Cache Hit Rate");
+    expect(text).toContain("Cache read");
+    expect(text).toContain("API-Equivalent");
     expect(text).toContain("Coverage");
-    expect(text).toContain("0 / 2 · Unpriced");
-    expect(collectText(tree)).toContain("Retries");
-    expect(collectText(tree)).toContain("Errors");
-    expect(collectText(tree)).toContain("2");
+    expect(text).toContain("0 of 2 priced");
+
+    const health = findNodes(tree, n => String(n.props?.class ?? "").includes("gw-usage-health"))[0];
+    const healthText = collectText(health).replace(/\s+/g, " ");
+    expect(healthText).toContain("Requests 128");
+    expect(healthText).toContain("Retries");
+    expect(healthText).toContain("Errors 2");
 
     const zeroTokens = {
       ...detailedUsage,
@@ -1439,44 +1441,43 @@ test("Gateway Usage 4-group summary shows real production fields, retries/errors
     };
     gatewaySnapshot.value = zeroTokens;
     const zeroText = collectText(findNodes(GatewayView(makeCallbacks()),
-      n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"))[0]);
-    expect(zeroText).toContain("Cache Read Hit Rate");
+      n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"))[0]).replace(/\s+/g, " ");
+    expect(zeroText).toContain("Cache Hit Rate");
     expect(zeroText).toContain("—");
     expect(zeroText).not.toContain("42%");
   });
 });
 
-test("Gateway Usage detail table fits 1040px and aligns real numbers without overflow", () => {
+test("Gateway Usage breakdown list fits 1040px and aligns real numbers without overflow", () => {
   withUsageState(detailedUsage, () => {
     const tree = GatewayView(makeCallbacks());
     const html = renderer.renderToHtml(tree);
-    const [table] = findNodes(tree, n => n.type === Table);
-    const { columns, narrow } = table.props as TableProps;
-    expect(narrow).toBe("stack");
-    expect(columns.every(column => column.resizable === false)).toBe(true);
-    expect(columns.reduce((sum, column) => sum + (column.width ?? 0), 0)).toBeLessThanOrEqual(978);
-    expect(html).toContain('<table aria-label="Usage breakdown"');
-    const labels = [...html.matchAll(/data-label="([^"]+)"/g)].map(([, label]) => label);
-    const headers = columns.map(column => String(column.header));
-    expect(labels).toEqual([...headers, ...headers]);
-    expect(columns.filter(column => column.align === "end").map(column => column.header))
-      .toEqual(["Requests", "Tokens", "Input", "Output", "Reasoning", "Cache Read", "Cache Write", "Retries", "Errors"]);
+    expect(html).toContain('role="table" aria-label="Usage breakdown"');
 
-    const rows = html.split("<tr data-row-id=").slice(1).map(row => row.split("</tr>")[0]);
+    const sortButtons = findNodes(tree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-sort-btn"));
+    expect(sortButtons.map(b => collectText(b).replace(/[↑↓]/g, "").trim())).toEqual([
+      "Plan / Model", "Tokens", "Requests", "Speed", "Cache", "Est. Cost",
+    ]);
+
+    const rows = findNodes(tree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-row"));
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toContain("anthropic-pro");
-    expect(rows[0]).toContain("claude-sonnet-4-5");
-    expect(rows[0]).toContain("100");
-    expect(rows[0]).toContain("15,000");
-    expect(rows[1]).toContain("bedrock-us-east");
-    expect(rows[1]).toContain("us.anthropic.claude-sonnet-4-5-v1");
-    expect(rows[1]).toContain("28");
-    expect(rows[1]).toContain("4,500");
+    const row0 = collectText(rows[0]).replace(/\s+/g, " ");
+    const row1 = collectText(rows[1]).replace(/\s+/g, " ");
+    expect(row0).toContain("anthropic-pro");
+    expect(row0).toContain("claude-sonnet-4-5");
+    expect(row0).toContain("100");
+    expect(row0).toContain("15K");
+    expect(row0).toContain("76.9%");
+    expect(row1).toContain("bedrock-us-east");
+    expect(row1).toContain("us.anthropic.claude-sonnet-4-5-v1");
+    expect(row1).toContain("28");
+    expect(row1).toContain("4.5K");
+    expect(row1).toContain("23.1%");
     expect(html).not.toContain("undefined");
     expect(html).not.toContain("NaN");
 
-    // Ranking shares still use token totals: 15,000 / 19,500 = 76.9%, 4,500 / 19,500 = 23.1%.
-    const fills = findNodes(tree, n => n.type === "span" && String(n.props?.class ?? "").includes("gw-usage-rank-fill"));
+    // Token share bars use full-window totals: 15,000 / 19,500 = 76.9%, 4,500 / 19,500 = 23.1%.
+    const fills = findNodes(tree, n => n.type === "span" && String(n.props?.class ?? "").includes("gw-usage-bar-fill"));
     expect(fills.map(f => (f.props?.style as { width?: string })?.width)).toEqual(["76.9%", "23.1%"]);
   });
 });

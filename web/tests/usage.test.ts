@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRuntime, type VNode } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
-import { Table, type TableRow } from "meowtail/components";
 import { componentContent } from "./component-content";
 import { GatewayView } from "../src/blocks/gateway-view";
 import {
@@ -14,16 +13,16 @@ import {
 import { gatewayBusy, gatewaySnapshot, usageWindow } from "../src/gateway-store";
 import { gatewaySection } from "../src/navigation";
 import {
-  usageFilter,
-  usageRankingDimension,
-  usageRankingExpanded,
-  usageRankingSort,
-  usageTableView,
+  usageExpandedRow,
+  usagePerspective,
+  usageQuery,
+  usageSortDir,
+  usageSortKey,
 } from "../src/blocks/gateway/usage";
 import {
-  buildRanking,
+  buildUsageRows,
   cacheHitRate,
-  filterBuckets,
+  formatCompactTokens,
   nonNegative,
   normalizeLabel,
   optionalNumber,
@@ -43,16 +42,22 @@ const callbacks: GatewayCallbacks = {
 
 const buckets: UsageBucketView[] = [
   {
-    plan: "Alpha", model: "claude-sonnet", requests: 100, errors: 4, retries: 2,
-    inputTokens: 10000, outputTokens: 5000, totalTokens: 15000, cacheHitRatio: 0.44,
+    plan: "Alpha", model: "claude-sonnet-4-5", requests: 100, errors: 4, retries: 2,
+    inputTokens: 10_000, outputTokens: 5_000, totalTokens: 15_000,
+    cacheReadTokens: 4_000, cacheWriteTokens: 1_000, reasoningTokens: 500,
+    avgTokensPerSec: 40, avgTtftMs: 320, avgDurationMs: 1_400,
   },
   {
-    plan: "Alpha", model: "claude-haiku", requests: 30, errors: 1, retries: 1,
-    inputTokens: 3000, outputTokens: 0, totalTokens: 3000, cacheHitRatio: 0.33,
+    plan: "Alpha", model: "claude-haiku-4-5", requests: 30, errors: 1, retries: 1,
+    inputTokens: 3_000, outputTokens: 0, totalTokens: 3_000,
+    cacheReadTokens: 3_000, cacheWriteTokens: 0,
+    avgTokensPerSec: 85, avgTtftMs: 140, avgDurationMs: 620,
   },
   {
-    plan: "Beta", model: "claude-sonnet", requests: 20, errors: 0, retries: 0,
-    inputTokens: 1000, outputTokens: 1000, totalTokens: 2000, cacheHitRatio: 0.2,
+    plan: "Beta", model: "gpt-4.1-mini", requests: 20, errors: 0, retries: 0,
+    inputTokens: 1_000, outputTokens: 1_000, totalTokens: 2_000,
+    cacheReadTokens: 250,
+    avgTokensPerSec: 120, avgTtftMs: 190, avgDurationMs: 410,
   },
 ];
 
@@ -66,7 +71,8 @@ function usageSnapshot(overrides: Partial<GatewaySnapshot["usage"]> = {}, snapsh
       window: "24h",
       totals: {
         plan: "", model: "", requests: 150, retries: 3, errors: 5,
-        inputTokens: 14000, outputTokens: 6000, totalTokens: 20000, cacheHitRatio: 0.4,
+        inputTokens: 14_000, outputTokens: 6_000, totalTokens: 20_000,
+        cacheReadTokens: 7_250, cacheHitRatio: 0.4,
       },
       buckets,
       ...overrides,
@@ -81,20 +87,20 @@ function withUsage<T>(snapshot: GatewaySnapshot, run: () => T): T {
   const prevSection = gatewaySection.value;
   const prevBusy = gatewayBusy.value;
   const prevWindow = usageWindow.value;
-  const prevDimension = usageRankingDimension.value;
-  const prevSort = usageRankingSort.value;
-  const prevFilter = usageFilter.value;
-  const prevExpanded = usageRankingExpanded.value;
-  const prevView = usageTableView.value;
+  const prevPerspective = usagePerspective.value;
+  const prevSortKey = usageSortKey.value;
+  const prevSortDir = usageSortDir.value;
+  const prevQuery = usageQuery.value;
+  const prevExpanded = usageExpandedRow.value;
   gatewaySnapshot.value = snapshot;
   gatewaySection.value = "usage";
   gatewayBusy.value = false;
   usageWindow.value = "24h";
-  usageRankingDimension.value = "plans";
-  usageRankingSort.value = "tokens";
-  usageFilter.value = null;
-  usageRankingExpanded.value = false;
-  usageTableView.value = "usage";
+  usagePerspective.value = "plans";
+  usageSortKey.value = "tokens";
+  usageSortDir.value = "desc";
+  usageQuery.value = "";
+  usageExpandedRow.value = null;
   try {
     return run();
   } finally {
@@ -102,11 +108,11 @@ function withUsage<T>(snapshot: GatewaySnapshot, run: () => T): T {
     gatewaySection.value = prevSection;
     gatewayBusy.value = prevBusy;
     usageWindow.value = prevWindow;
-    usageRankingDimension.value = prevDimension;
-    usageRankingSort.value = prevSort;
-    usageFilter.value = prevFilter;
-    usageRankingExpanded.value = prevExpanded;
-    usageTableView.value = prevView;
+    usagePerspective.value = prevPerspective;
+    usageSortKey.value = prevSortKey;
+    usageSortDir.value = prevSortDir;
+    usageQuery.value = prevQuery;
+    usageExpandedRow.value = prevExpanded;
   }
 }
 
@@ -158,145 +164,216 @@ function buttonByText(tree: unknown, label: string, group?: string): VNode | und
     (!group || String(n.props?.class ?? "").includes(group)))[0];
 }
 
-function rankRows(tree: unknown): VNode[] {
-  return findNodes(tree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-rank-row"));
+function sortButton(tree: unknown, key: string): VNode | undefined {
+  return findNodes(tree, n => n.type === "button" && n.props?.["data-sort-key"] === key)[0];
 }
 
-function rankCell(rows: VNode[], index: number, className: string): string {
-  const cell = findNodes(rows[index], n => String(n.props?.class ?? "").includes(className))[0];
-  return collectText(cell).trim();
+function breakdownRowWraps(tree: unknown): VNode[] {
+  return findNodes(tree, n => n.type === "div" && String(n.props?.class ?? "").includes("gw-usage-row-wrap"));
 }
 
-function rankWidths(rows: VNode[]): string[] {
+function breakdownRows(tree: unknown): VNode[] {
+  return findNodes(tree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-row"));
+}
+
+function rowPrimary(row: VNode): string {
+  const el = findNodes(row, n => String(n.props?.class ?? "").includes("gw-usage-identity-primary"))[0];
+  return collectText(el).trim();
+}
+
+function rowSecondary(row: VNode): string {
+  const el = findNodes(row, n => String(n.props?.class ?? "").includes("gw-usage-identity-secondary"))[0];
+  return collectText(el).trim();
+}
+
+function rowBarWidths(rows: VNode[]): string[] {
   return rows.map(row =>
-    (findNodes(row, n => String(n.props?.class ?? "").includes("gw-usage-rank-fill"))[0]?.props?.style as { width?: string })?.width ?? "",
+    (findNodes(row, n => String(n.props?.class ?? "").includes("gw-usage-bar-fill"))[0]?.props?.style as { width?: string })?.width ?? "",
   );
 }
 
-function detailRows(tree: unknown): TableRow[] {
-  const [table] = findNodes(tree, n => n.type === Table);
-  return (table?.props?.rows as TableRow[] | undefined) ?? [];
+function summaryText(tree: unknown): string {
+  const dl = findNodes(tree, n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"))[0];
+  return collectText(dl).replace(/\s+/g, " ");
 }
 
-function cellText(row: TableRow, index: number): string {
-  return collectText(row.cells[index]).trim();
-}
-
-test("Gateway Usage ranking switches Plans/Models and Requests/Tokens with proportional values and percentages", () => {
+test("Gateway Usage breakdown sorts by every column, toggles asc/desc, and switches Plans/Models perspective", () => {
   withUsage(usageSnapshot(), () => {
     const initial = GatewayView(callbacks);
-    const initialRows = rankRows(initial);
-    expect(initialRows).toHaveLength(2);
-    expect(initialRows.map((_, i) => rankCell(initialRows, i, "gw-usage-rank-name")))
-      .toEqual(["Alpha", "Beta"]);
-    expect(initialRows.map((_, i) => rankCell(initialRows, i, "gw-usage-rank-value")))
-      .toEqual(["18,000", "2,000"]);
-    expect(initialRows.map((_, i) => rankCell(initialRows, i, "gw-usage-rank-pct")))
-      .toEqual(["90%", "10%"]);
-    expect(rankWidths(initialRows)).toEqual(["90%", "10%"]);
-    expect(initialRows.every(row => row.props?.["data-dimension"] === "plans")).toBe(true);
-    expect(initialRows.every(row => findNodes(row, n => String(n.props?.class ?? "").includes("gw-usage-rank-icon")).length === 1)).toBe(true);
+    const initialRows = breakdownRows(initial);
+    expect(initialRows).toHaveLength(3);
+    // Default: Plans perspective, sorted by tokens descending.
+    expect(initialRows.map(rowPrimary)).toEqual(["Alpha", "Alpha", "Beta"]);
+    expect(initialRows.map(rowSecondary)).toEqual(["claude-sonnet-4-5", "claude-haiku-4-5", "gpt-4.1-mini"]);
+    expect(rowBarWidths(initialRows)).toEqual(["75%", "15%", "10%"]);
+    expect(initialRows.every(row => findNodes(row, n => String(n.props?.class ?? "").includes("gw-usage-row-icon")).length === 1)).toBe(true);
 
-    // Sorting by Requests uses request totals and request shares.
-    buttonByText(initial, "Requests", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
-    const byRequests = rankRows(GatewayView(callbacks));
-    expect(byRequests.map((_, i) => rankCell(byRequests, i, "gw-usage-rank-value")))
-      .toEqual(["130", "20"]);
-    expect(byRequests.map((_, i) => rankCell(byRequests, i, "gw-usage-rank-pct")))
-      .toEqual(["86.7%", "13.3%"]);
-    expect(rankWidths(byRequests)).toEqual(["86.7%", "13.3%"]);
+    const colHeads = findNodes(initial, n => n.props?.role === "columnheader");
+    expect(colHeads[0]?.props?.["aria-sort"]).toBe("none");
+    expect(colHeads[1]?.props?.["aria-sort"]).toBe("descending");
 
-    // Switching to Models aggregates the same model across plans and keeps the sort choice.
+    // Clicking active sort column (Tokens) toggles to ascending.
+    sortButton(initial, "tokens")?.props?.onClick?.({} as MouseEvent);
+    const ascTokens = GatewayView(callbacks);
+    expect(findNodes(ascTokens, n => n.props?.role === "columnheader")[1]?.props?.["aria-sort"]).toBe("ascending");
+    expect(breakdownRows(ascTokens).map(rowSecondary)).toEqual(["gpt-4.1-mini", "claude-haiku-4-5", "claude-sonnet-4-5"]);
+
+    // Clicking Speed sorts descending by avgTokensPerSec (120, 85, 40).
+    sortButton(ascTokens, "speed")?.props?.onClick?.({} as MouseEvent);
+    expect(breakdownRows(GatewayView(callbacks)).map(rowSecondary)).toEqual([
+      "gpt-4.1-mini", "claude-haiku-4-5", "claude-sonnet-4-5",
+    ]);
+
+    // Clicking Cache sorts descending by cacheHitRate (50%, 28.6%, 20%).
+    sortButton(GatewayView(callbacks), "cache")?.props?.onClick?.({} as MouseEvent);
+    expect(breakdownRows(GatewayView(callbacks)).map(rowSecondary)).toEqual([
+      "claude-haiku-4-5", "claude-sonnet-4-5", "gpt-4.1-mini",
+    ]);
+
+    // Clicking Est. Cost sorts descending by estimated USD ($0.11, $0.0033, $0.002025).
+    sortButton(GatewayView(callbacks), "cost")?.props?.onClick?.({} as MouseEvent);
+    expect(breakdownRows(GatewayView(callbacks)).map(rowSecondary)).toEqual([
+      "claude-sonnet-4-5", "claude-haiku-4-5", "gpt-4.1-mini",
+    ]);
+
+    // Clicking Requests sorts descending (100, 30, 20).
+    sortButton(GatewayView(callbacks), "requests")?.props?.onClick?.({} as MouseEvent);
+    expect(breakdownRows(GatewayView(callbacks)).map(rowSecondary)).toEqual([
+      "claude-sonnet-4-5", "claude-haiku-4-5", "gpt-4.1-mini",
+    ]);
+
+    // Switching to Models perspective swaps primary/secondary identity and header label.
     buttonByText(GatewayView(callbacks), "Models", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
-    const modelsByRequests = rankRows(GatewayView(callbacks));
-    expect(modelsByRequests.map((_, i) => rankCell(modelsByRequests, i, "gw-usage-rank-name")))
-      .toEqual(["claude-sonnet", "claude-haiku"]);
-    expect(modelsByRequests.map((_, i) => rankCell(modelsByRequests, i, "gw-usage-rank-value")))
-      .toEqual(["120", "30"]);
-    expect(rankWidths(modelsByRequests)).toEqual(["80%", "20%"]);
-    expect(modelsByRequests.every(row => row.props?.["data-dimension"] === "models")).toBe(true);
-    expect(modelsByRequests.every(row => findNodes(row, n => String(n.props?.class ?? "").includes("gw-usage-rank-icon")).length === 0)).toBe(true);
-    expect(modelsByRequests.every(row => findNodes(row, n => String(n.props?.class ?? "").includes("gw-plan-icon")).length === 0)).toBe(true);
+    const modelsTree = GatewayView(callbacks);
+    expect(collectText(sortButton(modelsTree, "name")).trim()).toBe("Model / Plan");
+    const modelRows = breakdownRows(modelsTree);
+    expect(modelRows.map(rowPrimary)).toEqual(["claude-sonnet-4-5", "claude-haiku-4-5", "gpt-4.1-mini"]);
+    expect(modelRows.map(rowSecondary)).toEqual(["Alpha", "Alpha", "Beta"]);
 
-    buttonByText(GatewayView(callbacks), "Tokens", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
-    const modelsByTokens = rankRows(GatewayView(callbacks));
-    expect(modelsByTokens.map((_, i) => rankCell(modelsByTokens, i, "gw-usage-rank-value")))
-      .toEqual(["17,000", "3,000"]);
-    expect(modelsByTokens.map((_, i) => rankCell(modelsByTokens, i, "gw-usage-rank-pct")))
-      .toEqual(["85%", "15%"]);
-    expect(rankWidths(modelsByTokens)).toEqual(["85%", "15%"]);
+    // Sorting by Name defaults to ascending and orders by primary label (model in Models perspective).
+    sortButton(modelsTree, "name")?.props?.onClick?.({} as MouseEvent);
+    const nameSorted = GatewayView(callbacks);
+    expect(findNodes(nameSorted, n => n.props?.role === "columnheader")[0]?.props?.["aria-sort"]).toBe("ascending");
+    expect(breakdownRows(nameSorted).map(rowPrimary)).toEqual([
+      "claude-haiku-4-5", "claude-sonnet-4-5", "gpt-4.1-mini",
+    ]);
   });
 });
 
-test("Gateway Usage ranking click filters the detail table with active state, chip clearing, and toggle-off", () => {
+test("Gateway Usage search filters plans and models while preserving full-window share bars and clear actions", () => {
   withUsage(usageSnapshot(), () => {
     const initial = GatewayView(callbacks);
-    expect(detailRows(initial)).toHaveLength(3);
-    expect(buttonByText(initial, "Clear filter")).toBeUndefined();
+    expect(collectText(findNodes(initial, n => String(n.props?.class ?? "").includes("gw-usage-count"))[0]).trim()).toBe("3");
+    expect(findNodes(initial, n => String(n.props?.class ?? "").includes("gw-usage-search-clear"))).toHaveLength(0);
 
-    // Filter by Plan (aggregated Alpha rows) and surface an explicit clear action.
-    rankRows(initial)[0]?.props?.onClick?.({} as MouseEvent);
-    expect(usageFilter.value).toEqual({ dimension: "plans", key: "Alpha" });
-    const filtered = GatewayView(callbacks);
-    const activeRows = rankRows(filtered);
-    expect(activeRows[0]?.props?.["aria-pressed"]).toBe("true");
-    expect(activeRows[0]?.props?.["data-active"]).toBe("true");
-    expect(String(activeRows[0]?.props?.class)).toContain("is-active");
-    expect(activeRows[1]?.props?.["aria-pressed"]).toBe("false");
-    expect(detailRows(filtered).map(row => cellText(row, 0))).toEqual(["Alpha", "Alpha"]);
-    const chipLabel = findNodes(filtered, n => String(n.props?.class ?? "").includes("gw-usage-filter-label"))[0];
-    expect(collectText(chipLabel).replace(/\s+/g, "")).toContain("Plan:Alpha");
-    const clearBtn = buttonByText(filtered, "Clear filter ×");
-    expect(clearBtn?.props?.["aria-label"]).toBe("Clear filter");
-    const detailSection = findNodes(filtered, n => n.type === "section" && String(n.props?.class ?? "").includes("gw-usage-detail"))[0];
-    expect(collectText(detailSection)).not.toContain("Beta");
+    // Filter by plan name.
+    const input = findNodes(initial, n => n.type === "input" && String(n.props?.class ?? "").includes("gw-usage-search-input"))[0];
+    input?.props?.onInput?.({ currentTarget: { value: "beta" } } as unknown as Event);
+    const betaTree = GatewayView(callbacks);
+    expect(collectText(findNodes(betaTree, n => String(n.props?.class ?? "").includes("gw-usage-count"))[0]).trim()).toBe("1 / 3");
+    const betaRows = breakdownRows(betaTree);
+    expect(betaRows).toHaveLength(1);
+    expect(rowPrimary(betaRows[0])).toBe("Beta");
+    expect(rowSecondary(betaRows[0])).toBe("gpt-4.1-mini");
+    // Share stays relative to the full window (2,000 / 20,000 = 10%), not 100%.
+    expect(rowBarWidths(betaRows)).toEqual(["10%"]);
 
+    // Clear button restores all rows.
+    const clearBtn = findNodes(betaTree, n => String(n.props?.class ?? "").includes("gw-usage-search-clear"))[0];
+    expect(clearBtn?.props?.["aria-label"]).toBe("Clear search");
     clearBtn?.props?.onClick?.({} as MouseEvent);
-    expect(usageFilter.value).toBeNull();
-    expect(detailRows(GatewayView(callbacks))).toHaveLength(3);
+    expect(usageQuery.value).toBe("");
+    expect(breakdownRows(GatewayView(callbacks))).toHaveLength(3);
 
-    // Clicking the active row again toggles the filter off.
-    rankRows(GatewayView(callbacks))[1]?.props?.onClick?.({} as MouseEvent);
-    expect(usageFilter.value).toEqual({ dimension: "plans", key: "Beta" });
-    expect(detailRows(GatewayView(callbacks)).map(row => cellText(row, 0))).toEqual(["Beta"]);
-    rankRows(GatewayView(callbacks))[1]?.props?.onClick?.({} as MouseEvent);
-    expect(usageFilter.value).toBeNull();
-    expect(detailRows(GatewayView(callbacks))).toHaveLength(3);
+    // Filter by model substring.
+    usageQuery.value = "haiku";
+    const haikuRows = breakdownRows(GatewayView(callbacks));
+    expect(haikuRows).toHaveLength(1);
+    expect(rowSecondary(haikuRows[0])).toBe("claude-haiku-4-5");
+    expect(rowBarWidths(haikuRows)).toEqual(["15%"]);
 
-    // Switching dimension clears a filter that belongs to the previous dimension.
-    rankRows(GatewayView(callbacks))[0]?.props?.onClick?.({} as MouseEvent);
-    buttonByText(GatewayView(callbacks), "Models", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
-    expect(usageFilter.value).toBeNull();
-    const models = GatewayView(callbacks);
-    expect(detailRows(models)).toHaveLength(3);
-    expect(rankRows(models).every(row => row.props?.["aria-pressed"] === "false")).toBe(true);
-
-    // Filtering by Model matches both plans using that model.
-    rankRows(models)[0]?.props?.onClick?.({} as MouseEvent);
-    expect(usageFilter.value).toEqual({ dimension: "models", key: "claude-sonnet" });
-    const modelFiltered = GatewayView(callbacks);
-    expect(detailRows(modelFiltered).map(row => cellText(row, 1))).toEqual(["claude-sonnet", "claude-sonnet"]);
-    const modelChip = findNodes(modelFiltered, n => String(n.props?.class ?? "").includes("gw-usage-filter-label"))[0];
-    expect(collectText(modelChip).replace(/\s+/g, "")).toContain("Model:claude-sonnet");
+    // Non-matching query shows empty-filter message with Clear filter button.
+    usageQuery.value = "nonexistent-model";
+    const emptyFilter = GatewayView(callbacks);
+    expect(breakdownRows(emptyFilter)).toHaveLength(0);
+    expect(renderer.renderToHtml(emptyFilter)).toContain("No breakdown rows match “nonexistent-model”.");
+    buttonByText(emptyFilter, "Clear filter")?.props?.onClick?.({} as MouseEvent);
+    expect(usageQuery.value).toBe("");
+    expect(breakdownRows(GatewayView(callbacks))).toHaveLength(3);
   });
 });
 
-test("Gateway Usage time-window switching updates all metrics, ranking, and detail table, and clears stale filters", () => {
+test("Gateway Usage breakdown row expands inline details, toggles accordion state, and resets on window switch", () => {
   let refreshes = 0;
   const onRefresh = async () => { refreshes += 1; };
   withUsage(usageSnapshot(), () => {
     const initial = GatewayView({ ...callbacks, onRefresh });
-    rankRows(initial)[0]?.props?.onClick?.({} as MouseEvent);
-    expect(usageFilter.value?.key).toBe("Alpha");
+    const rows = breakdownRows(initial);
+    expect(rows.every(r => r.props?.["aria-expanded"] === "false")).toBe(true);
+    expect(findNodes(initial, n => String(n.props?.class ?? "").includes("gw-usage-row-detail"))).toHaveLength(0);
 
+    // Expand first row (Alpha / claude-sonnet-4-5).
+    rows[0]?.props?.onClick?.({} as MouseEvent);
+    const expanded = GatewayView({ ...callbacks, onRefresh });
+    const wraps = breakdownRowWraps(expanded);
+    expect(String(wraps[0]?.props?.class)).toContain("is-expanded");
+    expect(breakdownRows(expanded)[0]?.props?.["aria-expanded"]).toBe("true");
+    expect(breakdownRows(expanded)[1]?.props?.["aria-expanded"]).toBe("false");
+
+    const detail = findNodes(expanded, n => String(n.props?.class ?? "").includes("gw-usage-row-detail"))[0];
+    expect(detail?.props?.role).toBe("region");
+    const detailText = collectText(detail).replace(/\s+/g, " ");
+    expect(detailText).toContain("Input 10,000");
+    expect(detailText).toContain("Output 5,000");
+    expect(detailText).toContain("Cache Read 4,000");
+    expect(detailText).toContain("Cache Write 1,000");
+    expect(detailText).toContain("Reasoning 500");
+    expect(detailText).toContain("Retries 2");
+    expect(detailText).toContain("Errors 4");
+    expect(detailText).toContain("Avg Duration 1,400 ms");
+    expect(detailText).toContain("Pricing basis");
+    expect(detailText).toContain("1.25× 5-min cache write");
+
+    // Errors > 0 receives is-error highlight.
+    const errorDd = findNodes(detail, n => n.type === "dd" && String(n.props?.class ?? "").includes("is-error"));
+    expect(errorDd).toHaveLength(1);
+    expect(collectText(errorDd[0]).trim()).toBe("4");
+
+    // Clicking another row switches expansion (single-row accordion).
+    breakdownRows(expanded)[2]?.props?.onClick?.({} as MouseEvent);
+    const secondExpanded = GatewayView({ ...callbacks, onRefresh });
+    expect(breakdownRows(secondExpanded)[0]?.props?.["aria-expanded"]).toBe("false");
+    expect(breakdownRows(secondExpanded)[2]?.props?.["aria-expanded"]).toBe("true");
+    const secondDetail = findNodes(secondExpanded, n => String(n.props?.class ?? "").includes("gw-usage-row-detail"))[0];
+    expect(collectText(secondDetail).replace(/\s+/g, " ")).toContain("OpenAI · gpt-4.1-mini");
+
+    // Clicking the expanded row again collapses it.
+    breakdownRows(secondExpanded)[2]?.props?.onClick?.({} as MouseEvent);
+    expect(usageExpandedRow.value).toBeNull();
+    expect(findNodes(GatewayView({ ...callbacks, onRefresh }), n => String(n.props?.class ?? "").includes("gw-usage-row-detail"))).toHaveLength(0);
+
+    // Switching time window clears any open row expansion.
+    breakdownRows(GatewayView({ ...callbacks, onRefresh }))[0]?.props?.onClick?.({} as MouseEvent);
+    expect(usageExpandedRow.value).not.toBeNull();
+    buttonByText(GatewayView({ ...callbacks, onRefresh }), "1h", "gw-usage-window")?.props?.onClick?.({} as MouseEvent);
+    expect(usageWindow.value).toBe("1h");
+    expect(refreshes).toBe(1);
+    expect(usageExpandedRow.value).toBeNull();
+  });
+});
+
+test("Gateway Usage time-window switching updates all metrics and breakdown rows", () => {
+  let refreshes = 0;
+  const onRefresh = async () => { refreshes += 1; };
+  withUsage(usageSnapshot(), () => {
+    const initial = GatewayView({ ...callbacks, onRefresh });
     buttonByText(initial, "1h", "gw-usage-window")?.props?.onClick?.({} as MouseEvent);
     expect(usageWindow.value).toBe("1h");
     expect(refreshes).toBe(1);
-    expect(usageFilter.value).toBeNull();
 
     const pending = GatewayView({ ...callbacks, onRefresh });
     expect(collectText(pending)).toContain("Showing the 24h answer · 1h selected");
-    expect(detailRows(pending)).toHaveLength(3);
+    expect(breakdownRows(pending)).toHaveLength(3);
 
     gatewaySnapshot.value = usageSnapshot({
       window: "1h",
@@ -310,23 +387,15 @@ test("Gateway Usage time-window switching updates all metrics, ranking, and deta
       }],
     });
     const freshWindow = GatewayView({ ...callbacks, onRefresh });
-    const totals = findNodes(freshWindow, n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"))[0];
-    expect(collectText(totals)).toContain("5");
-    expect(collectText(totals)).toContain("500");
-    expect(collectText(totals)).not.toContain("20,000");
-    const freshRankRows = rankRows(freshWindow);
-    expect(freshRankRows.map((_, i) => rankCell(freshRankRows, i, "gw-usage-rank-name")))
-      .toEqual(["Gamma"]);
-    expect(detailRows(freshWindow)).toHaveLength(1);
-    expect(cellText(detailRows(freshWindow)[0], 0)).toBe("Gamma");
-    expect(cellText(detailRows(freshWindow)[0], 1)).toBe("gpt-4o");
+    expect(summaryText(freshWindow)).toContain("Total Tokens 500");
+    expect(summaryText(freshWindow)).not.toContain("20K");
+    const health = findNodes(freshWindow, n => String(n.props?.class ?? "").includes("gw-usage-health"))[0];
+    expect(collectText(health).replace(/\s+/g, " ")).toContain("Requests 5");
+    const freshRows = breakdownRows(freshWindow);
+    expect(freshRows).toHaveLength(1);
+    expect(rowPrimary(freshRows[0])).toBe("Gamma");
+    expect(rowSecondary(freshRows[0])).toBe("gpt-4o");
     expect(collectText(freshWindow)).not.toContain("Alpha");
-
-    // If a stale filter is injected (e.g. by an external refresh), it does not hide live data.
-    usageFilter.value = { dimension: "plans", key: "Alpha" };
-    const reconciled = GatewayView(callbacks);
-    expect(detailRows(reconciled)).toHaveLength(1);
-    expect(buttonByText(reconciled, "Clear filter ×")).toBeUndefined();
   });
 });
 
@@ -334,10 +403,8 @@ test("Gateway Usage handles empty data, legacy/missing fields, zero totals, and 
   withUsage(usageSnapshot({ buckets: [], totals: { ...usageSnapshot().usage.totals, requests: 0, retries: 0, errors: 0, totalTokens: 0 } }), () => {
     const tree = GatewayView(callbacks);
     expect(collectText(tree)).toContain(emptyAnswer("Usage buckets", "fresh", false));
-    expect(rankRows(tree)).toHaveLength(0);
-    expect(findNodes(tree, n => n.type === Table)).toHaveLength(0);
-    const totals = findNodes(tree, n => n.type === "dl")[0];
-    expect(collectText(totals)).toContain("—");
+    expect(breakdownRows(tree)).toHaveLength(0);
+    expect(summaryText(tree)).toContain("—");
   });
 
   const legacy = [
@@ -349,51 +416,37 @@ test("Gateway Usage handles empty data, legacy/missing fields, zero totals, and 
     expect(html).not.toContain("undefined");
     expect(html).not.toContain("NaN");
     expect(html).not.toContain("Infinity");
-    const rows = rankRows(GatewayView(callbacks));
-    expect(rows).toHaveLength(1);
-    expect(rankCell(rows, 0, "gw-usage-rank-name")).toBe("Unknown plan");
-    expect(rankCell(rows, 0, "gw-usage-rank-value")).toBe("0");
-    expect(rankCell(rows, 0, "gw-usage-rank-pct")).toBe("0%");
-    expect(rankWidths(rows)).toEqual(["0%"]);
-    expect(rankWidths(rows)[0]).toBe(shareWidth(0));
-    expect(detailRows(GatewayView(callbacks))).toHaveLength(2);
-    expect(cellText(detailRows(GatewayView(callbacks))[0], 0)).toBe("Unknown plan");
-    expect(cellText(detailRows(GatewayView(callbacks))[0], 1)).toBe("Unknown model");
-    expect(cellText(detailRows(GatewayView(callbacks))[1], 2)).toBe("—");
+    const rows = breakdownRows(GatewayView(callbacks));
+    expect(rows).toHaveLength(2);
+    expect(rowPrimary(rows[0])).toBe("Unknown plan");
+    expect(rowSecondary(rows[0])).toBe("Unknown model");
+    expect(rowBarWidths(rows)).toEqual(["0%", "0%"]);
+    expect(rowBarWidths(rows)[0]).toBe(shareWidth(0));
+    expect(collectText(rows[1])).toContain("—");
   });
 
   expect(nonNegative(-4)).toBe(0);
   expect(nonNegative(Number.NaN)).toBe(0);
   expect(normalizeLabel("  ", "Unknown model")).toBe("Unknown model");
-  expect(buildRanking([], "plans", "tokens")).toEqual([]);
-  expect(filterBuckets(buckets, null)).toHaveLength(3);
+  expect(formatCompactTokens(null)).toBe("—");
+  expect(formatCompactTokens(500)).toBe("500");
+  expect(formatCompactTokens(19_500)).toBe("19.5K");
+  expect(formatCompactTokens(3_620_000)).toBe("3.62M");
+  expect(buildUsageRows([], new Map(), "", "plans", "tokens", "desc")).toEqual([]);
 });
 
-test("Gateway Usage caps long rankings for the 1040x660 fold, supports Show all, and disables controls when busy", () => {
-  const many: UsageBucketView[] = Array.from({ length: 9 }, (_, index) => ({
-    plan: `Plan-${index + 1}`, model: `model-${index + 1}`, requests: 20 - index,
-    errors: 0, retries: 0, inputTokens: 0, outputTokens: 0, totalTokens: (20 - index) * 100,
-  }));
-  withUsage(usageSnapshot({ buckets: many }), () => {
-    expect(rankRows(GatewayView(callbacks))).toHaveLength(6);
-    const showAll = buttonByText(GatewayView(callbacks), "Show all 9 plans");
-    expect(showAll?.props?.["aria-expanded"]).toBe("false");
-    showAll?.props?.onClick?.({} as MouseEvent);
-    expect(rankRows(GatewayView(callbacks))).toHaveLength(9);
-    buttonByText(GatewayView(callbacks), "Show fewer")?.props?.onClick?.({} as MouseEvent);
-    expect(rankRows(GatewayView(callbacks))).toHaveLength(6);
-
+test("Gateway Usage disables window and perspective controls when busy", () => {
+  withUsage(usageSnapshot(), () => {
     gatewayBusy.value = true;
     const busyTree = GatewayView(callbacks);
     expect(findNodes(busyTree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-window"))
       .every(b => b.props?.disabled === true)).toBe(true);
     expect(findNodes(busyTree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-seg-btn"))
       .every(b => b.props?.disabled === true)).toBe(true);
-    expect(rankRows(busyTree).every(b => b.props?.disabled === true)).toBe(true);
   });
 });
 
-test("Gateway Usage CSS keeps the single surface, 16px PlanIcon slot, tabular numerals, and narrow-viewport layout", () => {
+test("Gateway Usage CSS keeps single surface, 16px PlanIcon slot, tabular numerals, softened row hairlines, and narrow-viewport layout", () => {
   const css = readFileSync(new URL("../src/blocks/gateway/usage.css", import.meta.url), "utf8");
   const source = readFileSync(new URL("../src/blocks/gateway/usage.tsx", import.meta.url), "utf8");
   const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -416,28 +469,17 @@ test("Gateway Usage CSS keeps the single surface, 16px PlanIcon slot, tabular nu
     expect(allowedVars.has(name)).toBe(true);
   }
   expect(stripped.replace(/#cb-pearl/g, "")).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgb\(|rgba\(|hsl\(|light-dark\(/);
-  expect(css).toContain("#cb-pearl .gw-usage-rank-icon {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 16px;");
+  expect(css).toContain("#cb-pearl .gw-usage-row-icon {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 16px;");
   expect(css).toContain("font-variant-numeric: tabular-nums;");
   expect(css).toContain("font-style: normal;");
-  expect(css).toContain("minmax(110px, 25%)");
+  expect(css).toContain("border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);");
+  expect(css).toContain("@media (max-width: 860px)");
   expect(css).toContain("@media (max-width: 640px)");
-  expect(css).toContain("color-mix(in srgb, var(--aqua) 55%, var(--mark))");
-  expect(css).toContain("#cb-pearl .gw-usage.gw-usage-layout {\n  gap: 22px;\n}");
-  expect(css).toContain("#cb-pearl .gw-usage .gw-section-bar.gw-usage-bar {");
+  expect(css).toContain("#cb-pearl .gw-usage.gw-usage-layout {\n  gap: 20px;\n}");
   expect(source).toContain("PlanIcon");
   expect(source).not.toContain("gw-card");
   expect(source).not.toMatch(/\p{Script=Han}/u);
 });
-
-function summaryText(tree: unknown): string {
-  const dl = findNodes(tree, n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"))[0];
-  return collectText(dl).replace(/\s+/g, " ");
-}
-
-function detailColumns(tree: unknown): readonly { id: string; header: string; align?: string; width?: number }[] {
-  const [table] = findNodes(tree, n => n.type === Table);
-  return (table?.props?.columns as readonly { id: string; header: string; align?: string; width?: number }[]) ?? [];
-}
 
 const richBuckets: UsageBucketView[] = [
   {
@@ -471,20 +513,24 @@ function richSnapshot(overrides: Partial<GatewaySnapshot["usage"]> = {}): Gatewa
 
 test("Gateway Usage 4-group summary uses backend-weighted speed, cache hit denominator, and — for absent fields", () => {
   withUsage(richSnapshot(), () => {
-    const text = summaryText(GatewayView(callbacks));
-    expect(text).toContain("Total Tokens 3,620,000");
-    expect(text).toContain("Requests 100");
+    const tree = GatewayView(callbacks);
+    const text = summaryText(tree);
+    expect(text).toContain("Total Tokens 3.62M");
+    expect(text).toContain("In / Out 2M / 400K");
     expect(text).toContain("Generation Speed 64.2 tok/s");
     expect(text).toContain("TTFT 415 ms");
-    expect(text).toContain("Cache Read Hit Rate 33.3%");
-    expect(text).toContain("Cache Read Tokens 1,000,000");
-    expect(text).toContain("API-Equivalent Estimate $7.67");
-    expect(text).toContain("Coverage 2 / 2 · Priced");
+    expect(text).toContain("Cache Hit Rate 33.3%");
+    expect(text).toContain("Cache read 1M");
+    expect(text).toContain("API-Equivalent $7.67");
+    expect(text).toContain("Coverage 2 of 2 priced");
     expect(text).not.toContain("69.5 tok/s");
     expect(text).not.toContain("99%");
-    const health = findNodes(GatewayView(callbacks), n => String(n.props?.class ?? "").includes("gw-usage-health"))[0];
-    expect(collectText(health).replace(/\s+/g, " ")).toContain("Retries 4");
-    expect(collectText(health).replace(/\s+/g, " ")).toContain("Errors 2");
+
+    const health = findNodes(tree, n => String(n.props?.class ?? "").includes("gw-usage-health"))[0];
+    const healthText = collectText(health).replace(/\s+/g, " ");
+    expect(healthText).toContain("Requests 100");
+    expect(healthText).toContain("Retries 4");
+    expect(healthText).toContain("Errors 2");
 
     // Missing/null optional fields are never coerced to zero.
     gatewaySnapshot.value = richSnapshot({
@@ -498,9 +544,9 @@ test("Gateway Usage 4-group summary uses backend-weighted speed, cache hit denom
     const missing = summaryText(GatewayView(callbacks));
     expect(missing).toContain("Generation Speed —");
     expect(missing).toContain("TTFT —");
-    expect(missing).toContain("Cache Read Hit Rate —");
-    expect(missing).toContain("Cache Read Tokens —");
-    expect(missing).toContain("2 / 2 · Priced");
+    expect(missing).toContain("Cache Hit Rate —");
+    expect(missing).toContain("Cache read —");
+    expect(missing).toContain("2 of 2 priced");
     expect(missing).not.toContain("0 tok/s");
     expect(missing).not.toContain("0 ms");
   });
@@ -573,14 +619,18 @@ test("Gateway Usage pricing uses exact public rates, 1.25x Claude cache write, a
   expect(formatUsd(0.01)).toBe("$0.01");
   expect(formatUsd(8.67)).toBe("$8.67");
   expect(costCoverage([]).label).toBe("—");
-  expect(costCoverage([{ usd: null, card: null, status: "unpriced", basis: "" }]).label).toBe("0 / 1 · Unpriced");
+  expect(costCoverage([{ usd: null, card: null, status: "unpriced", basis: "" }]).label).toBe("0 of 1 priced");
   expect(costCoverage([
     { usd: 0.77, card: null, status: "priced", basis: "" },
     { usd: null, card: null, status: "unpriced", basis: "" },
-  ]).label).toBe("1 / 2 · Partial");
+  ]).label).toBe("1 of 2 priced");
+  expect(costCoverage([
+    { usd: 0.77, card: null, status: "priced", basis: "" },
+    { usd: 6.90, card: null, status: "priced", basis: "" },
+  ]).label).toBe("2 of 2 priced");
 });
 
-test("Gateway Usage renders Partial and Unpriced coverage states with methodology disclosure", () => {
+test("Gateway Usage renders Partial and Unpriced coverage states with methodology disclosure and row pricing basis", () => {
   const unknown = {
     plan: "Beta", model: "future-model-unknown", requests: 5, errors: 0,
     inputTokens: 10_000, cacheReadTokens: 2_000, outputTokens: 1_000, totalTokens: 13_000,
@@ -589,95 +639,35 @@ test("Gateway Usage renders Partial and Unpriced coverage states with methodolog
     const tree = GatewayView(callbacks);
     const text = summaryText(tree);
     // 6.90 + 0.77 = 7.67 across 3 rows (2 priced).
-    expect(text).toContain("API-Equivalent Estimate $7.67");
-    expect(text).toContain("Coverage 2 / 3 · Partial");
+    expect(text).toContain("API-Equivalent $7.67");
+    expect(text).toContain("Coverage 2 of 3 priced");
     const html = renderer.renderToHtml(tree);
     expect(html).toContain(pricingAsOf);
     expect(html).toContain("https://developers.openai.com/api/docs/models/");
     expect(html).toContain("https://platform.claude.com/docs/en/about-claude/pricing");
     expect(html).toContain("1.25×");
     expect(html).toContain("not actual billing");
-    buttonByText(tree, "Cost", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
-    const costRows = detailRows(GatewayView(callbacks));
-    expect(costRows).toHaveLength(3);
-    expect(cellText(costRows[0], 2)).toBe("$6.90");
-    expect(cellText(costRows[0], 4)).toContain("1.25× 5-min cache write");
-    expect(cellText(costRows[1], 2)).toBe("$0.77");
-    expect(cellText(costRows[2], 2)).toBe("—");
-    expect(cellText(costRows[2], 4)).toBe("Unpriced · no exact rate");
+
+    const rows = breakdownRows(tree);
+    expect(rows).toHaveLength(3);
+    expect(collectText(rows[0])).toContain("$6.90");
+    expect(collectText(rows[1])).toContain("$0.77");
+    expect(collectText(rows[2])).toContain("—");
+
+    // Expanding each row surfaces exact pricing basis.
+    rows[0]?.props?.onClick?.({} as MouseEvent);
+    expect(collectText(findNodes(GatewayView(callbacks), n => String(n.props?.class ?? "").includes("gw-usage-detail-basis"))[0]))
+      .toContain("1.25× 5-min cache write");
+
+    breakdownRows(GatewayView(callbacks))[2]?.props?.onClick?.({} as MouseEvent);
+    expect(collectText(findNodes(GatewayView(callbacks), n => String(n.props?.class ?? "").includes("gw-usage-detail-basis"))[0]))
+      .toContain("Unpriced · no exact rate");
   });
 
   withUsage(richSnapshot({ buckets: [unknown] }), () => {
     const text = summaryText(GatewayView(callbacks));
-    expect(text).toContain("API-Equivalent Estimate —");
-    expect(text).toContain("Coverage 0 / 1 · Unpriced");
-  });
-});
-
-test("Gateway Usage detail column groups switch Usage, Performance, and Cost without crowding at 1040px", () => {
-  withUsage(richSnapshot(), () => {
-    const initial = GatewayView(callbacks);
-    expect(detailColumns(initial).map(c => c.header)).toEqual([
-      "Plan", "Model", "Requests", "Tokens", "Input", "Output", "Reasoning",
-      "Cache Read", "Cache Write", "Retries", "Errors",
-    ]);
-    expect(detailColumns(initial).reduce((s, c) => s + (c.width ?? 0), 0)).toBeLessThanOrEqual(978);
-    expect(detailColumns(initial).filter(c => c.align === "end").length).toBe(9);
-    const usageRows = detailRows(initial);
-    expect(cellText(usageRows[0], 6)).toBe("40,000");
-    expect(cellText(usageRows[0], 7)).toBe("500,000");
-    expect(cellText(usageRows[0], 8)).toBe("200,000");
-    expect(cellText(usageRows[0], 9)).toBe("3");
-    expect(cellText(usageRows[0], 10)).toBe("2");
-
-    buttonByText(initial, "Performance", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
-    const perf = GatewayView(callbacks);
-    expect(detailColumns(perf).map(c => c.header)).toEqual([
-      "Plan", "Model", "Requests", "Speed (tok/s)", "TTFT", "Avg duration",
-    ]);
-    expect(detailColumns(perf).reduce((s, c) => s + (c.width ?? 0), 0)).toBeLessThanOrEqual(978);
-    const perfRows = detailRows(perf);
-    expect(cellText(perfRows[0], 3)).toBe("42.5 tok/s");
-    expect(cellText(perfRows[0], 4)).toBe("320 ms");
-    expect(cellText(perfRows[0], 5)).toBe("1,840 ms");
-    expect(cellText(perfRows[1], 3)).toBe("96.4 tok/s");
-
-    buttonByText(perf, "Cost", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
-    const cost = GatewayView(callbacks);
-    expect(detailColumns(cost).map(c => c.header)).toEqual([
-      "Plan", "Model", "API-Eq. USD", "Total tokens", "Pricing basis",
-    ]);
-    expect(detailColumns(cost).reduce((s, c) => s + (c.width ?? 0), 0)).toBeLessThanOrEqual(978);
-    expect(cellText(detailRows(cost)[0], 2)).toBe("$6.90");
-    expect(cellText(detailRows(cost)[1], 2)).toBe("$0.77");
-  });
-});
-
-test("Gateway Usage filter scope labels scoped numbers and never averages per-row averages", () => {
-  withUsage(richSnapshot(), () => {
-    const initial = GatewayView(callbacks);
-    expect(summaryText(initial)).toContain("Generation Speed 64.2 tok/s");
-    expect(summaryText(initial)).toContain("TTFT 415 ms");
-
-    rankRows(initial)[0]?.props?.onClick?.({} as MouseEvent);
-    const scoped = GatewayView(callbacks);
-    const text = collectText(scoped).replace(/\s+/g, " ");
-    expect(text).toContain("Filtered scope: Plan · Alpha");
-    expect(summaryText(scoped)).toContain("Total Tokens 1,920,000");
-    expect(summaryText(scoped)).toContain("Requests 80");
-    expect(summaryText(scoped)).toContain("Generation Speed —");
-    expect(summaryText(scoped)).toContain("TTFT —");
-    expect(summaryText(scoped)).toContain("Cache Read Hit Rate 33.3%");
-    expect(summaryText(scoped)).toContain("API-Equivalent Estimate $6.90");
-    expect(summaryText(scoped)).toContain("Coverage 1 / 1 · Priced");
-    expect(text).not.toContain("69.5 tok/s");
-    expect(detailRows(scoped).map(row => cellText(row, 0))).toEqual(["Alpha"]);
-
-    const scopeBanner = findNodes(scoped, n => String(n.props?.class ?? "").includes("gw-usage-scope"))[0];
-    const scopeClear = findNodes(scopeBanner, n => n.type === "button")[0];
-    scopeClear?.props?.onClick?.({} as MouseEvent);
-    expect(usageFilter.value).toBeNull();
-    expect(summaryText(GatewayView(callbacks))).toContain("Generation Speed 64.2 tok/s");
+    expect(text).toContain("API-Equivalent —");
+    expect(text).toContain("Coverage 0 of 1 priced");
   });
 });
 
@@ -715,22 +705,21 @@ test("Preview bridge usage fixture carries optional performance/token fields whi
   }
 });
 
-test("Gateway Usage renders PlanIcon from matched plan objects in Plans ranking and detail breakdown, never in Models ranking", async () => {
+test("Gateway Usage renders PlanIcon from matched plan objects in Breakdown rows across Plans and Models perspectives", async () => {
   const gw = await getGateway("24h");
   withUsage(gw, () => {
     const plansTree = GatewayView(callbacks);
-    const planRankingHtml = rankRows(plansTree).map(row => renderer.renderToHtml(row)).join("\n");
-    expect(planRankingHtml).toContain('data-provider="anthropic"');
-    expect(planRankingHtml).toContain('data-provider="bedrock"');
-    expect(planRankingHtml).toContain('data-provider="openai"');
-    expect(planRankingHtml).toContain('data-provider="vertex"');
-
-    const detailHtml = renderer.renderToHtml(plansTree);
-    expect(detailHtml).toContain("gw-usage-plan-cell");
+    const planHtml = breakdownRows(plansTree).map(row => renderer.renderToHtml(row)).join("\n");
+    expect(planHtml).toContain('data-provider="anthropic"');
+    expect(planHtml).toContain('data-provider="bedrock"');
+    expect(planHtml).toContain('data-provider="openai"');
+    expect(planHtml).toContain('data-provider="vertex"');
 
     buttonByText(plansTree, "Models", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
-    const modelRankingHtml = rankRows(GatewayView(callbacks)).map(row => renderer.renderToHtml(row)).join("\n");
-    expect(modelRankingHtml).not.toContain("gw-plan-icon");
-    expect(modelRankingHtml).not.toContain("gw-usage-rank-icon");
+    const modelHtml = breakdownRows(GatewayView(callbacks)).map(row => renderer.renderToHtml(row)).join("\n");
+    expect(modelHtml).toContain('data-provider="anthropic"');
+    expect(modelHtml).toContain('data-provider="bedrock"');
+    expect(modelHtml).toContain('data-provider="openai"');
+    expect(modelHtml).toContain('data-provider="vertex"');
   });
 });

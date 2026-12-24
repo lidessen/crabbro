@@ -26,6 +26,7 @@ function anthropicRate(label: string, inputPerM: number, cacheReadPerM: number, 
 }
 
 const sonnet45 = anthropicRate("Claude Sonnet 4.5", 3, 0.3, 15);
+const sonnet46 = anthropicRate("Claude Sonnet 4.6", 3, 0.3, 15);
 const haiku45 = anthropicRate("Claude Haiku 4.5", 1, 0.1, 5);
 
 /** Exact model IDs only; no prefix, substring, or case-insensitive guessing. */
@@ -39,7 +40,7 @@ const rates: Readonly<Record<string, RateCard>> = {
 
   // Anthropic direct API.
   "claude-sonnet-4-5": sonnet45,
-  "claude-sonnet-4-6": sonnet45,
+  "claude-sonnet-4-6": sonnet46,
   "claude-haiku-4-5": haiku45,
   "claude-opus-4-6": anthropicRate("Claude Opus 4.6", 5, 0.5, 25),
 
@@ -78,8 +79,8 @@ export function rateForModel(model: string | null | undefined): RateCard | null 
 export function formatBasis(card: RateCard): string {
   const numbers = `${card.inputPerM} / ${card.cacheReadPerM} / ${card.outputPerM} per 1M`;
   return card.provider === "Anthropic"
-    ? `Anthropic · ${numbers} · 1.25× 5-min cache write`
-    : `OpenAI · ${numbers}`;
+    ? `Anthropic · ${card.label} · ${numbers} · 1.25× 5-min cache write`
+    : `OpenAI · ${card.label} · ${numbers}`;
 }
 
 /**
@@ -133,6 +134,5 @@ export function costCoverage(estimates: readonly CostEstimate[]): CostCoverage {
   const priced = estimates.filter(e => e.status === "priced").length;
   if (total === 0) return { priced, total, state: "empty", label: "—" };
   const state = priced === 0 ? "unpriced" : priced === total ? "full" : "partial";
-  const tag = state === "unpriced" ? "Unpriced" : state === "partial" ? "Partial" : "Priced";
-  return { priced, total, state, label: `${priced} / ${total} · ${tag}` };
+  return { priced, total, state, label: `${priced} of ${total} priced` };
 }
