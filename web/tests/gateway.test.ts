@@ -12,6 +12,16 @@ import { emptyAnswer, mergeGateway, type GatewayCallbacks, type GatewaySection, 
 import { gatewayBusy, gatewayLoading, gatewaySnapshot, usageWindow } from "../src/gateway-store";
 import { selectedPlanId, resetPreview, clearResetPreview } from "../src/blocks/gateway/plans";
 import { selectedRouteId } from "../src/blocks/gateway/routes";
+import {
+  activeTrendIndex,
+  buildMonotonePath,
+  computeTrendDelta,
+  niceChartCeiling,
+  resetTrendInspection,
+  setTrendMetric,
+  trendMetric,
+  validateUsageTrend,
+} from "../src/blocks/gateway/usage-trend";
 import { gatewaySection, parseView } from "../src/navigation";
 
 const renderer = createWebRenderer(createRuntime());
@@ -2158,4 +2168,271 @@ test("Gateway Plans distinguishes missing remote quota snapshot from 0 remaining
     expect(zeroHtml).toContain("Reset coupons remaining: 0");
     expect(zeroHtml).not.toContain("Reset coupon count unavailable");
   });
+});
+
+test("usage trend math prevents overshoot, validates payloads, and computes honest deltas", () => {
+  // Sample cubic Bezier segments from a sharp peak-and-zero series.
+  const pts = [
+    { x: 0, y: 180 },
+    { x: 50, y: 180 },
+    { x: 100, y: 20 },
+    { x: 150, y: 180 },
+    { x: 200, y: 180 },
+    { x: 250, y: 60 },
+    { x: 300, y: 60 },
+    { x: 350, y: 140 },
+  ];
+  const path = buildMonotonePath(pts);
+  const segments = [...path.matchAll(/C\s*([\d.-]+)\s+([\d.-]+),\s*([\d.-]+)\s+([\d.-]+),\s*([\d.-]+)\s+([\d.-]+)/g)];
+  expect(segments.length).toBe(pts.length - 1);
+  for (let i = 0; i < segments.length; i += 1) {
+    const p0 = pts[i];
+    const p1 = pts[i + 1];
+    const [, c1xs, c1ys, c2xs, c2ys, x1s, y1s] = segments[i];
+    const c1y = Number(c1ys);
+    const c2y = Number(c2ys);
+    const y1 = Number(y1s);
+    expect(Number(c1xs)).toBeGreaterThanOrEqual(p0.x);
+    expect(Number(c2xs)).toBeLessThanOrEqual(p1.x);
+    expect(Number(x1s)).toBeCloseTo(p1.x, 2);
+    const minY = Math.min(p0.y, p1.y);
+    const maxY = Math.max(p0.y, p1.y);
+    for (let s = 0; s <= 20; s += 1) {
+      const t = s / 20;
+      const u = 1 - t;
+      const y = u * u * u * p0.y + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * y1;
+      expect(y).toBeGreaterThanOrEqual(minY - 0.01);
+      expect(y).toBeLessThanOrEqual(maxY + 0.01);
+    }
+  }
+
+  expect(buildMonotonePath([])).toBe("");
+  expect(buildMonotonePath([{ x: 10, y: 20 }])).toBe("M 10 20");
+  expect(buildMonotonePath([{ x: 0, y: 10 }, { x: 100, y: 40 }])).toBe("M 0 10 L 100 40");
+
+  // Validation drops invalid payloads and mismatched previous arrays.
+  expect(validateUsageTrend(undefined)).toBeNull();
+  expect(validateUsageTrend({ startMs: 0, stepMs: 0, current: [{ requests: 1, errors: 0, totalTokens: 10, retries: 0 }] })).toBeNull();
+  expect(validateUsageTrend({ startMs: Number.NaN, stepMs: 60_000, current: [{ requests: 1, errors: 0, totalTokens: 10, retries: 0 }] })).toBeNull();
+  expect(validateUsageTrend({ startMs: 0, stepMs: 60_000, current: [] })).toBeNull();
+  const mismatchedPrev = validateUsageTrend({
+    startMs: 1_000,
+    stepMs: 60_000,
+    current: [
+      { requests: 5, errors: 0, totalTokens: 100, retries: 0 },
+      { requests: -2, errors: Number.NaN, totalTokens: 50, retries: 1 },
+    ],
+    previous: [{ requests: 3, errors: 0, totalTokens: 60, retries: 0 }],
+  });
+  expect(mismatchedPrev?.previous).toBeUndefined();
+  expect(mismatchedPrev?.current[1]).toEqual({ requests: 0, errors: 0, totalTokens: 50, retries: 1 });
+
+  // Delta calculations handle missing previous, zero previous, growth, decline, and flat.
+  expect(computeTrendDelta(100, 0, false)).toEqual({ kind: "none", ratio: null, label: "" });
+  expect(computeTrendDelta(100, 0, true)).toEqual({ kind: "new", ratio: null, label: "New vs prior" });
+  expect(computeTrendDelta(0, 0, true)).toEqual({ kind: "percent", ratio: 0, label: "0% vs prior" });
+  expect(computeTrendDelta(120, 100, true).label).toBe("+20% vs prior");
+  expect(computeTrendDelta(75, 100, true).label).toBe("−25% vs prior");
+  expect(niceChartCeiling(0)).toBe(1);
+  expect(niceChartCeiling(37)).toBe(40);
+  expect(niceChartCeiling(1240)).toBe(1500);
+});
+
+test("Gateway Overview renders interactive usage trend, metric toggle, keyboard inspection, and truthful fallbacks", () => {
+  const prevSnapshot = gatewaySnapshot.value;
+  const prevSection = gatewaySection.value;
+  const prevWindow = usageWindow.value;
+  const prevMetric = trendMetric.value;
+  const prevIndex = activeTrendIndex.value;
+  const prevBusy = gatewayBusy.value;
+
+  const trend = {
+    startMs: Date.UTC(2026, 11, 23, 12, 0, 0),
+    stepMs: 30 * 60_000,
+    current: [
+      { requests: 10, errors: 0, totalTokens: 1000, retries: 0 },
+      { requests: 25, errors: 1, totalTokens: 2800, retries: 2 },
+      { requests: 15, errors: 0, totalTokens: 1200, retries: 0 },
+    ],
+    previous: [
+      { requests: 8, errors: 0, totalTokens: 900, retries: 0 },
+      { requests: 20, errors: 0, totalTokens: 2100, retries: 1 },
+      { requests: 12, errors: 0, totalTokens: 1000, retries: 0 },
+    ],
+  };
+
+  gatewaySection.value = "overview";
+  usageWindow.value = "24h";
+  gatewayBusy.value = false;
+  setTrendMetric("requests");
+  resetTrendInspection();
+
+  try {
+    // 1. Full interactive trend with previous period
+    gatewaySnapshot.value = {
+      ...fresh,
+      usage: {
+        window: "24h",
+        buckets: [],
+        totals: { plan: "", model: "", requests: 50, errors: 1, retries: 2, inputTokens: 4000, outputTokens: 1000, totalTokens: 5000, cacheHitRatio: 0.3 },
+        trend,
+      },
+      usageFreshness: "fresh",
+    };
+
+    const refreshes: string[] = [];
+    const callbacks = makeCallbacks({ onRefresh: async () => { refreshes.push(usageWindow.value); } });
+    const tree = GatewayView(callbacks);
+    const html = renderer.renderToHtml(tree);
+
+    expect(html).toContain('class="gw-trend-svg"');
+    expect(html).toContain('class="gw-trend-line-curr"');
+    expect(html).toContain('class="gw-trend-line-prev"');
+    expect(html).toContain('class="gw-trend-endpoint-glow"');
+    expect(html).toContain("var(--aqua)");
+    expect(html).toContain("+25% vs prior");
+    expect(html).toContain("Previous");
+
+    // Keyboard navigation inspects specific buckets (current + previous + errors/retries)
+    const slider = findNodes(tree, n => n.props?.role === "slider")[0];
+    expect(slider).toBeTruthy();
+    const onKeyDown = slider.props?.onKeyDown as (event: KeyboardEvent) => void;
+    const preventDefault = () => {};
+    onKeyDown({ key: "ArrowRight", preventDefault } as KeyboardEvent);
+    expect(activeTrendIndex.value).toBe(0);
+    onKeyDown({ key: "ArrowRight", preventDefault } as KeyboardEvent);
+    expect(activeTrendIndex.value).toBe(1);
+    const inspectedText = collectText(GatewayView(callbacks));
+    expect(inspectedText).toContain("25 req");
+    expect(inspectedText).toContain("prev 20 req");
+    expect(inspectedText).toContain("1 err");
+    expect(inspectedText).toContain("2 retries");
+    onKeyDown({ key: "End", preventDefault } as KeyboardEvent);
+    expect(activeTrendIndex.value).toBe(2);
+    onKeyDown({ key: "Home", preventDefault } as KeyboardEvent);
+    expect(activeTrendIndex.value).toBe(0);
+    onKeyDown({ key: "Escape", preventDefault } as KeyboardEvent);
+    expect(activeTrendIndex.value).toBeNull();
+
+    // Metric toggle switches between Requests and Tokens with accurate delta % & unit
+    const tokensBtn = findNodes(GatewayView(callbacks), n => n.type === "button" && collectText(n).trim() === "Tokens")[0];
+    tokensBtn?.props?.onClick?.({} as MouseEvent);
+    expect(trendMetric.value).toBe("totalTokens");
+    const tokensText = collectText(GatewayView(callbacks));
+    expect(tokensText).toContain("5,000");
+    expect(tokensText).toContain("tok");
+    expect(tokensText).toContain("+25% vs prior");
+
+    // Window switching never labels stale 24h data as 7d
+    const sevenDayBtn = findNodes(GatewayView(callbacks), n => n.type === "button" && collectText(n).trim() === "7d")[0];
+    sevenDayBtn?.props?.onClick?.({} as MouseEvent);
+    expect(usageWindow.value).toBe("7d");
+    expect(refreshes).toEqual(["7d"]);
+    const transitionText = collectText(GatewayView(callbacks));
+    expect(transitionText).toContain("Loading 7d · showing the confirmed 24h answer");
+    expect(transitionText).toContain("Current (24h)");
+    expect(transitionText).not.toContain("Current (7d)");
+
+    // 2. Omitted previous period omits dashed line and delta %
+    usageWindow.value = "24h";
+    setTrendMetric("requests");
+    gatewaySnapshot.value = {
+      ...gatewaySnapshot.value,
+      usage: { ...gatewaySnapshot.value.usage, trend: { startMs: trend.startMs, stepMs: trend.stepMs, current: trend.current } },
+    };
+    const noPrevHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(noPrevHtml).not.toContain('class="gw-trend-line-prev"');
+    expect(noPrevHtml).toContain("No prior period");
+
+    // 3. Old daemon (missing trend) never draws fake SVG curve
+    gatewaySnapshot.value = {
+      ...gatewaySnapshot.value,
+      usage: { ...gatewaySnapshot.value.usage, trend: undefined },
+    };
+    const oldDaemonHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(oldDaemonHtml).toContain("Trend series unavailable");
+    expect(oldDaemonHtml).not.toContain('class="gw-trend-line-curr"');
+    expect(oldDaemonHtml).toContain("50");
+
+    // 4. Empty current trend buckets never draw fake SVG curve
+    gatewaySnapshot.value = {
+      ...gatewaySnapshot.value,
+      usage: { ...gatewaySnapshot.value.usage, trend: { startMs: trend.startMs, stepMs: trend.stepMs, current: [] } },
+    };
+    const emptyTrendHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(emptyTrendHtml).toContain("No usage trend in this window");
+    expect(emptyTrendHtml).not.toContain('class="gw-trend-line-curr"');
+
+    // 5. All-zero buckets draw truthful zero baseline with no area fill
+    gatewaySnapshot.value = {
+      ...gatewaySnapshot.value,
+      usage: {
+        ...gatewaySnapshot.value.usage,
+        trend: {
+          startMs: trend.startMs,
+          stepMs: trend.stepMs,
+          current: [
+            { requests: 0, errors: 0, totalTokens: 0, retries: 0 },
+            { requests: 0, errors: 0, totalTokens: 0, retries: 0 },
+          ],
+        },
+      },
+    };
+    const zeroHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(zeroHtml).toContain("No requests recorded in this 24h window");
+    expect(zeroHtml).not.toContain('class="gw-trend-area"');
+    expect(zeroHtml).not.toContain('class="gw-trend-endpoint-glow"');
+  } finally {
+    gatewaySnapshot.value = prevSnapshot;
+    gatewaySection.value = prevSection;
+    usageWindow.value = prevWindow;
+    trendMetric.value = prevMetric;
+    activeTrendIndex.value = prevIndex;
+    gatewayBusy.value = prevBusy;
+  }
+});
+
+test("Gateway Overview prioritizes attention plans and folds long lists cleanly", () => {
+  const prevSnapshot = gatewaySnapshot.value;
+  const prevSection = gatewaySection.value;
+  gatewaySection.value = "overview";
+  const healthy = (i: number) => ({
+    id: `ok-${i}`,
+    name: `Healthy ${i}`,
+    state: "ready" as const,
+    quotaWindows: [],
+    quotaFreshness: "fresh" as const,
+  });
+  gatewaySnapshot.value = {
+    ...fresh,
+    status: { enabled: true, listenAddr: ":23881", planCount: 8, healthyPlans: 6, routeCount: 6 },
+    plans: [
+      healthy(1), healthy(2), healthy(3), healthy(4), healthy(5), healthy(6),
+      { id: "cool", name: "Cooling Plan", state: "cooling", quotaWindows: [], quotaFreshness: "fresh" },
+      { id: "down", name: "Unhealthy Plan", state: "unhealthy", quotaWindows: [], quotaFreshness: "fresh" },
+    ],
+    routes: Array.from({ length: 6 }, (_, i) => ({
+      id: `r-${i}`,
+      name: `route-${i}`,
+      family: "anthropic",
+      priority: i * 10,
+      enabled: i > 1,
+      targets: [],
+      fallback: false,
+    })),
+  };
+
+  try {
+    const html = renderer.renderToHtml(GatewayView(makeCallbacks()));
+    expect(html.indexOf("Unhealthy Plan")).toBeGreaterThan(-1);
+    expect(html.indexOf("Cooling Plan")).toBeGreaterThan(-1);
+    expect(html.indexOf("Unhealthy Plan")).toBeLessThan(html.indexOf("Cooling Plan"));
+    expect(html.indexOf("Cooling Plan")).toBeLessThan(html.indexOf("Healthy 1"));
+    expect(html).toContain("+3 more plans");
+    expect(html).toContain("+2 more routes");
+    expect(html.indexOf("route-2")).toBeLessThan(html.indexOf("route-0") === -1 ? Number.MAX_SAFE_INTEGER : html.indexOf("route-0"));
+  } finally {
+    gatewaySnapshot.value = prevSnapshot;
+    gatewaySection.value = prevSection;
+  }
 });

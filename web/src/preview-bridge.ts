@@ -10,6 +10,8 @@ import type {
   ResetQuotaResult,
   RouteView,
   UsageBucketView,
+  UsagePoint,
+  UsageTrend,
   UsageWindow,
 } from "./gateway-contract";
 
@@ -279,7 +281,131 @@ function createInitialRoutes(): RouteView[] {
   ];
 }
 
-function summarizeUsage(window: UsageWindow, buckets: UsageBucketView[], cacheHitRatio: number): GatewaySnapshot["usage"] {
+const PREVIEW_TREND_END_MS = Date.UTC(2026, 11, 23, 14, 30, 0);
+
+/** Largest-remainder apportionment so bucket integers always sum strictly to `total`. */
+function apportionIntegers(total: number, weights: readonly number[]): number[] {
+  const safeTotal = Math.max(0, Math.round(total));
+  const count = weights.length;
+  if (count === 0) return [];
+  const weightSum = weights.reduce((sum, w) => sum + Math.max(0, w), 0);
+  if (safeTotal === 0 || weightSum <= 0) return new Array(count).fill(0);
+
+  const floors: number[] = new Array(count);
+  const remainders: { index: number; frac: number }[] = new Array(count);
+  let assigned = 0;
+
+  for (let i = 0; i < count; i += 1) {
+    const exact = (safeTotal * Math.max(0, weights[i])) / weightSum;
+    const base = Math.floor(exact);
+    floors[i] = base;
+    assigned += base;
+    remainders[i] = { index: i, frac: exact - base };
+  }
+
+  let left = safeTotal - assigned;
+  remainders.sort((a, b) => (b.frac !== a.frac ? b.frac - a.frac : a.index - b.index));
+  for (let i = 0; i < left; i += 1) {
+    floors[remainders[i].index] += 1;
+  }
+  return floors;
+}
+
+function buildTrendWeights(count: number, phase: number, style: "1h" | "24h" | "7d"): number[] {
+  const weights: number[] = new Array(count);
+  for (let i = 0; i < count; i += 1) {
+    const t = count <= 1 ? 0 : i / (count - 1);
+    let shape: number;
+    if (style === "1h") {
+      const surge = 0.65 * Math.exp(-(((t - 0.72) / 0.16) ** 2));
+      const shoulder = 0.42 * Math.exp(-(((t - 0.28) / 0.18) ** 2));
+      const wave = 0.12 * Math.sin(t * Math.PI * 6 + phase) + 0.06 * Math.cos(t * Math.PI * 11 + phase * 1.3);
+      shape = 0.34 + surge + shoulder + wave;
+    } else if (style === "24h") {
+      const morning = 0.72 * Math.exp(-(((t - 0.36) / 0.14) ** 2));
+      const afternoon = 0.96 * Math.exp(-(((t - 0.74) / 0.16) ** 2));
+      const late = 0.26 * Math.exp(-(((t - 0.95) / 0.09) ** 2));
+      const wave = 0.1 * Math.sin(t * Math.PI * 8 + phase) + 0.05 * Math.cos(t * Math.PI * 14 + phase * 0.7);
+      shape = 0.14 + morning + afternoon + late + wave;
+    } else {
+      const workday = 0.55 + 0.45 * Math.sin(t * Math.PI * 7 - Math.PI / 2 + phase * 0.4);
+      const midweekPeak = 0.38 * Math.exp(-(((t - 0.56) / 0.22) ** 2));
+      const ramp = 0.22 * t;
+      const wave = 0.08 * Math.cos(t * Math.PI * 13 + phase);
+      shape = 0.2 + workday * 0.55 + midweekPeak + ramp + wave;
+    }
+    weights[i] = Math.max(0.05, shape);
+  }
+  return weights;
+}
+
+function buildTrendSeries(
+  totals: { requests: number; errors: number; totalTokens: number; retries: number },
+  weights: readonly number[],
+  tokenPhase: number,
+  spikeIndices: readonly number[],
+): UsagePoint[] {
+  const tokenWeights = weights.map((w, i) => w * (0.9 + 0.2 * (0.5 + 0.5 * Math.sin(i * 0.47 + tokenPhase))));
+  const spikeWeights = weights.map((w, i) => {
+    const spike = spikeIndices.includes(i) ? 4.2 : 0.05;
+    return spike + w * 0.25;
+  });
+
+  const requests = apportionIntegers(totals.requests, weights);
+  const totalTokens = apportionIntegers(totals.totalTokens, tokenWeights);
+  const errors = apportionIntegers(totals.errors, spikeWeights);
+  const retries = apportionIntegers(totals.retries, spikeWeights.map((w, i) => w + (i % 7 === 0 ? 0.4 : 0)));
+
+  return weights.map((_, i) => ({
+    requests: requests[i],
+    errors: errors[i],
+    totalTokens: totalTokens[i],
+    retries: retries[i],
+  }));
+}
+
+function buildPreviewTrend(
+  window: UsageWindow,
+  totals: UsageBucketView,
+  prevTotals: { requests: number; errors: number; totalTokens: number; retries: number },
+): UsageTrend {
+  const spec: Record<UsageWindow, { buckets: number; stepMs: number }> = {
+    "1h": { buckets: 60, stepMs: 60_000 },
+    "24h": { buckets: 48, stepMs: 30 * 60_000 },
+    "7d": { buckets: 56, stepMs: 3 * 3_600_000 },
+  };
+  const { buckets, stepMs } = spec[window];
+  const startMs = PREVIEW_TREND_END_MS - buckets * stepMs;
+  const currentWeights = buildTrendWeights(buckets, 0.35, window);
+  const previousWeights = buildTrendWeights(buckets, 1.9, window).map(
+    (w, i) => w * (0.92 + 0.14 * Math.sin(i * 0.31 + 0.8)),
+  );
+  const current = buildTrendSeries(
+    {
+      requests: totals.requests,
+      errors: totals.errors,
+      totalTokens: totals.totalTokens,
+      retries: totals.retries ?? 0,
+    },
+    currentWeights,
+    0.6,
+    window === "1h" ? [17, 43] : window === "24h" ? [16, 33, 35] : [12, 29, 44],
+  );
+  const previous = buildTrendSeries(
+    prevTotals,
+    previousWeights,
+    1.7,
+    window === "1h" ? [22, 48] : window === "24h" ? [14, 28, 39] : [9, 25, 41],
+  );
+  return { startMs, stepMs, current, previous };
+}
+
+function summarizeUsage(
+  window: UsageWindow,
+  buckets: UsageBucketView[],
+  cacheHitRatio: number,
+  prevTotals: { requests: number; errors: number; totalTokens: number; retries: number },
+): GatewaySnapshot["usage"] {
   const totals = buckets.reduce<UsageBucketView>(
     (acc, bucket) => ({
       plan: "",
@@ -294,7 +420,7 @@ function summarizeUsage(window: UsageWindow, buckets: UsageBucketView[], cacheHi
     }),
     { plan: "", model: "", requests: 0, errors: 0, retries: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheHitRatio },
   );
-  return { window, totals, buckets };
+  return { window, totals, buckets, trend: buildPreviewTrend(window, totals, prevTotals) };
 }
 
 const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
@@ -336,6 +462,7 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
       },
     ],
     0.41,
+    { requests: 82, errors: 4, totalTokens: 254_000, retries: 4 },
   ),
   "24h": summarizeUsage(
     "24h",
@@ -386,6 +513,7 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
       },
     ],
     0.39,
+    { requests: 1_048, errors: 27, totalTokens: 3_320_000, retries: 24 },
   ),
   "7d": summarizeUsage(
     "7d",
@@ -436,6 +564,7 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
       },
     ],
     0.37,
+    { requests: 7_490, errors: 121, totalTokens: 24_180_000, retries: 118 },
   ),
 };
 

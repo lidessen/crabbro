@@ -124,22 +124,23 @@
 
   & :is(.gw-card, .gw-split) { overflow: visible; }
   & :is(.gw-subnav, .gw-body) { padding-inline: var(--gutter); }
-  & .gw-body { padding-block: 21px; }
-  & .gw-overview { gap: 30px; }
+  & .gw-body { padding-block: 16px 20px; }
+  & .gw-overview { gap: 22px; }
   & :is(.gw-hero, .gw-section-bar, .gw-pane-head, .gw-listen, .gw-pill) { padding: 0; }
-  & .gw-status-line .gw-heading { font: 600 24px/30px var(--font); letter-spacing: -.035em; }
-  & .gw-subline { padding-left: 16px; }
+  & .gw-hero { padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+  & .gw-status-line .gw-heading { font: 600 22px/28px var(--font); letter-spacing: -.03em; }
+  & .gw-subline { padding-left: 15px; }
   & .gw-section-label { font: 600 15px/20px var(--font); letter-spacing: -.015em; text-transform: none; }
-  & .gw-metrics-row { margin-top: 12px; gap: 10px; }
+  & .gw-metrics-row { margin-top: 2px; gap: 12px; }
   & .gw-metric-cell { padding: 0; }
   & .gw-metric-cell dd {
-    font: 500 22px/27px var(--font);
+    font: 500 18px/23px var(--font);
     font-variant-numeric: tabular-nums;
-    letter-spacing: -.025em;
+    letter-spacing: -.02em;
   }
   & .gw-split { gap: clamp(24px, 5vw, 72px); }
-  & .gw-list { margin-top: 5px; }
-  & .gw-row { padding: 9px 0; }
+  & .gw-list { margin-top: 4px; }
+  & .gw-row { padding: 8px 0; }
   & :is(.gw-empty, .gw-pane-stale) { padding-inline: 0; }
   & .capture { padding-left: 0; }
   & .gw-shell .ico { margin: 0; }
@@ -201,6 +202,7 @@
   & :where(.workspace-nav a[aria-current], .modes button[aria-pressed="true"],
     .source-nav button[aria-pressed="true"], .inspection .tabs button[aria-pressed="true"],
     .ops-rules-filter[aria-pressed="true"], .gw-usage-window[aria-pressed="true"],
+    .gw-trend-metric-btn[aria-pressed="true"],
     .gw-tab[aria-current], .gw-plan-row.is-selected, .gw-route-row.is-selected,
     .traffic-row.is-selected) {
     --control-hover: var(--accent-hover);
@@ -212,7 +214,8 @@
 
   & :where(.workspace-nav a[aria-current], .modes button[aria-pressed="true"],
     .source-nav button[aria-pressed="true"], .inspection .tabs button[aria-pressed="true"],
-    .ops-rules-filter[aria-pressed="true"], .gw-usage-window[aria-pressed="true"]) {
+    .ops-rules-filter[aria-pressed="true"], .gw-usage-window[aria-pressed="true"],
+    .gw-trend-metric-btn[aria-pressed="true"]) {
     color: var(--selected-ink);
     & .ico { color: var(--selected-icon); }
   }

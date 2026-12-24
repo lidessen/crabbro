@@ -154,6 +154,20 @@ export interface ExchangeView {
   gatewayTrace?: GatewayTraceView;
 }
 
+export interface UsagePoint {
+  requests: number;
+  errors: number;
+  totalTokens: number;
+  retries: number;
+}
+
+export interface UsageTrend {
+  startMs: number;
+  stepMs: number;
+  current: readonly UsagePoint[];
+  previous?: readonly UsagePoint[];
+}
+
 export interface UsageBucketView {
   plan: string;
   model: string;
@@ -173,7 +187,12 @@ export interface GatewaySnapshot {
   plansFreshness: Freshness;
   routes: readonly RouteView[] | null;
   routesFreshness: Freshness;
-  usage: { window: string; totals: UsageBucketView; buckets: readonly UsageBucketView[] | null };
+  usage: {
+    window: string;
+    totals: UsageBucketView;
+    buckets: readonly UsageBucketView[] | null;
+    trend?: UsageTrend;
+  };
   usageFreshness: Freshness;
   resetHistory?: readonly ResetHistoryView[] | null;
   resetHistoryFreshness?: Freshness;

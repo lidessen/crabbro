@@ -192,6 +192,36 @@ describe("DEV ?reference preview bridge completeness across all workspaces", () 
     expect(gw24.usage.totals.requests).toBeLessThan(gw7d.usage.totals.requests);
     expect(gw7d.usage.totals.totalTokens).toBe(gw7d.usage.totals.inputTokens + gw7d.usage.totals.outputTokens);
 
+    // Trend series are deterministic, have exact bucket counts, natural variation, and sum strictly to totals
+    const expectedTrendSpecs = [
+      ["1h", gw1h, 60, 60_000],
+      ["24h", gw24, 48, 30 * 60_000],
+      ["7d", gw7d, 56, 3 * 3_600_000],
+    ] as const;
+    for (const [win, snap, bucketCount, stepMs] of expectedTrendSpecs) {
+      const trend = snap.usage.trend!;
+      expect(trend).toBeDefined();
+      expect(trend.stepMs).toBe(stepMs);
+      expect(trend.current).toHaveLength(bucketCount);
+      expect(trend.previous).toHaveLength(bucketCount);
+
+      const repeat = await getGateway(win);
+      expect(repeat.usage.trend).toEqual(trend);
+
+      const sumField = (points: readonly { requests: number; errors: number; totalTokens: number; retries: number }[], key: "requests" | "errors" | "totalTokens" | "retries") =>
+        points.reduce((acc, p) => acc + p[key], 0);
+
+      expect(sumField(trend.current, "requests")).toBe(snap.usage.totals.requests);
+      expect(sumField(trend.current, "errors")).toBe(snap.usage.totals.errors);
+      expect(sumField(trend.current, "totalTokens")).toBe(snap.usage.totals.totalTokens);
+      expect(sumField(trend.current, "retries")).toBe(snap.usage.totals.retries ?? 0);
+
+      const reqValues = trend.current.map(p => p.requests);
+      expect(Math.max(...reqValues)).toBeGreaterThan(Math.min(...reqValues));
+      expect(Math.min(...reqValues)).toBeGreaterThanOrEqual(0);
+      expect(trend.previous!.every(p => p.requests >= 0 && p.errors >= 0 && p.totalTokens >= 0 && p.retries >= 0)).toBe(true);
+    }
+
     gatewaySection.value = "usage";
     const usageHtml = renderer.renderToHtml(GatewayView(callbacks));
     expect(usageHtml).toContain("anthropic-pro");
