@@ -121,10 +121,10 @@
 
   /* Controls rest lightly with subtle translucent fills and ~70% softer rim/shadow. */
   & :is(.workspace-nav a, .gw-tab) {
-    background: var(--glass-quiet);
+    background: transparent;
     border: 0;
     color: var(--muted);
-    box-shadow: var(--shadow-rest);
+    box-shadow: none;
   }
 
   & .modes {
