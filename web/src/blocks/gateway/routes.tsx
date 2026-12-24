@@ -1,3 +1,4 @@
+import type { Key } from "meowjsx";
 import { Icon } from "../workbench-icons";
 import { mapSignal, signal } from "meowjsx/signal";
 import {
@@ -27,6 +28,7 @@ function RouteStatus({ enabled }: { enabled: boolean }) {
 }
 
 function TargetStep({ target, index, total }: {
+  key?: Key;
   target: RouteTargetView;
   index: number;
   total: number;
