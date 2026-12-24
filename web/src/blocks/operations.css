@@ -102,53 +102,11 @@
   padding: 0 11px;
   border: 0;
   border-radius: 6px;
-  background: var(--glass);
   color: var(--ink);
-  box-shadow: var(--shadow-rest);
   font: 500 12px/16px var(--font);
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
-}
-
-#cb-pearl .ops-button-primary {
-  background: var(--accent-soft);
-  color: var(--ink);
-  box-shadow: var(--shadow-rest);
-}
-
-#cb-pearl .ops-button:hover:not(:disabled) {
-  background: var(--highlight);
-  color: var(--ink);
-  box-shadow: var(--shadow-active);
-}
-
-#cb-pearl .ops-button-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  box-shadow: var(--shadow-active);
-}
-
-#cb-pearl .ops-button:active:not(:disabled) {
-  background: var(--glass);
-  box-shadow: var(--shadow-rest);
-}
-
-#cb-pearl .ops-button-primary:active:not(:disabled) {
-  background: var(--accent-soft);
-  box-shadow: var(--shadow-active);
-}
-
-#cb-pearl .ops-button:disabled {
-  opacity: 1;
-  background: var(--glass-disabled);
-  color: var(--ink-disabled);
-  box-shadow: none;
-  cursor: default;
-}
-
-#cb-pearl .ops-button:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 3px;
 }
 
 /* Messages and empty states projected directly on the plane */
@@ -311,26 +269,12 @@
   padding: 0 10px;
   border: 0;
   border-radius: 6px;
-  background: var(--glass);
   color: var(--ink);
-  box-shadow: var(--shadow-rest);
   font: 400 12px/16px var(--font);
 }
 
 #cb-pearl .ops-rules-input::placeholder {
   color: var(--muted);
-}
-
-#cb-pearl .ops-rules-input:hover {
-  background: var(--highlight);
-  box-shadow: var(--shadow-active);
-}
-
-#cb-pearl .ops-rules-input:focus-visible {
-  background: var(--highlight);
-  box-shadow: var(--shadow-active);
-  outline: 2px solid var(--focus);
-  outline-offset: 3px;
 }
 
 #cb-pearl .ops-rules-filters {
@@ -358,40 +302,6 @@
   box-shadow: none;
   font: 500 12px/16px var(--font);
   cursor: pointer;
-}
-
-#cb-pearl .ops-rules-filter:hover:not(:disabled) {
-  background: var(--highlight);
-  color: var(--ink);
-  box-shadow: var(--shadow-active);
-}
-
-#cb-pearl .ops-rules-filter:active:not(:disabled) {
-  background: var(--glass);
-  box-shadow: var(--shadow-rest);
-}
-
-#cb-pearl .ops-rules-filter[aria-pressed="true"] {
-  background: var(--highlight);
-  color: var(--ink);
-  box-shadow: var(--shadow-active);
-}
-
-#cb-pearl .ops-rules-filter[aria-pressed="true"]:active:not(:disabled) {
-  background: var(--highlight);
-  box-shadow: var(--shadow-active);
-}
-
-#cb-pearl .ops-rules-filter:disabled {
-  opacity: 1;
-  color: var(--ink-disabled);
-  box-shadow: none;
-  cursor: default;
-}
-
-#cb-pearl .ops-rules-filter:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 3px;
 }
 
 #cb-pearl .ops-rules-count {
@@ -709,12 +619,6 @@
   overflow-wrap: anywhere;
 }
 
-#cb-pearl .ops-daemon-copy[data-copied="true"] {
-  background: var(--accent-soft);
-  color: var(--ink);
-  box-shadow: var(--shadow-active);
-}
-
 #cb-pearl .ops-daemon-note {
   margin: -14px 0 0;
   color: var(--soft);
@@ -765,22 +669,8 @@
   padding: 0 10px;
   border: 0;
   border-radius: 6px;
-  background: var(--glass);
   color: var(--ink);
-  box-shadow: var(--shadow-rest);
   font: 400 12px/16px var(--mono);
-}
-
-#cb-pearl .ops-settings-editor input:hover {
-  background: var(--highlight);
-  box-shadow: var(--shadow-active);
-}
-
-#cb-pearl .ops-settings-editor input:focus-visible {
-  background: var(--highlight);
-  box-shadow: var(--shadow-active);
-  outline: 2px solid var(--focus);
-  outline-offset: 3px;
 }
 
 #cb-pearl .ops-settings-status {
@@ -794,10 +684,6 @@
 }
 
 #cb-pearl .ops-settings-danger {
-  color: var(--bad);
-}
-
-#cb-pearl .ops-settings-danger:hover:not(:disabled) {
   color: var(--bad);
 }
 
@@ -859,24 +745,6 @@
 
 #cb-pearl .ops-settings-table tbody tr:hover {
   background: var(--glass-quiet);
-}
-
-/* Motion discipline */
-@media (prefers-reduced-motion: no-preference) {
-  #cb-pearl .ops-button,
-  #cb-pearl .ops-rules-filter,
-  #cb-pearl .ops-rules-filters,
-  #cb-pearl .ops-rules-input,
-  #cb-pearl .ops-settings-editor input {
-    transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  #cb-pearl .ops-page * {
-    transition: none;
-    animation: none;
-  }
 }
 
 /* Responsive layout */

@@ -32,6 +32,26 @@ test("approved overview surface is promoted statically as the production default
   expect(main).not.toMatch(/installOverviewSurface|surfaceRequested|data-overview-surface/);
 });
 
+test("interaction palette defines day and night states for the shared controls", () => {
+  const css = read("../src/overview-surface.css");
+  const palette = css.split("&::before")[0] ?? "";
+  const [day = "", night = ""] = palette.split('&[data-appearance="night"]');
+  for (const token of [
+    "--glass-press", "--selection-hue", "--accent-soft", "--accent-hover", "--accent-press",
+    "--tab-fill", "--tab-hover", "--tab-press", "--primary-hover", "--primary-press",
+    "--selected-ink", "--selected-icon", "--tab-ink", "--focus",
+    "--selected-row-muted", "--selected-row-soft", "--selected-row-bad",
+  ]) {
+    expect(day).toContain(`${token}:`);
+    expect(night).toContain(`${token}:`);
+  }
+  expect(css).toMatch(/\.traffic-row\.is-selected\)\s*\{[^}]*background-color: var\(--accent-soft\);[^}]*box-shadow: none;/);
+  expect(css).toMatch(/\.gw-tab\[aria-current\]\)\s*\{[^}]*background-color: var\(--tab-fill\);/);
+  expect(css).toMatch(/\.gw-usage-window\)\s*\{\s*transition-property: box-shadow, color;/);
+  expect(css).toContain("@media (prefers-reduced-motion: no-preference)");
+  expect(css).not.toMatch(/transition:\s*all\b/);
+});
+
 test("reference data remains dev-only", () => {
   const main = read("../src/main.tsx");
   expect(main).not.toContain("reference-data");

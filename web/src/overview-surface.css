@@ -10,19 +10,33 @@
   --ink-disabled: rgb(35 50 62 / .54);
   --aqua: #316675;
   --bad: #8c4942;
-  --focus: #2b5e6d;
+  --focus: #1f5c6e;
   --surface: #eef1f2;
   --lift: #e7ecef;
   --sel: rgb(46 66 78 / .07);
   --pick: #f3f5f5;
   --line: rgb(35 50 62 / .11);
   --mark: rgb(56 76 89 / .34);
-  --glass: rgb(244 246 245 / .4);
+  --glass: rgb(255 255 255 / .44);
   --glass-quiet: rgb(244 246 245 / .22);
   --glass-disabled: rgb(244 246 245 / .18);
-  --highlight: rgb(246 247 246 / .66);
-  --accent-soft: color-mix(in srgb, var(--aqua) 11%, var(--glass));
-  --accent-hover: color-mix(in srgb, var(--aqua) 14%, var(--highlight));
+  --highlight: rgb(255 255 255 / .72);
+  --glass-press: rgb(255 255 255 / .54);
+  --selection-hue: 42 103 120;
+  --accent-soft: rgb(var(--selection-hue) / .14);
+  --accent-hover: rgb(var(--selection-hue) / .185);
+  --accent-press: rgb(var(--selection-hue) / .215);
+  --tab-fill: rgb(var(--selection-hue) / .085);
+  --tab-hover: rgb(var(--selection-hue) / .125);
+  --tab-press: rgb(var(--selection-hue) / .15);
+  --primary-hover: rgb(var(--selection-hue) / .19);
+  --primary-press: rgb(var(--selection-hue) / .22);
+  --selected-ink: #1c5566;
+  --selected-icon: #246172;
+  --tab-ink: #1f5060;
+  --selected-row-muted: rgb(35 50 62 / .84);
+  --selected-row-soft: rgb(35 50 62 / .91);
+  --selected-row-bad: #773a34;
   --rim: rgb(246 247 246 / .85);
   --rim-rest: rgb(246 247 246 / .26);
   --shade: rgb(32 48 60 / .11);
@@ -53,19 +67,33 @@
     --ink-disabled: rgb(215 223 230 / .52);
     --aqua: #78adbd;
     --bad: #da9f97;
-    --focus: #84b7c7;
+    --focus: #93cde0;
     --surface: #202832;
     --lift: #242e39;
     --sel: rgb(214 226 236 / .08);
     --pick: #2d3844;
     --line: rgb(214 226 236 / .12);
     --mark: rgb(186 202 214 / .3);
-    --glass: rgb(214 226 236 / .075);
+    --glass: rgb(228 236 244 / .075);
     --glass-quiet: rgb(214 226 236 / .038);
     --glass-disabled: rgb(214 226 236 / .035);
-    --highlight: rgb(214 226 236 / .135);
-    --accent-soft: color-mix(in srgb, var(--aqua) 15%, var(--glass));
-    --accent-hover: color-mix(in srgb, var(--aqua) 18%, var(--highlight));
+    --highlight: rgb(232 238 244 / .13);
+    --glass-press: rgb(232 238 244 / .085);
+    --selection-hue: 118 186 206;
+    --accent-soft: rgb(var(--selection-hue) / .20);
+    --accent-hover: rgb(var(--selection-hue) / .255);
+    --accent-press: rgb(var(--selection-hue) / .29);
+    --tab-fill: rgb(var(--selection-hue) / .12);
+    --tab-hover: rgb(var(--selection-hue) / .165);
+    --tab-press: rgb(var(--selection-hue) / .20);
+    --primary-hover: rgb(var(--selection-hue) / .26);
+    --primary-press: rgb(var(--selection-hue) / .295);
+    --selected-ink: #a2d5e3;
+    --selected-icon: #88c4d5;
+    --tab-ink: #aedbe7;
+    --selected-row-muted: rgb(215 223 230 / .91);
+    --selected-row-soft: rgb(215 223 230 / .96);
+    --selected-row-bad: #ffcbc3;
     --rim: rgb(214 228 238 / .15);
     --rim-rest: rgb(214 228 238 / .045);
     --shade: rgb(14 20 27 / .27);
@@ -116,152 +144,176 @@
   & .capture { padding-left: 0; }
   & .gw-shell .ico { margin: 0; }
 
-  /* Controls rest lightly with subtle translucent fills and ~70% softer rim/shadow. */
-  & :is(.workspace-nav a, .gw-tab) {
-    background: transparent;
+  & :where(.workspace-nav a, .gw-tab) {
+    background-color: transparent;
     border: 0;
     color: var(--muted);
-    box-shadow: none;
     font: 500 12.5px/16px var(--font);
   }
 
   & .modes {
     background: var(--glass-quiet);
-    border: 0;
     box-shadow: var(--shadow-rest);
   }
 
-  & .modes button {
-    background: transparent;
-    border: 0;
-    color: var(--muted);
+  & :where(.gw-btn, .gw-link-btn, .typebox, .ops-button, input,
+    .search-trigger, .inspection > summary, .inspection > button, .ask-toggle, .copy-btn) {
+    background-color: var(--glass);
+    box-shadow: var(--shadow-rest);
+  }
+
+  & .typebox { color: var(--soft); }
+
+  & :where(.gw-btn-primary, .ops-button-primary) {
+    --control-hover: var(--primary-hover);
+    --control-press: var(--primary-press);
+    --control-shadow: var(--shadow-rest);
+    background-color: var(--accent-soft);
+  }
+
+  & :where(.gw-plan-row.is-selected, .gw-route-row.is-selected, .traffic-row.is-selected) {
+    --muted: var(--selected-row-muted);
+    --soft: var(--selected-row-soft);
+    --bad: var(--selected-row-bad);
+  }
+
+  & :where(.traffic-row.is-selected) {
+    & .row-icon { color: var(--selected-icon); }
+    & .row-method { color: var(--ink); }
+  }
+
+  & :where(.search-trigger[aria-expanded="true"], .inspection[open] > summary,
+    .copy-btn.is-copied, .ops-daemon-copy[data-copied="true"]) {
+    background-color: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  & :where(button:disabled:not(.record-control), input:disabled, .typebox:has(select:disabled)) {
+    background-color: var(--glass-disabled);
     box-shadow: none;
-  }
-
-  & :is(.gw-btn, .gw-link-btn, .typebox) {
-    background: var(--glass);
-    border: 0;
-    color: var(--ink);
-    box-shadow: var(--shadow-rest);
-  }
-
-  & :is(.gw-link-btn, .typebox) {
-    color: var(--soft);
-  }
-
-  & .gw-btn-primary {
-    background: var(--accent-soft);
-    color: var(--ink);
-    box-shadow: var(--shadow-rest);
-  }
-
-  & a[aria-current] {
-    background: var(--accent-soft);
-    color: var(--ink);
-    box-shadow: var(--shadow-active);
-  }
-
-  & .modes button[aria-pressed=true] {
-    background: var(--highlight);
-    color: var(--ink);
-    box-shadow: var(--shadow-active);
-  }
-
-  & .switch-track {
-    background: var(--switch-off);
-    border: 0;
-    box-shadow: var(--shadow-rest);
-  }
-
-  & .switch-thumb {
-    background: var(--switch-thumb);
-    box-shadow: 0 1px 2px var(--shade-rest);
-  }
-
-  & .record-control[aria-checked=true] .switch-track {
-    background: var(--aqua);
-    box-shadow: var(--shadow-active);
-  }
-
-  & .record-control[aria-checked=true] .switch-thumb {
-    background: var(--switch-thumb-on);
-    box-shadow: 0 1px 2px var(--shade);
-  }
-
-  & :is(.gw-btn, .gw-link-btn):disabled {
-    opacity: 1;
-    background: var(--glass-disabled);
     color: var(--ink-disabled);
+    cursor: default;
+  }
+
+  & :where(.workspace-nav a[aria-current], .modes button[aria-pressed="true"],
+    .source-nav button[aria-pressed="true"], .inspection .tabs button[aria-pressed="true"],
+    .ops-rules-filter[aria-pressed="true"], .gw-usage-window[aria-pressed="true"],
+    .gw-tab[aria-current], .gw-plan-row.is-selected, .gw-route-row.is-selected,
+    .traffic-row.is-selected) {
+    --control-hover: var(--accent-hover);
+    --control-press: var(--accent-press);
+    --control-shadow: none;
+    background-color: var(--accent-soft);
     box-shadow: none;
   }
 
-  & .record-control:disabled {
-    opacity: 1;
+  & :where(.workspace-nav a[aria-current], .modes button[aria-pressed="true"],
+    .source-nav button[aria-pressed="true"], .inspection .tabs button[aria-pressed="true"],
+    .ops-rules-filter[aria-pressed="true"], .gw-usage-window[aria-pressed="true"]) {
+    color: var(--selected-ink);
+    & .ico { color: var(--selected-icon); }
   }
 
-  & .record-control:disabled .switch-track {
-    background: var(--glass-disabled);
-    box-shadow: none;
+  & :where(.gw-tab[aria-current]) {
+    --control-hover: var(--tab-hover);
+    --control-press: var(--tab-press);
+    background-color: var(--tab-fill);
+    color: var(--tab-ink);
   }
 
-  & .record-control:disabled .switch-thumb {
-    background: var(--ink-disabled);
-    box-shadow: none;
+  & :where(a[href]:hover, button:enabled:not(.record-control, .impulse):hover,
+    input:enabled:hover, summary:hover, .typebox:has(select:enabled):hover),
+  & :where(.impulse:enabled:not([aria-pressed="true"]):hover)::before {
+    background-color: var(--control-hover, var(--highlight));
+    box-shadow: var(--control-shadow, var(--shadow-active));
   }
 
-  & :is(.workspace-nav a, .gw-tab, .modes button:enabled, .gw-btn:enabled, .gw-link-btn:enabled, .typebox):hover,
-  & .typebox:focus-within {
-    background: var(--highlight);
-    color: var(--ink);
-    box-shadow: var(--shadow-active);
+  & :where(a[href]:active, button:enabled:not(.record-control, .impulse):active,
+    input:enabled:active, summary:active, .typebox:has(select:enabled):active),
+  & :where(.impulse:enabled:not([aria-pressed="true"]):active)::before {
+    background-color: var(--control-press, var(--glass-press));
+    box-shadow: var(--control-shadow, none);
   }
 
-  & :is(.gw-btn-primary:enabled, a[aria-current]):not(.record-control):hover {
-    background: var(--accent-hover);
-  }
-
-  & .record-control:enabled:hover .switch-track {
-    background: var(--switch-off-hover);
-    box-shadow: var(--shadow-active);
-  }
-
-  & .record-control:enabled[aria-checked=true]:hover .switch-track {
-    background: color-mix(in srgb, var(--aqua) 88%, var(--highlight));
-    box-shadow: var(--shadow-active);
-  }
-
-  & :is(.workspace-nav a, .gw-tab, .modes button:enabled, .gw-btn:enabled, .gw-link-btn:enabled, .typebox):active {
-    background: var(--glass);
-    box-shadow: var(--shadow-rest);
-  }
-
-  & :is(a[aria-current], .gw-btn-primary:enabled):not(.record-control):active {
-    background: var(--accent-soft);
-    box-shadow: var(--shadow-active);
-  }
-
-  & .modes button[aria-pressed=true]:active {
-    background: var(--highlight);
-    box-shadow: var(--shadow-active);
-  }
-
-  & :is(a, button):focus-visible, & .typebox:focus-within {
+  & :where(:is(a, button, input, summary):focus-visible, .typebox:has(select:focus-visible)) {
     outline: 2px solid var(--focus);
     outline-offset: 3px;
   }
 
-  & .record-control:focus-visible .switch-track {
-    outline: none;
+  & .typebox select:focus { outline: none; }
+  & .typebox select:disabled { cursor: default; }
+
+  & .switch-track {
+    background-color: var(--switch-off);
+    box-shadow: var(--shadow-rest);
+  }
+
+  & .switch-thumb {
+    background-color: var(--switch-thumb);
+    box-shadow: 0 1px 2px var(--shade-rest);
+  }
+
+  & .record-control[aria-checked="true"] .switch-track {
+    background-color: var(--aqua);
+    box-shadow: var(--shadow-active);
+  }
+
+  & .record-control[aria-checked="true"] .switch-thumb {
+    background-color: var(--switch-thumb-on);
+    box-shadow: 0 1px 2px var(--shade);
+  }
+
+  & .record-control:enabled:hover .switch-track {
+    background-color: var(--switch-off-hover);
+    box-shadow: var(--shadow-active);
+  }
+
+  & .record-control[aria-checked="true"]:enabled:hover .switch-track {
+    background-color: color-mix(in srgb, var(--aqua) 88%, var(--highlight));
+  }
+
+  & .record-control:enabled:active .switch-track {
+    background-color: var(--switch-off);
+    box-shadow: none;
+  }
+
+  & .record-control[aria-checked="true"]:enabled:active .switch-track {
+    background-color: var(--aqua);
+  }
+
+  & .record-control:disabled .switch-track {
+    background-color: var(--glass-disabled);
+    box-shadow: none;
+  }
+
+  & .record-control:disabled .switch-thumb {
+    background-color: var(--ink-disabled);
+    box-shadow: none;
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    & :is(a, .gw-btn, .gw-link-btn, .modes, .modes button, .typebox, .switch-track) {
-      transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+    & :where(a[href], button, input, summary, .typebox, .switch-track),
+    & :where(.impulse)::before {
+      transition-property: background-color, box-shadow, color;
+      transition-duration: 120ms;
+      transition-timing-function: cubic-bezier(.22, 1, .36, 1);
+    }
+
+    /* The selected surface must change immediately when motion reads its fill. */
+    & :where(.workspace-nav a, .gw-tab, .modes button, .source-nav [data-filter],
+      .inspection .tabs button, .ops-rules-filter, .gw-usage-window) {
+      transition-property: box-shadow, color;
+    }
+
+    & :where(:active, .record-control:active .switch-track),
+    & :where(.impulse:active)::before {
+      transition-duration: 70ms;
+      transition-timing-function: cubic-bezier(.2, 0, .2, 1);
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    & * { transition: none; animation: none; }
+    & *, & .impulse::before { transition: none; animation: none; }
   }
 
   @media (max-width: 960px) {
@@ -270,16 +322,4 @@
     & .gw-pane-title-wrap { flex-wrap: wrap; gap: 2px 8px; }
     & .gw-row { padding-block: 7px; }
   }
-}
-
-/* Shared defaults for controls with their own workspace-specific states. */
-#cb-pearl :is(a, button:enabled, .typebox):not(.record-control):hover {
-  background: var(--highlight);
-  color: var(--ink);
-  box-shadow: var(--shadow-active);
-}
-
-#cb-pearl :is(a, button:enabled, .typebox):not(.record-control):active {
-  background: var(--glass);
-  box-shadow: var(--shadow-rest);
 }
