@@ -1260,7 +1260,7 @@
   }
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1000px) {
   #cb-pearl .bar {
     flex-wrap: wrap;
     gap: 6px 10px;
