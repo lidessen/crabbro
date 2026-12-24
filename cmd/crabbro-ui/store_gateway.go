@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/lidessen/crabbro/pkg/api"
@@ -20,24 +21,28 @@ const (
 // paired with whether that endpoint answered at all. usageRequest ties
 // the usage response to the exact selection the round fetched.
 type gwAnswers struct {
-	status       api.GatewayStatusResponse
-	statusOK     bool
-	plans        []api.GatewayPlanStatus
-	plansOK      bool
-	routes       []api.GatewayRouteStatus
-	routesOK     bool
-	usage        api.GatewayUsageResponse
-	usageOK      bool
-	usageRequest gwUsageRequest
-	secrets      []api.SecretSummary
-	secretsOK    bool
-	err          error
+	status        api.GatewayStatusResponse
+	statusOK      bool
+	plans         []api.GatewayPlanStatus
+	plansOK       bool
+	plansRevision uint64
+	routes        []api.GatewayRouteStatus
+	routesOK      bool
+	usage         api.GatewayUsageResponse
+	usageOK       bool
+	usageRequest  gwUsageRequest
+	secrets       []api.SecretSummary
+	secretsOK     bool
+	err           error
 }
 
 // fetchGateway waits for every endpoint so each answer can update its own cache.
 func (a *app) fetchGateway(ctx context.Context, usageRequest gwUsageRequest) gwAnswers {
 	// Capture the selection once so the result keeps its original range and revision.
 	ans := gwAnswers{usageRequest: usageRequest}
+	a.mu.Lock()
+	ans.plansRevision = a.st.gwPlansRevision
+	a.mu.Unlock()
 	var statusErr, plansErr, routesErr, usageErr, secretsErr error
 	var requests sync.WaitGroup
 	requests.Go(func() {
@@ -91,9 +96,8 @@ func (st *store) applyGateway(ans gwAnswers) {
 	if ans.statusOK {
 		st.gwStatus = ans.status
 	}
-	st.gwPlansFetch = gwNext(st.gwPlansFetch, ans.plansOK)
-	if ans.plansOK {
-		st.gwPlans = ans.plans
+	if ans.plansRevision == st.gwPlansRevision {
+		st.applyGatewayPlans(ans.plans, ans.plansOK)
 	}
 	st.gwRoutesFetch = gwNext(st.gwRoutesFetch, ans.routesOK)
 	if ans.routesOK {
@@ -111,6 +115,13 @@ func (st *store) applyGateway(ans gwAnswers) {
 	st.gwSecretsFetch = gwNext(st.gwSecretsFetch, ans.secretsOK)
 	if ans.secretsOK {
 		st.gwSecrets = ans.secrets
+	}
+}
+
+func (st *store) applyGatewayPlans(plans []api.GatewayPlanStatus, ok bool) {
+	st.gwPlansFetch = gwNext(st.gwPlansFetch, ok)
+	if ok {
+		st.gwPlans = plans
 	}
 }
 
@@ -304,6 +315,43 @@ func (a *app) actRefreshGatewayQuotas() {
 				a.note("refresh quotas: %v", err)
 			}
 			a.nudge("")
+		})
+	}()
+}
+
+func (a *app) actResetGatewayQuota(plan, scope string) {
+	if a.busy != "" || a.gwQuotaResetting {
+		return
+	}
+	const busy = "resetting quota"
+	a.gwQuotaResetting = true
+	a.setBusy(busy)
+	go func() {
+		resp, err := a.c.ResetGatewayQuota(a.ctx, api.GatewayQuotaResetRequest{Plan: plan, Scope: scope})
+		plans, refreshErr := a.c.ListGatewayPlans(a.ctx)
+		a.mu.Lock()
+		a.st.gwPlansRevision++
+		a.st.applyGatewayPlans(plans, refreshErr == nil)
+		a.mu.Unlock()
+
+		a.post(func() {
+			a.gwQuotaResetting = false
+			if a.busy == busy {
+				a.setBusy("")
+			}
+			result := fmt.Sprintf("Reset %s quota for %s", scope, plan)
+			switch {
+			case err != nil:
+				result += ": " + err.Error()
+			case resp.Error != "":
+				result += ": " + resp.Error
+			case !resp.Redeemed:
+				result += ": redemption not confirmed"
+			}
+			if refreshErr != nil {
+				result += " · Refresh plans: " + refreshErr.Error()
+			}
+			a.note("%s", result)
 		})
 	}()
 }

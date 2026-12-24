@@ -441,9 +441,9 @@ func TestGatewayPlansCardSkipsBlankLastError(t *testing.T) {
 func TestGatewayRemoteQuotaSummary(t *testing.T) {
 	st := gwPlanStore(time.Now().Add(time.Minute))
 	usage := 25.0
-	st.gwPlans[0].RemoteQuota = &api.RemoteQuotaJSON{Balance: "$17.65", UsagePct: &usage, ResetsRemaining: 2, Stale: true}
+	st.gwPlans[0].RemoteQuota = &api.RemoteQuotaJSON{Balance: "$17.65", UsagePct: &usage, Stale: true}
 	tt := gwFrame(t, st)
-	if !tt.HasText("Remote quota (stale) · $17.65 · 2 resets") || !tt.HasText("75%") {
+	if !tt.HasText("Remote quota (stale) · $17.65") || !tt.HasText("75%") {
 		t.Fatal("remote quota summary missing")
 	}
 	if !tt.HasText("Refresh quotas") {
@@ -457,13 +457,12 @@ func TestGatewayRemoteQuotaSummaryShowsWindowNote(t *testing.T) {
 	st := gwPlanStore(time.Now().Add(time.Minute))
 	usage := 25.0
 	st.gwPlans[0].RemoteQuota = &api.RemoteQuotaJSON{
-		Balance:         "$17.66",
-		UsagePct:        &usage,
-		ResetsRemaining: 2,
-		Windows:         []api.RemoteQuotaWindow{{Name: "Token Pass", Note: "$70.62 remaining"}},
+		Balance:  "$17.66",
+		UsagePct: &usage,
+		Windows:  []api.RemoteQuotaWindow{{Name: "Token Pass", Note: "$70.62 remaining"}},
 	}
 	tt := gwFrame(t, st)
-	if !tt.HasText("Remote quota · $17.66 · Token Pass $70.62 remaining · 2 resets") {
+	if !tt.HasText("Remote quota · $17.66 · Token Pass $70.62 remaining") {
 		t.Fatal("remote quota summary should surface the token pass note")
 	}
 }

@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lidessen/crabbro/pkg/api"
@@ -26,6 +28,61 @@ func newTestControlClient(handler http.HandlerFunc) *client.Client {
 		BaseURL:   "http://crabbrod.test",
 		Transport: testControlTransport(handler),
 	})
+}
+
+type resetFailureTransport struct {
+	testControlTransport
+	err error
+}
+
+func (transport resetFailureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path == "/v1/gateway/quotas/reset" {
+		return nil, transport.err
+	}
+	return transport.testControlTransport.RoundTrip(req)
+}
+
+func TestResetGatewayQuotaReportsFailureAndRefreshesPlans(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"redemption rejected", nil, "no reset coupons available"},
+		{"transport failed", errors.New("control connection lost"), "control connection lost"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				transport := testControlTransport(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/v1/gateway/quotas/reset":
+						_, _ = io.WriteString(w, `{"error":"no reset coupons available"}`)
+					case "/v1/gateway/plans":
+						_, _ = io.WriteString(w, `{"plans":[{"id":"coding"}]}`)
+					default:
+						t.Errorf("unexpected request: %s", r.URL.Path)
+						http.NotFound(w, r)
+					}
+				})
+				var rt http.RoundTripper = transport
+				if tc.err != nil {
+					rt = resetFailureTransport{transport, tc.err}
+				}
+				a := newApp(client.New(client.Options{BaseURL: "http://crabbrod.test", Transport: rt}), context.Background())
+				a.actResetGatewayQuota("coding", "weekly")
+				synctest.Wait()
+				a.drainQueue()
+				if a.busy != "" || a.gwQuotaResetting || len(a.notes) != 1 || !strings.Contains(a.notes[0], tc.want) {
+					t.Fatalf("failed reset feedback: busy=%q, resetting=%t, notes=%v", a.busy, a.gwQuotaResetting, a.notes)
+				}
+				a.st.applyGateway(gwAnswers{plansOK: true, plans: []api.GatewayPlanStatus{{ID: "old"}}})
+				st := a.snapshotState()
+				if st.gwPlansFetch != gwFresh || len(st.gwPlans) != 1 || st.gwPlans[0].ID != "coding" {
+					t.Fatalf("expected refreshed plans to supersede older answers, got %v (%v)", st.gwPlans, st.gwPlansFetch)
+				}
+			})
+		})
+	}
 }
 
 func TestRefreshNowFetchesIndependentEndpointsConcurrently(t *testing.T) {

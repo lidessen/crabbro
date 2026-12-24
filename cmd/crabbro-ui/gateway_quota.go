@@ -2,6 +2,9 @@ package main
 
 import (
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -24,11 +27,6 @@ func gwRemoteQuota(c *ui.Context, p *palette, quota *api.RemoteQuotaJSON) {
 			summary += " · " + window.Name + " " + window.Note
 		}
 	}
-	summary += fmt.Sprintf(" · %d resets", quota.ResetsRemaining)
-	if quota.SoonestResetExpiry != nil {
-		summary += " (exp " + quota.SoonestResetExpiry.Format("2006-01-02 15:04 MST") + ")"
-	}
-
 	var windows []api.RemoteQuotaWindow
 	for _, window := range quota.Windows {
 		if window.UsagePct != nil {
@@ -51,6 +49,38 @@ func gwRemoteQuota(c *ui.Context, p *palette, quota *api.RemoteQuotaJSON) {
 			}
 		})
 	})
+}
+
+func gwResetCoupons(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
+	q := pl.RemoteQuota
+	var summary string
+	switch {
+	case !pl.SupportsReset:
+		summary = "Quota reset unsupported"
+	case q == nil || (q.ResetListError != "" && q.ResetsRemaining == 0):
+		summary = "Reset coupon count unavailable"
+	default:
+		counts := make(map[string]int)
+		for _, coupon := range q.Resets {
+			counts[coupon.Scope]++
+		}
+		parts := []string{fmt.Sprintf("Reset coupons remaining: %d", q.ResetsRemaining)}
+		for _, scope := range slices.Sorted(maps.Keys(counts)) {
+			parts = append(parts, fmt.Sprintf("%s: %d", scope, counts[scope]))
+		}
+		summary = strings.Join(parts, " · ")
+	}
+	ui.Text(c, summary).FontSize(11.5).TextColor(p.muted).FillWidth()
+	if q == nil {
+		return
+	}
+	if expiry := q.SoonestResetExpiry; pl.SupportsReset && expiry != nil && !expiry.IsZero() {
+		ui.Text(c, "Soonest coupon expiry: "+expiry.Format("2006-01-02 15:04 MST")).
+			FontSize(11.5).TextColor(p.muted).FillWidth()
+	}
+	if q.ResetListError != "" {
+		ui.Text(c, "Reset coupon list: "+q.ResetListError).FontSize(11.5).TextColor(p.warning()).FillWidth()
+	}
 }
 
 func gwQuotaDial(c *ui.Context, p *palette, name string, remaining float64, resetAt *time.Time, stale bool) {

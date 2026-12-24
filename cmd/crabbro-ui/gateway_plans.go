@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -43,14 +44,14 @@ func (a *app) gwPlansCard(c *ui.Context, p *palette, st store) {
 			return
 		}
 		gwCardColumns(c, gwGridColumns(c, 334, 2), len(plans), func(i int) {
-			a.gwPlanTile(c, p, plans[i])
+			a.gwPlanTile(c, p, plans[i], st.gwPlansFetch)
 		})
 		ui.Text(c, "Plan health reflects configured credentials and active cooldowns; model-level rate limits only cool the affected key and model.").
 			FontSize(11.5).TextColor(p.muted).FillWidth()
 	})
 }
 
-func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
+func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus, freshness gwFetch) {
 	panel(c.Key("gw-plan:"+pl.ID), p).MinWidth(0).Padding(16).Gap(10).Children(func() {
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			gwGlyph(c, p, iconServer, p.accent)
@@ -109,6 +110,10 @@ func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 		if pl.RemoteQuota != nil {
 			gwRemoteQuota(c, p, pl.RemoteQuota)
 		}
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			gwResetCoupons(c, p, pl)
+			a.gwPlanResetActions(c, pl, freshness)
+		})
 		if len(pl.Windows) > 0 {
 			caption(c, p, "Local limits")
 		}
@@ -131,6 +136,32 @@ func (a *app) gwPlanTile(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 			a.ghostButton(c, "gw-reset:"+pl.ID, "Reset cooldown", iconUndo).Clicked(func() {
 				a.actResetCooldown(pl.ID)
 			})
+		}
+	})
+}
+
+func (a *app) gwPlanResetActions(c *ui.Context, pl api.GatewayPlanStatus, freshness gwFetch) {
+	q := pl.RemoteQuota
+	if !pl.SupportsReset || q == nil || q.ResetsRemaining == 0 || q.ResetListError != "" {
+		return
+	}
+	now := time.Now()
+	scopes := make(map[string]bool)
+	for _, coupon := range q.Resets {
+		if (coupon.ExpiresAt == nil || coupon.ExpiresAt.After(now)) && slices.Contains(pl.SupportedResetScopes, coupon.Scope) {
+			scopes[coupon.Scope] = true
+		}
+	}
+	if len(scopes) == 0 {
+		return
+	}
+	ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+		for _, scope := range slices.Sorted(maps.Keys(scopes)) {
+			label := "Reset " + scope + " quota"
+			btn := a.compactButton(c, "gw-quota-reset:"+pl.ID+":"+scope, label, nil, true)
+			ui.Element(btn).Label(label + " for " + pl.ID).Tooltip("Spend one reset coupon")
+			btn.Disabled(a.busy != "" || a.gwQuotaResetting || freshness != gwFresh || q.Stale).
+				Clicked(func() { a.actResetGatewayQuota(pl.ID, scope) })
 		}
 	})
 }
@@ -315,7 +346,7 @@ func (a *app) openPlanEditor(pl api.GatewayPlanStatus) {
 
 func gwPlanBillingRow(c *ui.Context, p *palette, pl api.GatewayPlanStatus) {
 	b := pl.Billing.Normalized()
-	ui.Row(c.Key("gw-plan-billing:"+pl.ID)).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key("gw-plan-billing:" + pl.ID)).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
 		if b == nil {
 			wordTag(c, p, "Billing: Unspecified")
 			return

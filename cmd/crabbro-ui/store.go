@@ -72,6 +72,10 @@ type store struct {
 	gwStatusFetch gwFetch
 	gwPlans       []api.GatewayPlanStatus
 	gwPlansFetch  gwFetch
+
+	// A reset refresh supersedes plan answers from earlier background rounds.
+	gwPlansRevision uint64
+
 	gwRoutes      []api.GatewayRouteStatus
 	gwRoutesFetch gwFetch
 	gwUsage       api.GatewayUsageResponse
@@ -143,6 +147,7 @@ type app struct {
 	gwEditPlanAllowance string
 	gwEditPlanExpires   string
 	gwEditPlanErr       string
+	gwQuotaResetting bool
 
 	// mirror* are the view thread's search, hidden switch and page as of the
 	// last frame, under mu: the sync goroutine reads these, never the fields
