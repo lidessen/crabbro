@@ -1,32 +1,38 @@
 import type { PlanView, UsageBucketView } from "../../gateway-contract";
+import { matchProviderId, type PlanProviderId } from "./plan-provider";
 import { estimateCost, type CostEstimate } from "./usage-pricing";
 
 export type UsagePerspective = "plans" | "models";
 export type UsageSortKey = "name" | "tokens" | "requests" | "speed" | "cache" | "cost";
 export type UsageSortDir = "asc" | "desc";
 
+interface BuiltinPlanMeta {
+  readonly label: string;
+  readonly provider: PlanProviderId;
+}
+
 /**
- * Official display names for Crabbro built-in plan IDs (exact match only).
- * Custom plan IDs (e.g. `commandcode-work`, `my-minimax`) are preserved verbatim
- * and never merged with built-in or sibling plans of the same brand.
+ * Official display names and owning providers for Crabbro built-in plan IDs.
+ * Uses a Map to avoid inherited Object.prototype keys (e.g. `constructor`, `toString`).
+ * Custom plan IDs are never merged with built-in or sibling plans of the same brand.
  */
-const BUILTIN_PLAN_LABELS: Readonly<Record<string, string>> = {
-  commandcode: "CommandCode",
-  "opencode-go": "OpenCode Go",
-  "minimax-cn": "MiniMax China",
-  "kimi-code-cn": "Kimi Code China",
-  zcode: "Zcode",
-  zenmux: "ZenMux",
-  xiaomi: "Xiaomi",
-  openai: "OpenAI",
-  anthropic: "Anthropic",
-  google: "Google",
-  deepseek: "DeepSeek",
-  vercel: "Vercel",
-  typesafe: "TypeSafe",
-  bedrock: "Amazon Bedrock",
-  vertex: "Google Vertex AI",
-};
+const BUILTIN_PLAN_LABELS: ReadonlyMap<string, BuiltinPlanMeta> = new Map<string, BuiltinPlanMeta>([
+  ["commandcode", { label: "CommandCode", provider: "commandcode" }],
+  ["opencode-go", { label: "OpenCode Go", provider: "opencode" }],
+  ["minimax-cn", { label: "MiniMax China", provider: "minimax" }],
+  ["kimi-code-cn", { label: "Kimi Code China", provider: "kimi" }],
+  ["zcode", { label: "Zcode", provider: "zhipu" }],
+  ["zenmux", { label: "ZenMux", provider: "zenmux" }],
+  ["xiaomi", { label: "Xiaomi", provider: "xiaomi" }],
+  ["openai", { label: "OpenAI", provider: "openai" }],
+  ["anthropic", { label: "Anthropic", provider: "anthropic" }],
+  ["google", { label: "Google", provider: "google" }],
+  ["deepseek", { label: "DeepSeek", provider: "deepseek" }],
+  ["vercel", { label: "Vercel", provider: "vercel" }],
+  ["typesafe", { label: "TypeSafe", provider: "typesafe" }],
+  ["bedrock", { label: "Amazon Bedrock", provider: "bedrock" }],
+  ["vertex", { label: "Google Vertex AI", provider: "vertex" }],
+]);
 
 export interface UsagePairItem {
   readonly id: string;
@@ -140,9 +146,15 @@ function sumOptionalValues(values: readonly (number | null)[]): number | null {
 }
 
 /**
- * Resolve the official display name for a plan while preserving custom plan names.
- * Priority: explicit PlanView.name (when distinct from raw ID) -> exact built-in
- * official DisplayName -> raw plan ID verbatim -> "Unknown plan".
+ * Resolve the official display name for a plan while preserving custom plan names
+ * and multi-subscription suffixes.
+ * Priority:
+ * 1. Explicit `PlanView.name` (when distinct from raw ID).
+ * 2. Exact built-in official DisplayName (when provider metadata is absent or confirms the same provider).
+ * 3. Boundary-suffixed built-in prefix (`<builtin>-<suffix>` or `<builtin>_<suffix>`)
+ *    formatted as `<Official> · <suffix>` ONLY when `plan.provider` confirms the same provider,
+ *    preserving the suffix verbatim.
+ * 4. Raw plan ID verbatim -> "Unknown plan".
  */
 export function resolvePlanDisplayName(rawPlan: string, plan: PlanView | undefined): string {
   const trimmedRaw = rawPlan.trim();
@@ -153,8 +165,33 @@ export function resolvePlanDisplayName(rawPlan: string, plan: PlanView | undefin
     return explicitName;
   }
 
-  const builtin = BUILTIN_PLAN_LABELS[trimmedRaw.toLowerCase()];
-  if (builtin) return builtin;
+  const lowerRaw = trimmedRaw.toLowerCase();
+  const hasProviderField = typeof plan?.provider === "string";
+  const confirmedProvider = hasProviderField ? matchProviderId(plan.provider!) : null;
+
+  const exact = BUILTIN_PLAN_LABELS.get(lowerRaw);
+  if (exact) {
+    if (!hasProviderField || confirmedProvider === exact.provider) {
+      return exact.label;
+    }
+    return trimmedRaw;
+  }
+
+  if (confirmedProvider !== null) {
+    for (const [prefix, meta] of BUILTIN_PLAN_LABELS) {
+      if (meta.provider !== confirmedProvider) continue;
+      if (
+        lowerRaw.length > prefix.length + 1 &&
+        lowerRaw.startsWith(prefix) &&
+        (lowerRaw[prefix.length] === "-" || lowerRaw[prefix.length] === "_")
+      ) {
+        const suffix = trimmedRaw.slice(prefix.length + 1);
+        if (suffix.trim() !== "") {
+          return `${meta.label} · ${suffix}`;
+        }
+      }
+    }
+  }
 
   return trimmedRaw;
 }
@@ -385,10 +422,36 @@ export function buildUsageGroups(
   const normalizedQuery = query.trim().toLowerCase();
   const seenPairCounts = new Map<string, number>();
 
+  const baseLabelByRawPlan = new Map<string, string>();
+  const rawPlansByLowerLabel = new Map<string, Set<string>>();
+  for (const bucket of buckets) {
+    const rawPlan = typeof bucket?.plan === "string" ? bucket.plan.trim() : "";
+    if (baseLabelByRawPlan.has(rawPlan)) continue;
+    const plan = rawPlan ? planById.get(rawPlan) : undefined;
+    const baseLabel = resolvePlanDisplayName(rawPlan, plan);
+    baseLabelByRawPlan.set(rawPlan, baseLabel);
+    const labelKey = baseLabel.toLowerCase();
+    const existing = rawPlansByLowerLabel.get(labelKey);
+    if (existing) {
+      existing.add(rawPlan);
+    } else {
+      rawPlansByLowerLabel.set(labelKey, new Set([rawPlan]));
+    }
+  }
+
+  const disambiguatedLabelFor = (rawPlan: string): string => {
+    const baseLabel = baseLabelByRawPlan.get(rawPlan) ?? "Unknown plan";
+    const colliding = rawPlansByLowerLabel.get(baseLabel.toLowerCase());
+    if (colliding && colliding.size > 1 && rawPlan !== "" && rawPlan !== baseLabel) {
+      return `${baseLabel} (${rawPlan})`;
+    }
+    return baseLabel;
+  };
+
   const pairs: UsagePairItem[] = buckets.map(bucket => {
     const rawPlan = typeof bucket?.plan === "string" ? bucket.plan.trim() : "";
     const plan = rawPlan ? planById.get(rawPlan) : undefined;
-    const planLabel = resolvePlanDisplayName(rawPlan, plan);
+    const planLabel = disambiguatedLabelFor(rawPlan);
     const modelLabel = normalizeLabel(bucket?.model, "Unknown model");
     const baseId = `${rawPlan || "unknown-plan"}::${modelLabel}`;
     const seen = seenPairCounts.get(baseId) ?? 0;

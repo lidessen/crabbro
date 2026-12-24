@@ -750,15 +750,40 @@ test("Gateway Usage renders PlanIcon in Plans view and neutral model icon (with 
   });
 });
 
-test("Gateway Usage resolves official built-in plan names, preserves custom plan IDs without merging same-brand plans, and aggregates weighted metrics accurately", () => {
+test("Gateway Usage resolves official built-in plan names, multi-subscription suffixes, disambiguation, and aggregates weighted metrics accurately", () => {
   expect(resolvePlanDisplayName("commandcode", undefined)).toBe("CommandCode");
   expect(resolvePlanDisplayName("opencode-go", undefined)).toBe("OpenCode Go");
   expect(resolvePlanDisplayName("minimax-cn", undefined)).toBe("MiniMax China");
   expect(resolvePlanDisplayName("kimi-code-cn", undefined)).toBe("Kimi Code China");
   expect(resolvePlanDisplayName("commandcode-backup", undefined)).toBe("commandcode-backup");
-  expect(resolvePlanDisplayName("commandcode", {
-    id: "commandcode", name: "commandcode", provider: "commandcode", state: "ready", quotaWindows: [], quotaFreshness: "fresh",
-  })).toBe("CommandCode");
+  // Prototype-safe lookup: inherited Object.prototype keys never match.
+  expect(resolvePlanDisplayName("constructor", undefined)).toBe("constructor");
+  expect(resolvePlanDisplayName("toString", undefined)).toBe("toString");
+  expect(resolvePlanDisplayName("__proto__", undefined)).toBe("__proto__");
+  expect(resolvePlanDisplayName("hasOwnProperty", undefined)).toBe("hasOwnProperty");
+
+  const mkPlan = (id: string, provider: string, name = id) => ({
+    id, name, provider, state: "ready" as const, quotaWindows: [], quotaFreshness: "fresh" as const,
+  });
+
+  // Confirmed same-provider exact & boundary-suffixed IDs.
+  expect(resolvePlanDisplayName("commandcode", mkPlan("commandcode", "commandcode"))).toBe("CommandCode");
+  expect(resolvePlanDisplayName("commandcode-work", mkPlan("commandcode-work", "commandcode"))).toBe("CommandCode · work");
+  expect(resolvePlanDisplayName("commandcode-personal", mkPlan("commandcode-personal", "commandcode"))).toBe("CommandCode · personal");
+  expect(resolvePlanDisplayName("commandcode_Team-EU", mkPlan("commandcode_Team-EU", "commandcode"))).toBe("CommandCode · Team-EU");
+  expect(resolvePlanDisplayName("opencode-go-team", mkPlan("opencode-go-team", "opencode"))).toBe("OpenCode Go · team");
+
+  // Preserve explicit custom names, unrelated names, and non-boundary IDs.
+  expect(resolvePlanDisplayName("commandcode-work", mkPlan("commandcode-work", "commandcode", "Work Primary"))).toBe("Work Primary");
+  expect(resolvePlanDisplayName("work-primary", mkPlan("work-primary", "commandcode"))).toBe("work-primary");
+  expect(resolvePlanDisplayName("commandcodework", mkPlan("commandcodework", "commandcode"))).toBe("commandcodework");
+  expect(resolvePlanDisplayName("commandcode-", mkPlan("commandcode-", "commandcode"))).toBe("commandcode-");
+
+  // Never guess when provider is explicitly empty or mismatched.
+  expect(resolvePlanDisplayName("commandcode", mkPlan("commandcode", ""))).toBe("commandcode");
+  expect(resolvePlanDisplayName("commandcode-work", mkPlan("commandcode-work", ""))).toBe("commandcode-work");
+  expect(resolvePlanDisplayName("commandcode", mkPlan("commandcode", "openai"))).toBe("commandcode");
+  expect(resolvePlanDisplayName("commandcode-work", mkPlan("commandcode-work", "openai"))).toBe("commandcode-work");
 
   const multiPlanBuckets: UsageBucketView[] = [
     // Same plan `commandcode` across 2 models (1 priced, 1 unpriced -> partial), uneven weights!
@@ -820,7 +845,7 @@ test("Gateway Usage resolves official built-in plan names, preserves custom plan
   const plansRes = buildUsageGroups(multiPlanBuckets, planMap, "", "plans", "tokens", "desc");
   expect(plansRes.totalGroupCount).toBe(5);
   expect(plansRes.groups.map(g => g.primaryLabel)).toEqual([
-    "CommandCode", "commandcode-work", "OpenCode Go", "MiniMax China", "Kimi Code China",
+    "CommandCode", "CommandCode · work", "OpenCode Go", "MiniMax China", "Kimi Code China",
   ]);
   const cc = plansRes.groups[0];
   expect(cc.rawIdHint).toBe("commandcode");
@@ -845,6 +870,9 @@ test("Gateway Usage resolves official built-in plan names, preserves custom plan
     "claude-sonnet-4-6", "kimi-k2.5", "MiniMax-M2.5",
   ]);
   expect(modelsRes.groups[0].secondaryLabel).toBe("3 plans");
+  expect(modelsRes.groups[0].children.map(c => c.planLabel)).toEqual([
+    "CommandCode", "CommandCode · work", "OpenCode Go",
+  ]);
   expect(modelsRes.groups[1].secondaryLabel).toBe("2 plans");
   expect(modelsRes.groups[2].secondaryLabel).toBe("MiniMax China");
   // Weighted speed for claude-sonnet-4-6: (100k + 40k + 20k) * 1000 / (2000k + 500k + 200k) = 59.259...
@@ -866,21 +894,74 @@ test("Gateway Usage resolves official built-in plan names, preserves custom plan
   expect(aggregateWeightedLatency(legacyNoWeights, "avgTtftMs", "ttftSamples")).toBeNull();
   expect(aggregateWeightedLatency(legacyNoWeights, "avgDurationMs", "durationSamples")).toBeNull();
 
-  // Render check: raw plan ID visible on expand in Plans view; per-plan icons shown on expand in Models view.
+  // Label ambiguity disambiguation: colliding labels stay separate and show raw ID to distinguish.
+  const collidingPlans = new Map([
+    ["commandcode-work", mkPlan("commandcode-work", "commandcode")],
+    ["commandcode_work", mkPlan("commandcode_work", "commandcode")],
+    ["commandcode", mkPlan("commandcode", "commandcode")],
+    ["cc-alt", mkPlan("cc-alt", "commandcode", "CommandCode")],
+  ]);
+  const collidingBuckets: UsageBucketView[] = [
+    { plan: "commandcode-work", model: "claude-sonnet-4-6", requests: 10, errors: 0, inputTokens: 1000, outputTokens: 200, totalTokens: 1200 },
+    { plan: "commandcode_work", model: "claude-sonnet-4-6", requests: 8, errors: 0, inputTokens: 800, outputTokens: 200, totalTokens: 1000 },
+    { plan: "commandcode", model: "claude-sonnet-4-6", requests: 6, errors: 0, inputTokens: 600, outputTokens: 100, totalTokens: 700 },
+    { plan: "cc-alt", model: "claude-sonnet-4-6", requests: 4, errors: 0, inputTokens: 400, outputTokens: 100, totalTokens: 500 },
+  ];
+  const collidingPlansRes = buildUsageGroups(collidingBuckets, collidingPlans, "", "plans", "tokens", "desc");
+  expect(collidingPlansRes.totalGroupCount).toBe(4);
+  expect(collidingPlansRes.groups.map(g => g.primaryLabel)).toEqual([
+    "CommandCode · work (commandcode-work)",
+    "CommandCode · work (commandcode_work)",
+    "CommandCode (commandcode)",
+    "CommandCode (cc-alt)",
+  ]);
+  const collidingModelsRes = buildUsageGroups(collidingBuckets, collidingPlans, "", "models", "tokens", "desc");
+  expect(collidingModelsRes.groups[0].children.map(c => c.planLabel)).toEqual([
+    "CommandCode · work (commandcode-work)",
+    "CommandCode · work (commandcode_work)",
+    "CommandCode (commandcode)",
+    "CommandCode (cc-alt)",
+  ]);
+
+  // Render check: no full-row Plan ID bar in Plans expand, no duplicate raw ID suffix in Models subrows;
+  // raw ID remains accessible via title and keyboard-expandable pair detail panel.
   withUsage(usageSnapshot({ buckets: multiPlanBuckets }, { plans }), () => {
     const planTree = GatewayView(callbacks);
-    breakdownRows(planTree)[0]?.props?.onClick?.({} as MouseEvent);
-    const expandedPlanHtml = renderer.renderToHtml(GatewayView(callbacks));
+    const planRows = breakdownRows(planTree);
+    expect(planRows.map(rowPrimary)).toEqual([
+      "CommandCode", "CommandCode · work", "OpenCode Go", "MiniMax China", "Kimi Code China",
+    ]);
+    planRows[0]?.props?.onClick?.({} as MouseEvent);
+    const expandedPlanTree = GatewayView(callbacks);
+    const expandedPlanHtml = renderer.renderToHtml(expandedPlanTree);
     expect(expandedPlanHtml).toContain("CommandCode");
-    expect(expandedPlanHtml).toContain("commandcode");
+    expect(expandedPlanHtml).toContain('title="CommandCode (commandcode)"');
     expect(expandedPlanHtml).toContain("1/2 priced");
+    expect(expandedPlanHtml).not.toContain("gw-usage-group-meta");
+    // Expanding child pair in Plans view exposes raw Plan ID inside PairDetailPanel.
+    breakdownSubrows(expandedPlanTree)[0]?.props?.onClick?.({} as MouseEvent);
+    const planPairDetailHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(planPairDetailHtml).toContain("Plan ID");
+    expect(planPairDetailHtml).toContain("gw-usage-raw-id");
+    expect(planPairDetailHtml).toContain("commandcode");
 
     buttonByText(GatewayView(callbacks), "Models", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
     const modelTree = GatewayView(callbacks);
     breakdownRows(modelTree)[0]?.props?.onClick?.({} as MouseEvent);
-    const expandedModelHtml = renderer.renderToHtml(GatewayView(callbacks));
+    const expandedModelTree = GatewayView(callbacks);
+    const expandedModelHtml = renderer.renderToHtml(expandedModelTree);
     expect(expandedModelHtml).toContain("3 plans");
     expect(expandedModelHtml).toContain('data-provider="commandcode"');
     expect(expandedModelHtml).toContain('data-provider="opencode"');
+    expect(breakdownSubrows(expandedModelTree).map(subrowLabel)).toEqual([
+      "CommandCode", "CommandCode · work", "OpenCode Go",
+    ]);
+    expect(expandedModelHtml).not.toContain('class="gw-usage-subrow-id"');
+    expect(expandedModelHtml).toContain('title="CommandCode · work (commandcode-work)"');
+    // Expanding child pair in Models view also exposes raw Plan ID inside PairDetailPanel.
+    breakdownSubrows(expandedModelTree)[1]?.props?.onClick?.({} as MouseEvent);
+    const modelPairDetailHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(modelPairDetailHtml).toContain("Plan ID");
+    expect(modelPairDetailHtml).toContain("commandcode-work");
   });
 });

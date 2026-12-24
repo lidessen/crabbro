@@ -164,6 +164,13 @@ function sanitizeDomId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, "_");
 }
 
+function formatPlanTitle(label: string, rawPlan: string | null): string {
+  if (!rawPlan || rawPlan === label || label.endsWith(`(${rawPlan})`)) {
+    return label;
+  }
+  return `${label} (${rawPlan})`;
+}
+
 function PairDetailPanel({
   pair,
   detailId,
@@ -248,7 +255,7 @@ function BreakdownSubrow({
   const detailId = `gw-usage-pair-detail-${sanitizeDomId(pair.id)}`;
   const label = perspective === "plans" ? pair.modelLabel : pair.planLabel;
   const labelTitle = perspective === "models" && pair.hasDistinctRawPlan
-    ? `${pair.planLabel} (${pair.rawPlan})`
+    ? formatPlanTitle(pair.planLabel, pair.rawPlan)
     : label;
 
   return (
@@ -274,9 +281,6 @@ function BreakdownSubrow({
           ) : null}
           <span class="gw-usage-subrow-text">
             <span class="gw-usage-subrow-label" title={labelTitle}>{label}</span>
-            {perspective === "models" && pair.hasDistinctRawPlan ? (
-              <span class="gw-usage-subrow-id" title={pair.rawPlan}>{pair.rawPlan}</span>
-            ) : null}
           </span>
         </span>
 
@@ -311,7 +315,7 @@ function BreakdownSubrow({
       </button>
 
       {expanded ? (
-        <PairDetailPanel pair={pair} detailId={detailId} indented showPlanId={perspective === "models"} />
+        <PairDetailPanel pair={pair} detailId={detailId} indented />
       ) : null}
     </div>
   );
@@ -334,10 +338,11 @@ function BreakdownRow({
   onTogglePair(id: string): void;
 }) {
   const detailId = `gw-usage-detail-${sanitizeDomId(group.id)}`;
-  const primaryTitle = group.rawIdHint
-    ? `${group.primaryLabel} (${group.rawIdHint})`
-    : group.primaryLabel;
   const singleChild = group.children.length === 1 ? group.children[0] : null;
+  const primaryTitle = formatPlanTitle(group.primaryLabel, group.rawIdHint);
+  const secondaryTitle = perspective === "models" && singleChild && singleChild.hasDistinctRawPlan
+    ? formatPlanTitle(singleChild.planLabel, singleChild.rawPlan)
+    : group.secondaryLabel;
   const costTitle = group.cost.status === "partial"
     ? `Partial estimate: ${group.cost.pricedCount} of ${group.cost.totalCount} priced`
     : undefined;
@@ -368,7 +373,7 @@ function BreakdownRow({
           </span>
           <span class="gw-usage-identity-text">
             <span class="gw-usage-identity-primary" title={primaryTitle}>{group.primaryLabel}</span>
-            <span class="gw-usage-identity-secondary" title={group.secondaryLabel}>{group.secondaryLabel}</span>
+            <span class="gw-usage-identity-secondary" title={secondaryTitle}>{group.secondaryLabel}</span>
           </span>
         </span>
 
@@ -417,12 +422,6 @@ function BreakdownRow({
               ? `Models for ${group.primaryLabel}`
               : `Plans for ${group.primaryLabel}`}
           >
-            {group.rawIdHint ? (
-              <div class="gw-usage-group-meta">
-                <span class="gw-usage-group-meta-label">Plan ID</span>
-                <code class="gw-usage-raw-id">{group.rawIdHint}</code>
-              </div>
-            ) : null}
             {group.children.map(child => (
               <BreakdownSubrow
                 key={child.id}
