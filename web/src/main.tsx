@@ -11,8 +11,8 @@ import { activeView, syncView } from "./navigation";
 import { pollGateway } from "./gateway-store";
 import { refreshSettings } from "./blocks/settings-view";
 import "./styles.css";
+import "./overview-surface.css";
 import { handleSearchKeyDown, isReferenceMode, refreshRecording } from "./blocks/requests-view";
-import { installOverviewSurface, surfaceRequested } from "./overview-surface";
 
 const root = document.querySelector<HTMLElement>("#app");
 if (!root) throw new Error("Missing app root");
@@ -44,9 +44,3 @@ window.setInterval(() => {
   if (activeView.value === "gateway") pollGateway();
   if (activeView.value === "requests" && !isReferenceMode()) void refreshSnapshot();
 }, 5_000);
-
-if (import.meta.env.DEV && surfaceRequested(location.search)) {
-  void import("./overview-surface.css");
-  const dispose = installOverviewSurface(root, window);
-  import.meta.hot?.dispose(dispose);
-}

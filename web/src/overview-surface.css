@@ -1,5 +1,5 @@
 /* The toolbar and scrolling workspace share one stationary sheet of grain. */
-#app[data-overview-surface] #cb-pearl {
+#cb-pearl {
   --base: #e5eaee;
   --sky: #d9e3ea;
   --glow: #f6f4ef;

@@ -690,6 +690,7 @@ function Inspector({ r }: { r: Traffic }) {
                   {["Overview", "Headers", "Body", "Gateway trace"].map(tab => (
                     <button
                       type="button"
+                      aria-pressed={mapSignal(inspectionTab, current => ariaBool(current === tab))}
                       onClick={() => {
                         inspectionTab.value = tab;
                       }}

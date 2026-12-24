@@ -1,82 +1,41 @@
 import { expect, test } from "bun:test";
-import { installOverviewSurface, surfaceRequested } from "../src/overview-surface";
+import { readFileSync } from "node:fs";
 
-test("surface requires both reference and surface query keys", () => {
-  expect(surfaceRequested("?reference&surface")).toBe(true);
-  expect(surfaceRequested("?surface=1&reference=1")).toBe(true);
-  for (const search of ["", "?reference", "?surface", "?reference=surface", "?reference&surfaces"]) {
-    expect(surfaceRequested(search)).toBe(false);
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+
+test("approved overview surface is promoted statically as the production default", () => {
+  const css = read("../src/overview-surface.css");
+  expect(css).not.toContain("data-overview-surface");
+  expect(css).not.toContain("#app[data-overview-surface]");
+
+  const tokens = [
+    "--glass", "--glass-quiet", "--highlight", "--shadow-rest", "--shadow-active",
+    "--accent-soft", "--accent-hover", "--line", "--mark", "--ink", "--muted",
+    "--soft", "--ink-disabled", "--aqua", "--bad", "--focus", "--gutter",
+  ];
+  const root = css.split("#cb-pearl {")[1]?.split("&::before")[0] ?? "";
+  for (const token of tokens) {
+    expect(root).toContain(`${token}:`);
   }
+  expect(root).toContain('&[data-appearance="night"]');
+  for (const marker of [".gw-overview", ".gw-hero", ".gw-metrics-row", ".gw-split", ".gw-row", ".gw-btn"]) {
+    expect(css).toContain(marker);
+  }
+  expect(css).toContain("@media (max-width: 960px)");
+
+  const main = read("../src/main.tsx");
+  const stylesAt = main.indexOf('import "./styles.css";');
+  const surfaceAt = main.indexOf('import "./overview-surface.css";');
+  expect(stylesAt).toBeGreaterThanOrEqual(0);
+  expect(surfaceAt).toBeGreaterThan(stylesAt);
+  expect(main).not.toContain("overview-surface.ts");
+  expect(main).not.toMatch(/installOverviewSurface|surfaceRequested|data-overview-surface/);
 });
 
-function preview() {
-  const host = Object.assign(new EventTarget(), { location: { hash: "#gateway" } });
-  const attributes = new Set<string>();
-  const root = {
-    ownerDocument: { activeElement: null as HTMLElement | null },
-    hasAttribute: (name: string) => attributes.has(name),
-    toggleAttribute: (name: string, on: boolean) => on ? attributes.add(name) : attributes.delete(name),
-    removeAttribute: (name: string) => attributes.delete(name),
-  };
-  const dispose = installOverviewSurface(root as unknown as HTMLElement, host as unknown as Window);
-  return {
-    dispose,
-    document: root.ownerDocument,
-    visible: () => attributes.has("data-overview-surface"),
-    send: (type: string, props: Partial<KeyboardEvent> = {}) =>
-      host.dispatchEvent(Object.assign(new Event(type), { key: "b", ...props })),
-    navigate(hash: string) {
-      host.location.hash = hash;
-      host.dispatchEvent(new Event("hashchange"));
-    },
-  };
-}
-
-test("only Gateway Overview and its shorthand show the surface", () => {
-  const page = preview();
-  expect(page.visible()).toBe(true);
-  for (const hash of ["#gateway/plans", "#gateway/routes", "#gateway/usage", "#gateway/overview/x", "#rules", ""]) {
-    page.navigate(hash);
-    expect(page.visible()).toBe(false);
-  }
-  page.navigate("#gateway/overview");
-  expect(page.visible()).toBe(true);
-  page.dispose();
-  page.navigate("#gateway");
-  expect(page.visible()).toBe(false);
-});
-
-test("holding B compares until release, blur or navigation", () => {
-  const page = preview();
-  page.send("keydown", { key: "B" });
-  page.send("keyup", { key: "Shift" });
-  expect(page.visible()).toBe(false);
-  page.send("keyup", { ctrlKey: true });
-  expect(page.visible()).toBe(true);
-  page.send("keydown");
-  expect(page.visible()).toBe(false);
-  page.send("blur");
-  expect(page.visible()).toBe(true);
-  page.send("keydown");
-  page.navigate("#gateway/routes");
-  page.send("keyup");
-  expect(page.visible()).toBe(false);
-  page.navigate("#gateway");
-  expect(page.visible()).toBe(true);
-});
-
-test("shortcuts, repeats and editing focus do not start comparison", () => {
-  const page = preview();
-  for (const props of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }, { repeat: true }, { key: "v" }]) {
-    page.send("keydown", props);
-    expect(page.visible()).toBe(true);
-  }
-  for (const tag of ["input", "textarea", "select", "div"]) {
-    page.document.activeElement = {
-      isContentEditable: tag === "div",
-      matches: (selector: string) => selector.split(", ").includes(tag),
-    } as HTMLElement;
-    page.send("keydown");
-    expect(page.visible()).toBe(true);
-  }
+test("reference data remains dev-only", () => {
+  const main = read("../src/main.tsx");
+  expect(main).not.toContain("reference-data");
+  const requests = read("../src/blocks/requests-view.tsx");
+  expect(requests).toContain("import.meta.env.DEV");
+  expect(requests).toContain('import("../reference-data")');
 });
