@@ -258,6 +258,49 @@
     box-shadow: none;
   }
 
+  /* Settings flat credential rows and quiet inline actions: calm tint, zero lifted shadow. */
+  & :where(.ops-settings-row) {
+    --control-hover: var(--row-hover);
+    --control-press: var(--row-press);
+    --control-shadow: none;
+    background-color: transparent;
+    box-shadow: none;
+  }
+
+  & :where(.ops-settings-item.is-expanded .ops-settings-row) {
+    --control-hover: var(--row-expanded-hover);
+    --control-press: var(--row-expanded-press);
+    --control-shadow: none;
+    background-color: var(--row-expanded);
+    box-shadow: none;
+  }
+
+  & :where(.ops-settings-panel) {
+    background-color: var(--row-expanded);
+  }
+
+  & :where(.ops-settings-search-clear) {
+    --control-hover: var(--row-hover);
+    --control-press: var(--row-press);
+    --control-shadow: none;
+    background-color: transparent;
+    box-shadow: none;
+  }
+
+  & :where(.ops-settings-delete-trigger) {
+    --control-hover: var(--row-hover);
+    --control-press: var(--row-press);
+    --control-shadow: none;
+    background-color: transparent;
+    box-shadow: none;
+  }
+
+  & :where(.ops-settings-row):focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+    border-radius: 4px;
+  }
+
   & :where(.gw-tab[aria-current]) {
     --control-hover: var(--tab-hover);
     --control-press: var(--tab-press);
