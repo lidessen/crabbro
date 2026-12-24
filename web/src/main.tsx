@@ -13,6 +13,7 @@ import { refreshSettings } from "./blocks/settings-view";
 import "./styles.css";
 import "./overview-surface.css";
 import { handleSearchKeyDown, isReferenceMode, refreshRecording } from "./blocks/requests-view";
+import { installSelectionMotion } from "./selection-motion";
 
 const root = document.querySelector<HTMLElement>("#app");
 if (!root) throw new Error("Missing app root");
@@ -39,6 +40,10 @@ document.addEventListener("keydown", handleSearchKeyDown);
 window.addEventListener("hashchange", loadDestination);
 loadDestination();
 createWebRenderer(runtime).render(<App />, root);
+const stopSelectionMotion = installSelectionMotion({ root });
+if (import.meta.hot) {
+  import.meta.hot.dispose(stopSelectionMotion);
+}
 window.setInterval(() => {
   void refreshRecording();
   if (activeView.value === "gateway") pollGateway();
