@@ -4,7 +4,7 @@ import { Crab, SelectChevron, Sprite, ViewIcon } from "./workbench-icons";
 import {
   RequestsView, effectiveRecording, recordingBusy, recordingErrorSignal, toggleRecording,
 } from "./requests-view";
-import { refreshGateway, runGatewayAction } from "../gateway-store";
+import { refreshGateway, runGatewayAction, runResetQuota } from "../gateway-store";
 import { activeView, selectGatewaySection, type View } from "../navigation";
 import "../workbench.css";
 import { GatewayView } from "./gateway-view";
@@ -187,7 +187,7 @@ function Header() {
 
 function destination(view: Exclude<View, "requests">) {
   switch (view) {
-    case "gateway": return <GatewayView onSelect={selectGatewaySection} onAction={runGatewayAction} onRefresh={refreshGateway}/>;
+    case "gateway": return <GatewayView onSelect={selectGatewaySection} onAction={runGatewayAction} onResetQuota={runResetQuota} onRefresh={refreshGateway}/>;
     case "offload": return <OffloadView/>;
     case "rules": return <RulesView/>;
     case "daemon": return <DaemonView/>;

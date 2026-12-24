@@ -737,6 +737,137 @@
   min-width: 0;
 }
 
+#cb-pearl .gw-reset-label {
+  width: 72px;
+}
+
+#cb-pearl .gw-reset-policy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+#cb-pearl .gw-reset-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--lift);
+  min-width: 0;
+}
+
+#cb-pearl .gw-reset-preview-title {
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+#cb-pearl .gw-reset-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+#cb-pearl .gw-reset-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+#cb-pearl .gw-reset-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+#cb-pearl .gw-reset-item:last-child {
+  border-bottom: 0;
+}
+
+#cb-pearl .gw-reset-scope {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+#cb-pearl .gw-reset-meta {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+#cb-pearl .gw-reset-reminders {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--aqua) 28%, var(--line));
+  border-radius: 6px;
+  background: var(--lift);
+  min-width: 0;
+}
+
+#cb-pearl .gw-reset-subhead {
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+#cb-pearl .gw-reset-reminder {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+#cb-pearl .gw-reset-reminder-msg {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+#cb-pearl .gw-reset-guard {
+  align-items: center;
+}
+
+#cb-pearl .gw-reset-guard-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
 /* Routes master-detail */
 #cb-pearl .gw-routes {
   display: grid;

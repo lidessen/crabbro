@@ -23,6 +23,66 @@ export interface PlanBilling {
   expiresAt?: string;
 }
 
+export interface ResetCouponView {
+  scope: string;
+  expiresAt?: string;
+}
+
+export interface QuotaReminderView {
+  planId: string;
+  kind: string;
+  scope?: string;
+  message: string;
+  expiresAt?: string;
+  remainingPct?: number;
+}
+
+export interface ResetSafeguardView {
+  enabled: boolean;
+  leadTime?: string;
+  minUsedPercent?: number;
+}
+
+export interface AutoResetView {
+  enabled: boolean;
+  scopes?: readonly string[];
+  expiringWithin?: string;
+  minInterval?: string;
+  safeguard: ResetSafeguardView;
+}
+
+export interface QuotaReminderSpecView {
+  leadTime?: string;
+}
+
+export interface ResetHistoryView {
+  id: number;
+  startedAt: string;
+  completedAt?: string;
+  plan: string;
+  scope: string;
+  automatic: boolean;
+  couponExpiresAt?: string;
+  outcome: string;
+}
+
+export interface ResetGuardView {
+  id: string;
+  plan?: string;
+  scope?: string;
+  active: boolean;
+}
+
+export interface ResetQuotaResult {
+  plan: string;
+  scope?: string;
+  dryRun: boolean;
+  redeemed: boolean;
+  couponsAvailable: number;
+  couponExpiresAt?: string;
+  error?: string;
+}
+
 export interface PlanView {
   id: string;
   name: string;
@@ -35,6 +95,15 @@ export interface PlanView {
   quotaWindows: readonly QuotaWindowView[];
   quotaFreshness: Freshness;
   lastQuotaError?: string;
+  supportsReset?: boolean;
+  supportedResetScopes?: readonly string[];
+  resets?: readonly ResetCouponView[];
+  resetsRemaining?: number;
+  soonestResetExpiry?: string;
+  resetListError?: string;
+  reminders?: readonly QuotaReminderView[];
+  autoReset?: AutoResetView;
+  quotaReminder?: QuotaReminderSpecView;
   resetScopes?: readonly string[];
 }
 
@@ -106,6 +175,10 @@ export interface GatewaySnapshot {
   routesFreshness: Freshness;
   usage: { window: string; totals: UsageBucketView; buckets: readonly UsageBucketView[] | null };
   usageFreshness: Freshness;
+  resetHistory?: readonly ResetHistoryView[] | null;
+  resetHistoryFreshness?: Freshness;
+  resetGuards?: readonly ResetGuardView[] | null;
+  resetGuardsFreshness?: Freshness;
 }
 
 export interface GatewayActions {
@@ -116,12 +189,14 @@ export interface GatewayActions {
   resetPlanCooldown: { plan: string };
   resetKeyCooldown: { plan: string; key: string };
   setKeyDisabled: { plan: string; key: string; disabled: boolean };
-  resetQuota: { plan: string; scope: string };
+  resetQuota: { plan: string; scope: string; dryRun?: boolean };
+  clearResetGuard: { id: string };
 }
 
 export interface GatewayCallbacks {
   onSelect(section: GatewaySection): void;
   onAction<K extends keyof GatewayActions>(kind: K, payload: GatewayActions[K]): Promise<void>;
+  onResetQuota?(plan: string, scope: string, dryRun: boolean): Promise<ResetQuotaResult>;
   onRefresh(): Promise<void>;
 }
 
@@ -195,7 +270,7 @@ export function emptyAnswer(what: string, freshness: Freshness, gatewayOff = fal
 
 export function mergeGateway(previous: GatewaySnapshot, next?: GatewaySnapshot): GatewaySnapshot {
   const failed = (freshness: Freshness): Freshness => freshness === "unknown" ? "unknown" : "stale";
-  return {
+  const merged: GatewaySnapshot = {
     status: next?.statusFreshness === "fresh" ? next.status : previous.status,
     statusFreshness: next?.statusFreshness === "fresh" ? "fresh" : failed(previous.statusFreshness),
     plans: next?.plansFreshness === "fresh" ? next.plans : previous.plans,
@@ -205,4 +280,13 @@ export function mergeGateway(previous: GatewaySnapshot, next?: GatewaySnapshot):
     usage: next?.usageFreshness === "fresh" ? next.usage : previous.usage,
     usageFreshness: next?.usageFreshness === "fresh" ? "fresh" : failed(previous.usageFreshness),
   };
+  if (previous.resetHistoryFreshness !== undefined || next?.resetHistoryFreshness !== undefined) {
+    merged.resetHistory = next?.resetHistoryFreshness === "fresh" ? next.resetHistory : previous.resetHistory;
+    merged.resetHistoryFreshness = next?.resetHistoryFreshness === "fresh" ? "fresh" : failed(previous.resetHistoryFreshness ?? "unknown");
+  }
+  if (previous.resetGuardsFreshness !== undefined || next?.resetGuardsFreshness !== undefined) {
+    merged.resetGuards = next?.resetGuardsFreshness === "fresh" ? next.resetGuards : previous.resetGuards;
+    merged.resetGuardsFreshness = next?.resetGuardsFreshness === "fresh" ? "fresh" : failed(previous.resetGuardsFreshness ?? "unknown");
+  }
+  return merged;
 }

@@ -47,6 +47,7 @@ func TestGeneratedBindingProtocol(t *testing.T) {
 		`replayRequest: bind<[string], VerifyResult>("Bridge.ReplayRequest", (id: string) => [id])`,
 		`gatewaySnapshot: bind<[string], GatewayPayload>("Bridge.GatewaySnapshot", (window: string) => [window])`,
 		`gatewayAction: bind<[string, GatewayActionPayload], void>("Bridge.GatewayAction", (kind: string, payload: GatewayActionPayload) => [kind, payload])`,
+		`resetQuota: bind<[string, string, boolean], ResetQuotaResult>("Bridge.ResetQuota", (plan: string, scope: string, dryRun: boolean) => [plan, scope, dryRun])`,
 		`listSecrets: bind<[], SecretSummary[]>("Bridge.ListSecrets", () => [])`,
 	} {
 		if !strings.Contains(string(src), binding) {
@@ -67,7 +68,7 @@ func TestGatewaySnapshotPartialAnswer(t *testing.T) {
 	b := &Bridge{ctx: context.Background(), client: client.New(client.Options{
 		BaseURL: "http://crabbrod.test",
 		Transport: bridgeTransport(func(w http.ResponseWriter, req *http.Request) {
-			switch req.URL.Path {
+			switch req.URL.EscapedPath() {
 			case "/v1/gateway/status":
 				fmt.Fprint(w, `{"enabled":true}`)
 			case "/v1/gateway/plans":
@@ -118,5 +119,199 @@ func TestGatewayActionDispatch(t *testing.T) {
 	}
 	if err := b.GatewayAction("unsupported", GatewayActionPayload{}); err == nil || requests != 1 {
 		t.Fatal("unknown action should fail without a daemon request")
+	}
+}
+
+func TestGatewaySnapshotResetBankFieldsAndPartialAnswers(t *testing.T) {
+	b := &Bridge{ctx: context.Background(), client: client.New(client.Options{
+		BaseURL: "http://crabbrod.test",
+		Transport: bridgeTransport(func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.EscapedPath() {
+			case "/v1/gateway/status":
+				fmt.Fprint(w, `{"enabled":true}`)
+			case "/v1/gateway/plans":
+				fmt.Fprint(w, `{"plans":[{
+					"id":"bank",
+					"enabled":true,
+					"healthy":true,
+					"hasSecret":true,
+					"supportsReset":true,
+					"supportedResetScopes":["fiveHour","weekly"],
+					"quotaReminder":{"leadTime":"24h"},
+					"autoReset":{
+						"enabled":true,
+						"scopes":["fiveHour"],
+						"expiringWithin":"12h",
+						"minInterval":"30m",
+						"safeguard":{"enabled":true,"leadTime":"6h","minUsedPercent":90}
+					},
+					"remoteQuota":{
+						"resetsRemaining":2,
+						"soonestResetExpiry":"2026-12-30T12:00:00Z",
+						"resetListError":"partial list warning",
+						"resets":[
+							{"scope":"fiveHour","expiresAt":"2026-12-30T12:00:00Z"},
+							{"scope":"weekly"}
+						],
+						"reminders":[
+							{"planId":"bank","kind":"expiring_coupon","scope":"fiveHour","message":"Coupon expires soon","expiresAt":"2026-12-30T12:00:00Z","remainingPct":15}
+						]
+					}
+				}]}`)
+			case "/v1/gateway/routes":
+				fmt.Fprint(w, `{"routes":[]}`)
+			case "/v1/gateway/usage":
+				fmt.Fprint(w, `{"window":"24h"}`)
+			case "/v1/gateway/quotas/reset-history":
+				if req.URL.Query().Get("limit") != "20" {
+					t.Errorf("unexpected reset-history limit: %q", req.URL.Query().Get("limit"))
+				}
+				fmt.Fprint(w, `{"attempts":[{
+					"id":7,
+					"startedAt":"2026-12-24T01:00:00Z",
+					"completedAt":"2026-12-24T01:00:02Z",
+					"plan":"bank",
+					"scope":"fiveHour",
+					"automatic":false,
+					"couponExpiresAt":"2026-12-30T12:00:00Z",
+					"outcome":"redeemed"
+				}]}`)
+			case "/v1/gateway/quotas/reset-guards":
+				fmt.Fprint(w, `{"guards":[{"id":"guard/1","plan":"bank","scope":"fiveHour","active":false}]}`)
+			default:
+				http.NotFound(w, req)
+			}
+		}),
+	})}
+	payload, err := b.GatewaySnapshot("24h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload.ResetHistoryFreshness != api.FreshnessFresh || len(payload.ResetHistory) != 1 || payload.ResetHistory[0].Outcome != "redeemed" {
+		t.Fatalf("unexpected resetHistory: %+v (%v)", payload.ResetHistory, payload.ResetHistoryFreshness)
+	}
+	if payload.ResetGuardsFreshness != api.FreshnessFresh || len(payload.ResetGuards) != 1 || payload.ResetGuards[0].ID != "guard/1" || payload.ResetGuards[0].Active {
+		t.Fatalf("unexpected resetGuards: %+v (%v)", payload.ResetGuards, payload.ResetGuardsFreshness)
+	}
+	plan := payload.Plans[0]
+	if !plan.SupportsReset || len(plan.SupportedResetScopes) != 2 || plan.ResetsRemaining != 2 {
+		t.Fatalf("unexpected reset capabilities: %+v", plan)
+	}
+	if plan.SoonestResetExpiry != "2026-12-30T12:00:00Z" || plan.ResetListError != "partial list warning" {
+		t.Fatalf("unexpected reset metadata: %+v", plan)
+	}
+	if len(plan.Resets) != 2 || plan.Resets[0].ExpiresAt != "2026-12-30T12:00:00Z" || plan.Resets[1].ExpiresAt != "" {
+		t.Fatalf("unexpected resets: %+v", plan.Resets)
+	}
+	if len(plan.ResetScopes) != 2 || plan.ResetScopes[0] != "fiveHour" || plan.ResetScopes[1] != "weekly" {
+		t.Fatalf("unexpected backward-compatible resetScopes: %+v", plan.ResetScopes)
+	}
+	if len(plan.Reminders) != 1 || plan.Reminders[0].RemainingPct == nil || *plan.Reminders[0].RemainingPct != 15 {
+		t.Fatalf("unexpected reminders: %+v", plan.Reminders)
+	}
+	if plan.AutoReset == nil || !plan.AutoReset.Enabled || !plan.AutoReset.Safeguard.Enabled || plan.AutoReset.Safeguard.MinUsedPercent != 90 {
+		t.Fatalf("unexpected autoReset: %+v", plan.AutoReset)
+	}
+	if plan.QuotaReminder.LeadTime != "24h" {
+		t.Fatalf("unexpected quotaReminder: %+v", plan.QuotaReminder)
+	}
+
+	// Failing reset-history and reset-guards degrades only those freshness fields.
+	partial := &Bridge{ctx: context.Background(), client: client.New(client.Options{
+		BaseURL: "http://crabbrod.test",
+		Transport: bridgeTransport(func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.EscapedPath() {
+			case "/v1/gateway/status":
+				fmt.Fprint(w, `{"enabled":true}`)
+			case "/v1/gateway/plans":
+				fmt.Fprint(w, `{"plans":[]}`)
+			case "/v1/gateway/routes":
+				fmt.Fprint(w, `{"routes":[]}`)
+			case "/v1/gateway/usage":
+				fmt.Fprint(w, `{"window":"24h"}`)
+			default:
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			}
+		}),
+	})}
+	partialPayload, err := partial.GatewaySnapshot("24h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if partialPayload.PlansFreshness != api.FreshnessFresh || partialPayload.ResetHistoryFreshness != api.FreshnessUnknown || partialPayload.ResetGuardsFreshness != api.FreshnessUnknown {
+		t.Fatalf("expected partial degradation for reset bank queries, got %+v", partialPayload)
+	}
+}
+
+func TestGatewayResetQuotaDryRunAndConcreteErrors(t *testing.T) {
+	var call int
+	b := &Bridge{ctx: context.Background(), client: client.New(client.Options{
+		BaseURL: "http://crabbrod.test",
+		Transport: bridgeTransport(func(w http.ResponseWriter, req *http.Request) {
+			call++
+			switch req.URL.EscapedPath() {
+			case "/v1/gateway/quotas/reset":
+				var body api.GatewayQuotaResetRequest
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					t.Errorf("decode reset request: %v", err)
+				}
+				switch call {
+				case 1:
+					if !body.DryRun || body.Plan != "bank" || body.Scope != "fiveHour" {
+						t.Errorf("unexpected dry-run request: %+v", body)
+					}
+					fmt.Fprint(w, `{"plan":"bank","scope":"fiveHour","dryRun":true,"redeemed":false,"couponsAvailable":2,"couponExpiresAt":"2026-12-30T12:00:00Z"}`)
+				case 2:
+					fmt.Fprint(w, `{"plan":"bank","scope":"fiveHour","dryRun":false,"redeemed":false,"couponsAvailable":2,"error":"weekly usage below safeguard threshold"}`)
+				case 3:
+					fmt.Fprint(w, `{"plan":"bank","scope":"weekly","dryRun":false,"redeemed":false,"error":"no matching coupon available"}`)
+				case 4:
+					w.WriteHeader(http.StatusConflict)
+					fmt.Fprint(w, `{"error":{"code":"conflict","message":"reset already in progress"}}`)
+				}
+			case "/v1/gateway/quotas/reset-guards/guard%2F1":
+				if req.Method != http.MethodDelete {
+					t.Errorf("unexpected method: %s", req.Method)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			case "/v1/gateway/quotas/reset-guards/active":
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprint(w, `{"error":{"code":"conflict","message":"guard is active: reset in progress"}}`)
+			default:
+				http.NotFound(w, req)
+			}
+		}),
+	})}
+
+	preview, err := b.ResetQuota("bank", "fiveHour", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preview.DryRun || preview.Redeemed || preview.CouponsAvailable != 2 || preview.CouponExpiresAt != "2026-12-30T12:00:00Z" || preview.Error != "" {
+		t.Fatalf("unexpected dry-run preview: %+v", preview)
+	}
+
+	// HTTP 200 with resp.Error keeps the concrete message on ResetQuota.
+	failedPreview, err := b.ResetQuota("bank", "fiveHour", false)
+	if err != nil {
+		t.Fatalf("expected HTTP 200 response payload, got err: %v", err)
+	}
+	if failedPreview.Error != "weekly usage below safeguard threshold" {
+		t.Fatalf("expected concrete error in result, got %+v", failedPreview)
+	}
+
+	// GatewayAction("resetQuota") surfaces HTTP 200 resp.Error and HTTP error message.
+	if err := b.GatewayAction("resetQuota", GatewayActionPayload{Plan: "bank", Scope: "weekly"}); err == nil || err.Error() != "no matching coupon available" {
+		t.Fatalf("expected concrete resp.Error from GatewayAction, got %v", err)
+	}
+	if err := b.GatewayAction("resetQuota", GatewayActionPayload{Plan: "bank", Scope: "weekly"}); err == nil || err.Error() != "reset already in progress" {
+		t.Fatalf("expected concrete API error from GatewayAction, got %v", err)
+	}
+
+	if err := b.GatewayAction("clearResetGuard", GatewayActionPayload{ID: "guard/1"}); err != nil {
+		t.Fatalf("clearResetGuard failed: %v", err)
+	}
+	if err := b.GatewayAction("clearResetGuard", GatewayActionPayload{ID: "active"}); err == nil || !strings.Contains(err.Error(), "reset in progress") {
+		t.Fatalf("expected concrete guard error, got %v", err)
 	}
 }

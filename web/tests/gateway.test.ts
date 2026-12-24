@@ -8,7 +8,7 @@ import { OffloadView } from "../src/blocks/offload-view";
 import { emptySnapshot, snapshot } from "../src/data";
 import { emptyAnswer, mergeGateway, type GatewayCallbacks, type GatewaySection, type GatewaySnapshot } from "../src/gateway-contract";
 import { gatewayBusy, gatewayLoading, gatewaySnapshot, usageWindow } from "../src/gateway-store";
-import { selectedPlanId } from "../src/blocks/gateway/plans";
+import { selectedPlanId, resetPreview, clearResetPreview } from "../src/blocks/gateway/plans";
 import { selectedRouteId } from "../src/blocks/gateway/routes";
 import { gatewaySection, parseView } from "../src/navigation";
 
@@ -461,13 +461,23 @@ const detailedPlans: GatewaySnapshot = {
         { name: "Weekly cap", remainingRatio: 0.11, state: "critical", source: "local-tracker", resetAt: detailedResetAt },
       ],
       quotaFreshness: "fresh",
-      resetScopes: ["5h-burst", "5h-burst", "weekly"],
+      supportsReset: true,
+      supportedResetScopes: ["fiveHour", "weekly"],
+      resets: [
+        { scope: "fiveHour", expiresAt: detailedResetAt },
+        { scope: "fiveHour" },
+        { scope: "weekly", expiresAt: detailedExpiryAt },
+      ],
+      resetsRemaining: 3,
+      soonestResetExpiry: detailedExpiryAt,
+      resetScopes: ["fiveHour", "fiveHour", "weekly"],
     },
     {
       id: "beta", name: "Beta Plan", state: "cooling",
       keyState: { id: "key_beta", state: "cooling" },
       quotaWindows: [{ name: "Daily", remainingRatio: 0, state: "critical", source: "provider", resetAt: detailedResetAt }],
       quotaFreshness: "fresh",
+      supportsReset: false,
     },
   ],
 };
@@ -481,6 +491,7 @@ function withGatewayState<T>(snapshot: GatewaySnapshot, run: () => T): T {
   gatewaySection.value = "plans";
   gatewayBusy.value = false;
   selectedPlanId.value = "";
+  clearResetPreview();
   try {
     return run();
   } finally {
@@ -488,6 +499,7 @@ function withGatewayState<T>(snapshot: GatewaySnapshot, run: () => T): T {
     gatewaySection.value = prevSection;
     gatewayBusy.value = prevBusy;
     selectedPlanId.value = prevSelection;
+    clearResetPreview();
   }
 }
 
@@ -552,9 +564,11 @@ test("Gateway Plans master-detail shows quota windows, reset timestamps, billing
     expect(text).toContain("Disable key");
     expect(text).toContain("Reset key cooldown");
     expect(text).toContain("Reset plan cooldown");
-    expect(text).toContain("Redeem quota reset · 5h-burst");
+    expect(text).toContain("Redeem quota reset · fiveHour");
     expect(text).toContain("Redeem quota reset · weekly");
-    expect(findNodes(tree, n => n.type === "button" && collectText(n).trim() === "Redeem quota reset · 5h-burst"))
+    expect(text).toContain("Reset coupons remaining: 3 · fiveHour: 2 · weekly: 1");
+    expect(text).toContain(`Soonest coupon expiry: ${detailedExpiryLabel}`);
+    expect(findNodes(tree, n => n.type === "button" && collectText(n).trim() === "Redeem quota reset · fiveHour"))
       .toHaveLength(1);
 
     namedButton(tree, "Refresh quotas")?.props?.onClick?.({} as MouseEvent);
@@ -562,8 +576,8 @@ test("Gateway Plans master-detail shows quota windows, reset timestamps, billing
     namedButton(tree, "Reset key cooldown")?.props?.onClick?.({} as MouseEvent);
     namedButton(tree, "Disable key")?.props?.onClick?.({} as MouseEvent);
     withConfirm(() => false, messages => {
-      namedButton(tree, "Redeem quota reset · 5h-burst")?.props?.onClick?.({} as MouseEvent);
-      expect(messages).toEqual(["Redeem a quota reset for Alpha Plan (5h-burst)?"]);
+      namedButton(tree, "Redeem quota reset · fiveHour")?.props?.onClick?.({} as MouseEvent);
+      expect(messages).toEqual(["Redeem a quota reset for Alpha Plan (fiveHour)?"]);
     });
 
     expect(actions).toEqual([
@@ -574,9 +588,9 @@ test("Gateway Plans master-detail shows quota windows, reset timestamps, billing
     ]);
 
     withConfirm(() => true, () => {
-      namedButton(tree, "Redeem quota reset · 5h-burst")?.props?.onClick?.({} as MouseEvent);
+      namedButton(tree, "Redeem quota reset · fiveHour")?.props?.onClick?.({} as MouseEvent);
     });
-    expect(actions.at(-1)).toEqual({ kind: "resetQuota", payload: { plan: "alpha", scope: "5h-burst" } });
+    expect(actions.at(-1)).toEqual({ kind: "resetQuota", payload: { plan: "alpha", scope: "fiveHour" } });
   });
 });
 
@@ -690,7 +704,7 @@ test("Gateway Plans keeps the selected plan across refresh, actions, auto-refres
 
 test("Gateway Plans disables guarded actions when busy, stale, unknown, or gateway is off", () => {
   const guardedLabels = [
-    "Refresh quotas", "Reset plan cooldown", "Disable key", "Reset key cooldown", "Redeem quota reset · 5h-burst",
+    "Refresh quotas", "Reset plan cooldown", "Disable key", "Reset key cooldown", "Redeem quota reset · fiveHour",
   ];
   const assertDisabled = (tree: unknown) => {
     for (const label of guardedLabels) {
@@ -731,7 +745,7 @@ test("Gateway Plans disables guarded actions when busy, stale, unknown, or gatew
     expect(namedButton(staleQuota, "Refresh quotas")?.props?.disabled).toBe(false);
     expect(namedButton(staleQuota, "Reset plan cooldown")?.props?.disabled).toBe(false);
     expect(namedButton(staleQuota, "Disable key")?.props?.disabled).toBe(false);
-    expect(namedButton(staleQuota, "Redeem quota reset · 5h-burst")?.props?.disabled).toBe(true);
+    expect(namedButton(staleQuota, "Redeem quota reset · fiveHour")?.props?.disabled).toBe(true);
   });
 });
 
@@ -1185,7 +1199,10 @@ test("Local limits.windows remainingRatio renders accurately even when quotaFres
           { name: "5h", remainingRatio: 0.72, state: "ok", source: "ledger", resetAt: detailedResetAt },
           { name: "rpm", remainingRatio: 0.25, state: "warn", source: "header" },
         ],
-        resetScopes: ["5h-burst"],
+        supportsReset: true,
+        resets: [{ scope: "fiveHour" }],
+        resetsRemaining: 1,
+        resetScopes: ["fiveHour"],
       },
       {
         id: "local-exhausted",
@@ -1215,6 +1232,9 @@ test("Local limits.windows remainingRatio renders accurately even when quotaFres
           { name: "Local 5h", remainingRatio: 0.64, state: "ok", source: "ledger" },
           { name: "Remote weekly", remainingRatio: 0, state: "critical", source: "provider" },
         ],
+        supportsReset: true,
+        resets: [{ scope: "weekly" }],
+        resetsRemaining: 1,
         resetScopes: ["weekly"],
       },
     ],
@@ -1237,7 +1257,7 @@ test("Local limits.windows remainingRatio renders accurately even when quotaFres
     expect(namedButton(initial, "Reset plan cooldown")?.props?.disabled).toBe(false);
     expect(namedButton(initial, "Disable key")?.props?.disabled).toBe(false);
     expect(namedButton(initial, "Reset key cooldown")?.props?.disabled).toBe(false);
-    expect(namedButton(initial, "Redeem quota reset · 5h-burst")?.props?.disabled).toBe(true);
+    expect(namedButton(initial, "Redeem quota reset · fiveHour")?.props?.disabled).toBe(true);
 
     // 2. Local genuinely exhausted 0 with quotaFreshness: "unknown" -> Exhausted in list & detail
     expect(collectText(rows[1])).toContain("Daily · Exhausted");
@@ -1531,4 +1551,251 @@ test("Gateway Usage renders honest empty, offline, stale, and window-mismatch st
     expect(collectText(tree)).toContain("Showing the 24h answer · 1h selected");
     expect(usageWindowButtons(tree).map(b => b.props?.["aria-pressed"])).toEqual(["true", "false", "false"]);
   });
+});
+
+test("Gateway Plans Reset Bank distinguishes unsupported, 0 remaining, resetListError, and renders coupons, reminders, policy, history, and guards", () => {
+  const actions: { kind: string; payload: unknown }[] = [];
+  const callbacks: GatewayCallbacks = {
+    onSelect: () => {},
+    onAction: async (kind, payload) => { actions.push({ kind, payload }); },
+    onRefresh: async () => {},
+  };
+  const soonestAt = "2099-02-01T10:00:00Z";
+  const laterAt = "2099-03-01T10:00:00Z";
+  const soonestLabel = new Date(soonestAt).toLocaleString();
+  const laterLabel = new Date(laterAt).toLocaleString();
+
+  const snapshot: GatewaySnapshot = {
+    ...fresh,
+    plans: [
+      {
+        id: "unsupported", name: "No Reset Plan", state: "ready",
+        quotaWindows: [], quotaFreshness: "fresh",
+        supportsReset: false,
+      },
+      {
+        id: "empty", name: "Empty Bank Plan", state: "ready",
+        quotaWindows: [], quotaFreshness: "fresh",
+        supportsReset: true, supportedResetScopes: ["fiveHour"],
+        resets: [], resetsRemaining: 0,
+      },
+      {
+        id: "listerr", name: "List Error Plan", state: "ready",
+        quotaWindows: [], quotaFreshness: "fresh",
+        supportsReset: true, supportedResetScopes: ["weekly"],
+        resets: [], resetsRemaining: 0,
+        resetListError: "provider coupon list returned 503",
+      },
+      {
+        id: "rich", name: "Rich Bank Plan", state: "ready",
+        quotaWindows: [], quotaFreshness: "fresh",
+        supportsReset: true, supportedResetScopes: ["fiveHour", "weekly"],
+        resets: [
+          { scope: "fiveHour", expiresAt: soonestAt },
+          { scope: "fiveHour", expiresAt: laterAt },
+          { scope: "weekly" },
+        ],
+        resetsRemaining: 3,
+        soonestResetExpiry: soonestAt,
+        resetListError: "secondary region timed out",
+        reminders: [
+          {
+            planId: "rich", kind: "expiring_coupon", scope: "fiveHour",
+            message: "fiveHour coupon expires soon", expiresAt: soonestAt, remainingPct: 68,
+          },
+        ],
+        autoReset: {
+          enabled: true, scopes: ["fiveHour"], expiringWithin: "12h", minInterval: "30m",
+          safeguard: { enabled: true, leadTime: "6h", minUsedPercent: 90 },
+        },
+        quotaReminder: { leadTime: "24h" },
+      },
+    ],
+    resetHistory: [
+      {
+        id: 11, startedAt: soonestAt, completedAt: soonestAt,
+        plan: "rich", scope: "fiveHour", automatic: false, couponExpiresAt: soonestAt, outcome: "redeemed",
+      },
+      {
+        id: 12, startedAt: soonestAt,
+        plan: "other-plan", scope: "weekly", automatic: true, outcome: "pending",
+      },
+    ],
+    resetHistoryFreshness: "fresh",
+    resetGuards: [
+      { id: "guard/rich-stuck", plan: "rich", scope: "fiveHour", active: false },
+      { id: "guard/rich-live", plan: "rich", scope: "weekly", active: true },
+    ],
+    resetGuardsFreshness: "fresh",
+  };
+
+  withGatewayState(snapshot, () => {
+    // Unsupported plan: clearly distinct from 0 remaining.
+    const unsupportedHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(unsupportedHtml).toContain('data-reset-state="unsupported"');
+    expect(unsupportedHtml).toContain("Quota reset unsupported");
+    expect(unsupportedHtml).not.toContain("Reset coupons remaining: 0");
+    expect(unsupportedHtml).not.toContain("Redeem quota reset");
+
+    // Empty bank plan: explicitly 0 remaining, not unsupported.
+    selectedPlanId.value = "empty";
+    const emptyHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(emptyHtml).toContain('data-reset-state="empty"');
+    expect(emptyHtml).toContain("Reset coupons remaining: 0");
+    expect(emptyHtml).not.toContain("Quota reset unsupported");
+
+    // List error with 0 remaining: count unavailable + concrete error shown.
+    selectedPlanId.value = "listerr";
+    const listErrHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(listErrHtml).toContain('data-reset-state="unavailable"');
+    expect(listErrHtml).toContain("Reset coupon count unavailable");
+    expect(listErrHtml).toContain("provider coupon list returned 503");
+
+    // Rich bank plan: counts, individual coupons, soonest expiry, partial list error,
+    // reminders, read-only autoReset + safeguard + quotaReminder, scoped history, and guards.
+    selectedPlanId.value = "rich";
+    const richTree = GatewayView(callbacks);
+    const richText = collectText(richTree);
+    expect(richText).toContain("Reset coupons remaining: 3 · fiveHour: 2 · weekly: 1");
+    expect(richText).toContain(`Soonest coupon expiry: ${soonestLabel}`);
+    expect(richText).toContain(`Expires ${soonestLabel}`);
+    expect(richText).toContain(`Expires ${laterLabel}`);
+    expect(richText).toContain("No expiry reported");
+    expect(richText).toContain("secondary region timed out");
+    expect(richText).toContain("fiveHour coupon expires soon");
+    expect(richText).toContain("68% remaining");
+    expect(richText).toContain("Enabled · scopes: fiveHour · expiring within 12h · min interval 30m");
+    expect(richText).toContain("Enabled · min used 90% · lead 6h");
+    expect(richText).toContain("24h");
+    expect(richText).toContain("fiveHour · redeemed");
+    expect(richText).not.toContain("other-plan");
+    expect(richText).toContain("guard/rich-stuck");
+    expect(richText).toContain("Inactive (stuck)");
+    expect(richText).toContain("guard/rich-live");
+    expect(richText).toContain("Active (in progress)");
+
+    const clearButtons = findNodes(richTree, n => n.type === "button" && collectText(n).trim() === "Clear guard");
+    expect(clearButtons).toHaveLength(2);
+    expect(clearButtons[0]?.props?.disabled).toBe(false);
+    expect(clearButtons[1]?.props?.disabled).toBe(true);
+    clearButtons[0]?.props?.onClick?.({} as MouseEvent);
+    expect(actions).toEqual([{ kind: "clearResetGuard", payload: { id: "guard/rich-stuck" } }]);
+  });
+});
+
+test("Gateway Plans manual reset flow runs dry-run preview first, shows expiry and concrete errors, and confirms redemption", async () => {
+  const expiryAt = "2099-04-01T15:00:00Z";
+  const expiryLabel = new Date(expiryAt).toLocaleString();
+  const calls: { plan: string; scope: string; dryRun: boolean }[] = [];
+  let mode: "ok" | "dry-err" | "redeem-err" = "ok";
+
+  const callbacks: GatewayCallbacks = {
+    onSelect: () => {},
+    onAction: async () => {},
+    onRefresh: async () => {},
+    onResetQuota: async (plan, scope, dryRun) => {
+      calls.push({ plan, scope, dryRun });
+      if (dryRun) {
+        if (mode === "dry-err") {
+          return { plan, scope, dryRun: true, redeemed: false, couponsAvailable: 0, error: "safeguard blocked redemption" };
+        }
+        return { plan, scope, dryRun: true, redeemed: false, couponsAvailable: 2, couponExpiresAt: expiryAt };
+      }
+      if (mode === "redeem-err") {
+        return { plan, scope, dryRun: false, redeemed: false, couponsAvailable: 2, error: "upstream returned 429" };
+      }
+      return { plan, scope, dryRun: false, redeemed: true, couponsAvailable: 1, couponExpiresAt: expiryAt };
+    },
+  };
+
+  const prevSnapshot = gatewaySnapshot.value;
+  const prevSection = gatewaySection.value;
+  const prevBusy = gatewayBusy.value;
+  const prevSelection = selectedPlanId.value;
+  gatewaySnapshot.value = detailedPlans;
+  gatewaySection.value = "plans";
+  gatewayBusy.value = false;
+  selectedPlanId.value = "";
+  clearResetPreview();
+  try {
+    // 1. Happy path: dry-run preview -> confirm -> preview cleared.
+    const initial = GatewayView(callbacks);
+    namedButton(initial, "Redeem quota reset · fiveHour")?.props?.onClick?.({} as MouseEvent);
+    await Promise.resolve();
+    const previewTree = GatewayView(callbacks);
+    const previewText = collectText(previewTree);
+    expect(previewText).toContain("Confirm fiveHour reset for Alpha Plan");
+    expect(previewText).toContain("Coupons available: 2");
+    expect(previewText).toContain(`Selected coupon expiry: ${expiryLabel}`);
+    expect(namedButton(previewTree, "Confirm redemption")?.props?.disabled).toBe(false);
+
+    namedButton(previewTree, "Confirm redemption")?.props?.onClick?.({} as MouseEvent);
+    await Promise.resolve();
+    expect(resetPreview.value).toBeNull();
+    expect(calls).toEqual([
+      { plan: "alpha", scope: "fiveHour", dryRun: true },
+      { plan: "alpha", scope: "fiveHour", dryRun: false },
+    ]);
+
+    // 2. Dry-run error disables Confirm and surfaces concrete message.
+    mode = "dry-err";
+    namedButton(GatewayView(callbacks), "Redeem quota reset · fiveHour")?.props?.onClick?.({} as MouseEvent);
+    await Promise.resolve();
+    const dryErrTree = GatewayView(callbacks);
+    expect(collectText(dryErrTree)).toContain("safeguard blocked redemption");
+    expect(namedButton(dryErrTree, "Confirm redemption")?.props?.disabled).toBe(true);
+    namedButton(dryErrTree, "Cancel")?.props?.onClick?.({} as MouseEvent);
+    expect(resetPreview.value).toBeNull();
+
+    // 3. Redemption failure keeps preview open with concrete backend error.
+    mode = "ok";
+    namedButton(GatewayView(callbacks), "Redeem quota reset · fiveHour")?.props?.onClick?.({} as MouseEvent);
+    await Promise.resolve();
+    mode = "redeem-err";
+    namedButton(GatewayView(callbacks), "Confirm redemption")?.props?.onClick?.({} as MouseEvent);
+    await Promise.resolve();
+    const redeemErrTree = GatewayView(callbacks);
+    expect(resetPreview.value).not.toBeNull();
+    expect(collectText(redeemErrTree)).toContain("upstream returned 429");
+  } finally {
+    gatewaySnapshot.value = prevSnapshot;
+    gatewaySection.value = prevSection;
+    gatewayBusy.value = prevBusy;
+    selectedPlanId.value = prevSelection;
+    clearResetPreview();
+  }
+});
+
+test("Gateway Overview attention summary includes reset guards, resetListError, and quota reminders", () => {
+  const prevSnapshot = gatewaySnapshot.value;
+  const prevSection = gatewaySection.value;
+  gatewaySection.value = "overview";
+  gatewaySnapshot.value = {
+    ...fresh,
+    plans: [
+      {
+        id: "reminded", name: "Reminded Plan", state: "ready",
+        quotaWindows: [{ name: "5h", remainingRatio: 0.7, state: "ok", source: "provider" }],
+        quotaFreshness: "fresh",
+        reminders: [{ planId: "reminded", kind: "expiring_coupon", message: "Expires soon" }],
+      },
+      {
+        id: "broken", name: "Broken Plan", state: "ready",
+        quotaWindows: [], quotaFreshness: "fresh",
+        resetListError: "coupon endpoint timeout",
+      },
+    ],
+    resetGuards: [{ id: "guard/1", plan: "reminded", scope: "fiveHour", active: false }],
+    resetGuardsFreshness: "fresh",
+  };
+  try {
+    const text = collectText(GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} }));
+    expect(text).toContain("2 plans need attention");
+    expect(text).toContain("1 reset guard");
+    expect(text).toContain("1 quota reminder");
+    expect(text).toContain("Reset list error: coupon endpoint timeout");
+  } finally {
+    gatewaySnapshot.value = prevSnapshot;
+    gatewaySection.value = prevSection;
+  }
 });

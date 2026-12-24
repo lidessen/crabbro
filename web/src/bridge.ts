@@ -1,5 +1,5 @@
 import { emptySnapshot, type Snapshot, type Rule } from "./data";
-import type { GatewayActions, GatewaySnapshot, GatewayTraceView, UsageWindow } from "./gateway-contract";
+import type { GatewayActions, GatewaySnapshot, GatewayTraceView, ResetQuotaResult, UsageWindow } from "./gateway-contract";
 
 declare global { interface Window { mygo?: { call<T>(method:string,...args:unknown[]):Promise<T> } } }
 
@@ -45,6 +45,8 @@ export interface SecretSummary { name: string; updatedAt: string; sizeBytes: num
 export const getGateway = (window: UsageWindow) => withBridge(p => p.getGateway(window), () => call<GatewaySnapshot>("GatewaySnapshot", window));
 export const gatewayAction = <K extends keyof GatewayActions>(kind: K, payload: GatewayActions[K]) =>
   withBridge(p => p.gatewayAction(kind, payload), () => call<void>("GatewayAction", kind, payload ?? {}));
+export const resetQuota = (plan: string, scope: string, dryRun: boolean) =>
+  withBridge(p => p.resetQuota(plan, scope, dryRun), () => call<ResetQuotaResult>("ResetQuota", plan, scope, dryRun));
 export const listSecrets = () => withBridge(p => p.listSecrets(), () => call<SecretSummary[] | null>("ListSecrets"));
 export const saveSecret = (name: string, value: string) => withBridge(p => p.saveSecret(name, value), () => call<void>("SaveSecret", name, value));
 export const deleteSecret = (name: string) => withBridge(p => p.deleteSecret(name), () => call<void>("DeleteSecret", name));

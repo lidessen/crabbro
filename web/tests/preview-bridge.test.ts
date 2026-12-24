@@ -10,6 +10,7 @@ import {
   loadSnapshot,
   recordingState,
   replayRequest,
+  resetQuota,
   saveSecret,
   setRuleEnabled,
   startRecording,
@@ -166,7 +167,12 @@ describe("DEV ?reference preview bridge completeness across all workspaces", () 
     expect(plansHtml).toContain("Billing: Unspecified");
     expect(plansHtml).toContain("Cooling");
     expect(plansHtml).toContain("Provider quota is stale");
-    expect(plansHtml).toContain("Redeem quota reset · 5h-burst");
+    expect(plansHtml).toContain("Redeem quota reset · fiveHour");
+    expect(plansHtml).not.toContain("5h-burst");
+    expect(plansHtml).toContain("Reset coupons remaining: 3 · fiveHour: 2 · weekly: 1");
+    expect(plansHtml).toContain("guard/anthropic-pro-stale");
+    expect(plansHtml).toContain("fiveHour · redeemed");
+    expect(JSON.stringify(gw24)).not.toContain("5h-burst");
 
     // Routes
     gatewaySection.value = "routes";
@@ -196,12 +202,25 @@ describe("DEV ?reference preview bridge completeness across all workspaces", () 
     await gatewayAction("resetPlanCooldown", { plan: "openai-direct" });
     await gatewayAction("resetKeyCooldown", { plan: "openai-direct", key: "key_openai_org" });
     await gatewayAction("refreshQuotas", undefined);
-    await gatewayAction("resetQuota", { plan: "anthropic-pro", scope: "5h-burst" });
+    const preview = await resetQuota("anthropic-pro", "fiveHour", true);
+    expect(preview.dryRun).toBe(true);
+    expect(preview.redeemed).toBe(false);
+    expect(preview.couponsAvailable).toBe(2);
+    expect(preview.couponExpiresAt).toBeTruthy();
+    const redeemed = await resetQuota("anthropic-pro", "fiveHour", false);
+    expect(redeemed.redeemed).toBe(true);
+    expect(redeemed.couponsAvailable).toBe(1);
+    await expect(gatewayAction("clearResetGuard", { id: "guard/openai-direct-live" })).rejects.toThrow("reset in progress");
+    await gatewayAction("clearResetGuard", { id: "guard/anthropic-pro-stale" });
     const afterActions = await getGateway("24h");
     expect(afterActions.status.healthyPlans).toBe(4);
     expect(afterActions.plans?.find(p => p.id === "openai-direct")?.keyState?.state).toBe("ready");
     expect(afterActions.plans?.find(p => p.id === "vertex-eu")?.quotaFreshness).toBe("fresh");
-    expect(afterActions.plans?.find(p => p.id === "anthropic-pro")?.resetScopes).toEqual([]);
+    expect(afterActions.plans?.find(p => p.id === "anthropic-pro")?.resetsRemaining).toBe(2);
+    expect(afterActions.plans?.find(p => p.id === "anthropic-pro")?.resetScopes).toEqual(["fiveHour", "weekly"]);
+    expect(afterActions.resetGuards?.map(g => g.id)).toEqual(["guard/openai-direct-live"]);
+    expect(afterActions.resetHistory?.[0]?.outcome).toBe("redeemed");
+    expect(afterActions.resetHistory?.[0]?.scope).toBe("fiveHour");
 
     await gatewayAction("setKeyDisabled", { plan: "openai-direct", key: "key_openai_org", disabled: true });
     expect((await getGateway("24h")).plans?.find(p => p.id === "openai-direct")?.keyState?.state).toBe("disabled");

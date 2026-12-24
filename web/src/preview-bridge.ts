@@ -5,6 +5,9 @@ import type {
   GatewayActions,
   GatewaySnapshot,
   PlanView,
+  ResetGuardView,
+  ResetHistoryView,
+  ResetQuotaResult,
   RouteView,
   UsageBucketView,
   UsageWindow,
@@ -49,7 +52,38 @@ function createInitialPlans(): PlanView[] {
         },
       ],
       quotaFreshness: "fresh",
-      resetScopes: ["5h-burst"],
+      supportsReset: true,
+      supportedResetScopes: ["fiveHour", "weekly"],
+      resets: [
+        { scope: "fiveHour", expiresAt: hoursFromNow(18) },
+        { scope: "fiveHour", expiresAt: hoursFromNow(96) },
+        { scope: "weekly" },
+      ],
+      resetsRemaining: 3,
+      soonestResetExpiry: hoursFromNow(18),
+      reminders: [
+        {
+          planId: "anthropic-pro",
+          kind: "expiring_coupon",
+          scope: "fiveHour",
+          message: "fiveHour reset coupon expires in 18 hours with 72% window remaining.",
+          expiresAt: hoursFromNow(18),
+          remainingPct: 72,
+        },
+      ],
+      autoReset: {
+        enabled: true,
+        scopes: ["fiveHour"],
+        expiringWithin: "12h",
+        minInterval: "30m",
+        safeguard: {
+          enabled: true,
+          leadTime: "6h",
+          minUsedPercent: 90,
+        },
+      },
+      quotaReminder: { leadTime: "24h" },
+      resetScopes: ["fiveHour", "fiveHour", "weekly"],
     },
     {
       id: "bedrock-us-east",
@@ -72,6 +106,8 @@ function createInitialPlans(): PlanView[] {
         },
       ],
       quotaFreshness: "fresh",
+      supportsReset: false,
+      quotaReminder: { leadTime: "24h" },
     },
     {
       id: "openai-direct",
@@ -99,6 +135,15 @@ function createInitialPlans(): PlanView[] {
         },
       ],
       quotaFreshness: "fresh",
+      supportsReset: true,
+      supportedResetScopes: ["fiveHour", "weekly"],
+      resets: [],
+      resetsRemaining: 0,
+      autoReset: {
+        enabled: false,
+        safeguard: { enabled: false },
+      },
+      quotaReminder: { leadTime: "12h" },
     },
     {
       id: "vertex-eu",
@@ -119,6 +164,12 @@ function createInitialPlans(): PlanView[] {
       ],
       quotaFreshness: "stale",
       lastQuotaError: "Provider quota endpoint returned HTTP 503 during background poll.",
+      supportsReset: true,
+      supportedResetScopes: ["weekly"],
+      resets: [],
+      resetsRemaining: 0,
+      resetListError: "Provider coupon endpoint returned HTTP 503.",
+      quotaReminder: { leadTime: "24h" },
     },
   ];
 }
@@ -517,6 +568,47 @@ function createInitialSecrets(): SecretSummary[] {
   ];
 }
 
+function createInitialResetHistory(): ResetHistoryView[] {
+  return [
+    {
+      id: 42,
+      startedAt: hoursFromNow(-6),
+      completedAt: hoursFromNow(-5.99),
+      plan: "anthropic-pro",
+      scope: "fiveHour",
+      automatic: false,
+      couponExpiresAt: hoursFromNow(12),
+      outcome: "redeemed",
+    },
+    {
+      id: 41,
+      startedAt: hoursFromNow(-26),
+      completedAt: hoursFromNow(-25.99),
+      plan: "openai-direct",
+      scope: "weekly",
+      automatic: true,
+      outcome: "unverified",
+    },
+  ];
+}
+
+function createInitialResetGuards(): ResetGuardView[] {
+  return [
+    {
+      id: "guard/anthropic-pro-stale",
+      plan: "anthropic-pro",
+      scope: "fiveHour",
+      active: false,
+    },
+    {
+      id: "guard/openai-direct-live",
+      plan: "openai-direct",
+      scope: "weekly",
+      active: true,
+    },
+  ];
+}
+
 interface PreviewState {
   gatewayEnabled: boolean;
   plans: PlanView[];
@@ -525,6 +617,9 @@ interface PreviewState {
   offloads: OffloadRule[];
   requests: ExchangeView[];
   secrets: SecretSummary[];
+  resetHistory: ResetHistoryView[];
+  resetGuards: ResetGuardView[];
+  nextHistoryId: number;
   recording: RecordingState;
 }
 
@@ -537,6 +632,9 @@ function createPreviewState(): PreviewState {
     offloads: createInitialOffloads(),
     requests: createInitialRequests(),
     secrets: createInitialSecrets(),
+    resetHistory: createInitialResetHistory(),
+    resetGuards: createInitialResetGuards(),
+    nextHistoryId: 43,
     recording: { recording: true, id: "preview-rec-01" },
   };
 }
@@ -623,6 +721,111 @@ export async function getGateway(window: UsageWindow): Promise<GatewaySnapshot> 
     routesFreshness: "fresh",
     usage: USAGE_BY_WINDOW[window],
     usageFreshness: "fresh",
+    resetHistory: enabled ? state.resetHistory.map(entry => ({ ...entry })) : [],
+    resetHistoryFreshness: "fresh",
+    resetGuards: enabled ? state.resetGuards.map(guard => ({ ...guard })) : [],
+    resetGuardsFreshness: "fresh",
+  };
+}
+
+function soonestExpiryOf(resets: readonly { scope: string; expiresAt?: string }[]): string | undefined {
+  let best: string | undefined;
+  let bestMs = Infinity;
+  for (const coupon of resets) {
+    if (!coupon.expiresAt) continue;
+    const ms = new Date(coupon.expiresAt).getTime();
+    if (Number.isFinite(ms) && ms < bestMs) {
+      bestMs = ms;
+      best = coupon.expiresAt;
+    }
+  }
+  return best;
+}
+
+function pickCouponIndex(resets: readonly { scope: string; expiresAt?: string }[], scope: string): number {
+  let bestIndex = -1;
+  let bestMs = Infinity;
+  for (let i = 0; i < resets.length; i += 1) {
+    const coupon = resets[i];
+    if (scope && coupon.scope !== scope) continue;
+    const ms = coupon.expiresAt ? new Date(coupon.expiresAt).getTime() : Infinity;
+    if (bestIndex === -1 || ms < bestMs) {
+      bestIndex = i;
+      bestMs = ms;
+    }
+  }
+  return bestIndex;
+}
+
+export async function resetQuota(planId: string, scope: string, dryRun: boolean): Promise<ResetQuotaResult> {
+  const plan = state.plans.find(item => item.id === planId);
+  if (!plan) {
+    return { plan: planId, scope, dryRun, redeemed: false, couponsAvailable: 0, error: `Unknown plan: ${planId}` };
+  }
+  if (!plan.supportsReset) {
+    return { plan: planId, scope, dryRun, redeemed: false, couponsAvailable: 0, error: "This plan does not support quota resets." };
+  }
+  const resets = [...(plan.resets ?? [])];
+  const matchingCount = scope ? resets.filter(c => c.scope === scope).length : resets.length;
+  const pickIndex = pickCouponIndex(resets, scope);
+  if (pickIndex === -1) {
+    return {
+      plan: planId,
+      scope,
+      dryRun,
+      redeemed: false,
+      couponsAvailable: 0,
+      error: scope ? `No ${scope} reset coupon available.` : "No reset coupon available.",
+    };
+  }
+  const chosen = resets[pickIndex];
+  if (dryRun) {
+    return {
+      plan: planId,
+      scope: chosen.scope,
+      dryRun: true,
+      redeemed: false,
+      couponsAvailable: matchingCount,
+      couponExpiresAt: chosen.expiresAt,
+    };
+  }
+  resets.splice(pickIndex, 1);
+  state.plans = state.plans.map(item => {
+    if (item.id !== planId) return item;
+    return {
+      ...item,
+      quotaWindows: item.quotaWindows.map(win => ({
+        ...win,
+        remainingRatio: 1,
+        state: "ok",
+      })),
+      resets,
+      resetsRemaining: resets.length,
+      soonestResetExpiry: soonestExpiryOf(resets),
+      resetScopes: resets.map(c => c.scope),
+    };
+  });
+  const nowIso = new Date().toISOString();
+  state.resetHistory = [
+    {
+      id: state.nextHistoryId++,
+      startedAt: nowIso,
+      completedAt: nowIso,
+      plan: planId,
+      scope: chosen.scope,
+      automatic: false,
+      couponExpiresAt: chosen.expiresAt,
+      outcome: "redeemed",
+    },
+    ...state.resetHistory,
+  ];
+  return {
+    plan: planId,
+    scope: chosen.scope,
+    dryRun: false,
+    redeemed: true,
+    couponsAvailable: Math.max(0, matchingCount - 1),
+    couponExpiresAt: chosen.expiresAt,
   };
 }
 
@@ -673,18 +876,22 @@ export async function gatewayAction<K extends keyof GatewayActions>(
     }
     case "resetQuota": {
       const target = payload as GatewayActions["resetQuota"];
-      state.plans = state.plans.map(plan => {
-        if (plan.id !== target.plan) return plan;
-        return {
-          ...plan,
-          quotaWindows: plan.quotaWindows.map(win => ({
-            ...win,
-            remainingRatio: 1,
-            state: "ok",
-          })),
-          resetScopes: (plan.resetScopes ?? []).filter(scope => scope !== target.scope),
-        };
-      });
+      const result = await resetQuota(target.plan, target.scope, Boolean(target.dryRun));
+      if (result.error) {
+        throw new Error(result.error);
+      }
+      return;
+    }
+    case "clearResetGuard": {
+      const target = payload as GatewayActions["clearResetGuard"];
+      const guard = state.resetGuards.find(item => item.id === target.id);
+      if (!guard) {
+        throw new Error(`Reset guard not found: ${target.id}`);
+      }
+      if (guard.active) {
+        throw new Error("Guard is active: reset in progress");
+      }
+      state.resetGuards = state.resetGuards.filter(item => item.id !== target.id);
       return;
     }
   }

@@ -53,6 +53,8 @@ function planNeedsAttention(plan: PlanView): boolean {
     plan.state === "cooling" ||
     plan.quotaFreshness === "stale" ||
     Boolean(plan.lastQuotaError) ||
+    Boolean(plan.resetListError) ||
+    (plan.reminders?.length ?? 0) > 0 ||
     Boolean(plan.keyState && plan.keyState.state !== "ready") ||
     plan.quotaWindows.some(quotaWindow => {
       const status = quotaWindowStatus(plan, quotaWindow);
@@ -66,36 +68,43 @@ function summarizePlanDetail(plan: PlanView): { text: string; isError: boolean }
   if (plan.lastQuotaError) {
     return { text: plan.lastQuotaError, isError: true };
   }
+  if (plan.resetListError) {
+    return { text: `Reset list error: ${plan.resetListError}`, isError: true };
+  }
+  const reminderCount = plan.reminders?.length ?? 0;
+  const reminderSuffix = reminderCount > 0
+    ? ` · ${reminderCount} quota ${reminderCount === 1 ? "reminder" : "reminders"}`
+    : "";
   if (plan.quotaFreshness === "stale") {
     return primary.quotaWindow
-      ? { text: `${primary.quotaWindow.name} · ${primary.status.label} · Provider quota is stale`, isError: true }
-      : { text: "Provider quota is stale", isError: true };
+      ? { text: `${primary.quotaWindow.name} · ${primary.status.label} · Provider quota is stale${reminderSuffix}`, isError: true }
+      : { text: `Provider quota is stale${reminderSuffix}`, isError: true };
   }
   if (plan.keyState && plan.keyState.state !== "ready") {
     return {
-      text: `Key ${plan.keyState.id} · ${keyLabels[plan.keyState.state]}`,
+      text: `Key ${plan.keyState.id} · ${keyLabels[plan.keyState.state]}${reminderSuffix}`,
       isError: plan.keyState.state === "unhealthy" || plan.keyState.state === "missing",
     };
   }
   if (primary.quotaWindow) {
     return {
-      text: `${primary.quotaWindow.name} · ${primary.status.label}`,
+      text: `${primary.quotaWindow.name} · ${primary.status.label}${reminderSuffix}`,
       isError: primary.status.kind === "exhausted" || primary.quotaWindow.state === "critical",
     };
   }
   if (plan.quotaWindows.length > 0) {
     return {
-      text: `${plan.quotaWindows.length} quota ${plan.quotaWindows.length === 1 ? "window" : "windows"} · Unknown`,
+      text: `${plan.quotaWindows.length} quota ${plan.quotaWindows.length === 1 ? "window" : "windows"} · Unknown${reminderSuffix}`,
       isError: false,
     };
   }
   if (plan.billingSummary) {
-    return { text: plan.billingSummary, isError: false };
+    return { text: `${plan.billingSummary}${reminderSuffix}`, isError: false };
   }
   if (plan.description) {
-    return { text: plan.description, isError: false };
+    return { text: `${plan.description}${reminderSuffix}`, isError: false };
   }
-  return { text: "No quota windows reported", isError: false };
+  return { text: `No quota windows reported${reminderSuffix}`, isError: false };
 }
 
 function summarizeRouteDetail(route: RouteView): string {
@@ -119,9 +128,13 @@ function buildAttentionSummary(data: GatewaySnapshot, plans: readonly PlanView[]
   if (data.usageFreshness === "stale") staleParts.push("usage");
 
   const flaggedPlans = plans.filter(planNeedsAttention);
+  const guardCount = data.resetGuardsFreshness === "fresh" ? (data.resetGuards?.length ?? 0) : 0;
   const parts: string[] = [];
   if (data.statusFreshness !== "unknown" && data.status.enabled && flaggedPlans.length > 0) {
     parts.push(`${flaggedPlans.length} ${flaggedPlans.length === 1 ? "plan needs" : "plans need"} attention`);
+  }
+  if (guardCount > 0) {
+    parts.push(`${guardCount} reset ${guardCount === 1 ? "guard" : "guards"}`);
   }
   if (staleParts.length > 0) {
     parts.push(`stale ${staleParts.join(", ")}`);
