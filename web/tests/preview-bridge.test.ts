@@ -23,7 +23,7 @@ import { RequestsView, resetWorkbenchState, setReferenceMode } from "../src/bloc
 import { RulesView } from "../src/blocks/rules-view";
 import { SettingsView, refreshSettings } from "../src/blocks/settings-view";
 import { emptySnapshot, snapshot } from "../src/data";
-import { gatewaySnapshot, refreshGateway, runGatewayAction } from "../src/gateway-store";
+import { gatewaySnapshot, refreshGateway, runGatewayAction, runResetQuota } from "../src/gateway-store";
 import { gatewaySection, selectGatewaySection } from "../src/navigation";
 import { resetPreviewBridgeState } from "../src/preview-bridge";
 import referenceData from "../src/reference-data";
@@ -136,7 +136,7 @@ describe("DEV ?reference preview bridge completeness across all workspaces", () 
   test("provides realistic Gateway overview, plans, routes, and usage windows with interactive actions", async () => {
     installPreviewEnv("?reference", true);
     const mygoCalls = installMyGoSpy();
-    const callbacks = { onSelect: selectGatewaySection, onAction: runGatewayAction, onRefresh: refreshGateway };
+    const callbacks = { onSelect: selectGatewaySection, onAction: runGatewayAction, onResetQuota: runResetQuota, onRefresh: refreshGateway };
 
     await refreshGateway();
     const gw24 = gatewaySnapshot.value;

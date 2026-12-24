@@ -57,7 +57,11 @@ export const selectedPlanId = signal("");
 /** Active inline dry-run preview before redeeming a reset coupon. */
 export const resetPreview = signal<ResetPreviewState | null>(null);
 
+/** Monotonically increasing token invalidating stale dry-run and redeem responses. */
+let previewSeq = 0;
+
 export function clearResetPreview() {
+  previewSeq += 1;
   resetPreview.value = null;
 }
 
@@ -292,9 +296,10 @@ function ResetPreviewPanel({ plan, preview, disabled, actions }: {
           class="gw-btn"
           disabled={confirmDisabled}
           onClick={() => {
-            if (!actions.onResetQuota) return;
+            const seq = ++previewSeq;
             resetPreview.value = { ...preview, loading: true, error: undefined };
             void actions.onResetQuota(plan.id, preview.scope, false).then(result => {
+              if (seq !== previewSeq) return;
               if (result.error) {
                 resetPreview.value = { plan: plan.id, scope: preview.scope, loading: false, result, error: result.error };
               } else if (!result.redeemed) {
@@ -309,6 +314,7 @@ function ResetPreviewPanel({ plan, preview, disabled, actions }: {
                 clearResetPreview();
               }
             }).catch(error => {
+              if (seq !== previewSeq) return;
               const message = error instanceof Error && error.message.trim() !== ""
                 ? error.message
                 : "Quota reset failed.";
@@ -336,12 +342,13 @@ function RecoveryActions({ plan, disabled, actions }: {
   actions: GatewayCallbacks;
 }) {
   const supportsReset = Boolean(plan.supportsReset);
-  const coupons = planCoupons(plan);
+  const quotaMissing = plan.quotaFreshness === "unknown";
+  const coupons = quotaMissing ? [] : planCoupons(plan);
   const counts = scopeCounts(coupons);
   const remaining = plan.resetsRemaining ?? coupons.length;
   const listError = plan.resetListError?.trim() ?? "";
-  const countUnavailable = supportsReset && remaining === 0 && listError !== "";
-  const soonest = formatTime(plan.soonestResetExpiry);
+  const countUnavailable = supportsReset && (quotaMissing || (remaining === 0 && listError !== ""));
+  const soonest = quotaMissing ? "" : formatTime(plan.soonestResetExpiry);
   const scopes = counts.map(([scope]) => scope);
   const quotaDisabled = disabled || plan.quotaFreshness !== "fresh" || !supportsReset;
   const reminders = plan.reminders ?? [];
@@ -386,25 +393,24 @@ function RecoveryActions({ plan, disabled, actions }: {
               key={scope}
               disabled={quotaDisabled}
               onClick={() => {
-                if (actions.onResetQuota) {
-                  resetPreview.value = { plan: plan.id, scope, loading: true };
-                  void actions.onResetQuota(plan.id, scope, true).then(result => {
-                    resetPreview.value = {
-                      plan: plan.id,
-                      scope,
-                      loading: false,
-                      result,
-                      error: result.error,
-                    };
-                  }).catch(error => {
-                    const message = error instanceof Error && error.message.trim() !== ""
-                      ? error.message
-                      : "Failed to preview quota reset.";
-                    resetPreview.value = { plan: plan.id, scope, loading: false, error: message };
-                  });
-                } else if (window.confirm(`Redeem a quota reset for ${plan.name}${scope ? ` (${scope})` : ""}?`)) {
-                  void actions.onAction("resetQuota", { plan: plan.id, scope });
-                }
+                const seq = ++previewSeq;
+                resetPreview.value = { plan: plan.id, scope, loading: true };
+                void actions.onResetQuota(plan.id, scope, true).then(result => {
+                  if (seq !== previewSeq) return;
+                  resetPreview.value = {
+                    plan: plan.id,
+                    scope,
+                    loading: false,
+                    result,
+                    error: result.error,
+                  };
+                }).catch(error => {
+                  if (seq !== previewSeq) return;
+                  const message = error instanceof Error && error.message.trim() !== ""
+                    ? error.message
+                    : "Failed to preview quota reset.";
+                  resetPreview.value = { plan: plan.id, scope, loading: false, error: message };
+                });
               }}
             >
               {`Redeem quota reset${scope ? ` · ${scope}` : ""}`}

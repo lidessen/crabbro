@@ -13,6 +13,16 @@ import { selectedRouteId } from "../src/blocks/gateway/routes";
 import { gatewaySection, parseView } from "../src/navigation";
 
 const renderer = createWebRenderer(createRuntime());
+const noopResetQuota: GatewayCallbacks["onResetQuota"] = async (plan, scope, dryRun) => ({
+  plan, scope, dryRun, redeemed: false, couponsAvailable: 0,
+});
+const makeCallbacks = (overrides: Partial<GatewayCallbacks> = {}): GatewayCallbacks => ({
+  onSelect: () => {},
+  onAction: async () => {},
+  onResetQuota: noopResetQuota,
+  onRefresh: async () => {},
+  ...overrides,
+});
 
 const fresh: GatewaySnapshot = {
   status: { enabled: true, listenAddr: ":23881", planCount: 1, healthyPlans: 1, routeCount: 1 },
@@ -166,7 +176,7 @@ test("Gateway plans view renders billing summary and honest Unspecified fallback
     ],
   };
   try {
-    const view = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const view = GatewayView(makeCallbacks());
     const text = collectText(view);
     expect(text).toContain("Billing: Unspecified");
     const passRow = findNodes(view, n => n.type === "button" &&
@@ -196,11 +206,10 @@ test("Gateway shell renders compact secondary nav with Refresh and no duplicate 
   gatewaySnapshot.value = fresh;
 
   try {
-    const callbacks: GatewayCallbacks = {
+    const callbacks: GatewayCallbacks = makeCallbacks({
       onSelect: section => { selected.push(section); },
-      onAction: async () => {},
       onRefresh: async () => { refreshes += 1; },
-    };
+    });
     const tree = GatewayView(callbacks);
     const html = renderer.renderToHtml(tree);
 
@@ -300,11 +309,10 @@ test("Gateway Overview displays serving status, real metrics, attention cues, an
   };
 
   try {
-    const callbacks: GatewayCallbacks = {
+    const callbacks: GatewayCallbacks = makeCallbacks({
       onSelect: section => { selected.push(section); },
       onAction: async (kind, payload) => { actions.push({ kind, payload }); },
-      onRefresh: async () => {},
-    };
+    });
     const tree = GatewayView(callbacks);
     const text = collectText(tree);
 
@@ -371,11 +379,7 @@ test("Gateway Overview disables actions when status is unknown, stale, or gatewa
   gatewayBusy.value = false;
 
   try {
-    const callbacks: GatewayCallbacks = {
-      onSelect: () => {},
-      onAction: async () => {},
-      onRefresh: async () => {},
-    };
+    const callbacks: GatewayCallbacks = makeCallbacks();
 
     // Unknown status
     gatewaySnapshot.value = {
@@ -511,27 +515,17 @@ function namedButton(tree: unknown, label: string): VNode | undefined {
   return findNodes(tree, n => n.type === "button" && collectText(n).trim() === label)[0];
 }
 
-function withConfirm<T>(answer: (message: string) => boolean, run: (messages: string[]) => T): T {
-  const scope = globalThis as unknown as { window?: { confirm: (message?: string) => boolean } };
-  const previous = scope.window;
-  const messages: string[] = [];
-  scope.window = { confirm: (message = "") => { messages.push(message); return answer(message); } };
-  try {
-    return run(messages);
-  } finally {
-    if (previous === undefined) delete scope.window;
-    else scope.window = previous;
-  }
-}
-
 test("Gateway Plans master-detail shows quota windows, reset timestamps, billing, key status, and guarded actions", () => {
   withGatewayState(detailedPlans, () => {
     const actions: { kind: string; payload: unknown }[] = [];
-    const callbacks: GatewayCallbacks = {
-      onSelect: () => {},
+    const resetCalls: { plan: string; scope: string; dryRun: boolean }[] = [];
+    const callbacks: GatewayCallbacks = makeCallbacks({
       onAction: async (kind, payload) => { actions.push({ kind, payload }); },
-      onRefresh: async () => {},
-    };
+      onResetQuota: async (plan, scope, dryRun) => {
+        resetCalls.push({ plan, scope, dryRun });
+        return { plan, scope, dryRun, redeemed: false, couponsAvailable: 2 };
+      },
+    });
     const tree = GatewayView(callbacks);
     const html = renderer.renderToHtml(tree);
     const text = collectText(tree);
@@ -575,10 +569,7 @@ test("Gateway Plans master-detail shows quota windows, reset timestamps, billing
     namedButton(tree, "Reset plan cooldown")?.props?.onClick?.({} as MouseEvent);
     namedButton(tree, "Reset key cooldown")?.props?.onClick?.({} as MouseEvent);
     namedButton(tree, "Disable key")?.props?.onClick?.({} as MouseEvent);
-    withConfirm(() => false, messages => {
-      namedButton(tree, "Redeem quota reset · fiveHour")?.props?.onClick?.({} as MouseEvent);
-      expect(messages).toEqual(["Redeem a quota reset for Alpha Plan (fiveHour)?"]);
-    });
+    namedButton(tree, "Redeem quota reset · fiveHour")?.props?.onClick?.({} as MouseEvent);
 
     expect(actions).toEqual([
       { kind: "refreshQuotas", payload: undefined },
@@ -586,11 +577,7 @@ test("Gateway Plans master-detail shows quota windows, reset timestamps, billing
       { kind: "resetKeyCooldown", payload: { plan: "alpha", key: "key_alpha" } },
       { kind: "setKeyDisabled", payload: { plan: "alpha", key: "key_alpha", disabled: true } },
     ]);
-
-    withConfirm(() => true, () => {
-      namedButton(tree, "Redeem quota reset · fiveHour")?.props?.onClick?.({} as MouseEvent);
-    });
-    expect(actions.at(-1)).toEqual({ kind: "resetQuota", payload: { plan: "alpha", scope: "fiveHour" } });
+    expect(resetCalls).toEqual([{ plan: "alpha", scope: "fiveHour", dryRun: true }]);
   });
 });
 
@@ -615,9 +602,7 @@ test("Gateway Plans distinguishes unknown quota from exhausted without showing 0
   };
 
   withGatewayState(snapshot, () => {
-    const html = renderer.renderToHtml(GatewayView({
-      onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {},
-    }));
+    const html = renderer.renderToHtml(GatewayView(makeCallbacks()));
     expect(html).toContain('data-state="unknown"');
     expect(html).toContain('data-state="exhausted"');
     expect(html).not.toContain("0% remaining");
@@ -626,16 +611,14 @@ test("Gateway Plans distinguishes unknown quota from exhausted without showing 0
     expect(html).toContain(">Unknown<");
     expect(html).toContain(">Exhausted<");
 
-    const rows = planRows(GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} }));
+    const rows = planRows(GatewayView(makeCallbacks()));
     expect(collectText(rows[0])).toContain("Used up · Exhausted");
     expect(collectText(rows[1])).toContain("Unknown");
     expect(collectText(rows[1])).toContain("Provider quota is stale");
 
     // Stale quota with a literal 0 ratio is still Unknown, never Exhausted.
     rows[1]?.props?.onClick?.({} as MouseEvent);
-    const staleHtml = renderer.renderToHtml(GatewayView({
-      onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {},
-    }));
+    const staleHtml = renderer.renderToHtml(GatewayView(makeCallbacks()));
     expect(staleHtml).toContain('data-state="unknown"');
     expect(staleHtml).toContain('class="gw-quota-track is-unknown"');
     expect(staleHtml).toContain("Provider quota is stale");
@@ -647,11 +630,9 @@ test("Gateway Plans distinguishes unknown quota from exhausted without showing 0
 test("Gateway Plans keeps the selected plan across refresh, actions, auto-refresh, and Overview jumps", () => {
   withGatewayState(detailedPlans, () => {
     const actions: { kind: string; payload: unknown }[] = [];
-    const callbacks: GatewayCallbacks = {
-      onSelect: () => {},
+    const callbacks: GatewayCallbacks = makeCallbacks({
       onAction: async (kind, payload) => { actions.push({ kind, payload }); },
-      onRefresh: async () => {},
-    };
+    });
     selectedPlanId.value = "beta";
     const initial = GatewayView(callbacks);
     expect(planRows(initial)[1]?.props?.["aria-pressed"]).toBe("true");
@@ -713,7 +694,7 @@ test("Gateway Plans disables guarded actions when busy, stale, unknown, or gatew
   };
 
   withGatewayState(detailedPlans, () => {
-    const callbacks: GatewayCallbacks = { onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} };
+    const callbacks: GatewayCallbacks = makeCallbacks();
     gatewayBusy.value = true;
     assertDisabled(GatewayView(callbacks));
     gatewayBusy.value = false;
@@ -750,7 +731,7 @@ test("Gateway Plans disables guarded actions when busy, stale, unknown, or gatew
 });
 
 test("Gateway Plans renders honest empty, offline, stale, and missing-quota-window states", () => {
-  const callbacks: GatewayCallbacks = { onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} };
+  const callbacks: GatewayCallbacks = makeCallbacks();
   withGatewayState({
     ...fresh,
     statusFreshness: "unknown",
@@ -912,7 +893,7 @@ function targetSteps(tree: unknown): VNode[] {
 
 test("Gateway Routes master-detail shows route facts and step-by-step target chain", () => {
   withRoutesState(detailedRoutes, () => {
-    const tree = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const tree = GatewayView(makeCallbacks());
     const html = renderer.renderToHtml(tree);
     const rows = routeRows(tree);
     const steps = targetSteps(tree);
@@ -979,11 +960,10 @@ test("Gateway Routes keeps the selected route across refresh, auto-refresh, and 
   withRoutesState(detailedRoutes, () => {
     let refreshes = 0;
     const selectedSections: GatewaySection[] = [];
-    const callbacks: GatewayCallbacks = {
+    const callbacks: GatewayCallbacks = makeCallbacks({
       onSelect: section => { selectedSections.push(section); },
-      onAction: async () => {},
       onRefresh: async () => { refreshes += 1; },
-    };
+    });
 
     const initial = GatewayView(callbacks);
     routeRows(initial)[1]?.props?.onClick?.({} as MouseEvent);
@@ -1031,7 +1011,7 @@ test("Gateway Routes keeps the selected route across refresh, auto-refresh, and 
 
 test("Gateway Routes distinguishes disabled routes and disabled targets visually and semantically", () => {
   withRoutesState(detailedRoutes, () => {
-    const tree = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const tree = GatewayView(makeCallbacks());
     const html = renderer.renderToHtml(tree);
     const rows = routeRows(tree);
     expect(rows[0]?.props?.["data-enabled"]).toBe("true");
@@ -1041,7 +1021,7 @@ test("Gateway Routes distinguishes disabled routes and disabled targets visually
     expect(targetSteps(tree)[1]?.props?.["data-enabled"]).toBe("false");
 
     rows[2]?.props?.onClick?.({} as MouseEvent);
-    const canary = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const canary = GatewayView(makeCallbacks());
     const canaryHtml = renderer.renderToHtml(canary);
     expect(canaryHtml).toContain("Disabled");
     expect(canaryHtml).toContain('class="gw-route-target is-disabled"');
@@ -1053,7 +1033,7 @@ test("Gateway Routes distinguishes disabled routes and disabled targets visually
 });
 
 test("Gateway Routes renders honest empty, offline, stale, and missing-target states", () => {
-  const callbacks: GatewayCallbacks = { onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} };
+  const callbacks: GatewayCallbacks = makeCallbacks();
 
   withRoutesState({
     ...fresh,
@@ -1128,7 +1108,7 @@ test("Gateway Overview keeps unknown, stale, off, and fresh empty states strictl
   const prevBusy = gatewayBusy.value;
   gatewaySection.value = "overview";
   gatewayBusy.value = false;
-  const callbacks: GatewayCallbacks = { onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} };
+  const callbacks: GatewayCallbacks = makeCallbacks();
 
   try {
     gatewaySnapshot.value = {
@@ -1184,7 +1164,7 @@ test("Gateway Overview keeps unknown, stale, off, and fresh empty states strictl
 });
 
 test("Local limits.windows remainingRatio renders accurately even when quotaFreshness is unknown or stale, while preserving remote/reset boundaries", () => {
-  const callbacks: GatewayCallbacks = { onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} };
+  const callbacks: GatewayCallbacks = makeCallbacks();
   const snapshot: GatewaySnapshot = {
     ...fresh,
     status: { enabled: true, listenAddr: ":23881", planCount: 4, healthyPlans: 3, routeCount: 1 },
@@ -1252,12 +1232,13 @@ test("Local limits.windows remainingRatio renders accurately even when quotaFres
     expect(localHtml).toContain("72% remaining");
     expect(localHtml).toContain("25% remaining");
     expect(localHtml).not.toContain("Quota unknown");
-    // Permission boundaries: local controls work, remote reset remains disabled when quotaFreshness !== "fresh"
+    // Permission boundaries: local controls work; unfetched remote quota hides reset count and redeem actions.
+    expect(localHtml).toContain("Reset coupon count unavailable");
     expect(namedButton(initial, "Refresh quotas")?.props?.disabled).toBe(false);
     expect(namedButton(initial, "Reset plan cooldown")?.props?.disabled).toBe(false);
     expect(namedButton(initial, "Disable key")?.props?.disabled).toBe(false);
     expect(namedButton(initial, "Reset key cooldown")?.props?.disabled).toBe(false);
-    expect(namedButton(initial, "Redeem quota reset · fiveHour")?.props?.disabled).toBe(true);
+    expect(namedButton(initial, "Redeem quota reset · fiveHour")).toBeUndefined();
 
     // 2. Local genuinely exhausted 0 with quotaFreshness: "unknown" -> Exhausted in list & detail
     expect(collectText(rows[1])).toContain("Daily · Exhausted");
@@ -1367,9 +1348,9 @@ function usageShareFills(tree: unknown): VNode[] {
 test("Gateway Usage window switcher exposes aria-pressed, disables when busy, and keeps selection across refreshes", () => {
   withUsageState(detailedUsage, () => {
     let refreshes = 0;
-    const callbacks: GatewayCallbacks = {
-      onSelect: () => {}, onAction: async () => {}, onRefresh: async () => { refreshes += 1; },
-    };
+    const callbacks: GatewayCallbacks = makeCallbacks({
+      onRefresh: async () => { refreshes += 1; },
+    });
 
     const initial = GatewayView(callbacks);
     const html = renderer.renderToHtml(initial);
@@ -1411,7 +1392,7 @@ test("Gateway Usage window switcher exposes aria-pressed, disables when busy, an
 
 test("Gateway Usage totals strip uses real production fields and — when totalTokens is zero", () => {
   withUsageState(detailedUsage, () => {
-    const tree = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const tree = GatewayView(makeCallbacks());
     const totals = findNodes(tree, n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"));
     expect(totals).toHaveLength(1);
     const text = collectText(totals[0]);
@@ -1435,7 +1416,7 @@ test("Gateway Usage totals strip uses real production fields and — when totalT
       },
     };
     gatewaySnapshot.value = zeroTokens;
-    const zeroText = collectText(findNodes(GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} }),
+    const zeroText = collectText(findNodes(GatewayView(makeCallbacks()),
       n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"))[0]);
     expect(zeroText).toContain("Cache hit rate");
     expect(zeroText).toContain("—");
@@ -1445,7 +1426,7 @@ test("Gateway Usage totals strip uses real production fields and — when totalT
 
 test("Gateway Usage breakdown table aligns real numbers and sizes share bars from actual token share", () => {
   withUsageState(detailedUsage, () => {
-    const tree = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const tree = GatewayView(makeCallbacks());
     const html = renderer.renderToHtml(tree);
     const table = findNodes(tree, n => n.type === "table" && String(n.props?.class ?? "").includes("gw-usage-table"));
     expect(table).toHaveLength(1);
@@ -1489,7 +1470,7 @@ test("Gateway Usage breakdown table aligns real numbers and sizes share bars fro
         ],
       },
     };
-    const fallback = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const fallback = GatewayView(makeCallbacks());
     expect(collectText(fallback)).toContain("Share of requests");
     expect(usageShareFills(fallback).map(f => (f.props?.style as { width?: string })?.width)).toEqual(["75%", "25%"]);
   });
@@ -1508,7 +1489,7 @@ test("Gateway Usage CSS constrains numeric columns and long identifiers without 
 });
 
 test("Gateway Usage renders honest empty, offline, stale, and window-mismatch states", () => {
-  const callbacks: GatewayCallbacks = { onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} };
+  const callbacks: GatewayCallbacks = makeCallbacks();
 
   withUsageState({
     ...fresh,
@@ -1555,11 +1536,9 @@ test("Gateway Usage renders honest empty, offline, stale, and window-mismatch st
 
 test("Gateway Plans Reset Bank distinguishes unsupported, 0 remaining, resetListError, and renders coupons, reminders, policy, history, and guards", () => {
   const actions: { kind: string; payload: unknown }[] = [];
-  const callbacks: GatewayCallbacks = {
-    onSelect: () => {},
+  const callbacks: GatewayCallbacks = makeCallbacks({
     onAction: async (kind, payload) => { actions.push({ kind, payload }); },
-    onRefresh: async () => {},
-  };
+  });
   const soonestAt = "2099-02-01T10:00:00Z";
   const laterAt = "2099-03-01T10:00:00Z";
   const soonestLabel = new Date(soonestAt).toLocaleString();
@@ -1789,7 +1768,7 @@ test("Gateway Overview attention summary includes reset guards, resetListError, 
     resetGuardsFreshness: "fresh",
   };
   try {
-    const text = collectText(GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} }));
+    const text = collectText(GatewayView(makeCallbacks()));
     expect(text).toContain("2 plans need attention");
     expect(text).toContain("1 reset guard");
     expect(text).toContain("1 quota reminder");
@@ -1798,4 +1777,115 @@ test("Gateway Overview attention summary includes reset guards, resetListError, 
     gatewaySnapshot.value = prevSnapshot;
     gatewaySection.value = prevSection;
   }
+});
+
+test("Gateway Plans ignores stale dry-run preview responses after Cancel, scope switch, or plan switch", async () => {
+  type Deferred = {
+    resolve: (value: { plan: string; scope: string; dryRun: boolean; redeemed: boolean; couponsAvailable: number; couponExpiresAt?: string }) => void;
+    reject: (reason: unknown) => void;
+  };
+  const pending: Deferred[] = [];
+  const callbacks = makeCallbacks({
+    onResetQuota: () => new Promise((resolve, reject) => {
+      pending.push({ resolve, reject });
+    }),
+  });
+  const fiveHourExpiry = "2099-05-01T10:00:00Z";
+  const weeklyExpiry = "2099-06-01T10:00:00Z";
+  const prevSnapshot = gatewaySnapshot.value;
+  const prevSection = gatewaySection.value;
+  const prevBusy = gatewayBusy.value;
+  const prevSelection = selectedPlanId.value;
+  gatewaySnapshot.value = detailedPlans;
+  gatewaySection.value = "plans";
+  gatewayBusy.value = false;
+  selectedPlanId.value = "";
+  clearResetPreview();
+  try {
+    // 1. Cancel while dry-run is in flight: late resolve must not reopen preview.
+    namedButton(GatewayView(callbacks), "Redeem quota reset · fiveHour")?.props?.onClick?.({} as MouseEvent);
+    expect(resetPreview.value?.loading).toBe(true);
+    namedButton(GatewayView(callbacks), "Cancel")?.props?.onClick?.({} as MouseEvent);
+    expect(resetPreview.value).toBeNull();
+    pending[0]?.resolve({
+      plan: "alpha", scope: "fiveHour", dryRun: true, redeemed: false, couponsAvailable: 2, couponExpiresAt: fiveHourExpiry,
+    });
+    await Promise.resolve();
+    expect(resetPreview.value).toBeNull();
+
+    // 2. Cancel while dry-run is in flight: late reject must not reopen preview with an error.
+    namedButton(GatewayView(callbacks), "Redeem quota reset · fiveHour")?.props?.onClick?.({} as MouseEvent);
+    namedButton(GatewayView(callbacks), "Cancel")?.props?.onClick?.({} as MouseEvent);
+    pending[1]?.reject(new Error("late failure"));
+    await Promise.resolve();
+    expect(resetPreview.value).toBeNull();
+
+    // 3. Switch scopes while first dry-run is in flight: older response must not overwrite newer preview.
+    namedButton(GatewayView(callbacks), "Redeem quota reset · fiveHour")?.props?.onClick?.({} as MouseEvent);
+    namedButton(GatewayView(callbacks), "Redeem quota reset · weekly")?.props?.onClick?.({} as MouseEvent);
+    pending[3]?.resolve({
+      plan: "alpha", scope: "weekly", dryRun: true, redeemed: false, couponsAvailable: 1, couponExpiresAt: weeklyExpiry,
+    });
+    await Promise.resolve();
+    expect(resetPreview.value?.scope).toBe("weekly");
+    expect(resetPreview.value?.result?.couponExpiresAt).toBe(weeklyExpiry);
+
+    pending[2]?.resolve({
+      plan: "alpha", scope: "fiveHour", dryRun: true, redeemed: false, couponsAvailable: 2, couponExpiresAt: fiveHourExpiry,
+    });
+    await Promise.resolve();
+    expect(resetPreview.value?.scope).toBe("weekly");
+    expect(resetPreview.value?.result?.couponExpiresAt).toBe(weeklyExpiry);
+    expect(resetPreview.value?.result?.couponsAvailable).toBe(1);
+
+    // 4. Switch plans while dry-run is in flight: late resolve must not reopen preview.
+    namedButton(GatewayView(callbacks), "Redeem quota reset · fiveHour")?.props?.onClick?.({} as MouseEvent);
+    planRows(GatewayView(callbacks))[1]?.props?.onClick?.({} as MouseEvent);
+    expect(resetPreview.value).toBeNull();
+    pending[4]?.resolve({
+      plan: "alpha", scope: "fiveHour", dryRun: true, redeemed: false, couponsAvailable: 2, couponExpiresAt: fiveHourExpiry,
+    });
+    await Promise.resolve();
+    expect(resetPreview.value).toBeNull();
+  } finally {
+    gatewaySnapshot.value = prevSnapshot;
+    gatewaySection.value = prevSection;
+    gatewayBusy.value = prevBusy;
+    selectedPlanId.value = prevSelection;
+    clearResetPreview();
+  }
+});
+
+test("Gateway Plans distinguishes missing remote quota snapshot from 0 remaining coupons", () => {
+  const snapshot: GatewaySnapshot = {
+    ...fresh,
+    plans: [
+      {
+        id: "unfetched", name: "Unfetched Plan", state: "ready",
+        quotaWindows: [], quotaFreshness: "unknown",
+        supportsReset: true, supportedResetScopes: ["fiveHour"],
+        resetsRemaining: 0,
+      },
+      {
+        id: "zero", name: "Zero Plan", state: "ready",
+        quotaWindows: [], quotaFreshness: "fresh",
+        supportsReset: true, supportedResetScopes: ["fiveHour"],
+        resets: [], resetsRemaining: 0,
+      },
+    ],
+  };
+
+  withGatewayState(snapshot, () => {
+    const unfetchedHtml = renderer.renderToHtml(GatewayView(makeCallbacks()));
+    expect(unfetchedHtml).toContain('data-reset-state="unavailable"');
+    expect(unfetchedHtml).toContain("Reset coupon count unavailable");
+    expect(unfetchedHtml).not.toContain("Reset coupons remaining: 0");
+    expect(unfetchedHtml).not.toContain("Quota reset unsupported");
+
+    selectedPlanId.value = "zero";
+    const zeroHtml = renderer.renderToHtml(GatewayView(makeCallbacks()));
+    expect(zeroHtml).toContain('data-reset-state="empty"');
+    expect(zeroHtml).toContain("Reset coupons remaining: 0");
+    expect(zeroHtml).not.toContain("Reset coupon count unavailable");
+  });
 });

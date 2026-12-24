@@ -53,7 +53,12 @@ test("navigation links use the icons for their native functions", () => {
   for (const view of Object.keys(views) as (keyof typeof views)[]) {
     expect(renderer.renderToHtml(ViewIcon({view}))).toContain(`href="#pearl-ico-${views[view]}"`);
   }
-  const html = renderer.renderToHtml(GatewayView({onSelect() {}, async onAction() {}, async onRefresh() {}}));
+  const html = renderer.renderToHtml(GatewayView({
+    onSelect() {},
+    async onAction() {},
+    async onResetQuota(plan, scope, dryRun) { return { plan, scope, dryRun, redeemed: false, couponsAvailable: 0 }; },
+    async onRefresh() {},
+  }));
   for (const [id, icon] of Object.entries({overview: "server", plans: "sliders", routes: "route", usage: "chart"})) {
     expect(html.split(`href="#gateway/${id}"`)[1].split("</a>")[0]).toContain(`href="#pearl-ico-${icon}"`);
   }

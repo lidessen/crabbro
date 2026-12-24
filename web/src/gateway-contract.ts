@@ -196,7 +196,7 @@ export interface GatewayActions {
 export interface GatewayCallbacks {
   onSelect(section: GatewaySection): void;
   onAction<K extends keyof GatewayActions>(kind: K, payload: GatewayActions[K]): Promise<void>;
-  onResetQuota?(plan: string, scope: string, dryRun: boolean): Promise<ResetQuotaResult>;
+  onResetQuota(plan: string, scope: string, dryRun: boolean): Promise<ResetQuotaResult>;
   onRefresh(): Promise<void>;
 }
 

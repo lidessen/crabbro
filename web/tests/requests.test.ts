@@ -189,7 +189,14 @@ describe("MeowJSX explicit string ARIA attributes", () => {
         },
         usageFreshness: "fresh",
       };
-      const callbacks = { onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} };
+      const callbacks = {
+        onSelect: () => {},
+        onAction: async () => {},
+        onResetQuota: async (plan: string, scope: string, dryRun: boolean) => ({
+          plan, scope, dryRun, redeemed: false, couponsAvailable: 0,
+        }),
+        onRefresh: async () => {},
+      };
 
       gatewaySection.value = "routes";
       const routesHtml = renderer.renderToHtml(GatewayView(callbacks));
