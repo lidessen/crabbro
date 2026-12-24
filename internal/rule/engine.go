@@ -185,6 +185,7 @@ type programCacheEntry struct {
 type programCache struct {
 	mu      sync.Mutex
 	max     int
+	compile func(name, src string, strict bool) (*goja.Program, error)
 	entries map[[32]byte]*list.Element
 	order   *list.List // front = most recently used, back = least recently used
 }
@@ -192,6 +193,7 @@ type programCache struct {
 func newProgramCache(max int) *programCache {
 	return &programCache{
 		max:     max,
+		compile: goja.Compile,
 		entries: make(map[[32]byte]*list.Element),
 		order:   list.New(),
 	}
@@ -214,7 +216,7 @@ func (c *programCache) get(script string) (*goja.Program, error) {
 		c.mu.Unlock()
 	}
 
-	prog, err := goja.Compile("", processed, false)
+	prog, err := c.compile("", processed, false)
 	if err != nil {
 		return nil, err
 	}
@@ -251,9 +253,20 @@ func (c *programCache) len() int {
 // callScript runs a Goja script and returns the raw result. The script text
 // is not an expression expansion site.
 func (e *RuleEngine) callScript(script string, req *shared.Request, body string, phase *Phase, timeout time.Duration) (ruleOutput, map[string]any, error) {
-	prog, err := defaultProgramCache.get(script)
+	return e.callScriptWithCache(defaultProgramCache, script, req, body, phase, timeout)
+}
+
+func (e *RuleEngine) callScriptWithCache(cache *programCache, script string, req *shared.Request, body string, phase *Phase, timeout time.Duration) (ruleOutput, map[string]any, error) {
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
+	prog, err := cache.get(script)
 	if err != nil {
 		return ruleOutput{}, nil, fmt.Errorf("script error: %v", err)
+	}
+	if timeout > 0 && time.Until(deadline) <= 0 {
+		return ruleOutput{}, nil, fmt.Errorf("script error: rule execution timeout")
 	}
 	vm := goja.New()
 	setupSandbox(vm)
@@ -263,7 +276,11 @@ func (e *RuleEngine) callScript(script string, req *shared.Request, body string,
 	}
 	var timer *time.Timer
 	if timeout > 0 {
-		timer = time.AfterFunc(timeout, func() {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return ruleOutput{}, nil, fmt.Errorf("script error: rule execution timeout")
+		}
+		timer = time.AfterFunc(remaining, func() {
 			vm.Interrupt("rule execution timeout")
 		})
 		defer timer.Stop()

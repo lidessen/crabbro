@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dop251/goja"
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
@@ -245,6 +246,59 @@ func TestCallScript_CachedProgramTimeoutAndRecovery(t *testing.T) {
 	if err != nil || !out.Match || outputs["ok"] != true {
 		t.Fatalf("recovery call after timeout failed: out=%+v outputs=%+v err=%v", out, outputs, err)
 	}
+}
+
+func TestCallScript_ColdMissCountsCompileAgainstTimeout(t *testing.T) {
+	e := NewRuleEngine()
+	req := newTestRequest()
+
+	t.Run("exhausted during compile", func(t *testing.T) {
+		cache := newProgramCache(4)
+		cache.compile = func(name, src string, strict bool) (*goja.Program, error) {
+			time.Sleep(60 * time.Millisecond)
+			return goja.Compile(name, src, strict)
+		}
+
+		script := `function rule(ctx) { return { match: true, actions: [{ type: "tag", params: { tags: ["late"] } }] }; }`
+		_, _, err := e.callScriptWithCache(cache, script, req, "", nil, 25*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "rule execution timeout") {
+			t.Fatalf("expected rule execution timeout when compile exhausts budget, got: %v", err)
+		}
+	})
+
+	t.Run("partial budget remains after compile", func(t *testing.T) {
+		cache := newProgramCache(4)
+		cache.compile = func(name, src string, strict bool) (*goja.Program, error) {
+			time.Sleep(80 * time.Millisecond)
+			return goja.Compile(name, src, strict)
+		}
+
+		// Spins for 80ms: exceeds the ~40ms left after compile on a cold miss,
+		// but succeeds within the full 120ms budget once the program is cached.
+		script := `
+			function rule(ctx) {
+				var end = Date.now() + 80;
+				while (Date.now() < end) {}
+				return { match: true, outputs: { ok: true } };
+			}
+		`
+
+		start := time.Now()
+		_, _, err := e.callScriptWithCache(cache, script, req, "", nil, 120*time.Millisecond)
+		elapsed := time.Since(start)
+		if err == nil || !strings.Contains(err.Error(), "rule execution timeout") {
+			t.Fatalf("expected timeout using remaining budget after compile, got: %v (elapsed=%v)", err, elapsed)
+		}
+		if elapsed >= 180*time.Millisecond {
+			t.Fatalf("cold miss exceeded combined compile+execution deadline budget: elapsed=%v", elapsed)
+		}
+
+		// Warm cache hit skips compilation and completes within the same 120ms timeout.
+		out, outputs, err := e.callScriptWithCache(cache, script, req, "", nil, 120*time.Millisecond)
+		if err != nil || !out.Match || outputs["ok"] != true {
+			t.Fatalf("expected warm hit to succeed within 120ms budget: out=%+v outputs=%+v err=%v", out, outputs, err)
+		}
+	})
 }
 
 func TestEvaluate_ConcurrentCachedExecution(t *testing.T) {
