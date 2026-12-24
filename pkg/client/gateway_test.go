@@ -265,8 +265,12 @@ targets:
 		t.Fatalf("ResetGatewayPlanCooldown: %v", err)
 	}
 	usage, err := c.GatewayUsage(ctx, "24h", "glm-coding")
-	if err != nil || usage.Window != "24h" {
+	if err != nil || usage.Window != "24h" || usage.Trend != nil {
 		t.Fatalf("GatewayUsage = %+v, err=%v", usage, err)
+	}
+	usageTrend, err := c.GatewayUsageWithTrend(ctx, "24h", "glm-coding")
+	if err != nil || usageTrend.Window != "24h" || usageTrend.Trend == nil || len(usageTrend.Trend.Current) != 48 || usageTrend.Trend.StepMs != 30*60*1000 {
+		t.Fatalf("GatewayUsageWithTrend = %+v, err=%v", usageTrend, err)
 	}
 	if complete, _, err := c.ReloadGateway(ctx); err != nil || !complete {
 		t.Fatalf("ReloadGateway = complete=%t, err=%v", complete, err)
@@ -281,5 +285,31 @@ targets:
 	// Delete secret.
 	if err := c.DeleteSecret(ctx, "glm_key"); err != nil {
 		t.Fatalf("DeleteSecret: %v", err)
+	}
+}
+
+func TestGatewayUsageTrendQueryAndOldDaemonFallback(t *testing.T) {
+	ctx := context.Background()
+	var gotInclude []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotInclude = append(gotInclude, r.URL.Query().Get("include"))
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"window":"1h","totals":{"requests":5,"errors":1,"totalTokens":1200,"retries":2},"buckets":[]}`)
+	}))
+	defer srv.Close()
+
+	c := New(Options{BaseURL: srv.URL})
+	if _, err := c.GatewayUsage(ctx, "1h", ""); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.GatewayUsageWithTrend(ctx, "1h", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotInclude) != 2 || gotInclude[0] != "" || gotInclude[1] != "trend" {
+		t.Fatalf("include params = %v, want [\"\", \"trend\"]", gotInclude)
+	}
+	if resp.Trend != nil || resp.Totals.Requests != 5 || resp.Totals.Retries != 2 || resp.Totals.TotalTokens != 1200 {
+		t.Fatalf("unexpected old daemon response: %+v", resp)
 	}
 }

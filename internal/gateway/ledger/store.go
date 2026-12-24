@@ -189,16 +189,154 @@ WHERE plan_id = ? AND ts >= ?`,
 	return requests, tokens, err
 }
 
+// TrendWindow defines the bucket count and width for a supported usage trend window.
+type TrendWindow struct {
+	Buckets int
+	Step    time.Duration
+}
+
+// LookupTrendWindow returns the bucket layout for supported usage trend windows.
+func LookupTrendWindow(window string) (TrendWindow, bool) {
+	switch window {
+	case "1h":
+		return TrendWindow{Buckets: 60, Step: time.Minute}, true
+	case "24h":
+		return TrendWindow{Buckets: 48, Step: 30 * time.Minute}, true
+	case "7d":
+		return TrendWindow{Buckets: 56, Step: 3 * time.Hour}, true
+	default:
+		return TrendWindow{}, false
+	}
+}
+
+type rowQueryer interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
 // Aggregate summarizes gateway accounting over [since, until] optionally filtered by plan.
 func (s *Store) Aggregate(window string, since, until time.Time, planFilter string) (shared.GatewayUsageResponse, error) {
+	return s.aggregate(s.db, window, since, until, false, planFilter)
+}
+
+// AggregateWithTrend summarizes gateway accounting over [until-window, until)
+// and populates equal-width current and optional previous trend buckets from a
+// single SQLite snapshot.
+func (s *Store) AggregateWithTrend(window string, until time.Time, planFilter string) (shared.GatewayUsageResponse, error) {
+	spec, ok := LookupTrendWindow(window)
+	if !ok {
+		return shared.GatewayUsageResponse{}, fmt.Errorf("trend is not supported for window %q", window)
+	}
+	stepMs := spec.Step.Milliseconds()
+	windowMs := int64(spec.Buckets) * stepMs
+	endMs := until.UTC().UnixMilli()
+	startMs := endMs - windowMs
+	since := time.UnixMilli(startMs).UTC()
+	end := time.UnixMilli(endMs).UTC()
+
+	resp := shared.GatewayUsageResponse{
+		Window:  window,
+		Since:   since,
+		Until:   end,
+		Buckets: []shared.GatewayUsageBucket{},
+	}
+	if s == nil || s.db == nil {
+		return resp, nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return resp, err
+	}
+	defer tx.Rollback()
+
+	resp, err = s.aggregate(tx, window, since, end, true, planFilter)
+	if err != nil {
+		return resp, err
+	}
+	trend, err := queryTrend(tx, spec, startMs, endMs, planFilter)
+	if err != nil {
+		return resp, err
+	}
+	resp.Trend = trend
+	return resp, nil
+}
+
+func queryTrend(q rowQueryer, spec TrendWindow, startMs, endMs int64, planFilter string) (*shared.GatewayUsageTrend, error) {
+	stepMs := spec.Step.Milliseconds()
+	windowMs := int64(spec.Buckets) * stepMs
+	prevStartMs := startMs - windowMs
+	totalBuckets := spec.Buckets * 2
+
+	query := `
+SELECT
+  CAST((ts - ?) / ? AS INTEGER) AS bucket_idx,
+  SUM(CASE WHEN is_retry = 0 THEN 1 ELSE 0 END),
+  SUM(CASE WHEN is_retry != 0 THEN 1 ELSE 0 END),
+  SUM(CASE WHEN status >= 400 OR error_kind != '' THEN 1 ELSE 0 END),
+  COALESCE(SUM(total_tokens), 0)
+FROM gateway_usage
+WHERE ts >= ? AND ts < ?`
+	args := []any{prevStartMs, stepMs, prevStartMs, endMs}
+	if planFilter != "" {
+		query += ` AND plan_id = ?`
+		args = append(args, planFilter)
+	}
+	query += ` GROUP BY bucket_idx`
+
+	rows, err := q.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	current := make([]shared.GatewayUsagePoint, spec.Buckets)
+	previous := make([]shared.GatewayUsagePoint, spec.Buckets)
+	hasPrevious := false
+
+	for rows.Next() {
+		var idx int
+		var pt shared.GatewayUsagePoint
+		if err := rows.Scan(&idx, &pt.Requests, &pt.Retries, &pt.Errors, &pt.TotalTokens); err != nil {
+			return nil, err
+		}
+		if idx < 0 || idx >= totalBuckets {
+			continue
+		}
+		if idx < spec.Buckets {
+			previous[idx] = pt
+			hasPrevious = true
+		} else {
+			current[idx-spec.Buckets] = pt
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	trend := &shared.GatewayUsageTrend{
+		StartMs: startMs,
+		StepMs:  stepMs,
+		Current: current,
+	}
+	if hasPrevious {
+		trend.Previous = previous
+	}
+	return trend, nil
+}
+
+func (s *Store) aggregate(queryer rowQueryer, window string, since, until time.Time, exclusiveUntil bool, planFilter string) (shared.GatewayUsageResponse, error) {
 	resp := shared.GatewayUsageResponse{
 		Window:  window,
 		Since:   since.UTC(),
 		Until:   until.UTC(),
 		Buckets: []shared.GatewayUsageBucket{},
 	}
-	if s == nil || s.db == nil {
+	if s == nil || s.db == nil || queryer == nil {
 		return resp, nil
+	}
+	upperOp := "<="
+	if exclusiveUntil {
+		upperOp = "<"
 	}
 	q := `
 SELECT
@@ -223,7 +361,7 @@ SELECT
   COALESCE(SUM(CASE WHEN gen_ms > 0 AND (output_tokens + CASE WHEN protocol = 'gemini' THEN reasoning_tokens ELSE 0 END) > 0 AND status >= 200 AND status < 300 AND error_kind = ''
     THEN gen_ms ELSE 0 END), 0)
 FROM gateway_usage
-WHERE ts >= ? AND ts <= ?`
+WHERE ts >= ? AND ts ` + upperOp + ` ?`
 	args := []any{since.UTC().UnixMilli(), until.UTC().UnixMilli()}
 	if planFilter != "" {
 		q += ` AND plan_id = ?`
@@ -231,7 +369,7 @@ WHERE ts >= ? AND ts <= ?`
 	}
 	q += ` GROUP BY plan_id, model`
 
-	rows, err := s.db.Query(q, args...)
+	rows, err := queryer.Query(q, args...)
 	if err != nil {
 		return resp, err
 	}

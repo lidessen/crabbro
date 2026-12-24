@@ -77,10 +77,10 @@ func TestGatewaySnapshotPartialAnswer(t *testing.T) {
 			case "/v1/gateway/routes":
 				http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
 			case "/v1/gateway/usage":
-				if req.URL.Query().Get("window") != "7d" {
-					t.Error("incorrect usage window")
+				if req.URL.Query().Get("window") != "7d" || req.URL.Query().Get("include") != "trend" {
+					t.Errorf("incorrect usage query: %s", req.URL.RawQuery)
 				}
-				fmt.Fprint(w, `{"window":"7d"}`)
+				fmt.Fprint(w, `{"window":"7d","totals":{"requests":3,"errors":1,"totalTokens":500,"retries":1}}`)
 			default:
 				http.NotFound(w, req)
 			}
@@ -92,6 +92,9 @@ func TestGatewaySnapshotPartialAnswer(t *testing.T) {
 	}
 	if !payload.Status.Enabled || payload.StatusFreshness != api.FreshnessFresh || payload.RoutesFreshness != api.FreshnessUnknown || payload.Usage.Window != "7d" {
 		t.Fatalf("unexpected partial answer: %+v", payload)
+	}
+	if payload.UsageFreshness != api.FreshnessFresh || payload.Usage.Trend != nil || payload.Usage.Totals.Requests != 3 || payload.Usage.Totals.TotalTokens != 500 {
+		t.Fatalf("expected graceful degradation without trend: %+v (%v)", payload.Usage, payload.UsageFreshness)
 	}
 	plan := payload.Plans[0]
 	if plan.State != api.PlanReady || plan.KeyState == nil || plan.KeyState.State != api.KeyReady || plan.QuotaWindows[0].State != api.QuotaCritical {
@@ -314,5 +317,45 @@ func TestGatewayResetQuotaDryRunAndConcreteErrors(t *testing.T) {
 	}
 	if err := b.GatewayAction("clearResetGuard", GatewayActionPayload{ID: "active"}); err == nil || !strings.Contains(err.Error(), "reset in progress") {
 		t.Fatalf("expected concrete guard error, got %v", err)
+	}
+}
+
+func TestGatewaySnapshotUsageTrendPassthrough(t *testing.T) {
+	b := &Bridge{ctx: context.Background(), client: client.New(client.Options{
+		BaseURL: "http://crabbrod.test",
+		Transport: bridgeTransport(func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.EscapedPath() {
+			case "/v1/gateway/status":
+				fmt.Fprint(w, `{"enabled":true}`)
+			case "/v1/gateway/plans":
+				fmt.Fprint(w, `{"plans":[]}`)
+			case "/v1/gateway/routes":
+				fmt.Fprint(w, `{"routes":[]}`)
+			case "/v1/gateway/usage":
+				if req.URL.Query().Get("window") != "1h" || req.URL.Query().Get("include") != "trend" {
+					t.Errorf("unexpected usage query: %s", req.URL.RawQuery)
+				}
+				fmt.Fprint(w, `{"window":"1h","totals":{"requests":4,"errors":1,"totalTokens":800,"retries":1},"buckets":[],"trend":{"startMs":1000,"stepMs":60000,"current":[{"requests":4,"errors":1,"totalTokens":800,"retries":1}]}}`)
+			default:
+				http.NotFound(w, req)
+			}
+		}),
+	})}
+	payload, err := b.GatewaySnapshot("1h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload.UsageFreshness != api.FreshnessFresh || payload.Usage.Trend == nil {
+		t.Fatalf("expected fresh usage with trend, got %+v (%v)", payload.Usage, payload.UsageFreshness)
+	}
+	if payload.Usage.Trend.StartMs != 1000 || payload.Usage.Trend.StepMs != 60000 || len(payload.Usage.Trend.Current) != 1 || payload.Usage.Trend.Previous != nil {
+		t.Fatalf("unexpected trend payload: %+v", payload.Usage.Trend)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"previous"`) {
+		t.Fatalf("expected previous omitted in snapshot JSON: %s", raw)
 	}
 }

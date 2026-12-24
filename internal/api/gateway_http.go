@@ -219,6 +219,15 @@ func (s *Server) handleGatewayRoutes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, gw.Routes())
 }
 
+func hasQueryInclude(raw, target string) bool {
+	for _, part := range strings.Split(raw, ",") {
+		if strings.TrimSpace(part) == target {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleGatewayUsage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, shared.ErrCodeBadRequest, "method not allowed")
@@ -229,6 +238,7 @@ func (s *Server) handleGatewayUsage(w http.ResponseWriter, r *http.Request) {
 		window = "24h"
 	}
 	plan := r.URL.Query().Get("plan")
+	includeTrend := hasQueryInclude(r.URL.Query().Get("include"), "trend")
 	gw := s.currentGateway()
 	if gw == nil {
 		writeJSON(w, http.StatusOK, shared.GatewayUsageResponse{
@@ -237,7 +247,15 @@ func (s *Server) handleGatewayUsage(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	resp, err := gw.Usage(window, plan)
+	var (
+		resp shared.GatewayUsageResponse
+		err  error
+	)
+	if includeTrend {
+		resp, err = gw.UsageWithTrend(window, plan)
+	} else {
+		resp, err = gw.Usage(window, plan)
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, err.Error())
 		return

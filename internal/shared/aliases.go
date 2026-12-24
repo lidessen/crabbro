@@ -85,6 +85,8 @@ type (
 	GatewayRouteStatus        = api.GatewayRouteStatus
 	GatewayRouteListResponse  = api.GatewayRouteListResponse
 	GatewayUsageBucket        = api.GatewayUsageBucket
+	GatewayUsagePoint         = api.GatewayUsagePoint
+	GatewayUsageTrend         = api.GatewayUsageTrend
 	GatewayUsageResponse      = api.GatewayUsageResponse
 	GatewayPolicyUsageBucket  = api.GatewayPolicyUsageBucket
 	GatewayPolicyUsageResponse = api.GatewayPolicyUsageResponse

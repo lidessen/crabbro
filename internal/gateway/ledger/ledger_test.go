@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -274,5 +275,209 @@ func TestRecentAttemptsBoundedAndOrdered(t *testing.T) {
 	entries, err := db.RecentAttempts(t.Context(), now.Add(-time.Minute), now, 3)
 	if err != nil || len(entries) != 3 || entries[0].OutputTokens != 2 || entries[1].OutputTokens != 1 || entries[2].OutputTokens != 3 {
 		t.Fatalf("entries %+v err %v", entries, err)
+	}
+}
+
+func TestAggregateWithTrendWindowsAndBoundaries(t *testing.T) {
+	end := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		window      string
+		wantBuckets int
+		wantStep    time.Duration
+	}{
+		{window: "1h", wantBuckets: 60, wantStep: time.Minute},
+		{window: "24h", wantBuckets: 48, wantStep: 30 * time.Minute},
+		{window: "7d", wantBuckets: 56, wantStep: 3 * time.Hour},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.window, func(t *testing.T) {
+			st, err := Open(filepath.Join(t.TempDir(), "usage.db"), 30*24*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+
+			stepMs := tc.wantStep.Milliseconds()
+			windowDur := time.Duration(tc.wantBuckets) * tc.wantStep
+			start := end.Add(-windowDur)
+			prevStart := start.Add(-windowDur)
+
+			entries := []UsageEntry{
+				// Outside previous window (excluded).
+				{Timestamp: prevStart.Add(-time.Millisecond), PlanID: "p1", Model: "m1", Status: 200, TotalTokens: 999},
+				// Exactly at prevStart -> previous[0].
+				{Timestamp: prevStart, PlanID: "p1", Model: "m1", Status: 200, TotalTokens: 11},
+				// End of previous[0] (1ms before bucket boundary).
+				{Timestamp: prevStart.Add(tc.wantStep - time.Millisecond), PlanID: "p1", Model: "m1", Status: 500, TotalTokens: 13},
+				// Exactly at start of previous[1].
+				{Timestamp: prevStart.Add(tc.wantStep), PlanID: "p1", Model: "m1", IsRetry: true, Status: 429, TotalTokens: 17},
+				// 1ms before current start -> previous[last].
+				{Timestamp: start.Add(-time.Millisecond), PlanID: "p1", Model: "m1", Status: 200, ErrorKind: "stream_error", TotalTokens: 19},
+				// Exactly at current start -> current[0] (must NOT appear in previous).
+				{Timestamp: start, PlanID: "p1", Model: "m1", Status: 200, TotalTokens: 100},
+				// 1ms before bucket 1 -> current[0].
+				{Timestamp: start.Add(tc.wantStep - time.Millisecond), PlanID: "p1", Model: "m1", IsRetry: true, Status: 200, TotalTokens: 50},
+				// Exactly at bucket 1 start -> current[1].
+				{Timestamp: start.Add(tc.wantStep), PlanID: "p1", Model: "m1", Status: 200, ErrorKind: "upstream_error", TotalTokens: 200},
+				// Middle bucket for another plan (excluded when filtering by p1).
+				{Timestamp: start.Add(10 * tc.wantStep), PlanID: "p2", Model: "m2", Status: 502, TotalTokens: 700},
+				// 1ms before exclusive end -> current[last].
+				{Timestamp: end.Add(-time.Millisecond), PlanID: "p1", Model: "m1", IsRetry: true, Status: 503, TotalTokens: 300},
+				// Exactly at exclusive end (excluded from both Totals and current).
+				{Timestamp: end, PlanID: "p1", Model: "m1", Status: 200, TotalTokens: 888},
+			}
+			for _, e := range entries {
+				if err := st.Record(e); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			got, err := st.AggregateWithTrend(tc.window, end, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Trend == nil {
+				t.Fatal("expected non-nil Trend")
+			}
+			if got.Trend.StartMs != start.UnixMilli() || got.Trend.StepMs != stepMs {
+				t.Fatalf("trend bounds = (%d, %d), want (%d, %d)", got.Trend.StartMs, got.Trend.StepMs, start.UnixMilli(), stepMs)
+			}
+			if got.Since.UnixMilli() != start.UnixMilli() || got.Until.UnixMilli() != end.UnixMilli() {
+				t.Fatalf("response bounds = (%d, %d), want (%d, %d)", got.Since.UnixMilli(), got.Until.UnixMilli(), start.UnixMilli(), end.UnixMilli())
+			}
+			if len(got.Trend.Current) != tc.wantBuckets {
+				t.Fatalf("len(current) = %d, want %d", len(got.Trend.Current), tc.wantBuckets)
+			}
+			if len(got.Trend.Previous) != tc.wantBuckets {
+				t.Fatalf("len(previous) = %d, want %d", len(got.Trend.Previous), tc.wantBuckets)
+			}
+
+			wantPrev0 := api.GatewayUsagePoint{Requests: 2, Errors: 1, TotalTokens: 24, Retries: 0}
+			wantPrev1 := api.GatewayUsagePoint{Requests: 0, Errors: 1, TotalTokens: 17, Retries: 1}
+			wantPrevLast := api.GatewayUsagePoint{Requests: 1, Errors: 1, TotalTokens: 19, Retries: 0}
+			if got.Trend.Previous[0] != wantPrev0 || got.Trend.Previous[1] != wantPrev1 || got.Trend.Previous[tc.wantBuckets-1] != wantPrevLast {
+				t.Fatalf("unexpected previous boundary buckets: [0]=%+v [1]=%+v [last]=%+v",
+					got.Trend.Previous[0], got.Trend.Previous[1], got.Trend.Previous[tc.wantBuckets-1])
+			}
+
+			wantCur0 := api.GatewayUsagePoint{Requests: 1, Errors: 0, TotalTokens: 150, Retries: 1}
+			wantCur1 := api.GatewayUsagePoint{Requests: 1, Errors: 1, TotalTokens: 200, Retries: 0}
+			wantCur10 := api.GatewayUsagePoint{Requests: 1, Errors: 1, TotalTokens: 700, Retries: 0}
+			wantCurLast := api.GatewayUsagePoint{Requests: 0, Errors: 1, TotalTokens: 300, Retries: 1}
+			if got.Trend.Current[0] != wantCur0 || got.Trend.Current[1] != wantCur1 || got.Trend.Current[10] != wantCur10 || got.Trend.Current[tc.wantBuckets-1] != wantCurLast {
+				t.Fatalf("unexpected current boundary buckets: [0]=%+v [1]=%+v [10]=%+v [last]=%+v",
+					got.Trend.Current[0], got.Trend.Current[1], got.Trend.Current[10], got.Trend.Current[tc.wantBuckets-1])
+			}
+
+			// Sum of current buckets must match Totals exactly.
+			var sum api.GatewayUsagePoint
+			for _, pt := range got.Trend.Current {
+				sum.Requests += pt.Requests
+				sum.Errors += pt.Errors
+				sum.TotalTokens += pt.TotalTokens
+				sum.Retries += pt.Retries
+			}
+			wantSum := api.GatewayUsagePoint{
+				Requests:    got.Totals.Requests,
+				Errors:      got.Totals.Errors,
+				TotalTokens: got.Totals.TotalTokens,
+				Retries:     got.Totals.Retries,
+			}
+			if sum != wantSum {
+				t.Fatalf("sum(current) = %+v, Totals = %+v", sum, wantSum)
+			}
+
+			// Plan filter applies consistently to Totals, current, and previous.
+			filtered, err := st.AggregateWithTrend(tc.window, end, "p2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filtered.Totals.Requests != 1 || filtered.Totals.TotalTokens != 700 {
+				t.Fatalf("filtered totals = %+v", filtered.Totals)
+			}
+			if filtered.Trend == nil || filtered.Trend.Previous != nil {
+				t.Fatalf("expected previous omitted for p2 (no prior records), got %+v", filtered.Trend)
+			}
+		})
+	}
+}
+
+func TestAggregateWithTrendEmptyAndPreviousOmission(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "usage.db"), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	end := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	// Completely empty DB: current has 60 zero points, previous is omitted in JSON.
+	empty, err := st.AggregateWithTrend("1h", end, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.Trend == nil || len(empty.Trend.Current) != 60 || empty.Trend.Previous != nil {
+		t.Fatalf("unexpected empty trend: %+v", empty.Trend)
+	}
+	raw, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	trendMap, ok := decoded["trend"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing trend object in JSON: %s", raw)
+	}
+	if _, hasPrev := trendMap["previous"]; hasPrev {
+		t.Fatalf("expected previous key to be omitted in JSON: %s", raw)
+	}
+
+	// Verify zero fields on UsagePoint are explicitly serialized.
+	currentArr := trendMap["current"].([]any)
+	pt0 := currentArr[0].(map[string]any)
+	for _, key := range []string{"requests", "errors", "totalTokens", "retries"} {
+		if _, exists := pt0[key]; !exists {
+			t.Fatalf("expected UsagePoint field %q to be serialized: %v", key, pt0)
+		}
+	}
+
+	// Previous period has only a zero-token retry record: previous MUST be included.
+	if err := st.Record(UsageEntry{
+		Timestamp: end.Add(-90 * time.Minute),
+		PlanID:    "p1",
+		Model:     "m1",
+		Status:    200,
+		IsRetry:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prevOnly, err := st.AggregateWithTrend("1h", end, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prevOnly.Totals.Requests != 0 || prevOnly.Totals.Retries != 0 || prevOnly.Totals.TotalTokens != 0 {
+		t.Fatalf("expected zero current totals, got %+v", prevOnly.Totals)
+	}
+	if prevOnly.Trend == nil || len(prevOnly.Trend.Previous) != 60 {
+		t.Fatalf("expected 60 previous points for prior retry row, got %+v", prevOnly.Trend)
+	}
+	if prevOnly.Trend.Previous[30].Retries != 1 || prevOnly.Trend.Previous[30].Requests != 0 {
+		t.Fatalf("unexpected previous[30]: %+v", prevOnly.Trend.Previous[30])
+	}
+
+	// Unsupported window returns an error.
+	if _, err := st.AggregateWithTrend("5h", end, ""); err == nil {
+		t.Fatal("expected error for unsupported trend window 5h")
+	}
+
+	// Nil store degrades gracefully without panicking or emitting trend.
+	var nilStore *Store
+	nilResp, err := nilStore.AggregateWithTrend("24h", end, "")
+	if err != nil || nilResp.Trend != nil || nilResp.Buckets == nil {
+		t.Fatalf("unexpected nil store response: %+v, err=%v", nilResp, err)
 	}
 }

@@ -201,6 +201,68 @@ targets:
 	if w.Code != http.StatusOK {
 		t.Fatalf("usage = %d: %s", w.Code, w.Body.String())
 	}
+	if strings.Contains(w.Body.String(), `"trend"`) {
+		t.Fatalf("default usage response should omit trend: %s", w.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/gateway/usage?window=24h&include=foo", nil)
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"trend"`) {
+		t.Fatalf("unrelated include should omit trend: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	for _, tc := range []struct {
+		query       string
+		wantWindow  string
+		wantBuckets int
+		wantStepMs  int64
+	}{
+		{query: "include=trend", wantWindow: "24h", wantBuckets: 48, wantStepMs: 30 * 60 * 1000},
+		{query: "window=1h&include=trend", wantWindow: "1h", wantBuckets: 60, wantStepMs: 60 * 1000},
+		{query: "window=24h&include=foo,trend", wantWindow: "24h", wantBuckets: 48, wantStepMs: 30 * 60 * 1000},
+		{query: "window=7d&include=trend", wantWindow: "7d", wantBuckets: 56, wantStepMs: 3 * 60 * 60 * 1000},
+	} {
+		req = httptest.NewRequest(http.MethodGet, "/v1/gateway/usage?"+tc.query, nil)
+		w = httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("usage(%s) = %d: %s", tc.query, w.Code, w.Body.String())
+		}
+		var usage shared.GatewayUsageResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &usage); err != nil {
+			t.Fatalf("decode usage(%s): %v", tc.query, err)
+		}
+		if usage.Window != tc.wantWindow || usage.Trend == nil || len(usage.Trend.Current) != tc.wantBuckets || usage.Trend.StepMs != tc.wantStepMs {
+			t.Fatalf("unexpected trend for %s: %+v", tc.query, usage)
+		}
+		if usage.Trend.Previous != nil {
+			t.Fatalf("expected previous omitted with no prior records for %s: %+v", tc.query, usage.Trend)
+		}
+	}
+
+	// Unsupported window still works without include=trend, but is rejected with include=trend.
+	req = httptest.NewRequest(http.MethodGet, "/v1/gateway/usage?window=5h", nil)
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("usage(5h) = %d: %s", w.Code, w.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/v1/gateway/usage?window=5h&include=trend", nil)
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("usage(5h, trend) = %d, want 400: %s", w.Code, w.Body.String())
+	}
+
+	// Disabled gateway degrades gracefully with totals only and no trend.
+	s.SetGateway(nil)
+	req = httptest.NewRequest(http.MethodGet, "/v1/gateway/usage?window=24h&include=trend", nil)
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"trend"`) {
+		t.Fatalf("nil gateway usage(trend) = %d: %s", w.Code, w.Body.String())
+	}
 }
 
 func TestGatewayQuotaResetEndpoint(t *testing.T) {

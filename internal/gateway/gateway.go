@@ -798,6 +798,21 @@ func (g *Gateway) Usage(window, planFilter string) (shared.GatewayUsageResponse,
 	return g.Ledger.Aggregate(window, since, until, planFilter)
 }
 
+// UsageWithTrend returns usage totals together with equal-width trend buckets
+// for supported overview windows (1h, 24h, 7d).
+func (g *Gateway) UsageWithTrend(window, planFilter string) (shared.GatewayUsageResponse, error) {
+	if window == "" {
+		window = "24h"
+	}
+	if _, ok := ledger.LookupTrendWindow(window); !ok {
+		return shared.GatewayUsageResponse{}, fmt.Errorf("trend is not supported for window %q", window)
+	}
+	// Advance by one millisecond so rows recorded at the current millisecond fall
+	// inside the half-open [since, until) window.
+	until := time.Now().UTC().Truncate(time.Millisecond).Add(time.Millisecond)
+	return g.Ledger.AggregateWithTrend(window, until, planFilter)
+}
+
 // PolicyUsage returns the read-only abstract (policy_id, bucket_key) usage view.
 func (g *Gateway) PolicyUsage() shared.GatewayPolicyUsageResponse {
 	out := shared.GatewayPolicyUsageResponse{Buckets: []shared.GatewayPolicyUsageBucket{}}

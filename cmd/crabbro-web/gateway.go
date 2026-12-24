@@ -301,7 +301,7 @@ func (b *Bridge) GatewaySnapshot(window string) (GatewayPayload, error) {
 		}
 	})
 	wg.Go(func() {
-		usage, err := b.client.GatewayUsage(b.ctx, window, "")
+		usage, err := b.client.GatewayUsageWithTrend(b.ctx, window, "")
 		p.Usage, p.UsageFreshness = usage, api.FreshnessUnknown.AfterFetch(err == nil)
 	})
 	wg.Go(func() {

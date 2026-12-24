@@ -400,6 +400,23 @@ type GatewayUsageBucket struct {
 	AvgTokensPerSec  float64 `json:"avgTokensPerSec,omitempty"`
 }
 
+// GatewayUsagePoint summarizes gateway accounting for one time bucket in a usage trend.
+type GatewayUsagePoint struct {
+	Requests    int64 `json:"requests"`
+	Errors      int64 `json:"errors"`
+	TotalTokens int64 `json:"totalTokens"`
+	Retries     int64 `json:"retries"`
+}
+
+// GatewayUsageTrend holds equal-width ascending time buckets for the current
+// usage window and, when records exist, the immediately preceding window.
+type GatewayUsageTrend struct {
+	StartMs  int64               `json:"startMs"`
+	StepMs   int64               `json:"stepMs"`
+	Current  []GatewayUsagePoint `json:"current"`
+	Previous []GatewayUsagePoint `json:"previous,omitempty"`
+}
+
 // GatewayUsageResponse is returned by GET /v1/gateway/usage.
 type GatewayUsageResponse struct {
 	Window  string               `json:"window"`
@@ -407,6 +424,7 @@ type GatewayUsageResponse struct {
 	Until   time.Time            `json:"until"`
 	Totals  GatewayUsageBucket   `json:"totals"`
 	Buckets []GatewayUsageBucket `json:"buckets"`
+	Trend   *GatewayUsageTrend   `json:"trend,omitempty"`
 }
 
 // GatewayPolicyUsageBucket reports one abstract (policy_id, bucket_key) bucket

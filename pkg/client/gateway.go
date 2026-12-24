@@ -104,12 +104,25 @@ func (c *Client) ListGatewayProviders(ctx context.Context) ([]api.GatewayProvide
 
 // GatewayUsage is GET /v1/gateway/usage.
 func (c *Client) GatewayUsage(ctx context.Context, window, plan string) (api.GatewayUsageResponse, error) {
+	return c.gatewayUsage(ctx, window, plan, false)
+}
+
+// GatewayUsageWithTrend is GET /v1/gateway/usage with include=trend.
+// Older daemons that ignore the query parameter return totals without Trend.
+func (c *Client) GatewayUsageWithTrend(ctx context.Context, window, plan string) (api.GatewayUsageResponse, error) {
+	return c.gatewayUsage(ctx, window, plan, true)
+}
+
+func (c *Client) gatewayUsage(ctx context.Context, window, plan string, includeTrend bool) (api.GatewayUsageResponse, error) {
 	q := url.Values{}
 	if window != "" {
 		q.Set("window", window)
 	}
 	if plan != "" {
 		q.Set("plan", plan)
+	}
+	if includeTrend {
+		q.Set("include", "trend")
 	}
 	path := "/v1/gateway/usage"
 	if enc := q.Encode(); enc != "" {
