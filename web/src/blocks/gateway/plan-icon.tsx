@@ -34,10 +34,12 @@ function mergeClasses(...values: (string | undefined)[]): string {
  * - Renders inline SVG using `currentColor` with no badge/plate background so
  *   icons stay legible across both light and dark themes.
  * - Makes zero network calls and references no external URLs.
- * - Resolves strictly by exact official endpoint host; falls back to
- *   conservative plan ID matching ONLY when endpoints are absent/empty.
- * - Falls back to Crabbro's existing neutral gateway icon (`#pearl-ico-server`)
- *   for unrecognized, custom, spoofed, conflicting, or glyph-less plans.
+ * - Resolves via authoritative `provider` metadata first, then exact official
+ *   endpoint host, and falls back to conservative plan ID matching only when
+ *   provider metadata is omitted and endpoints are absent or protocol-only.
+ * - Covers every built-in `PlanProviderId` with a dedicated brand glyph and
+ *   falls back to Crabbro's neutral gateway icon (`#pearl-ico-server`) for
+ *   unrecognized, custom, spoofed, or conflicting plans.
  */
 export function PlanIcon({ plan, id, size = 16, className, title }: PlanIconProps) {
   const provider: PlanProviderId | null = resolvePlanProvider({ plan, id });

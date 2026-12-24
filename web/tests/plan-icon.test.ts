@@ -364,9 +364,17 @@ test("every official glyph carries direct provenance, MIT notice, exact SVG attr
     "vercel",
     "xiaomi",
   ];
+  const officialBrandMarkProviders: readonly PlanProviderId[] = ["typesafe"];
 
+  const allProviders = Object.keys(PLAN_PROVIDERS) as PlanProviderId[];
   const glyphEntries = Object.entries(PLAN_ICON_GLYPHS) as [PlanProviderId, NonNullable<(typeof PLAN_ICON_GLYPHS)[PlanProviderId]>][];
-  expect(glyphEntries.length).toBe(lobeProviders.length + simpleIconProviders.length);
+  expect(glyphEntries.length).toBe(allProviders.length);
+  expect(glyphEntries.length).toBe(
+    lobeProviders.length + simpleIconProviders.length + officialBrandMarkProviders.length,
+  );
+  for (const provider of allProviders) {
+    expect(PLAN_ICON_GLYPHS[provider]).toBeDefined();
+  }
 
   for (const [provider, glyph] of glyphEntries) {
     expect(PLAN_PROVIDERS[provider]).toBeDefined();
@@ -389,10 +397,16 @@ test("every official glyph carries direct provenance, MIT notice, exact SVG attr
       expect(glyph.source).toMatch(/^https:\/\/github\.com\/lobehub\/lobe-icons\/blob\/master\/packages\/static-svg\/icons\/[a-z0-9-]+\.svg$/);
       expect(glyph.fillRule).toBe("evenodd");
       expect(html).toContain('fill-rule="evenodd"');
-    } else {
-      expect(simpleIconProviders).toContain(provider);
+    } else if (simpleIconProviders.includes(provider)) {
       expect(glyph.license).toBe("CC0-1.0");
       expect(glyph.source).toMatch(/^https:\/\/github\.com\/simple-icons\/simple-icons\/blob\/develop\/icons\/[a-z0-9-]+\.svg$/);
+    } else {
+      expect(officialBrandMarkProviders).toContain(provider);
+      expect(glyph.source).toBe("https://typesafe.ai/");
+      expect(glyph.license).not.toMatch(/\bMIT\b|\bCC0\b/i);
+      expect(glyph.license).toMatch(/TypeSafe/i);
+      expect(glyph.fillRule).toBe("evenodd");
+      expect(html).toContain('fill-rule="evenodd"');
     }
 
     // Strictly offline and monochrome (no URLs, embedded images, hex/rgb/hsl colors, or plate backgrounds).
@@ -412,6 +426,12 @@ test("every official glyph carries direct provenance, MIT notice, exact SVG attr
   const kimiHtml = renderer.renderToHtml(PlanIcon({ id: "kimi" }));
   expect((kimiHtml.match(/<path /g) ?? []).length).toBe(2);
   expect(kimiHtml).not.toContain("<circle");
+  const typesafeHtml = renderer.renderToHtml(PlanIcon({ id: "typesafe" }));
+  expect(typesafeHtml).toContain('class="gw-plan-icon is-typesafe"');
+  expect(typesafeHtml).toContain('data-provider="typesafe"');
+  expect(typesafeHtml).toContain('clip-rule="evenodd"');
+  expect(typesafeHtml).toContain('transform="translate(3.7565 0)"');
+  expect(typesafeHtml).not.toContain("#pearl-ico-server");
 });
 
 test("PlanIcon supports custom size/className, decorative defaults, and neutral fallback", () => {
@@ -437,11 +457,20 @@ test("PlanIcon supports custom size/className, decorative defaults, and neutral 
   expect(unknownFallback).toContain('width="18"');
   expect(unknownFallback).toContain('height="18"');
 
-  // Recognized preset without an official monochrome static SVG in Lobe Icons falls back cleanly to neutral server icon.
-  const typesafeFallback = renderer.renderToHtml(PlanIcon({ id: "typesafe" }));
-  expect(typesafeFallback).toContain('class="gw-plan-icon is-fallback"');
-  expect(typesafeFallback).toContain('data-provider="typesafe"');
-  expect(typesafeFallback).toContain('href="#pearl-ico-server"');
+  // TypeSafe now renders its official monochrome brand glyph rather than the neutral fallback.
+  const typesafeIcon = renderer.renderToHtml(
+    PlanIcon({ plan: makePlan({ id: "typesafe-prod", endpoints: ["https://api.typesafe.ai"] }) }),
+  );
+  expect(typesafeIcon).toContain('class="gw-plan-icon is-typesafe"');
+  expect(typesafeIcon).toContain('data-provider="typesafe"');
+  expect(typesafeIcon).toContain('fill="currentColor"');
+  expect(typesafeIcon).not.toContain("#pearl-ico-server");
+
+  // Truly unrecognized plans still render the neutral fallback icon.
+  const trulyUnknown = renderer.renderToHtml(PlanIcon({ id: "custom-relay-prod" }));
+  expect(trulyUnknown).toContain('class="gw-plan-icon is-fallback"');
+  expect(trulyUnknown).toContain('data-provider="unknown"');
+  expect(trulyUnknown).toContain('href="#pearl-ico-server"');
 });
 
 test("GatewayPlans renders PlanIcon in list rows (16px) and detail header (18px) with safe fallbacks", () => {
