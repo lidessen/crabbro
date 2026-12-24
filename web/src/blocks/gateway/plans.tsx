@@ -243,7 +243,7 @@ function PlanDetail({ plan, disabled, actions }: {
           <h2 class="gw-heading">{plan.name}</h2>
           <StateBadge state={plan.state} />
         </div>
-        {plan.description ? <p class="gw-subline">{plan.description}</p> : null}
+        {plan.description ? <p class="gw-plan-description">{plan.description}</p> : null}
         {plan.lastQuotaError ? (
           <p class="gw-plan-error" role="alert">{plan.lastQuotaError}</p>
         ) : null}

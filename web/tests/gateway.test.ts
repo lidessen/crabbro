@@ -434,6 +434,8 @@ test("gateway.css scopes all selectors under #cb-pearl and uses only allowed tok
   const allowedVars = new Set([
     "--ink", "--muted", "--soft", "--surface", "--lift", "--sel",
     "--line", "--aqua", "--bad", "--edge", "--font", "--mono",
+    "--glass-quiet", "--highlight", "--shadow-rest", "--shadow-active",
+    "--accent-soft", "--ink-disabled", "--focus", "--mark",
   ]);
   for (const [, name] of stripped.matchAll(/var\((--[a-z0-9-]+)\)/g)) {
     expect(allowedVars.has(name)).toBe(true);

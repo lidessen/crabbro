@@ -121,36 +121,38 @@ export function GatewayUsage({ data, actions, busy }: {
           </div>
           {buckets.length === 0
             ? <p class="gw-empty">{emptyAnswer("Usage buckets", data.usageFreshness, gatewayOff)}</p>
-            : <table class="gw-usage-table">
-              <thead>
-                <tr>
-                  <th scope="col" class="gw-usage-col-plan">Plan</th>
-                  <th scope="col" class="gw-usage-col-model">Model</th>
-                  <th scope="col" class="gw-usage-col-num">Requests</th>
-                  <th scope="col" class="gw-usage-col-num">Errors</th>
-                  <th scope="col" class="gw-usage-col-num">Tokens</th>
-                  <th scope="col" class="gw-usage-col-share">Share</th>
-                </tr>
-              </thead>
-              <tbody>
-                {buckets.map((bucket, index) => {
-                  const shareValue = shareTotal > 0
-                    ? nonNegative(shareBasis === "tokens" ? bucket.totalTokens : bucket.requests) / shareTotal
-                    : 0;
-                  const share = Math.min(1, shareValue);
-                  return (
-                    <tr key={`${bucket.plan}-${bucket.model}-${index}`}>
-                      <td class="gw-usage-cell-plan"><span class="gw-usage-truncate" title={bucket.plan}>{bucket.plan}</span></td>
-                      <td class="gw-usage-cell-model"><code class="gw-usage-truncate is-mono" title={bucket.model}>{bucket.model}</code></td>
-                      <td class="gw-usage-cell-num">{count.format(nonNegative(bucket.requests))}</td>
-                      <td class="gw-usage-cell-num">{count.format(nonNegative(bucket.errors))}</td>
-                      <td class="gw-usage-cell-num">{count.format(nonNegative(bucket.totalTokens))}</td>
-                      <td class="gw-usage-col-share"><ShareBar share={share} /></td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>}
+            : <div class="gw-usage-table-wrap">
+              <table class="gw-usage-table">
+                <thead>
+                  <tr>
+                    <th scope="col" class="gw-usage-col-plan">Plan</th>
+                    <th scope="col" class="gw-usage-col-model">Model</th>
+                    <th scope="col" class="gw-usage-col-num">Requests</th>
+                    <th scope="col" class="gw-usage-col-num">Errors</th>
+                    <th scope="col" class="gw-usage-col-num">Tokens</th>
+                    <th scope="col" class="gw-usage-col-share">Share</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {buckets.map((bucket, index) => {
+                    const shareValue = shareTotal > 0
+                      ? nonNegative(shareBasis === "tokens" ? bucket.totalTokens : bucket.requests) / shareTotal
+                      : 0;
+                    const share = Math.min(1, shareValue);
+                    return (
+                      <tr key={`${bucket.plan}-${bucket.model}-${index}`}>
+                        <td class="gw-usage-cell-plan"><span class="gw-usage-truncate" title={bucket.plan}>{bucket.plan}</span></td>
+                        <td class="gw-usage-cell-model"><code class="gw-usage-truncate is-mono" title={bucket.model}>{bucket.model}</code></td>
+                        <td class="gw-usage-cell-num">{count.format(nonNegative(bucket.requests))}</td>
+                        <td class="gw-usage-cell-num">{count.format(nonNegative(bucket.errors))}</td>
+                        <td class="gw-usage-cell-num">{count.format(nonNegative(bucket.totalTokens))}</td>
+                        <td class="gw-usage-col-share"><ShareBar share={share} /></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>}
         </section>
       </div>
     );
