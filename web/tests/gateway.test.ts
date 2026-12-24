@@ -9,6 +9,7 @@ import { emptySnapshot, snapshot } from "../src/data";
 import { emptyAnswer, mergeGateway, type GatewayCallbacks, type GatewaySection, type GatewaySnapshot } from "../src/gateway-contract";
 import { gatewayBusy, gatewayLoading, gatewaySnapshot } from "../src/gateway-store";
 import { selectedPlanId } from "../src/blocks/gateway/plans";
+import { selectedRouteId } from "../src/blocks/gateway/routes";
 import { gatewaySection, parseView } from "../src/navigation";
 
 const renderer = createWebRenderer(createRuntime());
@@ -767,5 +768,287 @@ test("Gateway Plans renders honest empty, offline, stale, and missing-quota-wind
     expect(html).toContain(">Unknown<");
     expect(html).toContain("Billing: Unspecified");
     expect(html).not.toContain("% remaining");
+  });
+});
+
+const detailedRoutes: GatewaySnapshot = {
+  ...fresh,
+  routes: [
+    {
+      id: "r-coding",
+      name: "coding-main",
+      family: "anthropic",
+      preset: "quality-cache-quota",
+      priority: 10,
+      protocols: ["anthropic-messages", "openai-responses"],
+      enabled: true,
+      fallback: true,
+      targets: [
+        {
+          plan: "anthropic-pro",
+          model: "claude-sonnet-4-5",
+          endpointProtocol: "anthropic-messages",
+          priority: 100,
+          whenTier: ["reasoning", "coding"],
+          enabled: true,
+        },
+        {
+          plan: "bedrock-us-east",
+          model: "us.anthropic.claude-sonnet-4-5-v1",
+          endpointProtocol: "bedrock-converse",
+          priority: 80,
+          whenTier: ["coding", "fallback"],
+          enabled: false,
+        },
+        {
+          plan: "vertex-eu",
+          model: "claude-sonnet-4-5@20250929",
+          priority: 60,
+          enabled: true,
+        },
+      ],
+    },
+    {
+      id: "r-empty",
+      name: "empty-route",
+      family: "",
+      priority: 30,
+      enabled: true,
+      fallback: false,
+      targets: null,
+    },
+    {
+      id: "r-canary",
+      name: "experimental-canary",
+      family: "anthropic",
+      preset: "canary",
+      priority: 5,
+      protocols: ["anthropic-messages"],
+      enabled: false,
+      fallback: false,
+      targets: [
+        {
+          plan: "bedrock-us-east",
+          model: "us.anthropic.claude-haiku-4-5-v1",
+          endpointProtocol: "bedrock-converse",
+          priority: 50,
+          enabled: false,
+        },
+      ],
+    },
+  ],
+};
+
+function withRoutesState<T>(snapshot: GatewaySnapshot, run: () => T): T {
+  const prevSnapshot = gatewaySnapshot.value;
+  const prevSection = gatewaySection.value;
+  const prevBusy = gatewayBusy.value;
+  const prevSelection = selectedRouteId.value;
+  gatewaySnapshot.value = snapshot;
+  gatewaySection.value = "routes";
+  gatewayBusy.value = false;
+  selectedRouteId.value = "";
+  try {
+    return run();
+  } finally {
+    gatewaySnapshot.value = prevSnapshot;
+    gatewaySection.value = prevSection;
+    gatewayBusy.value = prevBusy;
+    selectedRouteId.value = prevSelection;
+  }
+}
+
+function routeRows(tree: unknown): VNode[] {
+  return findNodes(tree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-route-row"));
+}
+
+function targetSteps(tree: unknown): VNode[] {
+  return findNodes(tree, n => n.type === "li" && String(n.props?.class ?? "").includes("gw-route-target"));
+}
+
+test("Gateway Routes master-detail shows route facts and step-by-step target chain", () => {
+  withRoutesState(detailedRoutes, () => {
+    const tree = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const html = renderer.renderToHtml(tree);
+    const rows = routeRows(tree);
+    const steps = targetSteps(tree);
+
+    expect(html).toContain('class="gw-routes"');
+    expect(html).toContain('class="gw-routes-list"');
+    expect(html).toContain('class="gw-routes-detail"');
+    expect(html).toContain("2/3 enabled");
+    expect(rows).toHaveLength(3);
+    expect(String(rows[0]?.props?.class)).toContain("is-selected");
+    expect(rows[0]?.props?.["aria-expanded"]).toBe("false");
+    expect(rows[1]?.props?.["aria-expanded"]).toBe("false");
+    expect(collectText(rows[0])).toContain("coding-main");
+    expect(collectText(rows[0])).toContain("Priority 10");
+    expect(collectText(rows[0])).toContain("3 targets");
+    expect(collectText(rows[0])).toContain("anthropic-messages, openai-responses");
+    expect(collectText(rows[0])).toContain("Fallback");
+    expect(collectText(rows[0])).toContain("quality-cache-quota");
+    expect(collectText(rows[1])).toContain("0 targets");
+
+    const text = collectText(tree);
+    expect(text).toContain("Target Chain");
+    expect(text).toContain("First match → fallback");
+    expect(text).toContain("Preset");
+    expect(text).toContain("quality-cache-quota");
+    expect(text).toContain("Fallback");
+    expect(text).toContain("Fallback candidates configured");
+    expect(text).toContain("anthropic");
+    expect(steps).toHaveLength(3);
+
+    const first = collectText(steps[0]);
+    expect(first).toContain("Step 1 of 3");
+    expect(first).toContain("Plan");
+    expect(first).toContain("anthropic-pro");
+    expect(first).toContain("Model");
+    expect(first).toContain("claude-sonnet-4-5");
+    expect(first).toContain("Priority");
+    expect(first).toContain("100");
+    expect(first).toContain("Protocol");
+    expect(first).toContain("anthropic-messages");
+    expect(first).toContain("Tiers");
+    expect(first).toContain("reasoning");
+    expect(first).toContain("coding");
+    expect(steps[0]?.props?.["data-enabled"]).toBe("true");
+
+    const second = collectText(steps[1]);
+    expect(second).toContain("Step 2 of 3");
+    expect(second).toContain("bedrock-us-east");
+    expect(second).toContain("us.anthropic.claude-sonnet-4-5-v1");
+    expect(second).toContain("bedrock-converse");
+    expect(second).toContain("80");
+    expect(second).toContain("fallback");
+
+    const third = collectText(steps[2]);
+    expect(third).toContain("Step 3 of 3");
+    expect(third).toContain("vertex-eu");
+    expect(third).toContain("60");
+    expect(third).toContain("All tiers");
+    expect(third).not.toContain("Protocol");
+  });
+});
+
+test("Gateway Routes keeps the selected route across refresh, auto-refresh, and Overview jumps", () => {
+  withRoutesState(detailedRoutes, () => {
+    let refreshes = 0;
+    const selectedSections: GatewaySection[] = [];
+    const callbacks: GatewayCallbacks = {
+      onSelect: section => { selectedSections.push(section); },
+      onAction: async () => {},
+      onRefresh: async () => { refreshes += 1; },
+    };
+
+    const initial = GatewayView(callbacks);
+    routeRows(initial)[1]?.props?.onClick?.({} as MouseEvent);
+    expect(selectedRouteId.value).toBe("r-empty");
+    const chosen = GatewayView(callbacks);
+    expect(routeRows(chosen)[1]?.props?.["aria-expanded"]).toBe("true");
+    expect(collectText(chosen)).toContain("No targets for this route reported.");
+
+    // Nav refresh and auto-refresh must not reset selection.
+    const refreshBtn = findNodes(chosen, n => n.type === "button" && collectText(n).includes("Refresh"))[0];
+    refreshBtn?.props?.onClick?.({} as MouseEvent);
+    expect(refreshes).toBe(1);
+    gatewayBusy.value = true;
+    gatewaySnapshot.value = {
+      ...detailedRoutes,
+      routes: detailedRoutes.routes?.map(route => route.id === "r-empty"
+        ? { ...route, priority: 35 }
+        : route),
+    };
+    gatewayBusy.value = false;
+    const refreshed = GatewayView(callbacks);
+    expect(selectedRouteId.value).toBe("r-empty");
+    expect(routeRows(refreshed)[1]?.props?.["aria-expanded"]).toBe("true");
+    expect(collectText(refreshed)).toContain("No targets for this route reported.");
+    expect(collectText(refreshed)).toContain("Priority 35");
+
+    // Removing the selected route falls back to the first remaining route.
+    gatewaySnapshot.value = {
+      ...detailedRoutes,
+      routes: (detailedRoutes.routes ?? []).filter(route => route.id !== "r-empty"),
+    };
+    const removed = GatewayView(callbacks);
+    expect(selectedRouteId.value).toBe("r-empty");
+    expect(String(routeRows(removed)[0]?.props?.class)).toContain("is-selected");
+    expect(routeRows(removed)[0]?.props?.["aria-expanded"]).toBe("false");
+    expect(collectText(removed)).toContain("coding-main");
+
+    // Overview's Routes jump still opens the Routes subpage.
+    gatewaySection.value = "overview";
+    const overview = GatewayView(callbacks);
+    namedButton(overview, "Routes")?.props?.onClick?.({} as MouseEvent);
+    expect(selectedSections).toEqual(["routes"]);
+  });
+});
+
+test("Gateway Routes distinguishes disabled routes and disabled targets visually and semantically", () => {
+  withRoutesState(detailedRoutes, () => {
+    const tree = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const html = renderer.renderToHtml(tree);
+    const rows = routeRows(tree);
+    expect(rows[0]?.props?.["data-enabled"]).toBe("true");
+    expect(rows[2]?.props?.["data-enabled"]).toBe("false");
+    expect(String(rows[2]?.props?.class)).toContain("is-disabled");
+    expect(collectText(rows[2])).toContain("Disabled");
+    expect(targetSteps(tree)[1]?.props?.["data-enabled"]).toBe("false");
+
+    rows[2]?.props?.onClick?.({} as MouseEvent);
+    const canary = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const canaryHtml = renderer.renderToHtml(canary);
+    expect(canaryHtml).toContain("Disabled");
+    expect(canaryHtml).toContain('class="gw-route-target is-disabled"');
+    expect(canaryHtml).toContain('data-enabled="false"');
+    expect(collectText(targetSteps(canary)[0])).toContain("Disabled");
+    expect(collectText(targetSteps(canary)[0])).toContain("us.anthropic.claude-haiku-4-5-v1");
+    expect(collectText(targetSteps(canary)[0])).toContain("50");
+  });
+});
+
+test("Gateway Routes renders honest empty, offline, stale, and missing-target states", () => {
+  const callbacks: GatewayCallbacks = { onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} };
+
+  withRoutesState({
+    ...fresh,
+    statusFreshness: "unknown",
+    status: { enabled: false, planCount: 0, healthyPlans: 0, routeCount: 0 },
+    routes: [], routesFreshness: "unknown",
+  }, () => {
+    const text = collectText(GatewayView(callbacks));
+    expect(text).toContain("Routes is unavailable until crabbrod answers.");
+    expect(text).toContain("No routes listed.");
+  });
+
+  withRoutesState({ ...detailedRoutes, routesFreshness: "stale" }, () => {
+    const text = collectText(GatewayView(callbacks));
+    expect(text).toContain("Last successful answer · latest refresh failed");
+    expect(text).toContain("coding-main");
+  });
+
+  withRoutesState({ ...detailedRoutes, routes: null, routesFreshness: "stale" }, () => {
+    const text = collectText(GatewayView(callbacks));
+    expect(text).toContain("The last successful answer reported no routes.");
+    expect(text).toContain("Last successful answer · latest refresh failed");
+  });
+
+  withRoutesState({
+    ...detailedRoutes,
+    status: { ...detailedRoutes.status, enabled: false },
+    routes: [], routesFreshness: "fresh",
+  }, () => {
+    expect(collectText(GatewayView(callbacks))).toContain("The gateway is off. Crabbrod returns empty routes in this state.");
+  });
+
+  withRoutesState(detailedRoutes, () => {
+    const tree = GatewayView(callbacks);
+    routeRows(tree)[1]?.props?.onClick?.({} as MouseEvent);
+    const html = renderer.renderToHtml(GatewayView(callbacks));
+    expect(html).toContain("No targets for this route reported.");
+    expect(html).toContain("No targets");
+    expect(html).not.toContain("undefined");
+    expect(html).not.toContain("NaN");
   });
 });

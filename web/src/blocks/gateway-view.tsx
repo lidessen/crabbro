@@ -1,8 +1,8 @@
 import { Icon } from "./workbench-icons";
 import { mapSignal, signal } from "meowjsx/signal";
-import { WorkbenchPanel } from "./workbench-panel";
 import { GatewayOverview } from "./gateway/overview";
 import { GatewayPlans } from "./gateway/plans";
+import { GatewayRoutes } from "./gateway/routes";
 import "./gateway.css";
 import {
   emptyAnswer, gatewaySections, type Freshness, type GatewayCallbacks, type GatewaySnapshot,
@@ -12,37 +12,11 @@ import { gatewayBusy, gatewayFeedback, gatewayLoading, gatewaySnapshot, usageWin
 import { gatewaySection } from "../navigation";
 
 const windows: readonly UsageWindow[] = ["1h", "24h", "7d"];
-const expandedRoute = signal("");
 const count = new Intl.NumberFormat();
 const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
 
 function FreshnessNote({ freshness }: { freshness: Freshness }) {
   return freshness === "stale" ? <p class="gateway-stale">Last successful answer · latest refresh failed</p> : null;
-}
-
-function Routes({ data }: { data: GatewaySnapshot }) {
-  const routes = data.routes ?? [];
-  const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
-  return <>
-    <FreshnessNote freshness={data.routesFreshness}/>
-    {routes.length === 0 && <p>{emptyAnswer("Routes", data.routesFreshness, gatewayOff, "~/.crabbro/gateway/routes/")}</p>}
-    {mapSignal(expandedRoute, expanded => <div class="gateway-list">{routes.map(route => <WorkbenchPanel title={route.name}>
-        <p>{route.family || "Any family"} · Priority {route.priority} · {route.enabled ? "Enabled" : "Disabled"}
-          {route.fallback ? " · Fallback candidates configured" : ""}</p>
-        <button type="button" aria-expanded={expanded === route.id ? "true" : "false"} onClick={() => {
-          expandedRoute.value = expanded === route.id ? "" : route.id;
-        }}><Icon name={expanded === route.id ? "chevron" : "chevron-right"}/>{expanded === route.id ? "Hide targets" : "Show targets"}</button>
-        {expanded === route.id && <>
-          {route.preset && <p>Routing policy {route.preset}</p>}
-          {route.protocols?.length ? <p>Protocols {route.protocols.join(", ")}</p> : null}
-          {route.targets?.length ? <ul>{route.targets.map(target => <li>
-            {target.plan}/{target.model} · Priority {target.priority} · {target.enabled ? "Enabled" : "Disabled"}
-            {target.endpointProtocol ? ` · ${target.endpointProtocol}` : ""}
-            {target.whenTier?.length ? ` · ${target.whenTier.join(", ")}` : ""}
-          </li>)}</ul> : <p>No targets reported.</p>}
-        </>}
-      </WorkbenchPanel>)}</div>)}
-  </>;
 }
 
 function UsageTotals({ totals }: { totals: UsageBucketView }) {
@@ -116,7 +90,7 @@ export function GatewayView(actions: GatewayCallbacks) {
       {mapSignal(gatewaySection, section => mapSignal(gatewayBusy, busy => mapSignal(gatewaySnapshot, data => {
         switch (section) {
           case "plans": return <GatewayPlans data={data} actions={actions} busy={busy}/>;
-          case "routes": return <Routes data={data}/>;
+          case "routes": return <GatewayRoutes data={data}/>;
           case "usage": return <Usage data={data} actions={actions} busy={busy}/>;
           default: return <GatewayOverview data={data} actions={actions} busy={busy}/>;
         }
