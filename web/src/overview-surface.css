@@ -127,7 +127,7 @@
   & .gw-body { padding-block: 16px 20px; }
   & .gw-overview { gap: 22px; }
   & :is(.gw-hero, .gw-section-bar, .gw-pane-head, .gw-listen, .gw-pill) { padding: 0; }
-  & .gw-hero { padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+  & .gw-hero { padding-bottom: 4px; border-radius: 0; }
   & .gw-status-line .gw-heading { font: 600 22px/28px var(--font); letter-spacing: -.03em; }
   & .gw-subline { padding-left: 15px; }
   & .gw-section-label { font: 600 15px/20px var(--font); letter-spacing: -.015em; text-transform: none; }

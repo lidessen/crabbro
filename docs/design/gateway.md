@@ -774,9 +774,13 @@ Add secret and gateway control endpoints:
 | `POST` | `/v1/gateway/quotas/reset` | Redeem at most one provider reset coupon: `{"plan":"zcode","scope":"weekly","dryRun":bool}`. Picks the soonest-expiring available coupon from a fresh `/list` read, redeems it once with a unique `requestId`, refreshes the plan quota snapshot, and clears plan cooling. Provider coupon identifiers (`recordId`, `grantType`) never appear in responses, logs, or events |
 | `POST` | `/v1/gateway/plans/{id}/reset-cooldown` | Clear active cooldown on a plan immediately |
 | `GET` | `/v1/gateway/routes` | Loaded routes and match precedence |
-| `GET` | `/v1/gateway/usage?window=5h&plan=...` | Aggregated tokens, cache hit ratios, error counts from `usage.db` |
+| `GET` | `/v1/gateway/usage?window=1h\|24h\|7d&plan=...&include=trend` | Aggregated tokens, cache hit ratios (`cacheRead / (input + cacheRead)`), performance metrics, and error counts from `usage.db`; opt-in `include=trend` adds current/previous equal-width trend buckets |
 | `POST` | `/v1/gateway/preview` | Dry-run router scoring (`profile`, `protocol`, `model`, `estimatedInputTokens`, `turnPhase`, optional `sessionKey`) without sending upstream bytes |
 | `POST` | `/v1/gateway/reload` | Reload plans and routes from disk into a new `Snapshot` |
+
+**`GET /v1/gateway/usage` `include=trend` compatibility and window rules:**
+- `include=trend` is opt-in and only supported for `1h` (60 × 1m buckets), `24h` (48 × 30m buckets, default when `window` is omitted), and `7d` (56 × 3h buckets). Other windows (for example `5h`) continue to return aggregated totals/buckets without `include=trend`, and are rejected when `include=trend` is specified.
+- Older `crabbrod` daemons that do not implement `include=trend` omit `trend`; clients (`pkg/client` and `cmd/crabbro-web`) treat a missing `trend` field as a totals-only response without fabricating time-series curves, and trend SQL failures degrade explicitly rather than emitting synthetic zero buckets.
 
 ### 9.2 CLI commands
 
@@ -790,7 +794,8 @@ JSON output by default; `--pretty` for operator tables:
 
 Using only `pkg/api` and `pkg/client` (no `internal/` imports):
 - **Requests tab:** Add a filter pill (`All | Proxy | Gateway`); when selecting a gateway exchange, display the route badge, chosen `(plan, model)`, protocol translation indicator (`native` vs `translated` vs `emulated`), per-attempt timeline, token/cache breakdown, and `RouteDecision` candidate scores.
-- **Gateway tab:** Live plan cards showing rolling window progress bars (`remainingRatio` vs `timeLeftRatio` pace marker), active cooldown countdown + manual Reset button, recent failover events, and active session sticky pins.
+- **Gateway tab:** Overview combines serving controls, an interactive `1h`/`24h`/`7d` usage trend (`include=trend`, falling back cleanly to totals-only when absent), and Plan Health / Routes rails; Plans & Quotas shows rolling window progress bars (`remainingRatio` vs `timeLeftRatio` pace marker), active cooldown controls, and reset coupon history; Usage provides 4-group summaries, Plans/Models ranking, and Usage/Performance/Cost breakdowns.
+  - **Reference unit price limitations:** API-equivalent USD estimates in Usage use fixed public direct standard API reference rates (USD per 1M tokens) matched strictly by exact model ID (and explicitly listed canonical aliases). Unmatched models or buckets missing required token fields are reported as `Unpriced` (`—`), never guessed or coerced to zero. Subscription and token-pack plans are valued at API-equivalent reference rates rather than actual billing; estimates exclude cloud provider markups, batch discounts, long-context surcharges, and tool fees. OpenAI `inputTokens` already excludes cached reads and `outputTokens` includes reasoning tokens; Claude `outputTokens` includes reasoning tokens and 5-minute cache writes assume `1.25×` standard input price.
 
 ---
 

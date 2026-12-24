@@ -190,7 +190,23 @@ describe("DEV ?reference preview bridge completeness across all workspaces", () 
     expect(gw7d.usage.window).toBe("7d");
     expect(gw1h.usage.totals.requests).toBeLessThan(gw24.usage.totals.requests);
     expect(gw24.usage.totals.requests).toBeLessThan(gw7d.usage.totals.requests);
-    expect(gw7d.usage.totals.totalTokens).toBe(gw7d.usage.totals.inputTokens + gw7d.usage.totals.outputTokens);
+    expect(gw7d.usage.totals.totalTokens).toBe(
+      (gw7d.usage.buckets ?? []).reduce(
+        (sum, b) =>
+          sum +
+          b.inputTokens +
+          b.outputTokens +
+          (b.cacheReadTokens ?? 0) +
+          (b.cacheWriteTokens ?? 0) +
+          (b.reasoningTokens ?? 0),
+        0,
+      ),
+    );
+    expect(gw7d.usage.totals.cacheHitRatio).toBeCloseTo(
+      (gw7d.usage.totals.cacheReadTokens ?? 0) /
+        (gw7d.usage.totals.inputTokens + (gw7d.usage.totals.cacheReadTokens ?? 0)),
+      6,
+    );
 
     // Trend series are deterministic, have exact bucket counts, natural variation, and sum strictly to totals
     const expectedTrendSpecs = [

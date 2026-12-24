@@ -215,6 +215,8 @@ test("Gateway Usage ranking switches Plans/Models and Requests/Tokens with propo
       .toEqual(["120", "30"]);
     expect(rankWidths(modelsByRequests)).toEqual(["80%", "20%"]);
     expect(modelsByRequests.every(row => row.props?.["data-dimension"] === "models")).toBe(true);
+    expect(modelsByRequests.every(row => findNodes(row, n => String(n.props?.class ?? "").includes("gw-usage-rank-icon")).length === 0)).toBe(true);
+    expect(modelsByRequests.every(row => findNodes(row, n => String(n.props?.class ?? "").includes("gw-plan-icon")).length === 0)).toBe(true);
 
     buttonByText(GatewayView(callbacks), "Tokens", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
     const modelsByTokens = rankRows(GatewayView(callbacks));
@@ -414,14 +416,17 @@ test("Gateway Usage CSS keeps the single surface, 16px PlanIcon slot, tabular nu
     expect(allowedVars.has(name)).toBe(true);
   }
   expect(stripped.replace(/#cb-pearl/g, "")).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgb\(|rgba\(|hsl\(|light-dark\(/);
-  expect(css).toContain("#cb-pearl .gw-usage-rank-icon {\n  display: inline-block;\n  width: 16px;");
+  expect(css).toContain("#cb-pearl .gw-usage-rank-icon {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 16px;");
   expect(css).toContain("font-variant-numeric: tabular-nums;");
+  expect(css).toContain("font-style: normal;");
+  expect(css).toContain("minmax(110px, 25%)");
   expect(css).toContain("@media (max-width: 640px)");
   expect(css).toContain("color-mix(in srgb, var(--aqua) 55%, var(--mark))");
-  expect(css).toContain("#cb-pearl .gw-usage.gw-usage-layout {\n  gap: 14px;\n}");
+  expect(css).toContain("#cb-pearl .gw-usage.gw-usage-layout {\n  gap: 22px;\n}");
   expect(css).toContain("#cb-pearl .gw-usage .gw-section-bar.gw-usage-bar {");
-  expect(source).not.toContain("PlanIcon");
+  expect(source).toContain("PlanIcon");
   expect(source).not.toContain("gw-card");
+  expect(source).not.toMatch(/\p{Script=Han}/u);
 });
 
 function summaryText(tree: unknown): string {
@@ -470,7 +475,7 @@ test("Gateway Usage 4-group summary uses backend-weighted speed, cache hit denom
     expect(text).toContain("Total Tokens 3,620,000");
     expect(text).toContain("Requests 100");
     expect(text).toContain("Generation Speed 64.2 tok/s");
-    expect(text).toContain("TTFT / 首响应延迟 415 ms");
+    expect(text).toContain("TTFT 415 ms");
     expect(text).toContain("Cache Read Hit Rate 33.3%");
     expect(text).toContain("Cache Read Tokens 1,000,000");
     expect(text).toContain("API-Equivalent Estimate $7.67");
@@ -492,7 +497,7 @@ test("Gateway Usage 4-group summary uses backend-weighted speed, cache hit denom
     });
     const missing = summaryText(GatewayView(callbacks));
     expect(missing).toContain("Generation Speed —");
-    expect(missing).toContain("TTFT / 首响应延迟 —");
+    expect(missing).toContain("TTFT —");
     expect(missing).toContain("Cache Read Hit Rate —");
     expect(missing).toContain("Cache Read Tokens —");
     expect(missing).toContain("2 / 2 · Priced");
@@ -652,16 +657,16 @@ test("Gateway Usage filter scope labels scoped numbers and never averages per-ro
   withUsage(richSnapshot(), () => {
     const initial = GatewayView(callbacks);
     expect(summaryText(initial)).toContain("Generation Speed 64.2 tok/s");
-    expect(summaryText(initial)).toContain("TTFT / 首响应延迟 415 ms");
+    expect(summaryText(initial)).toContain("TTFT 415 ms");
 
     rankRows(initial)[0]?.props?.onClick?.({} as MouseEvent);
     const scoped = GatewayView(callbacks);
     const text = collectText(scoped).replace(/\s+/g, " ");
-    expect(text).toContain("筛选标明范围 · Filtered scope: Plan · Alpha");
+    expect(text).toContain("Filtered scope: Plan · Alpha");
     expect(summaryText(scoped)).toContain("Total Tokens 1,920,000");
     expect(summaryText(scoped)).toContain("Requests 80");
     expect(summaryText(scoped)).toContain("Generation Speed —");
-    expect(summaryText(scoped)).toContain("TTFT / 首响应延迟 —");
+    expect(summaryText(scoped)).toContain("TTFT —");
     expect(summaryText(scoped)).toContain("Cache Read Hit Rate 33.3%");
     expect(summaryText(scoped)).toContain("API-Equivalent Estimate $6.90");
     expect(summaryText(scoped)).toContain("Coverage 1 / 1 · Priced");
@@ -691,5 +696,41 @@ test("Preview bridge usage fixture carries optional performance/token fields whi
   const weightedTtft = gw.usage.buckets.reduce((acc, b) => acc + (b.avgTtftMs ?? 0) * b.requests, 0) / sum("requests");
   expect(gw.usage.totals.avgTtftMs).toBeCloseTo(weightedTtft, 6);
   expect(gw.usage.totals.avgTokensPerSec).toBeGreaterThan(0);
-  expect(cacheHitRate(gw.usage.totals.inputTokens, gw.usage.totals.cacheReadTokens)).toBeCloseTo(0.4045, 3);
+  const expectedRatio = (gw.usage.totals.cacheReadTokens ?? 0) /
+    (gw.usage.totals.inputTokens + (gw.usage.totals.cacheReadTokens ?? 0));
+  expect(cacheHitRate(gw.usage.totals.inputTokens, gw.usage.totals.cacheReadTokens)).toBeCloseTo(expectedRatio, 6);
+  expect(gw.usage.totals.cacheHitRatio).toBeCloseTo(expectedRatio, 6);
+  for (const bucket of gw.usage.buckets) {
+    const expectedBucketTotal =
+      bucket.inputTokens +
+      bucket.outputTokens +
+      (bucket.cacheReadTokens ?? 0) +
+      (bucket.cacheWriteTokens ?? 0) +
+      (bucket.reasoningTokens ?? 0);
+    expect(bucket.totalTokens).toBe(expectedBucketTotal);
+    expect(bucket.cacheHitRatio).toBeCloseTo(
+      (bucket.cacheReadTokens ?? 0) / (bucket.inputTokens + (bucket.cacheReadTokens ?? 0)),
+      6,
+    );
+  }
+});
+
+test("Gateway Usage renders PlanIcon from matched plan objects in Plans ranking and detail breakdown, never in Models ranking", async () => {
+  const gw = await getGateway("24h");
+  withUsage(gw, () => {
+    const plansTree = GatewayView(callbacks);
+    const planRankingHtml = rankRows(plansTree).map(row => renderer.renderToHtml(row)).join("\n");
+    expect(planRankingHtml).toContain('data-provider="anthropic"');
+    expect(planRankingHtml).toContain('data-provider="bedrock"');
+    expect(planRankingHtml).toContain('data-provider="openai"');
+    expect(planRankingHtml).toContain('data-provider="vertex"');
+
+    const detailHtml = renderer.renderToHtml(plansTree);
+    expect(detailHtml).toContain("gw-usage-plan-cell");
+
+    buttonByText(plansTree, "Models", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
+    const modelRankingHtml = rankRows(GatewayView(callbacks)).map(row => renderer.renderToHtml(row)).join("\n");
+    expect(modelRankingHtml).not.toContain("gw-plan-icon");
+    expect(modelRankingHtml).not.toContain("gw-usage-rank-icon");
+  });
 });

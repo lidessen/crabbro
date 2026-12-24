@@ -432,7 +432,7 @@ export function UsageTrendChart({
           <div class="gw-trend-legend" aria-hidden="true">
             <span class="gw-trend-legend-item">
               <span class="gw-trend-swatch is-current" />
-              <span>Current ({window})</span>
+              <span>Current</span>
             </span>
             {previous ? (
               <span class="gw-trend-legend-item">
@@ -480,13 +480,11 @@ export function UsageTrendChart({
                       </span>
                     ) : null}
                   </>
-                ) : (
+                ) : allZero ? (
                   <span class="gw-trend-readout-hint">
-                    {allZero
-                      ? `No ${metricLabel} recorded in this ${window} window`
-                      : "Hover chart or use ← → to inspect buckets"}
+                    {`No ${metricLabel} recorded in this ${window} window`}
                   </span>
-                )}
+                ) : null}
               </div>
 
               <div
@@ -494,6 +492,7 @@ export function UsageTrendChart({
                 role="slider"
                 tabIndex={0}
                 aria-label={`${metric === "totalTokens" ? "Tokens" : "Requests"} trend for ${window}`}
+                aria-description="Hover chart or use left and right arrow keys to inspect buckets."
                 aria-valuemin={0}
                 aria-valuemax={Math.max(0, pointCount - 1)}
                 aria-valuenow={idx ?? Math.max(0, pointCount - 1)}

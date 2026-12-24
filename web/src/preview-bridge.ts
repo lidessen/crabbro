@@ -400,12 +400,33 @@ function buildPreviewTrend(
   return { startMs, stepMs, current, previous };
 }
 
+type RawPreviewUsageBucket = Omit<UsageBucketView, "totalTokens" | "cacheHitRatio">;
+
+function finalizeUsageBucket(raw: RawPreviewUsageBucket): UsageBucketView {
+  const cacheRead = typeof raw.cacheReadTokens === "number" ? raw.cacheReadTokens : undefined;
+  const cacheWrite = typeof raw.cacheWriteTokens === "number" ? raw.cacheWriteTokens : undefined;
+  const reasoning = typeof raw.reasoningTokens === "number" ? raw.reasoningTokens : undefined;
+  const totalTokens =
+    raw.inputTokens +
+    raw.outputTokens +
+    (cacheRead ?? 0) +
+    (cacheWrite ?? 0) +
+    (reasoning ?? 0);
+  const cacheDenom = cacheRead !== undefined ? raw.inputTokens + cacheRead : 0;
+  const cacheHitRatio = cacheRead !== undefined && cacheDenom > 0 ? cacheRead / cacheDenom : undefined;
+  return {
+    ...raw,
+    totalTokens,
+    ...(cacheHitRatio !== undefined ? { cacheHitRatio } : {}),
+  };
+}
+
 function summarizeUsage(
   window: UsageWindow,
-  buckets: UsageBucketView[],
-  cacheHitRatio: number,
+  rawBuckets: RawPreviewUsageBucket[],
   prevTotals: { requests: number; errors: number; totalTokens: number; retries: number },
 ): GatewaySnapshot["usage"] {
+  const buckets = rawBuckets.map(finalizeUsageBucket);
   const totals = buckets.reduce<UsageBucketView>(
     (acc, bucket) => ({
       plan: "",
@@ -416,9 +437,8 @@ function summarizeUsage(
       inputTokens: acc.inputTokens + bucket.inputTokens,
       outputTokens: acc.outputTokens + bucket.outputTokens,
       totalTokens: acc.totalTokens + bucket.totalTokens,
-      cacheHitRatio,
     }),
-    { plan: "", model: "", requests: 0, errors: 0, retries: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheHitRatio },
+    { plan: "", model: "", requests: 0, errors: 0, retries: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
   );
   // Offline sample: optional token breakdowns and request-weighted performance aggregates.
   const sumOptional = (field: "cacheReadTokens" | "cacheWriteTokens" | "reasoningTokens") => {
@@ -435,10 +455,13 @@ function summarizeUsage(
     weight > 0 && buckets.every(b => typeof b[field] === "number")
       ? buckets.reduce((sum, b) => sum + (b[field] ?? 0) * b.requests, 0) / weight
       : undefined;
+  const cacheReadTokens = sumOptional("cacheReadTokens");
+  const cacheDenom = cacheReadTokens !== undefined ? totals.inputTokens + cacheReadTokens : 0;
   Object.assign(totals, {
-    cacheReadTokens: sumOptional("cacheReadTokens"),
+    cacheReadTokens,
     cacheWriteTokens: sumOptional("cacheWriteTokens"),
     reasoningTokens: sumOptional("reasoningTokens"),
+    cacheHitRatio: cacheReadTokens !== undefined && cacheDenom > 0 ? cacheReadTokens / cacheDenom : undefined,
     avgTtftMs: weighted("avgTtftMs"),
     avgDurationMs: weighted("avgDurationMs"),
     avgTokensPerSec: weighted("avgTokensPerSec"),
@@ -458,8 +481,6 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         retries: 2,
         inputTokens: 142_000,
         outputTokens: 38_400,
-        totalTokens: 180_400,
-        cacheHitRatio: 0.46,
         cacheReadTokens: 121_000,
         cacheWriteTokens: 18_000,
         reasoningTokens: 8_600,
@@ -475,8 +496,6 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         retries: 0,
         inputTokens: 34_800,
         outputTokens: 9_600,
-        totalTokens: 44_400,
-        cacheHitRatio: 0.31,
         cacheReadTokens: 15_600,
         cacheWriteTokens: 3_200,
         reasoningTokens: 2_100,
@@ -492,16 +511,13 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         retries: 1,
         inputTokens: 58_200,
         outputTokens: 14_900,
-        totalTokens: 73_100,
-        cacheHitRatio: 0.38,
         cacheReadTokens: 35_600,
         avgTtftMs: 260,
         avgDurationMs: 1_180,
         avgTokensPerSec: 92.5,
       },
     ],
-    0.41,
-    { requests: 82, errors: 4, totalTokens: 254_000, retries: 4 },
+    { requests: 82, errors: 4, totalTokens: 432_000, retries: 4 },
   ),
   "24h": summarizeUsage(
     "24h",
@@ -514,8 +530,6 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         retries: 16,
         inputTokens: 1_940_000,
         outputTokens: 485_000,
-        totalTokens: 2_425_000,
-        cacheHitRatio: 0.44,
         cacheReadTokens: 1_522_000,
         cacheWriteTokens: 214_000,
         reasoningTokens: 118_000,
@@ -531,8 +545,6 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         retries: 1,
         inputTokens: 392_000,
         outputTokens: 108_000,
-        totalTokens: 500_000,
-        cacheHitRatio: 0.33,
         cacheReadTokens: 193_000,
         cacheWriteTokens: 41_000,
         reasoningTokens: 24_000,
@@ -548,8 +560,6 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         retries: 4,
         inputTokens: 690_000,
         outputTokens: 174_000,
-        totalTokens: 864_000,
-        cacheHitRatio: 0.36,
         cacheReadTokens: 388_000,
         avgTtftMs: 255,
         avgDurationMs: 1_140,
@@ -563,8 +573,6 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         retries: 0,
         inputTokens: 184_000,
         outputTokens: 46_000,
-        totalTokens: 230_000,
-        cacheHitRatio: 0.29,
         cacheReadTokens: 75_000,
         cacheWriteTokens: 12_000,
         reasoningTokens: 10_500,
@@ -573,8 +581,7 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         avgTokensPerSec: 45.7,
       },
     ],
-    0.39,
-    { requests: 1_048, errors: 27, totalTokens: 3_320_000, retries: 24 },
+    { requests: 1_048, errors: 27, totalTokens: 5_680_000, retries: 24 },
   ),
   "7d": summarizeUsage(
     "7d",
@@ -587,8 +594,6 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         retries: 78,
         inputTokens: 12_840_000,
         outputTokens: 3_210_000,
-        totalTokens: 16_050_000,
-        cacheHitRatio: 0.42,
         cacheReadTokens: 9_285_000,
         cacheWriteTokens: 1_420_000,
         reasoningTokens: 780_000,
@@ -604,8 +609,6 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         retries: 9,
         inputTokens: 2_610_000,
         outputTokens: 710_000,
-        totalTokens: 3_320_000,
-        cacheHitRatio: 0.34,
         cacheReadTokens: 1_342_000,
         cacheWriteTokens: 286_000,
         reasoningTokens: 155_000,
@@ -621,8 +624,6 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         retries: 19,
         inputTokens: 4_480_000,
         outputTokens: 1_190_000,
-        totalTokens: 5_670_000,
-        cacheHitRatio: 0.35,
         cacheReadTokens: 2_412_000,
         avgTtftMs: 250,
         avgDurationMs: 1_150,
@@ -636,8 +637,6 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         retries: 4,
         inputTokens: 1_240_000,
         outputTokens: 315_000,
-        totalTokens: 1_555_000,
-        cacheHitRatio: 0.27,
         cacheReadTokens: 458_000,
         cacheWriteTokens: 79_000,
         reasoningTokens: 68_000,
@@ -646,8 +645,7 @@ const USAGE_BY_WINDOW: Record<UsageWindow, GatewaySnapshot["usage"]> = {
         avgTokensPerSec: 46.8,
       },
     ],
-    0.37,
-    { requests: 7_490, errors: 121, totalTokens: 24_180_000, retries: 118 },
+    { requests: 7_490, errors: 121, totalTokens: 38_420_000, retries: 118 },
   ),
 };
 

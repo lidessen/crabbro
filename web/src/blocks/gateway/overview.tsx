@@ -11,9 +11,12 @@ import {
   type PlanState,
   type PlanView,
   type RouteView,
+  type UsageBucketView,
   type UsageWindow,
 } from "../../gateway-contract";
 import { usageWindow } from "../../gateway-store";
+import { PlanIcon } from "./plan-icon";
+import { cacheHitRate } from "./usage-model";
 import { MetricToggle, UsageTrendChart, resetTrendInspection } from "./usage-trend";
 
 const usageWindows: readonly UsageWindow[] = ["1h", "24h", "7d"];
@@ -171,6 +174,22 @@ function buildAttentionSummary(data: GatewaySnapshot, plans: readonly PlanView[]
   return parts.join(" · ");
 }
 
+function formatOverviewCacheHit(totals: UsageBucketView): string {
+  if (typeof totals.cacheReadTokens === "number") {
+    const ratio = cacheHitRate(totals.inputTokens, totals.cacheReadTokens);
+    return ratio === null ? "—" : percent.format(ratio);
+  }
+  if (
+    totals.totalTokens > 0 &&
+    typeof totals.cacheHitRatio === "number" &&
+    Number.isFinite(totals.cacheHitRatio) &&
+    totals.cacheHitRatio >= 0
+  ) {
+    return percent.format(totals.cacheHitRatio);
+  }
+  return "—";
+}
+
 function selectOverviewPlans(plans: readonly PlanView[]): {
   visible: readonly PlanView[];
   hiddenCount: number;
@@ -285,7 +304,6 @@ export function GatewayOverview({
                 <div class="gw-section-bar gw-traffic-bar">
                   <div class="gw-section-title-group">
                     <span class="gw-section-label">Traffic</span>
-                    {usageKnown ? <span class="gw-pill">{data.usage.window}</span> : null}
                   </div>
                   <div class="gw-traffic-controls">
                     <MetricToggle />
@@ -353,20 +371,20 @@ export function GatewayOverview({
                         <dt>Errors</dt>
                         <dd class={totals.errors > 0 ? "is-error" : undefined}>{count.format(totals.errors)}</dd>
                       </div>
-                      <div class="gw-metric-cell">
+                      <div class="gw-metric-cell gw-metric-cell-tokens">
                         <dt>Tokens</dt>
                         <dd>
                           <span>{count.format(totals.totalTokens)}</span>
                           {totals.inputTokens > 0 || totals.outputTokens > 0 ? (
                             <span class="gw-metric-sub">
-                              {compact.format(totals.inputTokens)} in · {compact.format(totals.outputTokens)} out
+                              {`${compact.format(totals.inputTokens)}\u00A0in · ${compact.format(totals.outputTokens)}\u00A0out`}
                             </span>
                           ) : null}
                         </dd>
                       </div>
                       <div class="gw-metric-cell">
                         <dt>Cache hit rate</dt>
-                        <dd>{totals.totalTokens > 0 ? percent.format(totals.cacheHitRatio ?? 0) : "—"}</dd>
+                        <dd>{formatOverviewCacheHit(totals)}</dd>
                       </div>
                     </dl>
                   </>
@@ -418,7 +436,10 @@ export function GatewayOverview({
                   return (
                     <div class={`gw-row${flagged ? " is-attention" : ""}`} key={plan.id}>
                       <div class="gw-row-main">
-                        <span class="gw-row-name">{plan.name}</span>
+                        <span class="gw-row-name gw-row-plan-name">
+                          <PlanIcon plan={plan} size={15} className="gw-overview-plan-icon" />
+                          <span>{plan.name}</span>
+                        </span>
                         <span class={`gw-row-detail${detail.isError ? " is-error" : ""}`}>
                           {detail.text}
                         </span>
@@ -449,21 +470,22 @@ export function GatewayOverview({
           <section class="gw-pane" aria-label="Routes overview">
             <div class="gw-pane-head">
               <div class="gw-pane-title-wrap">
-                <h3 class="gw-heading">Routes</h3>
+                <h3 class="gw-heading">
+                  <button
+                    type="button"
+                    class="gw-pane-title-link"
+                    onClick={() => actions.onSelect("routes")}
+                  >
+                    <span>Routes</span>
+                    <Icon name="chevron-right" />
+                  </button>
+                </h3>
                 {routes.length > 0 ? (
                   <span class="gw-pane-meta">
                     {enabledRoutesCount}/{routes.length} enabled
                   </span>
                 ) : null}
               </div>
-              <button
-                type="button"
-                class="gw-link-btn"
-                onClick={() => actions.onSelect("routes")}
-              >
-                <span>Routes</span>
-                <Icon name="chevron-right" />
-              </button>
             </div>
             {data.routesFreshness === "stale" ? (
               <div class="gw-pane-stale">

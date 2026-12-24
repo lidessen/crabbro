@@ -1419,7 +1419,7 @@ test("Gateway Usage 4-group summary shows real production fields, retries/errors
     expect(text).toContain("Requests");
     expect(text).toContain("128");
     expect(text).toContain("Generation Speed");
-    expect(text).toContain("TTFT / 首响应延迟");
+    expect(text).toContain("TTFT");
     expect(text).toContain("Cache Read Hit Rate");
     expect(text).toContain("Cache Read Tokens");
     expect(text).toContain("API-Equivalent Estimate");
@@ -1485,7 +1485,7 @@ test("Gateway Usage CSS constrains numeric columns and long identifiers without 
   const css = readFileSync(new URL("../src/blocks/gateway.css", import.meta.url), "utf8");
   expect(css).toContain('#cb-pearl .gw-usage-table[data-narrow="true"] td[data-label]');
   expect(css).toContain("#cb-pearl .gw-usage-cell-num {\n  font-family: var(--mono);\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;");
-  expect(css).toMatch(/#cb-pearl \.gw-usage-table th:last-child \{\n  width: \d+px;\n\}/);
+  expect(css).not.toContain("#cb-pearl .gw-usage-table th:last-child");
   expect(css).toContain("#cb-pearl .gw-usage-truncate {\n  display: block;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;");
   expect(css).not.toContain("gateway-actions");
   expect(css).not.toContain("gateway-metrics");
@@ -2269,6 +2269,10 @@ test("Gateway Overview renders interactive usage trend, metric toggle, keyboard 
     expect(html).toContain("var(--aqua)");
     expect(html).toContain("+25% vs prior");
     expect(html).toContain("Previous");
+    expect(collectText(tree)).not.toContain("Hover chart or use");
+    expect(html).toContain('aria-description="Hover chart or use left and right arrow keys to inspect buckets."');
+    expect(html).not.toContain("Current (24h)");
+    expect(html).toContain("gw-pane-title-link");
 
     // Keyboard navigation inspects specific buckets (current + previous + errors/retries)
     const slider = findNodes(tree, n => n.props?.role === "slider")[0];
@@ -2307,7 +2311,8 @@ test("Gateway Overview renders interactive usage trend, metric toggle, keyboard 
     expect(refreshes).toEqual(["7d"]);
     const transitionText = collectText(GatewayView(callbacks));
     expect(transitionText).toContain("Loading 7d · showing the confirmed 24h answer");
-    expect(transitionText).toContain("Current (24h)");
+    expect(transitionText).toContain("Current");
+    expect(transitionText).not.toContain("Current (24h)");
     expect(transitionText).not.toContain("Current (7d)");
 
     // 2. Omitted previous period omits dashed line and delta %

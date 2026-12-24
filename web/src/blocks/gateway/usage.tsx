@@ -6,10 +6,12 @@ import {
   emptyAnswer,
   type GatewayCallbacks,
   type GatewaySnapshot,
+  type PlanView,
   type UsageBucketView,
   type UsageWindow,
 } from "../../gateway-contract";
 import { usageWindow } from "../../gateway-store";
+import { PlanIcon } from "./plan-icon";
 import {
   buildRanking,
   cacheHitRate,
@@ -51,36 +53,36 @@ export const usageFilter = signal<UsageRankingFilter | null>(null);
 export const usageRankingExpanded = signal(false);
 export const usageTableView = signal<UsageTableView>("usage");
 
-// Column widths keep each group readable within a 1040px viewport (no horizontal crowding).
+// Column widths keep Plan and Model readable without truncating every row at 1040px.
 const usageColumns: readonly TableColumn[] = [
-  { id: "plan", header: "Plan", width: 104, resizable: false },
-  { id: "model", header: "Model", width: 160, resizable: false },
-  { id: "requests", header: "Requests", width: 66, align: "end", resizable: false },
-  { id: "tokens", header: "Tokens", width: 92, align: "end", resizable: false },
-  { id: "input", header: "Input", width: 86, align: "end", resizable: false },
-  { id: "output", header: "Output", width: 82, align: "end", resizable: false },
-  { id: "reasoning", header: "Reasoning", width: 82, align: "end", resizable: false },
-  { id: "cacheRead", header: "Cache Read", width: 86, align: "end", resizable: false },
-  { id: "cacheWrite", header: "Cache Write", width: 86, align: "end", resizable: false },
-  { id: "retries", header: "Retries", width: 54, align: "end", resizable: false },
-  { id: "errors", header: "Errors", width: 54, align: "end", resizable: false },
+  { id: "plan", header: "Plan", width: 144, resizable: false },
+  { id: "model", header: "Model", width: 232, resizable: false },
+  { id: "requests", header: "Requests", width: 62, align: "end", resizable: false },
+  { id: "tokens", header: "Tokens", width: 78, align: "end", resizable: false },
+  { id: "input", header: "Input", width: 74, align: "end", resizable: false },
+  { id: "output", header: "Output", width: 70, align: "end", resizable: false },
+  { id: "reasoning", header: "Reasoning", width: 72, align: "end", resizable: false },
+  { id: "cacheRead", header: "Cache Read", width: 76, align: "end", resizable: false },
+  { id: "cacheWrite", header: "Cache Write", width: 76, align: "end", resizable: false },
+  { id: "retries", header: "Retries", width: 48, align: "end", resizable: false },
+  { id: "errors", header: "Errors", width: 46, align: "end", resizable: false },
 ];
 
 const performanceColumns: readonly TableColumn[] = [
-  { id: "plan", header: "Plan", width: 150, resizable: false },
-  { id: "model", header: "Model", width: 250, resizable: false },
-  { id: "requests", header: "Requests", width: 100, align: "end", resizable: false },
-  { id: "speed", header: "Speed (tok/s)", width: 150, align: "end", resizable: false },
-  { id: "ttft", header: "TTFT", width: 130, align: "end", resizable: false },
-  { id: "duration", header: "Avg duration", width: 160, align: "end", resizable: false },
+  { id: "plan", header: "Plan", width: 165, resizable: false },
+  { id: "model", header: "Model", width: 280, resizable: false },
+  { id: "requests", header: "Requests", width: 95, align: "end", resizable: false },
+  { id: "speed", header: "Speed (tok/s)", width: 145, align: "end", resizable: false },
+  { id: "ttft", header: "TTFT", width: 120, align: "end", resizable: false },
+  { id: "duration", header: "Avg duration", width: 150, align: "end", resizable: false },
 ];
 
 const costColumns: readonly TableColumn[] = [
-  { id: "plan", header: "Plan", width: 140, resizable: false },
-  { id: "model", header: "Model", width: 220, resizable: false },
-  { id: "usd", header: "API-Eq. USD", width: 130, align: "end", resizable: false },
+  { id: "plan", header: "Plan", width: 165, resizable: false },
+  { id: "model", header: "Model", width: 260, resizable: false },
+  { id: "usd", header: "API-Eq. USD", width: 125, align: "end", resizable: false },
   { id: "tokens", header: "Total tokens", width: 120, align: "end", resizable: false },
-  { id: "basis", header: "Pricing basis", width: 240, resizable: false },
+  { id: "basis", header: "Pricing basis", width: 280, resizable: false },
 ];
 
 const columnsByView: Readonly<Record<UsageTableView, readonly TableColumn[]>> = {
@@ -121,7 +123,7 @@ function UsageNotices({ data, selected }: { data: GatewaySnapshot; selected: Usa
 }
 
 function UsageRanking({
-  items, dimension, sort, filter, busy, expanded,
+  items, dimension, sort, filter, busy, expanded, planById,
   onDimension, onSort, onSelect, onToggleExpand,
 }: {
   items: readonly RankingItem[];
@@ -130,6 +132,7 @@ function UsageRanking({
   filter: UsageRankingFilter | null;
   busy: boolean;
   expanded: boolean;
+  planById: ReadonlyMap<string, PlanView>;
   onDimension(dimension: UsageRankingDimension): void;
   onSort(sort: UsageRankingSort): void;
   onSelect(key: string): void;
@@ -193,8 +196,15 @@ function UsageRanking({
               title={`${active ? "Clear filter: " : "Filter by "}${item.key}`}
               onClick={() => onSelect(item.key)}
             >
-              {/* 16px leading slot reserved for the upcoming plan icon component. */}
-              <span class="gw-usage-rank-icon" aria-hidden="true" />
+              {dimension === "plans" ? (
+                <span class="gw-usage-rank-icon" aria-hidden="true">
+                  <PlanIcon
+                    plan={planById.get(item.key)}
+                    id={item.key === "Unknown plan" ? undefined : item.key}
+                    size={16}
+                  />
+                </span>
+              ) : null}
               <span class="gw-usage-rank-name" title={item.key}>{item.key}</span>
               <span class="gw-usage-rank-track" aria-hidden="true">
                 <span class="gw-usage-rank-fill" style={{ width: shareWidth(item.share) }} />
@@ -217,16 +227,27 @@ function UsageRanking({
   );
 }
 
-function detailTableRows(buckets: readonly UsageBucketView[], view: UsageTableView): TableRow[] {
+function detailTableRows(
+  buckets: readonly UsageBucketView[],
+  view: UsageTableView,
+  planById: ReadonlyMap<string, PlanView>,
+): TableRow[] {
   return buckets.map((bucket, index) => {
+    const rawPlan = typeof bucket?.plan === "string" ? bucket.plan.trim() : "";
     const plan = normalizeLabel(bucket?.plan, "Unknown plan");
     const model = normalizeLabel(bucket?.model, "Unknown model");
     const id = `${plan}-${model}-${index}`;
+    const planCell = (
+      <span class="gw-usage-plan-cell" title={plan}>
+        <PlanIcon plan={rawPlan ? planById.get(rawPlan) : undefined} id={rawPlan || undefined} size={15} />
+        <span class="gw-usage-truncate gw-usage-plan">{plan}</span>
+      </span>
+    );
     if (view === "performance") {
       return {
         id,
         cells: [
-          <span class="gw-usage-truncate gw-usage-plan" title={plan}>{plan}</span>,
+          planCell,
           <code class="gw-usage-truncate gw-usage-model" title={model}>{model}</code>,
           <span class="gw-usage-cell-num">{formatCount(bucket?.requests)}</span>,
           <span class="gw-usage-cell-num">{formatSpeed(bucket?.avgTokensPerSec)}</span>,
@@ -240,7 +261,7 @@ function detailTableRows(buckets: readonly UsageBucketView[], view: UsageTableVi
       return {
         id,
         cells: [
-          <span class="gw-usage-truncate gw-usage-plan" title={plan}>{plan}</span>,
+          planCell,
           <code class="gw-usage-truncate gw-usage-model" title={model}>{model}</code>,
           <span class={`gw-usage-cell-num${estimate.status === "priced" ? "" : " is-unpriced"}`}>{formatUsd(estimate.usd)}</span>,
           <span class="gw-usage-cell-num">{formatCount(bucket?.totalTokens)}</span>,
@@ -251,7 +272,7 @@ function detailTableRows(buckets: readonly UsageBucketView[], view: UsageTableVi
     return {
       id,
       cells: [
-        <span class="gw-usage-truncate gw-usage-plan" title={plan}>{plan}</span>,
+        planCell,
         <code class="gw-usage-truncate gw-usage-model" title={model}>{model}</code>,
         <span class="gw-usage-cell-num">{formatCount(bucket?.requests)}</span>,
         <span class="gw-usage-cell-num">{formatCount(bucket?.totalTokens)}</span>,
@@ -303,6 +324,7 @@ export function GatewayUsage({ data, actions, busy }: {
         const window = usage?.window || "";
         const buckets = usage?.buckets ?? [];
         const totals = usage?.totals;
+        const planById = new Map<string, PlanView>((data.plans ?? []).map(plan => [plan.id, plan]));
         const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
         const items = buildRanking(buckets, dimension, sort);
         const activeFilter = filter && filter.dimension === dimension && items.some(item => item.key === filter.key)
@@ -384,7 +406,7 @@ export function GatewayUsage({ data, actions, busy }: {
 
             {activeFilter ? (
               <div class="gw-usage-scope" role="status">
-                <span class="gw-usage-scope-label">筛选标明范围 · Filtered scope:</span>{" "}
+                <span class="gw-usage-scope-label">Filtered scope:</span>{" "}
                 <strong>{activeFilter.dimension === "plans" ? "Plan" : "Model"} · {activeFilter.key}</strong>
                 <button type="button" class="gw-usage-filter-clear" aria-label="Clear filter" onClick={clearFilter}>
                   Clear filter ×
@@ -402,7 +424,7 @@ export function GatewayUsage({ data, actions, busy }: {
                 <div class="gw-usage-total">
                   <dt class="gw-usage-total-label">Generation Speed</dt>
                   <dd class="gw-usage-total-value">{formatSpeed(summarySpeed)}</dd>
-                  <dd class="gw-usage-total-sub"><span>TTFT / 首响应延迟</span><span class="gw-usage-total-sub-value">{formatDuration(summaryTtft)}</span></dd>
+                  <dd class="gw-usage-total-sub"><span>TTFT</span><span class="gw-usage-total-sub-value">{formatDuration(summaryTtft)}</span></dd>
                 </div>
                 <div class="gw-usage-total">
                   <dt class="gw-usage-total-label">Cache Read Hit Rate</dt>
@@ -424,6 +446,7 @@ export function GatewayUsage({ data, actions, busy }: {
               filter={activeFilter}
               busy={busy}
               expanded={expanded}
+              planById={planById}
               onDimension={next => {
                 if (next === dimension) return;
                 usageRankingDimension.value = next;
@@ -481,7 +504,7 @@ export function GatewayUsage({ data, actions, busy }: {
                     aria-label="Usage breakdown"
                     narrow="stack"
                     columns={columnsByView[view]}
-                    rows={detailTableRows(detailBuckets, view)}
+                    rows={detailTableRows(detailBuckets, view, planById)}
                   />}
             </section>
 
