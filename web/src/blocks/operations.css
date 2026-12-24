@@ -286,3 +286,214 @@
   #cb-pearl .ops-rules-table th:last-child,
   #cb-pearl .ops-rules-table td:last-child { padding-right: 14px; }
 }
+
+/* Daemon connection diagnostics */
+#cb-pearl .ops-daemon-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+#cb-pearl .ops-daemon-stat {
+  min-width: 0;
+  padding: 14px 20px;
+}
+
+#cb-pearl .ops-daemon-stat + .ops-daemon-stat {
+  border-left: 1px solid var(--line);
+}
+
+#cb-pearl .ops-daemon-stat dt {
+  color: var(--muted);
+  font: 500 11px/16px var(--font);
+}
+
+#cb-pearl .ops-daemon-stat dd {
+  margin-top: 4px;
+  min-width: 0;
+  color: var(--ink);
+  font: 600 13px/18px var(--font);
+  overflow-wrap: anywhere;
+}
+
+#cb-pearl .ops-daemon-stat dd.ops-daemon-stat-mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+#cb-pearl .ops-daemon-stat dd.ops-daemon-muted,
+#cb-pearl .ops-daemon-muted {
+  color: var(--muted);
+  font: 500 12px/18px var(--font);
+}
+
+#cb-pearl .ops-daemon-banner {
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--lift);
+  color: var(--soft);
+  font: 12px/18px var(--font);
+}
+
+#cb-pearl .ops-daemon-banner.is-error {
+  color: var(--bad);
+}
+
+#cb-pearl .ops-daemon-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 20px 20px;
+  min-width: 0;
+}
+
+#cb-pearl .ops-daemon-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  min-width: 0;
+}
+
+#cb-pearl .ops-daemon-panel {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--edge);
+}
+
+#cb-pearl .ops-daemon-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+#cb-pearl .ops-daemon-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--ink);
+  font: 600 13px/18px var(--font);
+}
+
+#cb-pearl .ops-daemon-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font: 500 11px/16px var(--font);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+#cb-pearl .ops-daemon-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--line);
+}
+
+#cb-pearl .ops-daemon-badge[data-state="active"] {
+  color: var(--ink);
+}
+
+#cb-pearl .ops-daemon-badge[data-state="active"]::before {
+  background: var(--aqua);
+}
+
+#cb-pearl .ops-daemon-badge[data-state="disconnected"] {
+  color: var(--bad);
+}
+
+#cb-pearl .ops-daemon-badge[data-state="disconnected"]::before {
+  background: var(--bad);
+}
+
+#cb-pearl .ops-daemon-badge[data-state="unknown"]::before {
+  background: transparent;
+  border: 1px solid var(--muted);
+}
+
+#cb-pearl .ops-daemon-facts {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+#cb-pearl .ops-daemon-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 16px;
+  min-width: 0;
+}
+
+#cb-pearl .ops-daemon-row + .ops-daemon-row {
+  border-top: 1px solid var(--line);
+}
+
+#cb-pearl .ops-daemon-label {
+  flex: none;
+  color: var(--muted);
+  font: 500 11px/16px var(--font);
+}
+
+#cb-pearl .ops-daemon-value {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  text-align: right;
+}
+
+#cb-pearl .ops-daemon-code {
+  min-width: 0;
+  color: var(--ink);
+  font: 500 12px/17px var(--mono);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+#cb-pearl .ops-daemon-copy[data-copied="true"] {
+  border-color: var(--aqua);
+  color: var(--ink);
+}
+
+#cb-pearl .ops-daemon-note {
+  margin: 0;
+  color: var(--soft);
+  font: 500 11px/16px var(--font);
+}
+
+#cb-pearl .ops-daemon-note.is-fallback {
+  color: var(--bad);
+}
+
+@media (max-width: 700px) {
+  #cb-pearl .ops-daemon-summary { grid-template-columns: 1fr; }
+  #cb-pearl .ops-daemon-stat { padding: 12px 14px; }
+  #cb-pearl .ops-daemon-stat + .ops-daemon-stat {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  #cb-pearl .ops-daemon-banner { padding: 10px 14px; }
+  #cb-pearl .ops-daemon-body { padding: 14px; }
+  #cb-pearl .ops-daemon-grid { grid-template-columns: 1fr; }
+  #cb-pearl .ops-daemon-panel-head { padding: 0 14px; }
+  #cb-pearl .ops-daemon-row {
+    flex-wrap: wrap;
+    padding: 8px 14px;
+  }
+}
