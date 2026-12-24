@@ -7,7 +7,7 @@ import { GatewayView } from "../src/blocks/gateway-view";
 import { OffloadView } from "../src/blocks/offload-view";
 import { emptySnapshot, snapshot } from "../src/data";
 import { emptyAnswer, mergeGateway, type GatewayCallbacks, type GatewaySection, type GatewaySnapshot } from "../src/gateway-contract";
-import { gatewayBusy, gatewayLoading, gatewaySnapshot } from "../src/gateway-store";
+import { gatewayBusy, gatewayLoading, gatewaySnapshot, usageWindow } from "../src/gateway-store";
 import { selectedPlanId } from "../src/blocks/gateway/plans";
 import { selectedRouteId } from "../src/blocks/gateway/routes";
 import { gatewaySection, parseView } from "../src/navigation";
@@ -1050,5 +1050,243 @@ test("Gateway Routes renders honest empty, offline, stale, and missing-target st
     expect(html).toContain("No targets");
     expect(html).not.toContain("undefined");
     expect(html).not.toContain("NaN");
+  });
+});
+
+const detailedUsage: GatewaySnapshot = {
+  ...fresh,
+  usage: {
+    window: "24h",
+    totals: {
+      plan: "", model: "", requests: 128, retries: 3, errors: 2,
+      inputTokens: 15000, outputTokens: 4500, totalTokens: 19500, cacheHitRatio: 0.42,
+    },
+    buckets: [
+      {
+        plan: "anthropic-pro", model: "claude-sonnet-4-5", requests: 100, errors: 2, retries: 3,
+        inputTokens: 12000, outputTokens: 3000, totalTokens: 15000, cacheHitRatio: 0.44,
+      },
+      {
+        plan: "bedrock-us-east", model: "us.anthropic.claude-sonnet-4-5-v1", requests: 28, errors: 0, retries: 0,
+        inputTokens: 3000, outputTokens: 1500, totalTokens: 4500, cacheHitRatio: 0.33,
+      },
+    ],
+  },
+  usageFreshness: "fresh",
+};
+
+function withUsageState<T>(snapshot: GatewaySnapshot, run: () => T): T {
+  const prevSnapshot = gatewaySnapshot.value;
+  const prevSection = gatewaySection.value;
+  const prevBusy = gatewayBusy.value;
+  const prevWindow = usageWindow.value;
+  gatewaySnapshot.value = snapshot;
+  gatewaySection.value = "usage";
+  gatewayBusy.value = false;
+  usageWindow.value = "24h";
+  try {
+    return run();
+  } finally {
+    gatewaySnapshot.value = prevSnapshot;
+    gatewaySection.value = prevSection;
+    gatewayBusy.value = prevBusy;
+    usageWindow.value = prevWindow;
+  }
+}
+
+function usageWindowButtons(tree: unknown): VNode[] {
+  return findNodes(tree, n => n.type === "button" && String(n.props?.class ?? "").includes("gw-usage-window"));
+}
+
+function usageShareFills(tree: unknown): VNode[] {
+  return findNodes(tree, n => n.type === "span" && String(n.props?.class ?? "").includes("gw-usage-share-fill"));
+}
+
+test("Gateway Usage window switcher exposes aria-pressed, disables when busy, and keeps selection across refreshes", () => {
+  withUsageState(detailedUsage, () => {
+    let refreshes = 0;
+    const callbacks: GatewayCallbacks = {
+      onSelect: () => {}, onAction: async () => {}, onRefresh: async () => { refreshes += 1; },
+    };
+
+    const initial = GatewayView(callbacks);
+    const html = renderer.renderToHtml(initial);
+    expect(html).toContain('aria-label="Usage window"');
+    const buttons = usageWindowButtons(initial);
+    expect(buttons.map(b => collectText(b).trim())).toEqual(["1h", "24h", "7d"]);
+    expect(buttons.map(b => b.props?.["aria-pressed"])).toEqual(["false", "true", "false"]);
+    expect(buttons.every(b => b.props?.disabled === false)).toBe(true);
+
+    gatewayBusy.value = true;
+    expect(usageWindowButtons(GatewayView(callbacks)).every(b => b.props?.disabled === true)).toBe(true);
+    gatewayBusy.value = false;
+
+    // Selecting a new window triggers a refresh, preserves the choice, and calls out a stale window answer.
+    usageWindowButtons(GatewayView(callbacks))[2]?.props?.onClick?.({} as MouseEvent);
+    expect(usageWindow.value).toBe("7d");
+    expect(refreshes).toBe(1);
+    const pending = GatewayView(callbacks);
+    expect(usageWindowButtons(pending).map(b => b.props?.["aria-pressed"])).toEqual(["false", "false", "true"]);
+    expect(collectText(pending)).toContain("Showing the 24h answer · 7d selected");
+
+    // Nav refresh and auto-refresh do not reset the selected window.
+    const refreshBtn = findNodes(pending, n => n.type === "button" && collectText(n).includes("Refresh"))[0];
+    refreshBtn?.props?.onClick?.({} as MouseEvent);
+    expect(refreshes).toBe(2);
+    expect(usageWindow.value).toBe("7d");
+
+    gatewaySnapshot.value = {
+      ...detailedUsage,
+      usage: { ...detailedUsage.usage, window: "7d", totals: { ...detailedUsage.usage.totals, requests: 512 } },
+    };
+    const refreshed = GatewayView(callbacks);
+    expect(usageWindow.value).toBe("7d");
+    expect(usageWindowButtons(refreshed).map(b => b.props?.["aria-pressed"])).toEqual(["false", "false", "true"]);
+    expect(collectText(refreshed)).not.toContain("Showing the 24h answer");
+    expect(collectText(refreshed)).toContain("512");
+  });
+});
+
+test("Gateway Usage totals strip uses real production fields and — when totalTokens is zero", () => {
+  withUsageState(detailedUsage, () => {
+    const tree = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const totals = findNodes(tree, n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"));
+    expect(totals).toHaveLength(1);
+    const text = collectText(totals[0]);
+    expect(text).toContain("Requests");
+    expect(text).toContain("128");
+    expect(text).toContain("Retries");
+    expect(text).toContain("3");
+    expect(text).toContain("Errors");
+    expect(text).toContain("2");
+    expect(text).toContain("Tokens");
+    expect(text).toContain("19,500");
+    expect(text).toContain("Cache hit rate");
+    expect(text).toContain("42%");
+
+    const zeroTokens = {
+      ...detailedUsage,
+      usage: {
+        ...detailedUsage.usage,
+        totals: { ...detailedUsage.usage.totals, totalTokens: 0, cacheHitRatio: 0.42 },
+        buckets: [],
+      },
+    };
+    gatewaySnapshot.value = zeroTokens;
+    const zeroText = collectText(findNodes(GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} }),
+      n => n.type === "dl" && String(n.props?.class ?? "").includes("gw-usage-totals"))[0]);
+    expect(zeroText).toContain("Cache hit rate");
+    expect(zeroText).toContain("—");
+    expect(zeroText).not.toContain("42%");
+  });
+});
+
+test("Gateway Usage breakdown table aligns real numbers and sizes share bars from actual token share", () => {
+  withUsageState(detailedUsage, () => {
+    const tree = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    const html = renderer.renderToHtml(tree);
+    const table = findNodes(tree, n => n.type === "table" && String(n.props?.class ?? "").includes("gw-usage-table"));
+    expect(table).toHaveLength(1);
+    const head = collectText(findNodes(table[0], n => n.type === "thead")[0]);
+    expect(head).toContain("Plan");
+    expect(head).toContain("Model");
+    expect(head).toContain("Requests");
+    expect(head).toContain("Errors");
+    expect(head).toContain("Tokens");
+    expect(head).toContain("Share");
+    expect(collectText(tree)).toContain("Share of tokens");
+
+    const rows = findNodes(table[0], n => n.type === "tr").slice(1);
+    expect(rows).toHaveLength(2);
+    expect(collectText(rows[0])).toContain("anthropic-pro");
+    expect(collectText(rows[0])).toContain("claude-sonnet-4-5");
+    expect(collectText(rows[0])).toContain("100");
+    expect(collectText(rows[0])).toContain("15,000");
+    expect(collectText(rows[1])).toContain("bedrock-us-east");
+    expect(collectText(rows[1])).toContain("us.anthropic.claude-sonnet-4-5-v1");
+    expect(collectText(rows[1])).toContain("28");
+    expect(collectText(rows[1])).toContain("4,500");
+    expect(html).not.toContain("undefined");
+    expect(html).not.toContain("NaN");
+
+    // 15,000 / 19,500 = 76.9%, 4,500 / 19,500 = 23.1%.
+    const fills = usageShareFills(tree);
+    expect(fills.map(f => (f.props?.style as { width?: string })?.width)).toEqual(["76.9%", "23.1%"]);
+    const shares = findNodes(tree, n => n.type === "span" && String(n.props?.class ?? "").includes("gw-usage-share-pct"));
+    expect(shares.map(s => collectText(s).trim())).toEqual(["76.9%", "23.1%"]);
+
+    // Zero-token buckets fall back to real request share.
+    gatewaySnapshot.value = {
+      ...detailedUsage,
+      usage: {
+        ...detailedUsage.usage,
+        totals: { ...detailedUsage.usage.totals, totalTokens: 0 },
+        buckets: [
+          { ...detailedUsage.usage.buckets![0], requests: 30, totalTokens: 0 },
+          { ...detailedUsage.usage.buckets![1], requests: 10, totalTokens: 0 },
+        ],
+      },
+    };
+    const fallback = GatewayView({ onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} });
+    expect(collectText(fallback)).toContain("Share of requests");
+    expect(usageShareFills(fallback).map(f => (f.props?.style as { width?: string })?.width)).toEqual(["75%", "25%"]);
+  });
+});
+
+test("Gateway Usage CSS constrains numeric columns and long identifiers without overflow", () => {
+  const css = readFileSync(new URL("../src/blocks/gateway.css", import.meta.url), "utf8");
+  expect(css).toContain("#cb-pearl .gw-usage-table {\n  width: 100%;\n  table-layout: fixed;");
+  expect(css).toContain("font-variant-numeric: tabular-nums");
+  expect(css).toContain("#cb-pearl .gw-usage-col-num {\n  width: 12%;\n  text-align: right;");
+  expect(css).toContain("#cb-pearl .gw-usage-cell-num {\n  text-align: right;\n  font-family: var(--mono);\n  font-variant-numeric: tabular-nums;");
+  expect(css).toContain("#cb-pearl .gw-usage-truncate {\n  display: block;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;");
+  expect(css).not.toContain("gateway-actions");
+  expect(css).not.toContain("gateway-metrics");
+  expect(css).not.toContain("gateway-table");
+});
+
+test("Gateway Usage renders honest empty, offline, stale, and window-mismatch states", () => {
+  const callbacks: GatewayCallbacks = { onSelect: () => {}, onAction: async () => {}, onRefresh: async () => {} };
+
+  withUsageState({
+    ...fresh,
+    statusFreshness: "unknown",
+    status: { enabled: false, planCount: 0, healthyPlans: 0, routeCount: 0 },
+    usage: { window: "", buckets: [], totals: fresh.usage.totals },
+    usageFreshness: "unknown",
+  }, () => {
+    const tree = GatewayView(callbacks);
+    expect(collectText(tree)).toContain("Usage is unavailable until crabbrod answers.");
+    expect(collectText(tree)).toContain("Usage buckets is unavailable until crabbrod answers.");
+    expect(findNodes(tree, n => n.type === "dl")).toHaveLength(0);
+    expect(findNodes(tree, n => n.type === "table")).toHaveLength(0);
+  });
+
+  withUsageState({ ...detailedUsage, usage: { ...detailedUsage.usage, buckets: [] }, usageFreshness: "stale" }, () => {
+    const tree = GatewayView(callbacks);
+    expect(collectText(tree)).toContain("Last successful answer · latest refresh failed");
+    expect(collectText(tree)).toContain("The last successful answer reported no usage buckets.");
+    expect(findNodes(tree, n => n.type === "p" && String(n.props?.class ?? "").includes("is-stale"))).toHaveLength(1);
+  });
+
+  withUsageState({
+    ...detailedUsage,
+    status: { ...detailedUsage.status, enabled: false },
+    usage: { window: "", buckets: [], totals: fresh.usage.totals },
+  }, () => {
+    const text = collectText(GatewayView(callbacks));
+    expect(text).toContain("The gateway is off. Crabbrod returns empty usage in this state.");
+    expect(text).toContain("The gateway is off. Crabbrod returns empty usage buckets in this state.");
+  });
+
+  withUsageState({ ...detailedUsage, usage: { ...detailedUsage.usage, buckets: [] } }, () => {
+    expect(collectText(GatewayView(callbacks))).toContain("No usage buckets reported.");
+  });
+
+  withUsageState(detailedUsage, () => {
+    usageWindow.value = "1h";
+    const tree = GatewayView(callbacks);
+    expect(collectText(tree)).toContain("Showing the 24h answer · 1h selected");
+    expect(usageWindowButtons(tree).map(b => b.props?.["aria-pressed"])).toEqual(["true", "false", "false"]);
   });
 });
