@@ -1,5 +1,6 @@
 import { Icon } from "../workbench-icons";
 import { mapSignal, signal } from "meowjsx/signal";
+import { theme } from "../../data";
 import {
   emptyAnswer,
   isProviderQuotaWindow,
@@ -13,6 +14,7 @@ import {
   type PlanView,
   type QuotaStatus,
   type QuotaWindowState,
+  type QuotaWindowView,
   type ResetCouponView,
   type ResetGuardView,
   type ResetHistoryView,
@@ -93,15 +95,384 @@ function StateBadge({ state }: { state: PlanState }) {
   );
 }
 
-function QuotaTrack({ status, state }: { status: QuotaStatus; state?: QuotaWindowState }) {
-  const tone = status.kind === "unknown"
-    ? "unknown"
-    : status.kind === "exhausted" || state === "critical" ? "bad" : "ok";
+type QuotaTone = "ok" | "warn" | "bad" | "unknown";
+
+interface QuotaWindowEntry {
+  quotaWindow: QuotaWindowView;
+  status: QuotaStatus;
+}
+
+interface PairedQuotaWindows {
+  fiveHour: QuotaWindowEntry | null;
+  weekly: QuotaWindowEntry | null;
+  extras: QuotaWindowEntry[];
+}
+
+interface ResetDisplay {
+  formatted: string;
+  relative: string;
+  expired: boolean;
+}
+
+function formatResetInfo(value?: string, nowMs = Date.now()): ResetDisplay | null {
+  if (!value) return null;
+  const time = new Date(value).getTime();
+  if (!Number.isFinite(time)) return null;
+  const formatted = new Date(time).toLocaleString();
+  const diffMs = time - nowMs;
+  if (diffMs <= 0) {
+    return { formatted, relative: "Expired", expired: true };
+  }
+  const totalMinutes = Math.floor(diffMs / 60_000);
+  if (totalMinutes < 1) {
+    return { formatted, relative: "in <1m", expired: false };
+  }
+  if (totalMinutes < 60) {
+    return { formatted, relative: `in ${totalMinutes}m`, expired: false };
+  }
+  const totalHours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  if (totalHours < 48) {
+    return {
+      formatted,
+      relative: remMinutes > 0 ? `in ${totalHours}h ${remMinutes}m` : `in ${totalHours}h`,
+      expired: false,
+    };
+  }
+  const totalDays = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  if (totalDays < 365) {
+    return {
+      formatted,
+      relative: remHours > 0 ? `in ${totalDays}d ${remHours}h` : `in ${totalDays}d`,
+      expired: false,
+    };
+  }
+  return { formatted, relative: "", expired: false };
+}
+
+function quotaTone(status: QuotaStatus, state?: QuotaWindowState): QuotaTone {
+  if (status.kind === "unknown") return "unknown";
+  if (status.kind === "exhausted" || state === "critical" || status.ratio < 0.15) return "bad";
+  if (state === "warn" || status.ratio < 0.35) return "warn";
+  return "ok";
+}
+
+function worstQuotaTone(a: QuotaTone, b: QuotaTone): QuotaTone {
+  const rank: Record<QuotaTone, number> = { bad: 3, warn: 2, ok: 1, unknown: 0 };
+  return rank[a] >= rank[b] ? a : b;
+}
+
+/**
+ * Semantic green / amber / red stroke colors harmonized with the frosted pearl
+ * day and night surfaces (without mutating global theme tokens in overview-surface.css).
+ */
+function quotaRingColor(tone: QuotaTone, dark: boolean): string | undefined {
+  switch (tone) {
+    case "ok": return dark ? "#6ebd89" : "#2f7a4b";
+    case "warn": return dark ? "#e2b45a" : "#a46b10";
+    case "bad": return dark ? "#e07a6f" : "#a93f37";
+    default: return undefined;
+  }
+}
+
+function shortPercentLabel(status: QuotaStatus): string {
+  if (status.kind === "unknown") return "—";
+  if (status.kind === "exhausted") return "0%";
+  if (status.ratio > 0 && status.ratio < 0.01) return "<1%";
+  return `${Math.round(status.ratio * 100)}%`;
+}
+
+function conciseQuotaStatus(status: QuotaStatus): string {
+  if (status.kind === "unknown") return "Unknown";
+  if (status.kind === "exhausted") return "Exhausted";
+  if (status.ratio > 0 && status.ratio < 0.01) return "<1%";
+  return `${Math.round(status.ratio * 100)}%`;
+}
+
+function classifyQuotaWindow(name: string): "fiveHour" | "weekly" | null {
+  const normalized = name.trim().toLowerCase();
+  if (/(^|[^a-z0-9])(5\s*h|5\s*hours?|5-hour|five[\s_-]*hours?)($|[^a-z0-9])/.test(normalized)) {
+    return "fiveHour";
+  }
+  if (/(^|[^a-z0-9])(7\s*d|7\s*days?|7-day|weekly|week)($|[^a-z0-9])/.test(normalized)) {
+    return "weekly";
+  }
+  return null;
+}
+
+function isTighterEntry(candidate: QuotaWindowEntry, current: QuotaWindowEntry): boolean {
+  if (candidate.status.kind === "unknown") return false;
+  if (current.status.kind === "unknown") return true;
+  return candidate.status.ratio < current.status.ratio;
+}
+
+function pairPlanQuotaWindows(plan: PlanView): PairedQuotaWindows {
+  let fiveHour: QuotaWindowEntry | null = null;
+  let weekly: QuotaWindowEntry | null = null;
+  const extras: QuotaWindowEntry[] = [];
+
+  for (const quotaWindow of plan.quotaWindows) {
+    const entry: QuotaWindowEntry = {
+      quotaWindow,
+      status: quotaWindowStatus(plan, quotaWindow),
+    };
+    const slot = classifyQuotaWindow(quotaWindow.name);
+    if (slot === "fiveHour") {
+      if (!fiveHour) {
+        fiveHour = entry;
+      } else if (isTighterEntry(entry, fiveHour)) {
+        extras.push(fiveHour);
+        fiveHour = entry;
+      } else {
+        extras.push(entry);
+      }
+    } else if (slot === "weekly") {
+      if (!weekly) {
+        weekly = entry;
+      } else if (isTighterEntry(entry, weekly)) {
+        extras.push(weekly);
+        weekly = entry;
+      } else {
+        extras.push(entry);
+      }
+    } else {
+      extras.push(entry);
+    }
+  }
+
+  return { fiveHour, weekly, extras };
+}
+
+function RingLegendGlyph({ role, tone, dark }: {
+  role: "outer" | "inner";
+  tone: QuotaTone;
+  dark: boolean;
+}) {
+  const accent = quotaRingColor(tone, dark);
+  const outerActive = role === "outer";
   return (
-    <span class={`gw-quota-track is-${tone}`} aria-hidden="true">
-      {status.ratio !== null && status.ratio > 0
-        ? <span class="gw-quota-fill" style={{ width: `${Math.round(status.ratio * 1000) / 10}%` }} />
-        : null}
+    <svg
+      class={`gw-quota-glyph is-${role} is-${tone}`}
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      aria-hidden="true"
+    >
+      <circle
+        cx="6"
+        cy="6"
+        r="4.75"
+        fill="none"
+        stroke={outerActive && accent ? accent : "currentColor"}
+        stroke-width={outerActive ? "1.6" : "1"}
+        stroke-opacity={outerActive ? (tone === "unknown" ? "0.7" : "1") : "0.24"}
+        stroke-dasharray={outerActive && tone === "unknown" ? "2 1.8" : undefined}
+      />
+      <circle
+        cx="6"
+        cy="6"
+        r="2.25"
+        fill="none"
+        stroke={!outerActive && accent ? accent : "currentColor"}
+        stroke-width={!outerActive ? "1.6" : "1"}
+        stroke-opacity={!outerActive ? (tone === "unknown" ? "0.7" : "1") : "0.24"}
+        stroke-dasharray={!outerActive && tone === "unknown" ? "1.6 1.6" : undefined}
+      />
+    </svg>
+  );
+}
+
+function RingCircle({
+  cx,
+  cy,
+  r,
+  strokeWidth,
+  status,
+  tone,
+  dark,
+  ringRole,
+}: {
+  cx: number;
+  cy: number;
+  r: number;
+  strokeWidth: number;
+  status: QuotaStatus;
+  tone: QuotaTone;
+  dark: boolean;
+  ringRole?: "outer" | "inner";
+}) {
+  const circumference = 2 * Math.PI * r;
+  const color = quotaRingColor(tone, dark);
+  const ratio = status.kind === "known" ? status.ratio : 0;
+  const dashOffset = circumference * (1 - ratio);
+  const isUnknown = status.kind === "unknown";
+  const isExhausted = status.kind === "exhausted";
+
+  return (
+    <g
+      class={`gw-quota-ring-layer is-${tone}`}
+      data-ring={ringRole}
+      data-tone={tone}
+    >
+      <circle
+        class={`gw-quota-ring-track is-${tone}`}
+        cx={cx}
+        cy={cy}
+        r={r}
+        fill="none"
+        stroke={isExhausted && color ? color : "currentColor"}
+        stroke-width={strokeWidth}
+        stroke-opacity={isExhausted ? "0.28" : isUnknown ? "0.28" : "0.14"}
+        stroke-dasharray={isUnknown ? "3 3" : undefined}
+      />
+      {!isUnknown && !isExhausted && ratio > 0 ? (
+        <circle
+          class={`gw-quota-ring-arc is-${tone}`}
+          cx={cx}
+          cy={cy}
+          r={r}
+          fill="none"
+          stroke={color}
+          stroke-width={strokeWidth}
+          stroke-linecap="round"
+          stroke-dasharray={`${Math.round(circumference * 100) / 100}`}
+          stroke-dashoffset={`${Math.round(dashOffset * 100) / 100}`}
+          transform={`rotate(-90 ${cx} ${cy})`}
+        />
+      ) : null}
+    </g>
+  );
+}
+
+function formatRingAriaLabel(
+  label: string | undefined,
+  status: QuotaStatus,
+  secondary?: { label?: string; status: QuotaStatus },
+): string {
+  if (secondary) {
+    const outerName = label || "5h";
+    const innerName = secondary.label || "Weekly";
+    return `Outer ring (${outerName}): ${status.label}. Inner ring (${innerName}): ${secondary.status.label}.`;
+  }
+  return label ? `${label}: ${status.label}` : status.label;
+}
+
+function QuotaTrack({
+  status,
+  state,
+  label,
+  size = "detail",
+  secondary,
+}: {
+  status: QuotaStatus;
+  state?: QuotaWindowState;
+  label?: string;
+  size?: "list" | "detail";
+  secondary?: { status: QuotaStatus; state?: QuotaWindowState; label?: string };
+}) {
+  const outerTone = quotaTone(status, state);
+  const innerTone = secondary ? quotaTone(secondary.status, secondary.state) : null;
+  const overallTone = innerTone ? worstQuotaTone(outerTone, innerTone) : outerTone;
+  const isDual = Boolean(secondary);
+  const dim = isDual
+    ? (size === "detail" ? 84 : 38)
+    : (size === "detail" ? 56 : 32);
+  const center = dim / 2;
+  const ariaLabel = formatRingAriaLabel(label, status, secondary);
+
+  const outerRadius = isDual
+    ? (size === "detail" ? 35 : 15.25)
+    : (size === "detail" ? 22.5 : 12.25);
+  const outerStroke = isDual
+    ? (size === "detail" ? 6 : 3.4)
+    : (size === "detail" ? 5 : 3.25);
+  const innerRadius = size === "detail" ? 25 : 9.5;
+  const innerStroke = size === "detail" ? 6 : 3.4;
+
+  const tightestStatus = secondary
+    ? (secondary.status.kind === "unknown"
+      ? status
+      : status.kind === "unknown"
+        ? secondary.status
+        : secondary.status.ratio < status.ratio ? secondary.status : status)
+    : status;
+  const centerTone = secondary && innerTone ? worstQuotaTone(outerTone, innerTone) : outerTone;
+  const showCenterText = size === "detail";
+
+  return (
+    <span
+      class={`gw-quota-track is-${overallTone}${isDual ? " is-dual" : ""}`}
+      data-tone={overallTone}
+      data-mode={isDual ? "dual" : "single"}
+    >
+      {mapSignal(theme, currentTheme => {
+        const dark = currentTheme === "dark";
+        const centerColor = centerTone === "bad" ? quotaRingColor("bad", dark) : undefined;
+        return (
+          <svg
+            class="gw-quota-svg"
+            width={String(dim)}
+            height={String(dim)}
+            viewBox={`0 0 ${dim} ${dim}`}
+            role="img"
+            aria-label={ariaLabel}
+          >
+            <RingCircle
+              cx={center}
+              cy={center}
+              r={outerRadius}
+              strokeWidth={outerStroke}
+              status={status}
+              tone={outerTone}
+              dark={dark}
+              ringRole={isDual ? "outer" : undefined}
+            />
+            {secondary && innerTone ? (
+              <RingCircle
+                cx={center}
+                cy={center}
+                r={innerRadius}
+                strokeWidth={innerStroke}
+                status={secondary.status}
+                tone={innerTone}
+                dark={dark}
+                ringRole="inner"
+              />
+            ) : null}
+            {showCenterText ? (
+              isDual ? (
+                <text
+                  class={`gw-quota-center-text is-dual is-${centerTone}`}
+                  x={center}
+                  y={center + 1}
+                  text-anchor="middle"
+                  dominant-baseline="middle"
+                  fill={centerColor || "currentColor"}
+                >
+                  <tspan x={center} dy="-4" class="gw-quota-center-pct">
+                    {shortPercentLabel(tightestStatus)}
+                  </tspan>
+                  <tspan x={center} dy="11" class="gw-quota-center-sub">
+                    min
+                  </tspan>
+                </text>
+              ) : (
+                <text
+                  class={`gw-quota-center-text is-${outerTone}`}
+                  x={center}
+                  y={center + 0.5}
+                  text-anchor="middle"
+                  dominant-baseline="middle"
+                  fill={centerColor || "currentColor"}
+                >
+                  {shortPercentLabel(status)}
+                </text>
+              )
+            ) : null}
+          </svg>
+        );
+      })}
     </span>
   );
 }
@@ -122,6 +493,103 @@ function scopeCounts(coupons: readonly ResetCouponView[]): [string, number][] {
   return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b));
 }
 
+function QuotaResetLine({ resetAt }: { resetAt?: string }) {
+  const info = formatResetInfo(resetAt);
+  if (!info) return null;
+  return (
+    <p class={`gw-quota-reset${info.expired ? " is-expired" : ""}`} data-expired={info.expired ? "true" : undefined}>
+      <span>{`Resets ${info.formatted}`}</span>
+      {info.relative ? <span class={`gw-quota-countdown${info.expired ? " is-expired" : ""}`}>{` · ${info.relative}`}</span> : null}
+    </p>
+  );
+}
+
+function DualQuotaLegendRow({
+  role,
+  entry,
+  shortLabel,
+  detail = false,
+}: {
+  role: "outer" | "inner";
+  entry: QuotaWindowEntry;
+  shortLabel: string;
+  detail?: boolean;
+}) {
+  const tone = quotaTone(entry.status, entry.quotaWindow.state);
+  const resetInfo = formatResetInfo(entry.quotaWindow.resetAt);
+  const titleParts = [
+    `${role === "outer" ? "Outer" : "Inner"} ring: ${entry.quotaWindow.name}`,
+    entry.status.label,
+    resetInfo ? `Resets ${resetInfo.formatted}${resetInfo.relative ? ` (${resetInfo.relative})` : ""}` : "",
+  ].filter(Boolean);
+
+  if (!detail) {
+    return (
+      <span
+        class={`gw-quota-pair-row is-${tone}`}
+        data-ring={role}
+        data-tone={tone}
+        title={titleParts.join(" · ")}
+      >
+        {mapSignal(theme, currentTheme => (
+          <RingLegendGlyph role={role} tone={tone} dark={currentTheme === "dark"} />
+        ))}
+        <span class="gw-quota-pair-name">{shortLabel}</span>
+        <span class="gw-quota-pair-role">{role}</span>
+        <span class={`gw-quota-pair-value is-${entry.status.kind}`}>{conciseQuotaStatus(entry.status)}</span>
+      </span>
+    );
+  }
+
+  return (
+    <div
+      class={`gw-quota-pair-detail is-${tone}`}
+      data-ring={role}
+      data-tone={tone}
+      data-state={entry.status.kind}
+    >
+      <div class="gw-quota-item-head">
+        {mapSignal(theme, currentTheme => (
+          <RingLegendGlyph role={role} tone={tone} dark={currentTheme === "dark"} />
+        ))}
+        <span class="gw-quota-ring-tag">{role === "outer" ? "Outer · 5h" : "Inner · Weekly"}</span>
+        <span class="gw-quota-name">{entry.quotaWindow.name}</span>
+        <span class="gw-quota-source">{entry.quotaWindow.source}</span>
+        <span class={`gw-quota-state is-${entry.status.kind}`}>
+          {entry.status.kind === "unknown" ? "Unknown" : stateLabels[entry.quotaWindow.state!]}
+        </span>
+        <span class={`gw-quota-value is-${entry.status.kind}`}>{entry.status.label}</span>
+      </div>
+      <QuotaResetLine resetAt={entry.quotaWindow.resetAt} />
+    </div>
+  );
+}
+
+function QuotaWindowRow({ entry, keyId }: { entry: QuotaWindowEntry; keyId: string }) {
+  const { quotaWindow, status } = entry;
+  return (
+    <div class="gw-quota-item" data-state={status.kind} key={keyId}>
+      <QuotaTrack
+        status={status}
+        state={quotaWindow.state}
+        label={quotaWindow.name}
+        size="detail"
+      />
+      <div class="gw-quota-item-body">
+        <div class="gw-quota-item-head">
+          <span class="gw-quota-name">{quotaWindow.name}</span>
+          <span class="gw-quota-source">{quotaWindow.source}</span>
+          <span class={`gw-quota-state is-${status.kind}`}>
+            {status.kind === "unknown" ? "Unknown" : stateLabels[quotaWindow.state!]}
+          </span>
+          <span class={`gw-quota-value is-${status.kind}`}>{status.label}</span>
+        </div>
+        <QuotaResetLine resetAt={quotaWindow.resetAt} />
+      </div>
+    </div>
+  );
+}
+
 function QuotaWindows({ plan }: { plan: PlanView }) {
   const hasKnownLocal = plan.quotaWindows.some(
     quotaWindow => !isProviderQuotaWindow(quotaWindow) && quotaWindowStatus(plan, quotaWindow).kind !== "unknown",
@@ -132,6 +600,9 @@ function QuotaWindows({ plan }: { plan: PlanView }) {
     : plan.quotaFreshness === "unknown"
       ? (hasKnownLocal ? (hasProviderWindow ? "Provider quota unknown" : "") : "Quota unknown")
       : "";
+  const paired = pairPlanQuotaWindows(plan);
+  const hasDual = paired.fiveHour !== null && paired.weekly !== null;
+
   return (
     <section class="gw-plan-section" aria-label="Quota windows">
       <div class="gw-section-bar">
@@ -143,26 +614,39 @@ function QuotaWindows({ plan }: { plan: PlanView }) {
       </div>
       {plan.quotaWindows.length === 0
         ? <p class="gw-empty">No quota windows reported.</p>
-        : <div class="gw-quota-list">
-          {plan.quotaWindows.map((quotaWindow, index) => {
-            const status = quotaWindowStatus(plan, quotaWindow);
-            const reset = formatTime(quotaWindow.resetAt);
-            return (
-              <div class="gw-quota-item" data-state={status.kind} key={`${quotaWindow.name}-${index}`}>
-                <div class="gw-quota-item-head">
-                  <span class="gw-quota-name">{quotaWindow.name}</span>
-                  <span class="gw-quota-source">{quotaWindow.source}</span>
-                  <span class={`gw-quota-state is-${status.kind}`}>
-                    {status.kind === "unknown" ? "Unknown" : stateLabels[quotaWindow.state!]}
-                  </span>
-                  <span class={`gw-quota-value is-${status.kind}`}>{status.label}</span>
-                </div>
-                <QuotaTrack status={status} state={quotaWindow.state} />
-                {reset ? <p class="gw-quota-reset">Resets {reset}</p> : null}
+        : hasDual && paired.fiveHour && paired.weekly ? (
+          <div class="gw-quota-list">
+            <div class="gw-quota-hero">
+              <QuotaTrack
+                status={paired.fiveHour.status}
+                state={paired.fiveHour.quotaWindow.state}
+                label={paired.fiveHour.quotaWindow.name}
+                size="detail"
+                secondary={{
+                  status: paired.weekly.status,
+                  state: paired.weekly.quotaWindow.state,
+                  label: paired.weekly.quotaWindow.name,
+                }}
+              />
+              <div class="gw-quota-hero-legend">
+                <DualQuotaLegendRow role="outer" entry={paired.fiveHour} shortLabel="5h" detail />
+                <DualQuotaLegendRow role="inner" entry={paired.weekly} shortLabel="Weekly" detail />
               </div>
-            );
-          })}
-        </div>}
+            </div>
+            {paired.extras.map((entry, index) => (
+              <QuotaWindowRow entry={entry} keyId={`extra-${entry.quotaWindow.name}-${index}`} />
+            ))}
+          </div>
+        ) : (
+          <div class="gw-quota-list">
+            {plan.quotaWindows.map((quotaWindow, index) => (
+              <QuotaWindowRow
+                entry={{ quotaWindow, status: quotaWindowStatus(plan, quotaWindow) }}
+                keyId={`${quotaWindow.name}-${index}`}
+              />
+            ))}
+          </div>
+        )}
     </section>
   );
 }
@@ -640,8 +1124,14 @@ export function GatewayPlans({ data, actions, busy }: {
             ? <p class="gw-empty">{plansEmptyCopy(data.plansFreshness, gatewayOff)}</p>
             : <div class="gw-plans-rows">
               {plans.map(plan => {
+                const paired = pairPlanQuotaWindows(plan);
+                const hasDual = paired.fiveHour !== null && paired.weekly !== null;
                 const primary = primaryQuotaWindow(plan);
+                const primaryReset = formatResetInfo(primary.quotaWindow?.resetAt);
                 const active = selected?.id === plan.id;
+                const extraCount = hasDual
+                  ? paired.extras.length
+                  : Math.max(0, plan.quotaWindows.length - (primary.quotaWindow ? 1 : 0));
                 return (
                   <button
                     type="button"
@@ -657,12 +1147,54 @@ export function GatewayPlans({ data, actions, busy }: {
                       <span class="gw-plan-row-name">{plan.name}</span>
                       <StateBadge state={plan.state} />
                     </span>
-                    <span class="gw-plan-row-quota">
-                      <QuotaTrack status={primary.status} state={primary.quotaWindow?.state} />
-                      <span class={`gw-plan-row-meta is-${primary.status.kind}`}>
-                        {primary.quotaWindow ? `${primary.quotaWindow.name} · ` : ""}{primary.status.label}
+                    {hasDual && paired.fiveHour && paired.weekly ? (
+                      <span class="gw-plan-row-quota is-dual">
+                        <QuotaTrack
+                          status={paired.fiveHour.status}
+                          state={paired.fiveHour.quotaWindow.state}
+                          label={paired.fiveHour.quotaWindow.name}
+                          size="list"
+                          secondary={{
+                            status: paired.weekly.status,
+                            state: paired.weekly.quotaWindow.state,
+                            label: paired.weekly.quotaWindow.name,
+                          }}
+                        />
+                        <span class="gw-plan-row-pair">
+                          <DualQuotaLegendRow role="outer" entry={paired.fiveHour} shortLabel="5h" />
+                          <DualQuotaLegendRow role="inner" entry={paired.weekly} shortLabel="Weekly" />
+                          {extraCount > 0 ? (
+                            <span class="gw-plan-row-more">{`+${extraCount} more`}</span>
+                          ) : null}
+                        </span>
                       </span>
-                    </span>
+                    ) : (
+                      <span class="gw-plan-row-quota">
+                        <QuotaTrack
+                          status={primary.status}
+                          state={primary.quotaWindow?.state}
+                          label={primary.quotaWindow?.name}
+                          size="list"
+                        />
+                        <span class="gw-plan-row-single">
+                          <span class={`gw-plan-row-meta is-${primary.status.kind}`}>
+                            {primary.quotaWindow ? `${primary.quotaWindow.name} · ` : ""}{primary.status.label}
+                          </span>
+                          {(primaryReset?.relative || extraCount > 0) ? (
+                            <span class="gw-plan-row-sub">
+                              {primaryReset?.relative ? (
+                                <span class={primaryReset.expired ? "gw-quota-countdown is-expired" : undefined}>
+                                  {primaryReset.expired ? "Expired" : `Resets ${primaryReset.relative}`}
+                                </span>
+                              ) : null}
+                              {extraCount > 0 ? (
+                                <span class="gw-plan-row-more">{`+${extraCount} more`}</span>
+                              ) : null}
+                            </span>
+                          ) : null}
+                        </span>
+                      </span>
+                    )}
                     <span class="gw-plan-row-billing">Billing: {plan.billingSummary || "Unspecified"}</span>
                     {plan.quotaFreshness === "stale" ? (
                       <span class="gw-plan-row-notice">Provider quota is stale</span>

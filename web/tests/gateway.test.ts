@@ -5,7 +5,7 @@ import { createWebRenderer } from "meowjsx/web";
 import { Icon } from "../src/blocks/workbench-icons";
 import { GatewayView } from "../src/blocks/gateway-view";
 import { OffloadView } from "../src/blocks/offload-view";
-import { emptySnapshot, snapshot } from "../src/data";
+import { emptySnapshot, snapshot, theme } from "../src/data";
 import { emptyAnswer, mergeGateway, type GatewayCallbacks, type GatewaySection, type GatewaySnapshot } from "../src/gateway-contract";
 import { gatewayBusy, gatewayLoading, gatewaySnapshot, usageWindow } from "../src/gateway-store";
 import { selectedPlanId, resetPreview, clearResetPreview } from "../src/blocks/gateway/plans";
@@ -538,9 +538,14 @@ test("Gateway Plans master-detail shows quota windows, reset timestamps, billing
     expect(rows[0]?.props?.["aria-pressed"]).toBe("true");
     expect(rows[1]?.props?.["aria-pressed"]).toBe("false");
 
-    // Compact left list reflects the tightest known window.
-    expect(collectText(rows[0])).toContain("Weekly cap · 11% remaining");
-    expect(collectText(rows[0])).not.toContain("72% remaining");
+    // Compact left list renders concentric dual rings for 5h (outer) + Weekly (inner).
+    const alphaRowText = collectText(rows[0]);
+    expect(alphaRowText).toContain("5h");
+    expect(alphaRowText).toContain("72%");
+    expect(alphaRowText).toContain("outer");
+    expect(alphaRowText).toContain("Weekly");
+    expect(alphaRowText).toContain("11%");
+    expect(alphaRowText).toContain("inner");
     expect(collectText(rows[1])).toContain("Exhausted");
 
     // Selected detail pane answers which plan is usable and when quota recovers.
@@ -1257,9 +1262,14 @@ test("Local limits.windows remainingRatio renders accurately even when quotaFres
     expect(remoteUnknownHtml).toContain("Quota unknown");
     expect(remoteUnknownHtml).not.toContain("88% remaining");
 
-    // 4. Mixed stale: local window stays known (64%), stale provider window (0) stays Unknown, reset stays disabled
-    expect(collectText(rows[3])).toContain("Local 5h · 64% remaining");
-    expect(collectText(rows[3])).toContain("Provider quota is stale");
+    // 4. Mixed stale: local 5h (outer, 64%) stays known, stale remote weekly (inner, 0) stays Unknown, reset stays disabled
+    const mixedRowText = collectText(rows[3]);
+    expect(mixedRowText).toContain("5h");
+    expect(mixedRowText).toContain("64%");
+    expect(mixedRowText).toContain("Weekly");
+    expect(mixedRowText).toContain("Unknown");
+    expect(mixedRowText).not.toContain("Exhausted");
+    expect(mixedRowText).toContain("Provider quota is stale");
     rows[3]?.props?.onClick?.({} as MouseEvent);
     const mixedTree = GatewayView(callbacks);
     const mixedHtml = renderer.renderToHtml(mixedTree);
@@ -1853,6 +1863,136 @@ test("Gateway Plans ignores stale dry-run preview responses after Cancel, scope 
     gatewayBusy.value = prevBusy;
     selectedPlanId.value = prevSelection;
     clearResetPreview();
+  }
+});
+
+test("QuotaTrack renders single/concentric dual SVG rings with independent theme-aware colors, labels, extras, and reset states", () => {
+  const prevTheme = theme.value;
+  const pastReset = new Date(Date.now() - 25 * 60_000).toISOString();
+  const soonReset = new Date(Date.now() + 2 * 3_600_000 + 15 * 60_000).toISOString();
+  const ringSnapshot: GatewaySnapshot = {
+    ...fresh,
+    plans: [
+      {
+        id: "dual-mixed",
+        name: "Dual Mixed",
+        state: "ready",
+        quotaFreshness: "fresh",
+        quotaWindows: [
+          { name: "5h rolling", remainingRatio: 0.72, state: "ok", source: "provider", resetAt: soonReset },
+          { name: "7d window", remainingRatio: 0.11, state: "critical", source: "provider", resetAt: pastReset },
+          { name: "Monthly", remainingRatio: 0.24, state: "warn", source: "provider", resetAt: soonReset },
+          { name: "RPM budget", remainingRatio: 0.9, state: "ok", source: "local-tracker" },
+        ],
+      },
+      {
+        id: "dual-warn-ok",
+        name: "Dual Warn Ok",
+        state: "ready",
+        quotaFreshness: "fresh",
+        quotaWindows: [
+          { name: "fiveHour", remainingRatio: 0.25, state: "warn", source: "provider" },
+          { name: "Weekly", remainingRatio: 0.85, state: "ok", source: "provider" },
+        ],
+      },
+      {
+        id: "single-exhausted",
+        name: "Single Exhausted",
+        state: "cooling",
+        quotaFreshness: "fresh",
+        quotaWindows: [
+          { name: "Daily", remainingRatio: 0, state: "critical", source: "provider", resetAt: pastReset },
+        ],
+      },
+      {
+        id: "single-unknown",
+        name: "Single Unknown",
+        state: "ready",
+        quotaFreshness: "stale",
+        quotaWindows: [
+          { name: "Daily", remainingRatio: 0, state: "critical", source: "provider" },
+        ],
+      },
+    ],
+  };
+
+  try {
+    theme.value = "light";
+    withGatewayState(ringSnapshot, () => {
+      const tree = GatewayView(makeCallbacks());
+      const html = renderer.renderToHtml(tree);
+      const rows = planRows(tree);
+      expect(rows).toHaveLength(4);
+
+      // Dual ring list row shows outer/inner cues, percentages, and +2 more for extras.
+      expect(collectText(rows[0])).toContain("5h");
+      expect(collectText(rows[0])).toContain("72%");
+      expect(collectText(rows[0])).toContain("Weekly");
+      expect(collectText(rows[0])).toContain("11%");
+      expect(collectText(rows[0])).toContain("+2 more");
+
+      // Detail dual ring puts 5h on outer ring (green) and 7d on inner ring (red).
+      const detailSvgs = findNodes(tree, n => n.type === "svg" && String(n.props?.class ?? "").includes("gw-quota-svg"));
+      const dualDetailSvg = detailSvgs.find(s => s.props?.width === "84");
+      expect(dualDetailSvg).toBeDefined();
+      const dualLayers = findNodes(dualDetailSvg, n => n.type === "g" && String(n.props?.class ?? "").includes("gw-quota-ring-layer"));
+      expect(dualLayers).toHaveLength(2);
+      const outerLayer = dualLayers.find(l => l.props?.["data-ring"] === "outer");
+      const innerLayer = dualLayers.find(l => l.props?.["data-ring"] === "inner");
+      expect(outerLayer?.props?.["data-tone"]).toBe("ok");
+      expect(innerLayer?.props?.["data-tone"]).toBe("bad");
+
+      const outerArc = findNodes(outerLayer, n => n.type === "circle" && String(n.props?.class ?? "").includes("gw-quota-ring-arc"))[0];
+      const innerArc = findNodes(innerLayer, n => n.type === "circle" && String(n.props?.class ?? "").includes("gw-quota-ring-arc"))[0];
+      expect(Number(outerArc?.props?.r)).toBeGreaterThan(Number(innerArc?.props?.r));
+      expect(outerArc?.props?.stroke).toBe("#2f7a4b");
+      expect(innerArc?.props?.stroke).toBe("#a93f37");
+
+      // Extra windows beyond 5h + weekly remain visible with their own single rings (warn amber + ok green).
+      expect(html).toContain("Monthly");
+      expect(html).toContain("RPM budget");
+      expect(html).toContain('stroke="#a46b10"');
+      expect(html).toContain("in 2h");
+      expect(html).toContain('data-expired="true"');
+      expect(html).toContain("Expired");
+
+      // Switch to dark theme and confirm ring colors adapt harmoniously without changing global CSS tokens.
+      theme.value = "dark";
+      const darkHtml = renderer.renderToHtml(GatewayView(makeCallbacks()));
+      expect(darkHtml).toContain('stroke="#6ebd89"');
+      expect(darkHtml).toContain('stroke="#e07a6f"');
+      expect(darkHtml).toContain('stroke="#e2b45a"');
+
+      // Dual warn (outer amber) + ok (inner green) independently color each ring.
+      theme.value = "light";
+      rows[1]?.props?.onClick?.({} as MouseEvent);
+      const warnOkTree = GatewayView(makeCallbacks());
+      const warnOkSvg = findNodes(warnOkTree, n => n.type === "svg" && n.props?.width === "84")[0];
+      const warnOuter = findNodes(warnOkSvg, n => n.type === "g" && n.props?.["data-ring"] === "outer")[0];
+      const okInner = findNodes(warnOkSvg, n => n.type === "g" && n.props?.["data-ring"] === "inner")[0];
+      expect(warnOuter?.props?.["data-tone"]).toBe("warn");
+      expect(okInner?.props?.["data-tone"]).toBe("ok");
+
+      // Single exhausted (0%) renders depleted red track with no progress arc and no "0% remaining".
+      rows[2]?.props?.onClick?.({} as MouseEvent);
+      const exhaustedTree = GatewayView(makeCallbacks());
+      const exhaustedDetailSvg = findNodes(exhaustedTree, n => n.type === "svg" && n.props?.width === "56")[0];
+      expect(findNodes(exhaustedDetailSvg, n => n.type === "circle" && String(n.props?.class ?? "").includes("gw-quota-ring-arc"))).toHaveLength(0);
+      expect(collectText(exhaustedDetailSvg)).toContain("0%");
+      const exhaustedHtml = renderer.renderToHtml(exhaustedTree);
+      expect(exhaustedHtml).not.toContain("0% remaining");
+
+      // Single stale/unknown renders dashed track with no progress arc and "—" center.
+      rows[3]?.props?.onClick?.({} as MouseEvent);
+      const unknownTree = GatewayView(makeCallbacks());
+      const unknownDetailSvg = findNodes(unknownTree, n => n.type === "svg" && n.props?.width === "56")[0];
+      expect(findNodes(unknownDetailSvg, n => n.type === "circle" && String(n.props?.class ?? "").includes("gw-quota-ring-arc"))).toHaveLength(0);
+      const unknownTrack = findNodes(unknownDetailSvg, n => n.type === "circle" && String(n.props?.class ?? "").includes("gw-quota-ring-track"))[0];
+      expect(unknownTrack?.props?.["stroke-dasharray"]).toBe("3 3");
+      expect(collectText(unknownDetailSvg)).toContain("—");
+    });
+  } finally {
+    theme.value = prevTheme;
   }
 });
 
