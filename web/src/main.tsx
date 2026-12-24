@@ -11,7 +11,7 @@ import { activeView, syncView } from "./navigation";
 import { pollGateway } from "./gateway-store";
 import { refreshSettings } from "./blocks/settings-view";
 import "./styles.css";
-import { isReferenceMode, refreshRecording } from "./blocks/requests-view";
+import { handleSearchKeyDown, isReferenceMode, refreshRecording } from "./blocks/requests-view";
 
 const root = document.querySelector<HTMLElement>("#app");
 if (!root) throw new Error("Missing app root");
@@ -28,10 +28,9 @@ const runtime = createRuntime({
 
 let snapshotRevision = 0;
 async function refreshSnapshot() {
-  if (isReferenceMode()) return;
   const rev = ++snapshotRevision;
   const data = await loadSnapshot();
-  if (rev === snapshotRevision && !isReferenceMode()) {
+  if (rev === snapshotRevision) {
     snapshot.value = data;
   }
 }
@@ -40,23 +39,16 @@ function loadDestination() {
   syncView(window.location.hash);
   if (activeView.value === "gateway") pollGateway();
   if (activeView.value === "settings") void refreshSettings();
-  if (activeView.value === "offload") void refreshSnapshot();
-  if (activeView.value === "requests" && !isReferenceMode()) {
-    void refreshSnapshot();
-    void refreshRecording();
-  }
+  void refreshRecording();
+  if (activeView.value !== "requests" || !isReferenceMode()) void refreshSnapshot();
 }
 
+document.addEventListener("keydown", handleSearchKeyDown);
 window.addEventListener("hashchange", loadDestination);
 loadDestination();
 createWebRenderer(runtime).render(<App />, root);
-if (!isReferenceMode() && activeView.value !== "offload" && activeView.value !== "requests") {
-  void refreshSnapshot();
-}
 window.setInterval(() => {
+  void refreshRecording();
   if (activeView.value === "gateway") pollGateway();
-  if (activeView.value === "requests" && !isReferenceMode()) {
-    void refreshSnapshot();
-    void refreshRecording();
-  }
+  if (activeView.value === "requests" && !isReferenceMode()) void refreshSnapshot();
 }, 5_000);

@@ -1,5 +1,5 @@
 import { derived, mapSignal, signal } from "meowjsx/signal";
-import { searchQuery, selectedRequestId, snapshot, theme, type View } from "../data";
+import { searchQuery, selectedRequestId, snapshot, activeView } from "../data";
 import {
   getRequest,
   recordingState,
@@ -10,15 +10,9 @@ import {
   type RequestDetail,
 } from "../bridge";
 import { buildInvestigationDraft, duration, seconds, trafficFromRequest, type Traffic } from "../traffic";
-import { Crab, Icon, SelectChevron, Sprite, ViewIcon } from "./workbench-icons";
-import "../workbench.css";
+import { Icon } from "./workbench-icons";
 
 export type FilterKey = "all" | "proxy" | "gateway" | "offload";
-
-export interface HostChrome {
-  desktop: boolean;
-  hiddenMacTitlebar: boolean;
-}
 
 const FILTER_META: Record<FilterKey, { icon: string; label: string; origin: string }> = {
   all: { icon: "list", label: "All traffic", origin: "Proxy :23880 · Gateway :23881" },
@@ -27,37 +21,12 @@ const FILTER_META: Record<FilterKey, { icon: string; label: string; origin: stri
   offload: { icon: "route", label: "Offload", origin: "Offload · :23880 → :23881" },
 };
 
-const NAV_VIEWS: readonly (readonly [View, string])[] = [
-  ["requests", "Requests"],
-  ["gateway", "Gateway"],
-  ["offload", "Offload"],
-  ["rules", "Rules"],
-  ["daemon", "Daemon"],
-  ["settings", "Settings"],
-];
-
 const ariaBool = (value: boolean): "true" | "false" => (value ? "true" : "false");
 
-export function detectHostChrome(
-  env: { mygo?: unknown; platform?: string; userAgent?: string } = typeof window !== "undefined"
-    ? {
-        mygo: window.mygo,
-        platform: typeof navigator !== "undefined" ? navigator.platform : "",
-        userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "",
-      }
-    : {},
-): HostChrome {
-  const desktop = Boolean(env.mygo);
-  const isMac = /mac/i.test(env.platform ?? "") || /macintosh|mac os x/i.test(env.userAgent ?? "");
-  return { desktop, hiddenMacTitlebar: desktop && isMac };
-}
-
 export const activeFilter = signal<FilterKey>("all");
-const face = signal("System");
-const fonts = signal<string[]>([]);
 export const recordingSignal = signal<RecordingState | undefined>(undefined);
 export const referenceRecordingSignal = signal(true);
-const recordingBusy = signal(false);
+export const recordingBusy = signal(false);
 export const recordingErrorSignal = signal("");
 const detail = signal<{ id: string; value?: RequestDetail; error?: string }>({ id: "" });
 export const askOpenSignal = signal(false);
@@ -65,7 +34,6 @@ const copyState = signal<"idle" | "copied" | "fallback">("idle");
 const copyStatus = signal("");
 const inspectionTab = signal("Overview");
 export const searchOpenSignal = signal(false);
-export const navOpenSignal = signal(false);
 const replayResult = signal("");
 
 const referenceMode = signal(false);
@@ -124,7 +92,7 @@ export const selectedRow = derived<Traffic | undefined>(
 
 const selectedId = derived(() => selectedRow.value?.id ?? "");
 
-const effectiveRecording = derived<RecordingState | undefined>(() =>
+export const effectiveRecording = derived<RecordingState | undefined>(() =>
   referenceMode.value
     ? { recording: referenceRecordingSignal.value, id: "reference" }
     : recordingSignal.value,
@@ -134,7 +102,6 @@ let detailRevision = 0;
 let recordingRevision = 0;
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 let copyBusy = false;
-let themeOverridden = false;
 
 function resetCopy() {
   if (copyTimer !== undefined) {
@@ -177,22 +144,11 @@ export function setFilter(next: FilterKey) {
 }
 
 export function openSearch() {
-  navOpenSignal.value = false;
   searchOpenSignal.value = true;
   if (typeof requestAnimationFrame === "function" && typeof document !== "undefined") {
     requestAnimationFrame(() => {
       document.getElementById("pearl-search-input")?.focus();
     });
-  }
-}
-
-export function toggleSearch() {
-  if (searchOpenSignal.value) {
-    navOpenSignal.value = false;
-    searchOpenSignal.value = false;
-    searchQuery.value = "";
-  } else {
-    openSearch();
   }
 }
 
@@ -277,7 +233,6 @@ export function resetWorkbenchState() {
   searchQuery.value = "";
   selectedRequestId.value = "";
   searchOpenSignal.value = false;
-  navOpenSignal.value = false;
   askOpenSignal.value = false;
   recordingSignal.value = undefined;
   referenceRecordingSignal.value = true;
@@ -292,69 +247,31 @@ export function resetWorkbenchState() {
   resetCopy();
 }
 
-function applyTheme(value: "light" | "dark", manual: boolean) {
-  if (manual) themeOverridden = true;
-  theme.value = value;
-  if (typeof document !== "undefined") {
-    document.documentElement.style.colorScheme = value;
+export function handleSearchKeyDown(event: KeyboardEvent) {
+  if (activeView.value !== "requests") return;
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+    event.preventDefault();
+    openSearch();
+    return;
   }
-}
-
-if (typeof window !== "undefined" && typeof document !== "undefined") {
-  if (typeof window.matchMedia === "function") {
-    const colorSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    applyTheme(colorSchemeQuery.matches ? "dark" : "light", false);
-    colorSchemeQuery.addEventListener?.("change", event => {
-      if (!themeOverridden) {
-        applyTheme(event.matches ? "dark" : "light", false);
-      }
-    });
+  if (event.key === "Escape" && searchOpenSignal.value) {
+    event.preventDefault();
+    if (searchQuery.value) {
+      searchQuery.value = "";
+    } else {
+      searchOpenSignal.value = false;
+    }
+    return;
   }
-  if (document.fonts && typeof document.fonts.load === "function") {
-    for (const name of ["Inter", "Geist"]) {
-      void document.fonts
-        .load(`500 13px ${name}`, "Gateway")
-        .then(result => {
-          if (result.length && !fonts.value.includes(name)) {
-            fonts.value = [...fonts.value, name];
-          }
-        })
-        .catch(() => {});
-    }
+  const target = event.target as HTMLElement | null;
+  const tag = target?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
+    return;
   }
-  document.addEventListener("pointerdown", event => {
-    if (!navOpenSignal.value) return;
-    const target = event.target as Element | null;
-    if (!target || !target.closest(".brand-nav")) {
-      navOpenSignal.value = false;
-    }
-  });
-  document.addEventListener("keydown", event => {
-    if (!document.getElementById("cb-pearl")) return;
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
-      event.preventDefault();
-      openSearch();
-      return;
-    }
-    if (event.key === "Escape" && searchOpenSignal.value && !navOpenSignal.value) {
-      event.preventDefault();
-      if (searchQuery.value) {
-        searchQuery.value = "";
-      } else {
-        searchOpenSignal.value = false;
-      }
-      return;
-    }
-    const target = event.target as HTMLElement | null;
-    const tag = target?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
-      return;
-    }
-    if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      event.preventDefault();
-      openSearch();
-    }
-  });
+  if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    event.preventDefault();
+    openSearch();
+  }
 }
 
 function sourceLabel(r: Traffic): string {
@@ -428,191 +345,6 @@ async function handleCopyDraft(r: Traffic) {
     copyStatus.value = "Clipboard is unavailable. Draft selected — press Cmd+C to copy.";
     copyTimer = setTimeout(resetCopy, 3200);
   }
-}
-
-function handleNavMenuKeyDown(e: KeyboardEvent) {
-  const menu = document.getElementById("workbench-nav-menu");
-  const items = menu ? Array.from(menu.querySelectorAll<HTMLElement>("[role='menuitem']")) : [];
-  if (e.key === "Escape") {
-    e.preventDefault();
-    navOpenSignal.value = false;
-    document.querySelector<HTMLElement>(".brand-trigger")?.focus();
-    return;
-  }
-  if (!items.length) return;
-  const activeIndex = items.indexOf(document.activeElement as HTMLElement);
-  if (e.key === "ArrowDown") {
-    e.preventDefault();
-    items[(activeIndex + 1 + items.length) % items.length].focus();
-  } else if (e.key === "ArrowUp") {
-    e.preventDefault();
-    items[(activeIndex - 1 + items.length) % items.length].focus();
-  } else if (e.key === "Home") {
-    e.preventDefault();
-    items[0].focus();
-  } else if (e.key === "End") {
-    e.preventDefault();
-    items[items.length - 1].focus();
-  }
-}
-
-function Header() {
-  return (
-    <header class="bar">
-      <div class="brand brand-nav">
-        <button
-          type="button"
-          class="brand-trigger"
-          aria-haspopup="menu"
-          aria-expanded={mapSignal(navOpenSignal, open => ariaBool(open))}
-          aria-controls="workbench-nav-menu"
-          aria-label="Crabbro navigation"
-          title="Switch workbench view"
-          onClick={() => {
-            navOpenSignal.value = !navOpenSignal.value;
-          }}
-          onKeyDown={(e: KeyboardEvent) => {
-            if (e.key === "Escape" && navOpenSignal.value) {
-              e.preventDefault();
-              navOpenSignal.value = false;
-            } else if (e.key === "ArrowDown") {
-              e.preventDefault();
-              navOpenSignal.value = true;
-              requestAnimationFrame(() => {
-                document.querySelector<HTMLElement>("#workbench-nav-menu [role='menuitem']")?.focus();
-              });
-            }
-          }}
-        >
-          <Crab />
-          <span class="brand-name">Crabbro</span>
-          <SelectChevron class="brand-chev" />
-        </button>
-        {mapSignal(navOpenSignal, open =>
-          open ? (
-            <div
-              id="workbench-nav-menu"
-              class="brand-menu"
-              role="menu"
-              aria-label="Workbench views"
-              onKeyDown={(e: KeyboardEvent) => handleNavMenuKeyDown(e)}
-            >
-              {NAV_VIEWS.map(([id, label]) => (
-                <a
-                  href={`#${id}`}
-                  role="menuitem"
-                  aria-current={id === "requests" ? "page" : undefined}
-                  class={id === "requests" ? "is-current" : ""}
-                  onClick={() => {
-                    navOpenSignal.value = false;
-                  }}
-                >
-                  <ViewIcon view={id} />{label}
-                </a>
-              ))}
-              <button
-                type="button"
-                role="menuitem"
-                aria-expanded={mapSignal(searchOpenSignal, open => ariaBool(open))}
-                aria-controls="pearl-search-input"
-                onClick={() => toggleSearch()}
-              >
-                Search
-              </button>
-            </div>
-          ) : null,
-        )}
-      </div>
-
-      <div class="capture">
-        <div class="capture-copy">
-          {mapSignal(effectiveRecording, r => (
-            <div class="capture-label" id="pearl-record-label">
-              {r ? (r.recording ? "Recording" : "Paused") : "Recording unknown"}
-            </div>
-          ))}
-        </div>
-        {mapSignal(recordingBusy, isBusy =>
-          mapSignal(effectiveRecording, r => (
-            <button
-              type="button"
-              class="record-control"
-              id="pearl-record-toggle"
-              role="switch"
-              aria-labelledby="pearl-record-label"
-              aria-checked={ariaBool(Boolean(r?.recording))}
-              disabled={isBusy || !r}
-              onClick={() => void toggleRecording()}
-            >
-              <span class="switch-track" aria-hidden="true">
-                <span class="switch-thumb" />
-              </span>
-            </button>
-          )),
-        )}
-        {mapSignal(recordingErrorSignal, err =>
-          err ? (
-            <span class="capture-err" role="status" title={err} aria-label={err}>
-              ⚠
-            </span>
-          ) : null,
-        )}
-      </div>
-
-      <div class="test-type">
-        <div class="typebox">
-          {mapSignal(fonts, available => (
-            <select
-              id="cb-font"
-              aria-label="Interface font"
-              value={face}
-              onChange={(e: Event) => {
-                face.value = (e.target as HTMLSelectElement).value;
-              }}
-            >
-              {["System", "Inter", "Geist"].map(f => (
-                <option value={f} disabled={f !== "System" && !available.includes(f)} selected={face.value === f}>
-                  {f}
-                </option>
-              ))}
-            </select>
-          ))}
-          <SelectChevron />
-        </div>
-        <div class="modes" role="group" aria-label="Appearance">
-          {mapSignal(theme, currentTheme => (
-            <>
-              <button
-                type="button"
-                data-mode="day"
-                aria-label="Light"
-                aria-pressed={ariaBool(currentTheme === "light")}
-                title="Light"
-                onClick={() => applyTheme("light", true)}
-              >
-                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
-                  <circle cx="12" cy="12" r="4" />
-                  <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5m11-11L19 5" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                data-mode="night"
-                aria-label="Dark"
-                aria-pressed={ariaBool(currentTheme === "dark")}
-                title="Dark"
-                onClick={() => applyTheme("dark", true)}
-              >
-                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M20.8 14A9 9 0 0 1 10 3.2a9 9 0 1 0 10.8 10.8Z" />
-                </svg>
-              </button>
-            </>
-          ))}
-        </div>
-      </div>
-    </header>
-  );
 }
 
 function parseClockMs(r: Traffic): number {
@@ -999,7 +731,7 @@ function Inspector({ r }: { r: Traffic }) {
   );
 }
 
-function Workbench() {
+export function RequestsView() {
   const filterKeys: readonly FilterKey[] = ["all", "proxy", "gateway", "offload"];
 
   return (
@@ -1032,6 +764,20 @@ function Workbench() {
                 </button>
               );
             })}
+            <button
+              type="button"
+              class="search-trigger"
+              aria-label="Search requests"
+              title="Search requests"
+              aria-expanded={mapSignal(searchOpenSignal, ariaBool)}
+              aria-controls="pearl-search-input"
+              onClick={openSearch}
+            >
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.35-4.35" />
+              </svg>
+            </button>
           </nav>
 
           {mapSignal(searchOpenSignal, open =>
@@ -1145,23 +891,5 @@ function Workbench() {
         )}
       </div>
     </>
-  );
-}
-
-export function RequestsView({ chrome = detectHostChrome() }: { chrome?: HostChrome } = {}) {
-  return (
-    <div
-      id="cb-pearl"
-      aria-label="Traffic inspector"
-      data-host={chrome.desktop ? "desktop" : undefined}
-      data-titlebar={chrome.hiddenMacTitlebar ? "hidden-macos" : undefined}
-      data-recording={mapSignal(effectiveRecording, r => (r?.recording ? "on" : "off"))}
-      data-appearance={mapSignal(theme, t => (t === "dark" ? "night" : "day"))}
-      data-face={face}
-    >
-      <Sprite />
-      <Header />
-      <Workbench />
-    </div>
   );
 }

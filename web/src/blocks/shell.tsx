@@ -1,62 +1,217 @@
-import { Crab, Sprite, ViewIcon } from "./workbench-icons";
-import { mapSignal } from "meowjsx/signal";
+import { mapSignal, signal } from "meowjsx/signal";
+import { theme } from "../data";
+import { Crab, SelectChevron, Sprite, ViewIcon } from "./workbench-icons";
 import {
-  AppBar, AppBarIdentity, AppBarTitle, Card, CardContent, PageFrame, PageFrameHeader,
-  Sidebar, SidebarHeader, SidebarFooter,
-} from "meowtail";
-import { snapshot, theme } from "../data";
+  RequestsView, effectiveRecording, recordingBusy, recordingErrorSignal, toggleRecording,
+} from "./requests-view";
 import { refreshGateway, runGatewayAction } from "../gateway-store";
 import { activeView, selectGatewaySection, type View } from "../navigation";
-import { RequestsView } from "./requests-view";
+import "../workbench.css";
 import { GatewayView } from "./gateway-view";
 import { RulesView } from "./rules-view";
 import { DaemonView } from "./daemon-view";
 import { OffloadView } from "./offload-view";
 import { SettingsView } from "./settings-view";
 
-const labels: Record<View, string> = {
-  requests: "Requests", gateway: "Gateway", offload: "Offload", rules: "Rules", daemon: "Daemon", settings: "Settings",
-};
-
-function destinations(views: View[], selected: View) {
-  return views.map(view => <a href={`#${view}`} aria-current={view === selected ? "page" : undefined}><ViewIcon view={view}/>{labels[view]}</a>);
+export interface HostChrome {
+  desktop: boolean;
+  hiddenMacTitlebar: boolean;
 }
 
-function destination(view: View) {
+const NAV_VIEWS: readonly (readonly [View, string])[] = [
+  ["requests", "Requests"],
+  ["gateway", "Gateway"],
+  ["offload", "Offload"],
+  ["rules", "Rules"],
+  ["daemon", "Daemon"],
+  ["settings", "Settings"],
+];
+
+const ariaBool = (value: boolean): "true" | "false" => (value ? "true" : "false");
+
+export function detectHostChrome(
+  env: { mygo?: unknown; platform?: string; userAgent?: string } = typeof window !== "undefined"
+    ? {
+        mygo: window.mygo,
+        platform: typeof navigator !== "undefined" ? navigator.platform : "",
+        userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "",
+      }
+    : {},
+): HostChrome {
+  const desktop = Boolean(env.mygo);
+  const isMac = /mac/i.test(env.platform ?? "") || /macintosh|mac os x/i.test(env.userAgent ?? "");
+  return { desktop, hiddenMacTitlebar: desktop && isMac };
+}
+
+const face = signal("System");
+const fonts = signal<string[]>([]);
+let themeOverridden = false;
+
+function applyTheme(value: "light" | "dark", manual: boolean) {
+  if (manual) themeOverridden = true;
+  theme.value = value;
+  if (typeof document !== "undefined") {
+    document.documentElement.style.colorScheme = value;
+  }
+}
+
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+  if (typeof window.matchMedia === "function") {
+    const colorSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    applyTheme(colorSchemeQuery.matches ? "dark" : "light", false);
+    colorSchemeQuery.addEventListener?.("change", event => {
+      if (!themeOverridden) {
+        applyTheme(event.matches ? "dark" : "light", false);
+      }
+    });
+  }
+  if (document.fonts && typeof document.fonts.load === "function") {
+    for (const name of ["Inter", "Geist"]) {
+      void document.fonts
+        .load(`500 13px ${name}`, "Gateway")
+        .then(result => {
+          if (result.length && !fonts.value.includes(name)) {
+            fonts.value = [...fonts.value, name];
+          }
+        })
+        .catch(() => {});
+    }
+  }
+}
+
+function Header() {
+  return (
+    <header class="bar">
+      <div class="brand">
+        <Crab />
+        <span class="brand-name">Crabbro</span>
+      </div>
+      <nav class="workspace-nav" aria-label="Workbench">
+        {NAV_VIEWS.map(([id, label]) => (
+          <a href={`#${id}`} aria-current={mapSignal(activeView, view => view === id ? "page" : undefined)}>
+            <ViewIcon view={id} />{label}
+          </a>
+        ))}
+      </nav>
+
+      <div class="capture">
+        <div class="capture-copy">
+          {mapSignal(effectiveRecording, r => (
+            <div class="capture-label" id="pearl-record-label">
+              {r ? (r.recording ? "Recording" : "Paused") : "Recording unknown"}
+            </div>
+          ))}
+        </div>
+        {mapSignal(recordingBusy, isBusy =>
+          mapSignal(effectiveRecording, r => (
+            <button
+              type="button"
+              class="record-control"
+              id="pearl-record-toggle"
+              role="switch"
+              aria-labelledby="pearl-record-label"
+              aria-checked={ariaBool(Boolean(r?.recording))}
+              disabled={isBusy || !r}
+              onClick={() => void toggleRecording()}
+            >
+              <span class="switch-track" aria-hidden="true">
+                <span class="switch-thumb" />
+              </span>
+            </button>
+          )),
+        )}
+        {mapSignal(recordingErrorSignal, err =>
+          err ? (
+            <span class="capture-err" role="status" title={err} aria-label={err}>
+              ⚠
+            </span>
+          ) : null,
+        )}
+      </div>
+
+      <div class="test-type">
+        <div class="typebox">
+          {mapSignal(fonts, available => (
+            <select
+              id="cb-font"
+              aria-label="Interface font"
+              value={face}
+              onChange={(e: Event) => {
+                face.value = (e.target as HTMLSelectElement).value;
+              }}
+            >
+              {["System", "Inter", "Geist"].map(f => (
+                <option value={f} disabled={f !== "System" && !available.includes(f)} selected={face.value === f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+          ))}
+          <SelectChevron />
+        </div>
+        <div class="modes" role="group" aria-label="Appearance">
+          {mapSignal(theme, currentTheme => (
+            <>
+              <button
+                type="button"
+                data-mode="day"
+                aria-label="Light"
+                aria-pressed={ariaBool(currentTheme === "light")}
+                title="Light"
+                onClick={() => applyTheme("light", true)}
+              >
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5m11-11L19 5" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                data-mode="night"
+                aria-label="Dark"
+                aria-pressed={ariaBool(currentTheme === "dark")}
+                title="Dark"
+                onClick={() => applyTheme("dark", true)}
+              >
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M20.8 14A9 9 0 0 1 10 3.2a9 9 0 1 0 10.8 10.8Z" />
+                </svg>
+              </button>
+            </>
+          ))}
+        </div>
+      </div>
+    </header>
+  );
+}
+
+function destination(view: Exclude<View, "requests">) {
   switch (view) {
     case "gateway": return <GatewayView onSelect={selectGatewaySection} onAction={runGatewayAction} onRefresh={refreshGateway}/>;
     case "offload": return <OffloadView/>;
     case "rules": return <RulesView/>;
     case "daemon": return <DaemonView/>;
     case "settings": return <SettingsView/>;
-    default: return <RequestsView/>;
   }
 }
 
-export function Shell() {
-  return <div class="shell">
-    <Sprite/>
-    <Sidebar aria-label="Crabbro navigation">
-      <SidebarHeader><div class="brand"><Crab/>Crabbro <small>CONTROL PLANE</small></div></SidebarHeader>
-      {mapSignal(activeView, selected => <nav aria-label="Workbench">
-        <p>Work</p>
-        {destinations(["requests", "gateway", "offload", "rules"], selected)}
-        <p>System</p>
-        {destinations(["daemon", "settings"], selected)}
-      </nav>)}
-      <SidebarFooter><Card><CardContent>
-        {mapSignal(snapshot, data => <span class="status">● {data.connected ? "Live connection" : "Offline"}</span>)}
-        <button class="theme" onClick={() => {
-          theme.value = theme.value === "light" ? "dark" : "light";
-          document.documentElement.style.colorScheme = theme.value;
-        }}>Toggle light / dark</button>
-      </CardContent></Card></SidebarFooter>
-    </Sidebar>
-    <PageFrame variant="inset" scrollOwner="layout" headerPlacement="panel" bodyInset="panel">
-      <PageFrameHeader><AppBar surface="none"><AppBarIdentity>
-        <AppBarTitle><Crab/>{mapSignal(activeView, view => labels[view])}</AppBarTitle>
-      </AppBarIdentity></AppBar></PageFrameHeader>
-      <main>{mapSignal(activeView, destination)}</main>
-    </PageFrame>
-  </div>;
+export function Shell({ chrome = detectHostChrome() }: { chrome?: HostChrome } = {}) {
+  return (
+    <div
+      id="cb-pearl"
+      aria-label="Crabbro"
+      data-host={chrome.desktop ? "desktop" : undefined}
+      data-titlebar={chrome.hiddenMacTitlebar ? "hidden-macos" : undefined}
+      data-recording={mapSignal(effectiveRecording, r => (r?.recording ? "on" : "off"))}
+      data-appearance={mapSignal(theme, t => (t === "dark" ? "night" : "day"))}
+      data-face={face}
+    >
+      <Sprite />
+      <Header />
+      {mapSignal(activeView, view => view === "requests"
+        ? <RequestsView />
+        : <main class="workspace-page">{destination(view)}</main>
+      )}
+    </div>
+  );
 }
