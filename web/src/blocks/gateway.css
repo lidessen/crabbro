@@ -423,6 +423,17 @@
   width: 14px;
   height: 14px;
   color: var(--muted);
+  transition: transform 120ms cubic-bezier(.22, 1, .36, 1), color 120ms cubic-bezier(.22, 1, .36, 1);
+}
+
+#cb-pearl .gw-pane-title-link:enabled:hover .ico {
+  color: var(--ink);
+  transform: translateX(2px);
+}
+
+#cb-pearl .gw-pane-title-link:enabled:active .ico {
+  color: var(--ink);
+  transform: translateX(1px);
 }
 
 #cb-pearl .gw-row-detail {

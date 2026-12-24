@@ -43,6 +43,11 @@
   --shade-rest: rgb(32 48 60 / .033);
   --shadow-rest: inset 0 1px var(--rim-rest), 0 1px 3px var(--shade-rest);
   --shadow-active: inset 0 1px var(--rim), 0 1px 3px var(--shade);
+  --row-hover: color-mix(in srgb, var(--ink) 3.5%, transparent);
+  --row-press: color-mix(in srgb, var(--ink) 6%, transparent);
+  --row-expanded: color-mix(in srgb, var(--aqua) 6%, transparent);
+  --row-expanded-hover: color-mix(in srgb, var(--aqua) 9%, transparent);
+  --row-expanded-press: color-mix(in srgb, var(--aqua) 12%, transparent);
   --switch-off: rgb(48 66 78 / .24);
   --switch-off-hover: rgb(48 66 78 / .3);
   --switch-thumb: #f2f3f0;
@@ -202,7 +207,7 @@
   & :where(.workspace-nav a[aria-current], .modes button[aria-pressed="true"],
     .source-nav button[aria-pressed="true"], .inspection .tabs button[aria-pressed="true"],
     .ops-rules-filter[aria-pressed="true"], .gw-usage-window[aria-pressed="true"],
-    .gw-trend-metric-btn[aria-pressed="true"],
+    .gw-trend-metric-btn[aria-pressed="true"], .gw-usage-seg-btn[aria-pressed="true"],
     .gw-tab[aria-current], .gw-plan-row.is-selected, .gw-route-row.is-selected,
     .traffic-row.is-selected) {
     --control-hover: var(--accent-hover);
@@ -215,9 +220,42 @@
   & :where(.workspace-nav a[aria-current], .modes button[aria-pressed="true"],
     .source-nav button[aria-pressed="true"], .inspection .tabs button[aria-pressed="true"],
     .ops-rules-filter[aria-pressed="true"], .gw-usage-window[aria-pressed="true"],
-    .gw-trend-metric-btn[aria-pressed="true"]) {
+    .gw-trend-metric-btn[aria-pressed="true"], .gw-usage-seg-btn[aria-pressed="true"]) {
     color: var(--selected-ink);
     & .ico { color: var(--selected-icon); }
+  }
+
+  /* Flat full-width data rows: calm tinted fill, never lifted button highlight/shadow. */
+  & :where(.gw-usage-row, .gw-plan-row:not(.is-selected), .gw-route-row:not(.is-selected)) {
+    --control-hover: var(--row-hover);
+    --control-press: var(--row-press);
+    --control-shadow: none;
+    box-shadow: none;
+  }
+
+  & :where(.gw-usage-row-wrap.is-expanded .gw-usage-row) {
+    --control-hover: var(--row-expanded-hover);
+    --control-press: var(--row-expanded-press);
+    --control-shadow: none;
+    background-color: var(--row-expanded);
+    box-shadow: none;
+  }
+
+  /* Flat sort headers, heading links, and inline disclosures: text-only feedback, no button chrome. */
+  & :where(.gw-usage-sort-btn, .gw-pane-title-link, .gw-usage-disclosure summary,
+    .gw-usage-disclosure a, .gw-usage-filter-clear) {
+    --control-hover: transparent;
+    --control-press: transparent;
+    --control-shadow: none;
+    box-shadow: none;
+  }
+
+  /* Inline icon clear action: subtle flat tint without lifted shadow. */
+  & :where(.gw-usage-search-clear) {
+    --control-hover: var(--row-hover);
+    --control-press: var(--row-press);
+    --control-shadow: none;
+    box-shadow: none;
   }
 
   & :where(.gw-tab[aria-current]) {
@@ -244,6 +282,12 @@
   & :where(:is(a, button, input, summary):focus-visible, .typebox:has(select:focus-visible)) {
     outline: 2px solid var(--focus);
     outline-offset: 3px;
+  }
+
+  & :where(.gw-usage-row):focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+    border-radius: 4px;
   }
 
   & .typebox select:focus { outline: none; }

@@ -66,3 +66,46 @@ test("Gateway Overview more-row buttons neutralize global button hover/press/sha
   expect(css).toMatch(/#cb-pearl \.gw-more-row:enabled:hover,\s*#cb-pearl \.gw-more-row:enabled:active\s*\{[^}]*background-color:\s*transparent;[^}]*box-shadow:\s*none;[^}]*color:\s*var\(--ink\);/);
   expect(css).toMatch(/#cb-pearl \.gw-more-row:enabled:hover \.ico\s*\{[^}]*transform:\s*translateX\(2px\);/);
 });
+
+test("Gateway flat rows, sort headers, heading links, and inline disclosures never inherit lifted button chrome", () => {
+  const surface = read("../src/overview-surface.css");
+  const usageCss = read("../src/blocks/gateway/usage.css");
+  const gatewayCss = read("../src/blocks/gateway.css");
+
+  for (const token of [
+    "--row-hover:",
+    "--row-press:",
+    "--row-expanded:",
+    "--row-expanded-hover:",
+    "--row-expanded-press:",
+  ]) {
+    expect(surface).toContain(token);
+  }
+
+  expect(surface).toMatch(
+    /:where\(\.gw-usage-row,\s*\.gw-plan-row:not\(\.is-selected\),\s*\.gw-route-row:not\(\.is-selected\)\)\s*\{[^}]*--control-hover:\s*var\(--row-hover\);[^}]*--control-press:\s*var\(--row-press\);[^}]*--control-shadow:\s*none;/,
+  );
+  expect(surface).toMatch(
+    /:where\(\.gw-usage-row-wrap\.is-expanded \.gw-usage-row\)\s*\{[^}]*--control-hover:\s*var\(--row-expanded-hover\);[^}]*--control-press:\s*var\(--row-expanded-press\);[^}]*--control-shadow:\s*none;[^}]*background-color:\s*var\(--row-expanded\);/,
+  );
+  expect(surface).toMatch(
+    /:where\(\.gw-usage-sort-btn,\s*\.gw-pane-title-link,\s*\.gw-usage-disclosure summary,\s*\.gw-usage-disclosure a,\s*\.gw-usage-filter-clear\)\s*\{[^}]*--control-hover:\s*transparent;[^}]*--control-press:\s*transparent;[^}]*--control-shadow:\s*none;/,
+  );
+  expect(surface).toMatch(
+    /:where\(\.gw-usage-search-clear\)\s*\{[^}]*--control-hover:\s*var\(--row-hover\);[^}]*--control-press:\s*var\(--row-press\);[^}]*--control-shadow:\s*none;/,
+  );
+  expect(surface).toMatch(
+    /:where\(\.gw-usage-row\):focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus\);[^}]*outline-offset:\s*-2px;/,
+  );
+
+  // Usage rows use flat surface tokens rather than --sel, and brighten chevron on hover/active/expanded.
+  expect(usageCss).not.toMatch(/\.gw-usage-row:hover\s*\{[^}]*background:\s*var\(--sel\)/);
+  expect(usageCss).toMatch(/\.gw-usage-row:enabled:hover \.gw-usage-row-chevron,\s*#cb-pearl \.gw-usage-row:enabled:active \.gw-usage-row-chevron\s*\{[^}]*color:\s*var\(--ink\);/);
+  expect(usageCss).toMatch(/\.gw-usage-row-wrap\.is-expanded \.gw-usage-row-chevron\s*\{[^}]*color:\s*var\(--aqua\);/);
+
+  // Heading links get subtle icon feedback without button highlight/shadow.
+  expect(gatewayCss).toMatch(/#cb-pearl \.gw-pane-title-link:enabled:hover \.ico\s*\{[^}]*color:\s*var\(--ink\);/);
+
+  // Solid buttons, tabs, and inputs still retain their shared glass/shadow rules.
+  expect(surface).toMatch(/:where\(\.gw-btn,\s*\.gw-link-btn,[\s\S]*?input,[\s\S]*?\)\s*\{[^}]*background-color:\s*var\(--glass\);[^}]*box-shadow:\s*var\(--shadow-rest\);/);
+});

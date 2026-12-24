@@ -217,8 +217,8 @@
   cursor: pointer;
 }
 
-#cb-pearl .gw-usage-search-clear:hover {
-  background: var(--sel);
+#cb-pearl .gw-usage-search-clear:hover,
+#cb-pearl .gw-usage-search-clear:active {
   color: var(--ink);
 }
 
@@ -304,6 +304,7 @@
 }
 
 #cb-pearl .gw-usage-sort-btn:hover,
+#cb-pearl .gw-usage-sort-btn:active,
 #cb-pearl .gw-usage-sort-btn.is-active {
   color: var(--ink);
 }
@@ -329,6 +330,7 @@
   padding: 8px 8px;
   border: 0;
   background: transparent;
+  box-shadow: none;
   color: var(--ink);
   font: 400 12.5px/17px var(--font);
   font-style: normal;
@@ -337,12 +339,8 @@
   cursor: pointer;
 }
 
-#cb-pearl .gw-usage-row:hover {
-  background: var(--sel);
-}
-
 #cb-pearl .gw-usage-row-wrap.is-expanded .gw-usage-row {
-  background: color-mix(in srgb, var(--aqua) 6%, transparent);
+  background: var(--row-expanded, color-mix(in srgb, var(--aqua) 6%, transparent));
 }
 
 #cb-pearl .gw-usage-row:focus-visible {
@@ -369,6 +367,16 @@
   height: 12px;
   flex: none;
   color: var(--muted);
+  transition: color 120ms cubic-bezier(.22, 1, .36, 1);
+}
+
+#cb-pearl .gw-usage-row:enabled:hover .gw-usage-row-chevron,
+#cb-pearl .gw-usage-row:enabled:active .gw-usage-row-chevron {
+  color: var(--ink);
+}
+
+#cb-pearl .gw-usage-row-wrap.is-expanded .gw-usage-row-chevron {
+  color: var(--aqua);
 }
 
 #cb-pearl .gw-usage-row-chevron .ico {
@@ -564,8 +572,9 @@
   cursor: pointer;
 }
 
-#cb-pearl .gw-usage-filter-clear:hover {
-  background: var(--sel);
+#cb-pearl .gw-usage-filter-clear:hover,
+#cb-pearl .gw-usage-filter-clear:active {
+  text-decoration: underline;
 }
 
 /* Quiet methodology disclosure below the breakdown list. */
@@ -577,8 +586,14 @@
 
 #cb-pearl .gw-usage-disclosure summary {
   display: inline-block;
+  border-radius: 3px;
   color: var(--soft);
   cursor: pointer;
+}
+
+#cb-pearl .gw-usage-disclosure summary:hover,
+#cb-pearl .gw-usage-disclosure summary:active {
+  color: var(--ink);
 }
 
 #cb-pearl .gw-usage-disclosure p {
@@ -589,6 +604,12 @@
 
 #cb-pearl .gw-usage-disclosure a {
   color: var(--aqua);
+  text-decoration: none;
+}
+
+#cb-pearl .gw-usage-disclosure a:hover,
+#cb-pearl .gw-usage-disclosure a:active {
+  text-decoration: underline;
 }
 
 @media (max-width: 860px) {
