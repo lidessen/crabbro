@@ -1,5 +1,42 @@
 # Desktop UI reference
 
+## Desktop navigation and design acceptance criteria
+
+### Intentional departures from the original design
+
+- Restore the colorful native crab icon and the original Lucide icons. Keep the
+  macOS traffic lights clear of the toolbar controls.
+- Keep six top-level destinations visible across pages in this order — Requests,
+  Gateway, Offload, Rules, Daemon, Settings. Put request search inside the list.
+- Use the same compact spacing and typography across all pages in both
+  Porcelain (Light) and Night Sail (Dark).
+
+### Page previews and requirements
+
+With `bun run dev` running in `web/`, append each suffix to the Vite address
+(by default `http://localhost:5173/`). The `?reference` query loads sample data.
+Remove just `?reference` and keep the hash to review the disconnected browser
+preview. The criteria below are design requirements, not test results.
+
+| Page | Dev preview suffix | Primary task | Design acceptance criteria |
+| --- | --- | --- | --- |
+| Requests | `?reference#requests` | Search and filter traffic, then inspect a request. | Use Up/Down and Home/End in the list. The selected row, timeline and inspector must agree. Keep credentials hidden in evidence. |
+| Gateway — Overview | `?reference#gateway/overview` | Check gateway health and identify plans or routes needing attention. | Distinguish a stopped listener from an offline daemon. Mark each stale summary when a refresh fails. |
+| Gateway — Plans & Quotas | `?reference#gateway/plans` | Compare remaining quota and reset timing across plans. | Keep plan configuration read-only. Show remaining percentage and reset time per window when available. Distinguish stale or missing data from zero quota. |
+| Gateway — Routes | `?reference#gateway/routes` | Expand a route to inspect multi-tier targets. | Keep each plan/model pair, priority and enabled state together so the order of tiers is clear. |
+| Gateway — Usage | `?reference#gateway/usage` | Compare usage across 1h, 24h and 7d time windows. | Label the reported window and show requests, errors and tokens in a per-model breakdown by plan. Keep stale results tied to their original window. |
+| Offload | `?reference#offload` | Trace a proxy match to its gateway target and last captured hit. | Label plan-managed rules as read-only. Offer enable and disable controls only for independently managed rules. |
+| Rules | `?reference#rules` | Review match scope and priority, then toggle eligible rules. | Make read-only rules identifiable and prevent changes while offline. Keep each action aligned with its rule. |
+| Daemon | `?reference#daemon` | Check proxy and gateway listeners, the control socket and MITM certificate trust. | Show connection status alongside listener addresses. Distinguish trusted and unverified certificates. Keep Refresh reachable offline. |
+| Settings | `?reference#settings` | Review credential metadata and manage stored keys. | List names and update times only. Open the form on demand, mask the key during entry and require confirmation before deletion. |
+
+Review every page in both themes at 1024 × 664 and 736 × 664. At narrow
+widths, keep navigation, details and actions reachable without clipping.
+Tab through controls and check that keyboard focus stays visible and the
+active page and Gateway tab remain identifiable.
+
+## Historical traffic inspector
+
 Open [desktop-ui-reference.html](desktop-ui-reference.html) directly in a browser.
 The self-contained traffic inspector uses sample requests and demonstrates the
 desktop layout and interaction states.
