@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,9 +44,10 @@ type quotaProbeSession struct {
 	authPrefix     string
 	maxFetches     int
 
-	mu      sync.Mutex
-	fetches int
-	lastErr string
+	mu         sync.Mutex
+	fetches    int
+	lastErr    string
+	lastStatus int
 }
 
 func (s *quotaProbeSession) setLastErr(msg string) {
@@ -58,6 +60,21 @@ func (s *quotaProbeSession) getLastErr() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lastErr
+}
+
+func (s *quotaProbeSession) recordFetchOutcome(status int, errMsg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if errMsg != "" {
+		s.lastErr = errMsg
+	}
+	s.lastStatus = status
+}
+
+func (s *quotaProbeSession) fetchOutcome() (fetches int, lastStatus int, lastErr string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fetches, s.lastStatus, s.lastErr
 }
 
 func (s *quotaProbeSession) fetchCount() int {
@@ -291,9 +308,10 @@ func (m *Manager) brokerQuotaFetch(pkg string, payload map[string]any) (any, err
 		sess.authHeader, sess.authPrefix, sess.key,
 	)
 	if err != nil {
-		sess.setLastErr(err.Error())
+		sess.recordFetchOutcome(0, err.Error())
 		return nil, err
 	}
+	sess.recordFetchOutcome(status, "")
 	out := map[string]any{
 		"status": status,
 		"body":   scrubbedBody,
@@ -643,26 +661,44 @@ func sanitizePluginQuotaResult(m map[string]any, key string) api.RemoteQuotaJSON
 	return q
 }
 
+var resetScopePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$`)
+
+var forbiddenResetErrorTerms = []string{
+	"recordid",
+	"granttype",
+	"couponid",
+	"access_token",
+	"accesstoken",
+	"refresh_token",
+	"refreshtoken",
+	"id_token",
+	"api_key",
+	"apikey",
+	"authorization",
+	"bearer",
+	"cookie",
+	"secret",
+	"token",
+	"password",
+	"credential",
+	"requestid",
+}
+
+func validResetScopeIdentifier(raw string) bool {
+	return resetScopePattern.MatchString(raw)
+}
+
 func sanitizeResetScope(raw, key string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" || len(s) > 80 {
+	if !validResetScopeIdentifier(raw) {
 		return ""
 	}
-	if key != "" && strings.Contains(s, key) {
+	if key != "" && strings.Contains(raw, key) {
 		return ""
 	}
-	if strings.Contains(s, "@") || strings.Contains(s, "/Users/") || strings.Contains(s, "/home/") {
+	if secret.ScrubText(raw, key) != raw || provider.LooksLikeToken(raw) {
 		return ""
 	}
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			return ""
-		}
-	}
-	if secret.ScrubText(s, key) != s || provider.LooksLikeToken(s) {
-		return ""
-	}
-	return s
+	return raw
 }
 
 func sanitizeResetError(raw, key string) string {
@@ -675,11 +711,18 @@ func sanitizeResetError(raw, key string) string {
 		return fallback
 	}
 	if len(s) > 120 || strings.Contains(s, "://") || strings.Contains(s, "@") ||
-		strings.Contains(s, "/Users/") || strings.Contains(s, "/home/") {
+		strings.Contains(s, "/Users/") || strings.Contains(s, "/home/") ||
+		strings.ContainsAny(s, "{}[]\"'`;=?&") {
 		return fallback
 	}
 	for _, r := range s {
 		if r < 0x20 || r == 0x7f {
+			return fallback
+		}
+	}
+	lower := strings.ToLower(s)
+	for _, term := range forbiddenResetErrorTerms {
+		if strings.Contains(lower, term) {
 			return fallback
 		}
 	}
@@ -867,14 +910,6 @@ func (m *pluginProviderModule) listResetCoupons(ctx context.Context, c *http.Cli
 	return out, nil
 }
 
-func (m *pluginProviderModule) useResetCoupon(ctx context.Context, c *http.Client, target provider.TargetContext, key string, cp provider.ResetCoupon) error {
-	requestID, err := provider.NewResetRequestID()
-	if err != nil {
-		return provider.SanitizedMessageError{Message: "request id unavailable"}
-	}
-	return m.useResetCouponWithRequestID(ctx, c, target, key, cp, requestID)
-}
-
 func (m *pluginProviderModule) useResetCouponWithRequestID(ctx context.Context, c *http.Client, target provider.TargetContext, key string, cp provider.ResetCoupon, requestID string) error {
 	if len(m.runtime.SupportedResetScopes) == 0 {
 		return provider.SanitizedMessageError{Message: "plan does not support reset coupons"}
@@ -951,6 +986,17 @@ func (m *pluginProviderModule) useResetCouponWithRequestID(ctx context.Context, 
 			return provider.SanitizedMessageError{Message: "reset rejected by provider"}
 		}
 		break
+	}
+
+	fetches, lastStatus, lastErr := sess.fetchOutcome()
+	if lastErr != "" {
+		return provider.SanitizedMessageError{Message: lastErr}
+	}
+	if fetches != 1 {
+		return provider.SanitizedMessageError{Message: "reset redemption could not be verified"}
+	}
+	if lastStatus < 200 || lastStatus >= 300 {
+		return provider.SanitizedMessageError{Message: "reset rejected by provider"}
 	}
 
 	result, ok := reply["result"].(map[string]any)

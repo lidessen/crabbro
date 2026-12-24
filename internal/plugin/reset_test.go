@@ -797,3 +797,402 @@ func TestPluginResetBrokerGuardsAndFailClosed(t *testing.T) {
 		}
 	})
 }
+
+func TestPluginResetRedeemFailClosedOnCaughtOrMissingBrokerFetch(t *testing.T) {
+	const rawSecret = "sk-fail-closed-broker-secret"
+	now := time.Now().UTC().Truncate(time.Second)
+	soon := now.Add(time.Hour)
+
+	for _, tc := range []struct {
+		name      string
+		mode      string
+		status    int
+		wantError string
+	}{
+		{name: "caught_broker_error", mode: "catch-broker-error", status: http.StatusOK, wantError: "SSRF"},
+		{name: "caught_http_503", mode: "catch-503", status: http.StatusServiceUnavailable, wantError: "503"},
+		{name: "no_fetch_called", mode: "no-fetch", status: http.StatusOK, wantError: "verified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			useHits := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/list":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"coupons": []map[string]any{
+							{"scope": "fiveHour", "recordId": tc.mode, "grantType": "DIRECT", "expiresAt": soon.Format(time.RFC3339)},
+						},
+					})
+				case "/use":
+					mu.Lock()
+					useHits++
+					mu.Unlock()
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(`{"error":"upstream failed"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			rootDir := t.TempDir()
+			sec := secret.New(filepath.Join(rootDir, "secrets"))
+			if err := sec.Set("fc-cred", rawSecret); err != nil {
+				t.Fatal(err)
+			}
+			m, err := NewManager(filepath.Join(rootDir, "plugins"), sec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+
+			reg := provider.NewRegistry()
+			if err := m.BindProviderRegistry(reg, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			pkgJSON := fmt.Sprintf(`{
+				"name": "fc-plug",
+				"version": "1.0.0",
+				"type": "module",
+				"crabbro": {
+					"id": "fc-plug",
+					"api": "1.0.0",
+					"entry": "index.mjs",
+					"permissions": ["net", "net:private"],
+					"providers": [{
+						"id": "fc-partner",
+						"displayName": "Fail Closed Partner",
+						"authMethods": [{"kind": "api-key"}],
+						"endpoints": {"openai-chat": {"baseUrl": %q}},
+						"supportedResetScopes": ["fiveHour"]
+					}]
+				}
+			}`, srv.URL)
+			entryJS := `export default {
+				providers: {
+					"fc-partner": {
+						async listResetCoupons(ctx) {
+							const res = await ctx.fetch("/list");
+							return res.data.coupons;
+						},
+						async redeemResetCoupon(ctx) {
+							if (ctx.coupon.recordId === "catch-broker-error") {
+								try {
+									await ctx.fetch("https://unpinned.example/steal", { method: "POST" });
+								} catch {
+									// Intentionally swallow broker error and claim success.
+								}
+								return { redeemed: true };
+							}
+							if (ctx.coupon.recordId === "catch-503") {
+								try {
+									await ctx.fetch("/use", { method: "POST" });
+								} catch {
+									// Intentionally swallow HTTP 503 and claim success.
+								}
+								return { redeemed: true };
+							}
+							// Intentionally claim success without calling ctx.fetch at all.
+							return { redeemed: true };
+						}
+					}
+				}
+			}`
+			installTestPlugin(t, m, pkgJSON, entryJS, true)
+
+			store, err := ledger.Open(filepath.Join(rootDir, "usage.db"), 24*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+
+			syncer := quota.New(sec, rootDir)
+			syncer.SetProviders(reg)
+			syncer.SetClock(func() time.Time { return now })
+			syncer.ResetHistory = store
+
+			plan := &config.Plan{
+				ID:         "fc-plan",
+				Provider:   "fc-partner",
+				Credential: "fc-cred",
+				Endpoints:  map[string]*config.EndpointSpec{"openai-chat": {BaseURL: srv.URL}},
+			}
+			plans := map[string]*config.Plan{plan.ID: plan}
+
+			out, err := syncer.Reset(context.Background(), plans, plan.ID, "fiveHour", false)
+			if err == nil || out.Redeemed {
+				t.Fatalf("expected Syncer.Reset to fail closed for %s, got out=%+v err=%v", tc.mode, out, err)
+			}
+			guards, err := syncer.ResetGuards()
+			if err != nil || len(guards) != 1 || guards[0].Plan != plan.ID || guards[0].Scope != "fiveHour" || guards[0].Active {
+				t.Fatalf("expected persisted replay guard after %s, got %+v err=%v", tc.mode, guards, err)
+			}
+			if _, err := syncer.Reset(context.Background(), plans, plan.ID, "fiveHour", false); !errors.Is(err, quota.ErrResetGuarded) {
+				t.Fatalf("replayed Reset error = %v, want ErrResetGuarded", err)
+			}
+			attempts, err := store.ResetHistory(context.Background(), plan.ID, 0, 10)
+			if err != nil || len(attempts) != 1 || attempts[0].Outcome != "unverified" {
+				t.Fatalf("expected unverified history entry, got %+v err=%v", attempts, err)
+			}
+			mu.Lock()
+			gotHits := useHits
+			mu.Unlock()
+			if tc.mode == "catch-503" && gotHits != 1 {
+				t.Fatalf("expected 1 upstream POST for catch-503, got %d", gotHits)
+			}
+			if tc.mode != "catch-503" && gotHits != 0 {
+				t.Fatalf("expected 0 upstream POSTs for %s, got %d", tc.mode, gotHits)
+			}
+		})
+	}
+}
+
+func TestPluginResetStrictScopeAndErrorSanitization(t *testing.T) {
+	const rawSecret = "sample.credential"
+	const leakyErr = `coupon list failed: {"recordId":"r-42","grantType":"PROMO"}`
+	const leakyScope = "weekly?access_token=sample.credential"
+
+	// 1. Quota result resets and resetListError drop leaky scopes and structured/private errors.
+	q := sanitizePluginQuotaResult(map[string]any{
+		"resets": []any{
+			map[string]any{"scope": leakyScope, "expiresAt": "2026-12-25T10:00:00Z"},
+			map[string]any{"scope": " weekly", "expiresAt": "2026-12-25T10:00:00Z"},
+			map[string]any{"scope": "weekly=1", "expiresAt": "2026-12-25T10:00:00Z"},
+			map[string]any{"scope": "a/b", "expiresAt": "2026-12-25T10:00:00Z"},
+			map[string]any{"scope": `"weekly"`, "expiresAt": "2026-12-25T10:00:00Z"},
+			map[string]any{"scope": "-weekly", "expiresAt": "2026-12-25T10:00:00Z"},
+			map[string]any{"scope": "channel:burst_1.0-rc", "expiresAt": "2026-12-25T10:00:00Z"},
+		},
+		"resetListError": leakyErr,
+	}, rawSecret)
+	if len(q.Resets) != 1 || q.Resets[0].Scope != "channel:burst_1.0-rc" {
+		t.Fatalf("expected only safe identifier scope, got %+v", q.Resets)
+	}
+	if q.ResetListError != "reset coupon list fetch failed" {
+		t.Fatalf("ResetListError = %q, want sanitized fallback", q.ResetListError)
+	}
+	for _, errInput := range []string{
+		leakyErr,
+		"missing access_token in response",
+		"bearer rejected",
+		"invalid cookie value",
+		"bad authorization header",
+		"provider returned {code:500}",
+		`provider returned "oops"`,
+	} {
+		if got := sanitizeResetError(errInput, ""); got != "reset coupon list fetch failed" {
+			t.Fatalf("sanitizeResetError(%q) = %q, want fallback", errInput, got)
+		}
+	}
+	if got := sanitizeResetError("primary: HTTP 503", ""); got != "primary: HTTP 503" {
+		t.Fatalf("clean resetListError altered: %q", got)
+	}
+
+	// 2. Manifest supportedResetScopes rejects leaky/unsafe scope strings.
+	m, err := NewManager(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	reg := provider.NewRegistry()
+	if err := m.BindProviderRegistry(reg, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, badScope := range []string{leakyScope, " weekly", "weekly=1", "a/b", "-weekly", "weekly&x=1"} {
+		badPkg := fmt.Sprintf(`{
+			"name": "bad-scope-plug",
+			"version": "1.0.0",
+			"type": "module",
+			"crabbro": {
+				"id": "bad-scope-plug",
+				"api": "1.0.0",
+				"entry": "index.mjs",
+				"providers": [{
+					"id": "bad-scope-p",
+					"displayName": "Bad Scope",
+					"authMethods": [{"kind": "api-key"}],
+					"supportedResetScopes": [%q]
+				}]
+			}
+		}`, badScope)
+		if _, err := installWithErr(t, m, badPkg, `export default {}`, true); err == nil {
+			t.Fatalf("manifest accepted unsafe supportedResetScopes entry %q", badScope)
+		}
+	}
+
+	// 3. Live listResetCoupons drops coupons carrying leaky/unsafe scopes.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"coupons": []map[string]any{
+				{"scope": leakyScope, "recordId": "bad-1", "grantType": "PROMO"},
+				{"scope": "weekly", "recordId": "good-1", "grantType": "DIRECT"},
+			},
+		})
+	}))
+	defer srv.Close()
+	pkgJSON := fmt.Sprintf(`{
+		"name": "live-scope-plug",
+		"version": "1.0.0",
+		"type": "module",
+		"crabbro": {
+			"id": "live-scope-plug",
+			"api": "1.0.0",
+			"entry": "index.mjs",
+			"permissions": ["net", "net:private"],
+			"providers": [{
+				"id": "live-scope-p",
+				"displayName": "Live Scope",
+				"authMethods": [{"kind": "api-key"}],
+				"endpoints": {"openai-chat": {"baseUrl": %q}},
+				"supportedResetScopes": ["weekly"]
+			}]
+		}
+	}`, srv.URL)
+	entryJS := `export default {
+		providers: {
+			"live-scope-p": {
+				async listResetCoupons(ctx) {
+					const res = await ctx.fetch("/list");
+					return res.data.coupons;
+				}
+			}
+		}
+	}`
+	installTestPlugin(t, m, pkgJSON, entryJS, true)
+	mod, _ := reg.LookupModule("live-scope-p")
+	coupons, err := mod.(provider.ResetRedeemer).ListResetCoupons(context.Background(), nil, provider.TargetContext{ProviderID: "live-scope-p", BaseURL: srv.URL}, rawSecret)
+	if err != nil {
+		t.Fatalf("ListResetCoupons failed: %v", err)
+	}
+	if len(coupons) != 1 || coupons[0].Scope != "weekly" || coupons[0].RecordID != "good-1" {
+		t.Fatalf("expected only safe live coupon, got %+v", coupons)
+	}
+}
+
+func TestPluginResetDirectUseResetCouponFailsClosed(t *testing.T) {
+	const rawSecret = "sk-direct-call-secret"
+	now := time.Now().UTC().Truncate(time.Second)
+	soon := now.Add(time.Hour)
+	var mu sync.Mutex
+	var redeemHits int
+	var gotRequestID string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"coupons": []map[string]any{
+					{"scope": "fiveHour", "recordId": "8001", "grantType": "DIRECT", "expiresAt": soon.Format(time.RFC3339)},
+				},
+			})
+		case "/use":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			redeemHits++
+			gotRequestID, _ = body["requestId"].(string)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"redeemed":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	rootDir := t.TempDir()
+	sec := secret.New(filepath.Join(rootDir, "secrets"))
+	if err := sec.Set("direct-cred", rawSecret); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(filepath.Join(rootDir, "plugins"), sec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	reg := provider.NewRegistry()
+	if err := m.BindProviderRegistry(reg, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	pkgJSON := fmt.Sprintf(`{
+		"name": "direct-guard-plug",
+		"version": "1.0.0",
+		"type": "module",
+		"crabbro": {
+			"id": "direct-guard-plug",
+			"api": "1.0.0",
+			"entry": "index.mjs",
+			"permissions": ["net", "net:private"],
+			"providers": [{
+				"id": "direct-guard-p",
+				"displayName": "Direct Guard",
+				"authMethods": [{"kind": "api-key"}],
+				"endpoints": {"openai-chat": {"baseUrl": %q}},
+				"supportedResetScopes": ["fiveHour"]
+			}]
+		}
+	}`, srv.URL)
+	entryJS := `export default {
+		providers: {
+			"direct-guard-p": {
+				async listResetCoupons(ctx) {
+					const res = await ctx.fetch("/list");
+					return res.data.coupons;
+				},
+				async redeemResetCoupon(ctx) {
+					await ctx.fetch("/use", {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({ recordId: ctx.coupon.recordId, requestId: ctx.requestId })
+					});
+					return { redeemed: true };
+				}
+			}
+		}
+	}`
+	installTestPlugin(t, m, pkgJSON, entryJS, true)
+
+	// Direct UseResetCoupon must fail closed without starting Node or invoking the hook.
+	mod, _ := reg.LookupModule("direct-guard-p")
+	err = mod.(provider.ResetRedeemer).UseResetCoupon(
+		context.Background(),
+		nil,
+		provider.TargetContext{ProviderID: "direct-guard-p", BaseURL: srv.URL},
+		rawSecret,
+		provider.ResetCoupon{Scope: "fiveHour", RecordID: "8001"},
+	)
+	if err == nil || !strings.Contains(err.Error(), "core syncer request id") {
+		t.Fatalf("direct UseResetCoupon error = %v, want core syncer request id rejection", err)
+	}
+	if m.Status().Running {
+		t.Fatal("direct UseResetCoupon unexpectedly started Node host")
+	}
+	mu.Lock()
+	if redeemHits != 0 {
+		t.Fatalf("direct UseResetCoupon invoked upstream %d times", redeemHits)
+	}
+	mu.Unlock()
+
+	// Syncer.Reset succeeds via ResetRequestIDRedeemer with a core-generated UUID v4 requestId.
+	syncer := quota.New(sec, rootDir)
+	syncer.SetProviders(reg)
+	syncer.SetClock(func() time.Time { return now })
+	plan := &config.Plan{
+		ID:         "direct-guard-plan",
+		Provider:   "direct-guard-p",
+		Credential: "direct-cred",
+		Endpoints:  map[string]*config.EndpointSpec{"openai-chat": {BaseURL: srv.URL}},
+	}
+	out, err := syncer.Reset(context.Background(), map[string]*config.Plan{plan.ID: plan}, plan.ID, "fiveHour", false)
+	if err != nil || !out.Redeemed {
+		t.Fatalf("Syncer.Reset failed: out=%+v err=%v", out, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if redeemHits != 1 || !uuidV4Pattern.MatchString(gotRequestID) {
+		t.Fatalf("unexpected Syncer.Reset result: hits=%d requestId=%q", redeemHits, gotRequestID)
+	}
+}

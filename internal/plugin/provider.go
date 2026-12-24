@@ -283,8 +283,8 @@ func (r pluginResetRedeemer) ListResetCoupons(ctx context.Context, c *http.Clien
 	return r.mod.listResetCoupons(ctx, c, target, key)
 }
 
-func (r pluginResetRedeemer) UseResetCoupon(ctx context.Context, c *http.Client, target provider.TargetContext, key string, cp provider.ResetCoupon) error {
-	return r.mod.useResetCoupon(ctx, c, target, key, cp)
+func (r pluginResetRedeemer) UseResetCoupon(context.Context, *http.Client, provider.TargetContext, string, provider.ResetCoupon) error {
+	return provider.SanitizedMessageError{Message: "plugin reset redemption requires core syncer request id"}
 }
 
 func (r pluginResetRedeemer) UseResetCouponWithRequestID(ctx context.Context, c *http.Client, target provider.TargetContext, key string, cp provider.ResetCoupon, requestID string) error {

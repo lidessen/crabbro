@@ -430,20 +430,14 @@ func validateSupportedResetScopes(providerID string, raw []string) ([]string, er
 	seen := make(map[string]struct{}, len(raw))
 	out := make([]string, 0, len(raw))
 	for _, scope := range raw {
-		s := strings.TrimSpace(scope)
-		if s == "" || len(s) > 80 {
+		if !validResetScopeIdentifier(scope) {
 			return nil, fmt.Errorf("provider %q has invalid supportedResetScopes entry %q", providerID, scope)
 		}
-		for _, r := range s {
-			if r < 0x20 || r == 0x7f {
-				return nil, fmt.Errorf("provider %q has invalid supportedResetScopes entry %q", providerID, scope)
-			}
-		}
-		if _, dup := seen[s]; dup {
+		if _, dup := seen[scope]; dup {
 			continue
 		}
-		seen[s] = struct{}{}
-		out = append(out, s)
+		seen[scope] = struct{}{}
+		out = append(out, scope)
 	}
 	return out, nil
 }
