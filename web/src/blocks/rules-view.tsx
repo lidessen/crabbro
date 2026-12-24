@@ -1,6 +1,12 @@
 import { mapSignal, signal } from "meowjsx/signal";
-import { loadSnapshot, setRuleEnabled } from "../bridge";
+import { setRuleEnabled } from "../bridge";
 import { snapshot, type OffloadRule, type Rule } from "../data";
+import {
+  finishRuleMutation,
+  pendingRuleIds,
+  refreshSnapshot,
+  tryStartRuleMutation,
+} from "../snapshot-store";
 import { Icon, ViewIcon } from "./workbench-icons";
 import "./operations.css";
 
@@ -21,8 +27,10 @@ const feedback = signal("");
 const busy = signal(false);
 const query = signal("");
 const statusFilter = signal<RuleStatusFilter>("all");
+let activeOp = 0;
 
 export function resetRulesViewState() {
+  activeOp += 1;
   feedback.value = "";
   busy.value = false;
   query.value = "";
@@ -63,20 +71,30 @@ function filterRules(rules: RuleRecord[], offloads: OffloadRule[], search: strin
 
 async function refreshRules(ruleToToggle?: RuleRecord) {
   if (busy.value) return;
+  let ruleToken: number | null = null;
   if (ruleToToggle) {
     const current = snapshot.value;
     if (!current.connected || !current.rulesAvailable) return;
     if (resolveRuleSource(ruleToToggle, current.offloads).managed) return;
+    ruleToken = tryStartRuleMutation(ruleToToggle.id);
+    if (ruleToken === null) return;
   }
+  const op = ++activeOp;
   busy.value = true;
   feedback.value = "";
   try {
     if (ruleToToggle) await setRuleEnabled(ruleToToggle.id, !ruleToToggle.enabled);
-    snapshot.value = await loadSnapshot();
+    const result = await refreshSnapshot();
+    if (op === activeOp && result.status === "error") {
+      feedback.value = ruleToToggle ? "Could not update the rule." : "Could not refresh rules.";
+    }
   } catch {
-    feedback.value = ruleToToggle ? "Could not update the rule." : "Could not refresh rules.";
+    if (op === activeOp) {
+      feedback.value = ruleToToggle ? "Could not update the rule." : "Could not refresh rules.";
+    }
   } finally {
-    busy.value = false;
+    if (ruleToToggle && ruleToken !== null) finishRuleMutation(ruleToToggle.id, ruleToken);
+    if (op === activeOp) busy.value = false;
   }
 }
 
@@ -176,16 +194,16 @@ export function RulesView() {
                       <div class="ops-rules-action">
                         {source.managed
                           ? <span class="ops-rules-readonly">{source.readOnlyLabel}</span>
-                          : mapSignal(busy, pending => (
+                          : mapSignal(busy, pending => mapSignal(pendingRuleIds, pendingIds => (
                               <button
                                 type="button"
                                 class="ops-button"
-                                disabled={pending}
+                                disabled={pending || pendingIds.has(rule.id)}
                                 onClick={() => refreshRules(rule)}
                               >
                                 <Icon name="switch"/>{rule.enabled ? "Disable" : "Enable"}
                               </button>
-                            ))}
+                            )))}
                       </div>
                     </td>
                   </tr>;

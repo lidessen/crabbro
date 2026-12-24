@@ -1,6 +1,6 @@
 import { mapSignal, signal } from "meowjsx/signal";
-import { loadSnapshot } from "../bridge";
 import { snapshot, type Snapshot } from "../data";
+import { refreshSnapshot } from "../snapshot-store";
 import { Icon, ViewIcon } from "./workbench-icons";
 import "./operations.css";
 
@@ -30,6 +30,7 @@ interface ParsedDaemonStatus {
 const feedback = signal("");
 const busy = signal(false);
 const copyFeedback = signal<CopyFeedback | null>(null);
+let activeOp = 0;
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 let copyRevision = 0;
 
@@ -41,6 +42,7 @@ function clearCopyTimer() {
 }
 
 export function resetDaemonViewState() {
+  activeOp += 1;
   feedback.value = "";
   busy.value = false;
   copyFeedback.value = null;
@@ -172,14 +174,20 @@ async function copyAddress(key: CopyKey, value: string, elementId: string) {
 
 async function refreshDaemon() {
   if (busy.value) return;
+  const op = ++activeOp;
   busy.value = true;
   feedback.value = "";
   try {
-    snapshot.value = await loadSnapshot();
+    const result = await refreshSnapshot();
+    if (op === activeOp && result.status === "error") {
+      feedback.value = "Could not refresh daemon status.";
+    }
   } catch {
-    feedback.value = "Could not refresh daemon status.";
+    if (op === activeOp) {
+      feedback.value = "Could not refresh daemon status.";
+    }
   } finally {
-    busy.value = false;
+    if (op === activeOp) busy.value = false;
   }
 }
 

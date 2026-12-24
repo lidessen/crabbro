@@ -33,8 +33,16 @@ export const askOpenSignal = signal(false);
 const copyState = signal<"idle" | "copied" | "fallback">("idle");
 const copyStatus = signal("");
 const inspectionTab = signal("Overview");
+interface ReplayOutcome {
+  requestId: string;
+  selectionRevision: number;
+  message: string;
+}
+
 export const searchOpenSignal = signal(false);
-const replayResult = signal("");
+const selectionRevision = signal(0);
+const replayOutcome = signal<ReplayOutcome | null>(null);
+const pendingReplayOps = signal<ReadonlyMap<string, number>>(new Map());
 
 const referenceMode = signal(false);
 const referenceData = signal<Traffic[] | undefined>(undefined);
@@ -92,14 +100,24 @@ export const selectedRow = derived<Traffic | undefined>(
 
 const selectedId = derived(() => selectedRow.value?.id ?? "");
 
+const visibleReplayResult = derived(() => {
+  const outcome = replayOutcome.value;
+  if (!outcome) return "";
+  if (outcome.requestId !== selectedId.value) return "";
+  if (outcome.selectionRevision !== selectionRevision.value) return "";
+  return outcome.message;
+});
+
 export const effectiveRecording = derived<RecordingState | undefined>(() =>
   referenceMode.value
     ? { recording: referenceRecordingSignal.value, id: "reference" }
     : recordingSignal.value,
 );
 
+let activeSelectionId = "";
 let detailRevision = 0;
 let recordingRevision = 0;
+let replayOpRevision = 0;
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 let copyBusy = false;
 
@@ -112,12 +130,21 @@ function resetCopy() {
   copyStatus.value = "";
 }
 
+function noteSelectionChange(nextId: string): boolean {
+  if (nextId === activeSelectionId) return false;
+  activeSelectionId = nextId;
+  selectionRevision.value += 1;
+  replayOutcome.value = null;
+  return true;
+}
+
 export async function selectRequest(id: string) {
-  const changed = detail.value.id !== id;
+  const selectionChanged = noteSelectionChange(id);
+  const changed = selectionChanged || detail.value.id !== id;
   selectedRequestId.value = id;
   if (changed) {
     resetCopy();
-    replayResult.value = "";
+    replayOutcome.value = null;
   }
   if (!changed && detail.value.value) return;
   detail.value = { id };
@@ -131,8 +158,52 @@ export async function selectRequest(id: string) {
   }
 }
 
+export async function replaySelectedRequest(requestId: string) {
+  if (!snapshot.value.connected || isReferenceMode()) return;
+  const currentSelected = selectedId.value;
+  if (currentSelected) noteSelectionChange(currentSelected);
+  if (!requestId || selectedId.value !== requestId) return;
+  if (pendingReplayOps.value.has(requestId)) return;
+
+  const startedRevision = selectionRevision.value;
+  const op = ++replayOpRevision;
+  const nextPending = new Map(pendingReplayOps.value);
+  nextPending.set(requestId, op);
+  pendingReplayOps.value = nextPending;
+  replayOutcome.value = null;
+
+  try {
+    const result = await replayRequest(requestId);
+    if (selectedId.value === requestId && selectionRevision.value === startedRevision) {
+      replayOutcome.value = {
+        requestId,
+        selectionRevision: startedRevision,
+        message: JSON.stringify(result, null, 2) ?? "",
+      };
+    }
+  } catch {
+    if (selectedId.value === requestId && selectionRevision.value === startedRevision) {
+      replayOutcome.value = {
+        requestId,
+        selectionRevision: startedRevision,
+        message: "Replay failed.",
+      };
+    }
+  } finally {
+    if (pendingReplayOps.value.get(requestId) === op) {
+      const updatedPending = new Map(pendingReplayOps.value);
+      updatedPending.delete(requestId);
+      pendingReplayOps.value = updatedPending;
+    }
+  }
+}
+
 selectedId.subscribe(id => {
-  if (id && detail.value.id !== id) void selectRequest(id);
+  if (id) {
+    if (id !== activeSelectionId || detail.value.id !== id) void selectRequest(id);
+  } else {
+    noteSelectionChange("");
+  }
 });
 
 export function setFilter(next: FilterKey) {
@@ -140,6 +211,8 @@ export function setFilter(next: FilterKey) {
   const shown = visibleRows.value;
   if (shown.length && !shown.some(r => r.id === selectedRequestId.value)) {
     void selectRequest(shown[0].id);
+  } else if (!shown.length) {
+    noteSelectionChange("");
   }
 }
 
@@ -239,11 +312,14 @@ export function resetWorkbenchState() {
   recordingBusy.value = false;
   recordingErrorSignal.value = "";
   detail.value = { id: "" };
-  replayResult.value = "";
+  activeSelectionId = "";
+  selectionRevision.value += 1;
+  replayOutcome.value = null;
+  pendingReplayOps.value = new Map();
   referenceMode.value = false;
   referenceData.value = undefined;
-  detailRevision = 0;
-  recordingRevision = 0;
+  detailRevision += 1;
+  recordingRevision += 1;
   resetCopy();
 }
 
@@ -647,22 +723,20 @@ function Inspector({ r }: { r: Traffic }) {
                 ) : (
                   <p>Details unavailable</p>
                 )}
-                {mapSignal(snapshot, s => (
-                  <button
-                    type="button"
-                    disabled={!s.connected}
-                    onClick={async () => {
-                      try {
-                        replayResult.value = JSON.stringify(await replayRequest(r.id), null, 2);
-                      } catch {
-                        replayResult.value = "Replay failed.";
-                      }
-                    }}
-                  >
-                    <Icon name="replay" /> Replay
-                  </button>
-                ))}
-                <p role="status">{replayResult}</p>
+                {mapSignal(snapshot, s =>
+                  mapSignal(pendingReplayOps, pending => (
+                    <button
+                      type="button"
+                      disabled={!s.connected || pending.has(r.id)}
+                      onClick={() => replaySelectedRequest(r.id)}
+                    >
+                      <Icon name="replay" /> Replay
+                    </button>
+                  )),
+                )}
+                <p role="status">
+                  {mapSignal(visibleReplayResult, text => (r.id === selectedId.value ? text : ""))}
+                </p>
               </details>
             ) : null,
           )}

@@ -1,23 +1,51 @@
 import { mapSignal, signal } from "meowjsx/signal";
-import { loadSnapshot, setRuleEnabled } from "../bridge";
+import { setRuleEnabled } from "../bridge";
 import { snapshot, type OffloadRule, type Request } from "../data";
+import {
+  finishRuleMutation,
+  pendingRuleIds,
+  refreshSnapshot,
+  tryStartRuleMutation,
+} from "../snapshot-store";
 import { Icon, ViewIcon } from "./workbench-icons";
 import "./operations.css";
 
 const feedback = signal("");
 const busy = signal(false);
+let activeOp = 0;
+
+export function resetOffloadViewState() {
+  activeOp += 1;
+  feedback.value = "";
+  busy.value = false;
+}
 
 async function refreshOffload(ruleToToggle?: OffloadRule) {
   if (busy.value) return;
+  let ruleToken: number | null = null;
+  if (ruleToToggle) {
+    const current = snapshot.value;
+    if (!current.connected || !current.rulesAvailable) return;
+    if (ruleToToggle.source === "gateway-plan") return;
+    ruleToken = tryStartRuleMutation(ruleToToggle.id);
+    if (ruleToken === null) return;
+  }
+  const op = ++activeOp;
   busy.value = true;
   feedback.value = "";
   try {
     if (ruleToToggle) await setRuleEnabled(ruleToToggle.id, !ruleToToggle.enabled);
-    snapshot.value = await loadSnapshot();
+    const result = await refreshSnapshot();
+    if (op === activeOp && result.status === "error") {
+      feedback.value = ruleToToggle ? "Could not update the offload rule." : "Could not refresh offload rules.";
+    }
   } catch {
-    feedback.value = ruleToToggle ? "Could not update the offload rule." : "Could not refresh offload rules.";
+    if (op === activeOp) {
+      feedback.value = ruleToToggle ? "Could not update the offload rule." : "Could not refresh offload rules.";
+    }
   } finally {
-    busy.value = false;
+    if (ruleToToggle && ruleToken !== null) finishRuleMutation(ruleToToggle.id, ruleToken);
+    if (op === activeOp) busy.value = false;
   }
 }
 
@@ -61,9 +89,11 @@ export function OffloadView() {
             <span class="ops-state" data-enabled={String(rule.enabled)}>
               {rule.enabled ? "Enabled" : "Disabled"}{managedByPlan ? " · Managed by plan" : ""}
             </span>
-            {!managedByPlan && mapSignal(busy, pending => <button class="ops-button" disabled={pending} onClick={() => refreshOffload(rule)}>
-              <Icon name="switch"/>{rule.enabled ? "Disable rule" : "Enable rule"}
-            </button>)}
+            {!managedByPlan && mapSignal(busy, pending => mapSignal(pendingRuleIds, pendingIds => (
+              <button class="ops-button" disabled={pending || pendingIds.has(rule.id)} onClick={() => refreshOffload(rule)}>
+                <Icon name="switch"/>{rule.enabled ? "Disable rule" : "Enable rule"}
+              </button>
+            )))}
           </div>
           <dl class="ops-flow">
             <div><dt>Proxy match</dt><dd>{rule.match}</dd></div>

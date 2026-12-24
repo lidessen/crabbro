@@ -5,8 +5,8 @@ import { createMeowtail } from "meowtail";
 import { defineMeowtailTheme,irisPreset,standardOptions } from "meowtail/theme";
 import { createMeowtailTheme } from "meowtail/web";
 import { App } from "./App";
-import { snapshot,theme } from "./data";
-import { loadSnapshot } from "./bridge";
+import { theme } from "./data";
+import { refreshSnapshot } from "./snapshot-store";
 import { activeView, syncView } from "./navigation";
 import { pollGateway } from "./gateway-store";
 import { refreshSettings } from "./blocks/settings-view";
@@ -25,15 +25,6 @@ const runtime = createRuntime({
     }),
   ],
 });
-
-let snapshotRevision = 0;
-async function refreshSnapshot() {
-  const rev = ++snapshotRevision;
-  const data = await loadSnapshot();
-  if (rev === snapshotRevision) {
-    snapshot.value = data;
-  }
-}
 
 function loadDestination() {
   syncView(window.location.hash);
