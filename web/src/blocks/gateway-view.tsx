@@ -2,22 +2,15 @@ import { Icon } from "./workbench-icons";
 import { mapSignal, signal } from "meowjsx/signal";
 import { WorkbenchPanel } from "./workbench-panel";
 import { GatewayOverview } from "./gateway/overview";
+import { GatewayPlans } from "./gateway/plans";
 import "./gateway.css";
 import {
   emptyAnswer, gatewaySections, type Freshness, type GatewayCallbacks, type GatewaySnapshot,
-  type KeyState, type PlanState, type UsageBucketView, type UsageWindow,
+  type UsageBucketView, type UsageWindow,
 } from "../gateway-contract";
 import { gatewayBusy, gatewayFeedback, gatewayLoading, gatewaySnapshot, usageWindow } from "../gateway-store";
 import { gatewaySection } from "../navigation";
 
-const planLabels: Record<PlanState, string> = {
-  disabled: "Disabled", missingCredential: "Missing credential", ready: "Ready",
-  unhealthy: "Unhealthy", cooling: "Cooling", cooldownEnded: "Cooldown ended",
-};
-const keyLabels: Record<KeyState, string> = {
-  disabled: "Disabled", missing: "Missing", unhealthy: "Unhealthy", cooling: "Cooling",
-  modelCooling: "Model cooling", ready: "Ready",
-};
 const windows: readonly UsageWindow[] = ["1h", "24h", "7d"];
 const expandedRoute = signal("");
 const count = new Intl.NumberFormat();
@@ -25,57 +18,6 @@ const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFrac
 
 function FreshnessNote({ freshness }: { freshness: Freshness }) {
   return freshness === "stale" ? <p class="gateway-stale">Last successful answer · latest refresh failed</p> : null;
-}
-
-function Plans({ data, actions, busy }: { data: GatewaySnapshot; actions: GatewayCallbacks; busy: boolean }) {
-  const plans = data.plans ?? [];
-  const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
-  const disabled = busy || data.plansFreshness !== "fresh" || data.statusFreshness !== "fresh" || gatewayOff;
-  return <>
-    <div class="gateway-actions">
-      <button type="button" disabled={disabled} onClick={() => { void actions.onAction("refreshQuotas", undefined); }}><Icon name="replay"/>Refresh quotas</button>
-    </div>
-    <FreshnessNote freshness={data.plansFreshness}/>
-    {plans.length === 0 && <p>{emptyAnswer("Plans", data.plansFreshness, gatewayOff, "~/.crabbro/gateway/plans/")}</p>}
-    <div class="grid gateway-plans">{plans.map(({ keyState, ...plan }) => <WorkbenchPanel title={plan.name}>
-        <strong>{planLabels[plan.state]}</strong>
-        {plan.description && <p class="muted">{plan.description}</p>}
-        <p class="muted">Billing: {plan.billingSummary || "Unspecified"}
-          {plan.billing?.expiresAt ? ` · ${new Date(plan.billing.expiresAt).getTime() > Date.now() ? "Expires" : "Expired"} ${new Date(plan.billing.expiresAt).toLocaleString()}` : ""}
-        </p>
-        <div class="gateway-actions">
-          <button type="button" disabled={disabled} onClick={() => { void actions.onAction("resetPlanCooldown", { plan: plan.id }); }}><Icon name="undo"/>Reset plan cooldown</button>
-        </div>
-        {plan.quotaFreshness === "stale" && <p class="gateway-stale">Provider quota is stale</p>}
-        {plan.lastQuotaError && <p>{plan.lastQuotaError}</p>}
-        {plan.quotaWindows.length === 0 && <p>No quota windows reported.</p>}
-        {plan.quotaWindows.map(window => <div class="quota-window" data-state={window.state}>
-          <span>{window.name} · {window.source}</span>
-          {window.remainingRatio === undefined ? <span>Remaining quota unavailable</span> : <>
-            <meter min={0} max={1} low={0.15} high={0.35} optimum={1} value={Math.max(0, Math.min(1, window.remainingRatio))}
-              aria-label={`${window.name} remaining quota`}/>
-            <span>{percent.format(window.remainingRatio)} remaining</span>
-          </>}
-          {window.resetAt && <span>Resets {new Date(window.resetAt).toLocaleString()}</span>}
-        </div>)}
-        {[...new Set(plan.resetScopes ?? [])].map(scope => <button type="button" disabled={disabled || plan.quotaFreshness !== "fresh"} onClick={() => {
-          if (window.confirm(`Redeem a quota reset for ${plan.name}${scope ? ` (${scope})` : ""}?`)) {
-            void actions.onAction("resetQuota", { plan: plan.id, scope });
-          }
-        }}>Redeem quota reset{scope ? ` · ${scope}` : ""}</button>)}
-        {keyState ? <div class="gateway-keys">
-          <span>{keyState.id} · {keyLabels[keyState.state]}</span>
-          <div class="gateway-actions">
-            <button type="button" disabled={disabled} onClick={() => {
-              void actions.onAction("setKeyDisabled", { plan: plan.id, key: keyState.id, disabled: keyState.state !== "disabled" });
-            }}>{keyState.state === "disabled" ? "Enable key" : "Disable key"}</button>
-            <button type="button" disabled={disabled} onClick={() => {
-              void actions.onAction("resetKeyCooldown", { plan: plan.id, key: keyState.id });
-            }}><Icon name="undo"/>Reset key cooldown</button>
-          </div>
-        </div> : null}
-      </WorkbenchPanel>)}</div>
-  </>;
 }
 
 function Routes({ data }: { data: GatewaySnapshot }) {
@@ -173,7 +115,7 @@ export function GatewayView(actions: GatewayCallbacks) {
     <div class="gw-body">
       {mapSignal(gatewaySection, section => mapSignal(gatewayBusy, busy => mapSignal(gatewaySnapshot, data => {
         switch (section) {
-          case "plans": return <Plans data={data} actions={actions} busy={busy}/>;
+          case "plans": return <GatewayPlans data={data} actions={actions} busy={busy}/>;
           case "routes": return <Routes data={data}/>;
           case "usage": return <Usage data={data} actions={actions} busy={busy}/>;
           default: return <GatewayOverview data={data} actions={actions} busy={busy}/>;
