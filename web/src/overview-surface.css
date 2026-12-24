@@ -163,10 +163,12 @@
   }
 
   & .typebox { color: var(--soft); }
+  & :where(.workspace-nav a, .gw-tab):not([aria-current]):hover { color: var(--ink); }
 
   & :where(.gw-btn-primary, .ops-button-primary) {
     --control-hover: var(--primary-hover);
     --control-press: var(--primary-press);
+    color: var(--selected-ink);
     --control-shadow: var(--shadow-rest);
     background-color: var(--accent-soft);
   }
