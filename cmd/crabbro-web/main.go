@@ -63,7 +63,11 @@ func main() {
 		}
 	}
 	mygo.SetFrontend(sub)
-	host := &desktopHost{bridge: bridge}
+	var secretValues []string
+	if *token != "" {
+		secretValues = []string{*token}
+	}
+	host := &desktopHost{bridge: bridge, secretValues: secretValues}
 	bridge.launchCapture = host.openCaptureBrowserWindow
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
@@ -77,7 +81,7 @@ func main() {
 	}()
 	go host.ensureDaemon()
 	mygo.App.WhenReady(func() {
-		w := mygo.NewWindow(mygo.WindowOptions{Title: "Crabbro", URL: url, Width: 1280, Height: 820, MinWidth: 900, MinHeight: 580, TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: 42, TrafficLightPosition: &mygo.Point{X: 14, Y: 15}})
+		w := mygo.NewWindow(mainWindowOptions(url))
 		host.setup(w)
 	})
 	if err := mygo.App.Run(); err != nil {

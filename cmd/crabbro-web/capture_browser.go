@@ -214,11 +214,19 @@ func attachCaptureBrowserPolicies(w *mygo.Window) {
 	})
 }
 
-func (h *desktopHost) openCaptureBrowserWindow(targetURL, proxyURL string) (CaptureBrowserResult, error) {
-	session, err := mygo.NewSessionWithOptions(mygo.SessionOptions{
+func defaultNewCaptureSession(proxyURL string) (*mygo.Session, error) {
+	return mygo.NewSessionWithOptions(mygo.SessionOptions{
 		Ephemeral: true,
 		Proxy:     &mygo.SessionProxyConfig{HTTPProxy: proxyURL},
 	})
+}
+
+func (h *desktopHost) openCaptureBrowserWindow(targetURL, proxyURL string) (CaptureBrowserResult, error) {
+	createSession := h.newCaptureSession
+	if createSession == nil {
+		createSession = defaultNewCaptureSession
+	}
+	session, err := createSession(proxyURL)
 	if err != nil {
 		return CaptureBrowserResult{}, fmt.Errorf("create isolated capture session: %w", err)
 	}

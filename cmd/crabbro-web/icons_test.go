@@ -16,10 +16,9 @@ func TestDesktopIconPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := string(source)
-	if strings.Count(code, ".SetIcon(") != 1 || !strings.Contains(code, `if runtime.GOOS != "darwin" {
-		_ = w.SetIcon(logoPNG)
-		return
-	}`) {
+	if strings.Count(code, ".SetIcon(") != 1 ||
+		!strings.Contains(code, `enableTray: runtime.GOOS == "darwin"`) ||
+		!strings.Contains(code, "if !opts.enableTray {\n\t\t_ = w.SetIcon(logoPNG)\n\t\treturn cleanup\n\t}") {
 		t.Fatal("only non-macOS windows should override the application icon")
 	}
 }
