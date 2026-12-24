@@ -309,51 +309,48 @@ export function GatewayUsage({ data, actions, busy }: {
   return mapSignal(usageWindow, selected =>
     mapSignal(usagePerspective, perspective =>
       mapSignal(usageSortKey, sortKey =>
-        mapSignal(usageSortDir, sortDir =>
-          mapSignal(usageQuery, query =>
-            mapSignal(usageExpandedRow, expandedId => {
-              const usage = data.usage;
-              const window = usage?.window || "";
-              const buckets = usage?.buckets ?? [];
-              const totals = usage?.totals;
-              const planById = new Map<string, PlanView>((data.plans ?? []).map(plan => [plan.id, plan]));
-              const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
+        mapSignal(usageSortDir, sortDir => {
+          const usage = data.usage;
+          const window = usage?.window || "";
+          const buckets = usage?.buckets ?? [];
+          const totals = usage?.totals;
+          const planById = new Map<string, PlanView>((data.plans ?? []).map(plan => [plan.id, plan]));
+          const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
 
-              const estimates: CostEstimate[] = buckets.map(estimateCost);
-              const pricedSum = estimates.reduce((sum, e) => sum + (e.usd ?? 0), 0);
-              const hasPriced = estimates.some(e => e.status === "priced");
-              const coverage = costCoverage(estimates);
+          const estimates: CostEstimate[] = buckets.map(estimateCost);
+          const pricedSum = estimates.reduce((sum, e) => sum + (e.usd ?? 0), 0);
+          const hasPriced = estimates.some(e => e.status === "priced");
+          const coverage = costCoverage(estimates);
 
-              const summaryTokens = optionalNumber(totals?.totalTokens);
-              const summaryInput = optionalNumber(totals?.inputTokens);
-              const summaryOutput = optionalNumber(totals?.outputTokens);
-              const summaryRequests = optionalNumber(totals?.requests);
-              const summaryRetries = optionalNumber(totals?.retries);
-              const summaryErrors = optionalNumber(totals?.errors);
-              const summarySpeed = optionalNumber(totals?.avgTokensPerSec);
-              const summaryTtft = optionalNumber(totals?.avgTtftMs);
-              const summaryCacheHit = cacheHitRate(optionalNumber(totals?.inputTokens), optionalNumber(totals?.cacheReadTokens));
-              const summaryCacheRead = optionalNumber(totals?.cacheReadTokens);
+          const summaryTokens = optionalNumber(totals?.totalTokens);
+          const summaryInput = optionalNumber(totals?.inputTokens);
+          const summaryOutput = optionalNumber(totals?.outputTokens);
+          const summaryRequests = optionalNumber(totals?.requests);
+          const summaryRetries = optionalNumber(totals?.retries);
+          const summaryErrors = optionalNumber(totals?.errors);
+          const summarySpeed = optionalNumber(totals?.avgTokensPerSec);
+          const summaryTtft = optionalNumber(totals?.avgTtftMs);
+          const summaryCacheHit = cacheHitRate(optionalNumber(totals?.inputTokens), optionalNumber(totals?.cacheReadTokens));
+          const summaryCacheRead = optionalNumber(totals?.cacheReadTokens);
 
-              const rows = buildUsageRows(buckets, planById, query, perspective, sortKey, sortDir);
+          const handleSort = (key: UsageSortKey) => {
+            if (usageSortKey.value === key) {
+              usageSortDir.value = usageSortDir.value === "asc" ? "desc" : "asc";
+            } else {
+              usageSortKey.value = key;
+              usageSortDir.value = key === "name" ? "asc" : "desc";
+            }
+          };
 
-              const handleSort = (key: UsageSortKey) => {
-                if (usageSortKey.value === key) {
-                  usageSortDir.value = usageSortDir.value === "asc" ? "desc" : "asc";
-                } else {
-                  usageSortKey.value = key;
-                  usageSortDir.value = key === "name" ? "asc" : "desc";
-                }
-              };
+          const toggleRow = (id: string) => {
+            usageExpandedRow.value = usageExpandedRow.value === id ? null : id;
+          };
 
-              const toggleRow = (id: string) => {
-                usageExpandedRow.value = usageExpandedRow.value === id ? null : id;
-              };
+          const clearQuery = () => { usageQuery.value = ""; };
+          const filteredRows = (query: string) =>
+            buildUsageRows(buckets, planById, query, perspective, sortKey, sortDir);
 
-              const clearQuery = () => { usageQuery.value = ""; };
-              const hasQuery = query.trim() !== "";
-
-              return (
+          return (
                 <div class="gw-usage gw-usage-layout">
                   <header class="gw-usage-header">
                     <div class="gw-usage-header-left">
@@ -447,7 +444,11 @@ export function GatewayUsage({ data, actions, busy }: {
                       <div class="gw-usage-head-group">
                         <h3 class="gw-usage-section-title">Breakdown</h3>
                         <span class="gw-usage-count">
-                          {hasQuery ? `${rows.length} / ${buckets.length}` : `${buckets.length}`}
+                          {mapSignal(usageQuery, query =>
+                            query.trim() !== ""
+                              ? `${filteredRows(query).length} / ${buckets.length}`
+                              : `${buckets.length}`,
+                          )}
                         </span>
                       </div>
                       <div class="gw-usage-head-controls">
@@ -457,19 +458,31 @@ export function GatewayUsage({ data, actions, busy }: {
                             class="gw-usage-search-input"
                             aria-label="Filter plans or models"
                             placeholder="Filter plans or models…"
-                            value={query}
+                            value={usageQuery.value}
+                            ref={(input: HTMLInputElement) => {
+                              if (input.value !== usageQuery.value) input.value = usageQuery.value;
+                              return usageQuery.subscribe(next => {
+                                if (input.value !== next) input.value = next;
+                              });
+                            }}
                             onInput={(e: Event) => {
                               usageQuery.value = (e.currentTarget as HTMLInputElement).value;
                             }}
+                            onCompositionEnd={(e: CompositionEvent) => {
+                              const next = (e.currentTarget as HTMLInputElement).value;
+                              if (usageQuery.value !== next) usageQuery.value = next;
+                            }}
                           />
-                          {hasQuery ? (
-                            <button
-                              type="button"
-                              class="gw-usage-search-clear"
-                              aria-label="Clear search"
-                              onClick={clearQuery}
-                            >×</button>
-                          ) : null}
+                          {mapSignal(usageQuery, query =>
+                            query.trim() !== "" ? (
+                              <button
+                                type="button"
+                                class="gw-usage-search-clear"
+                                aria-label="Clear search"
+                                onClick={clearQuery}
+                              >×</button>
+                            ) : null,
+                          )}
                         </div>
                         <div class="gw-usage-seg" role="group" aria-label="Primary dimension">
                           <button
@@ -492,43 +505,51 @@ export function GatewayUsage({ data, actions, busy }: {
 
                     {buckets.length === 0 ? (
                       <p class="gw-empty">{emptyAnswer("Usage buckets", data.usageFreshness, gatewayOff)}</p>
-                    ) : rows.length === 0 ? (
-                      <p class="gw-usage-empty-filter">
-                        No breakdown rows match “{query.trim()}”.{" "}
-                        <button type="button" class="gw-usage-filter-clear" onClick={clearQuery}>Clear filter</button>
-                      </p>
-                    ) : (
-                      <div class="gw-usage-list" role="table" aria-label="Usage breakdown">
-                        <div class="gw-usage-list-head" role="row">
-                          <SortButton
-                            label={perspective === "models" ? "Model / Plan" : "Plan / Model"}
-                            column="name"
-                            activeKey={sortKey}
-                            dir={sortDir}
-                            align="start"
-                            onSort={handleSort}
-                          />
-                          <SortButton label="Tokens" column="tokens" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
-                          <SortButton label="Requests" column="requests" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
-                          <SortButton label="Speed" column="speed" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
-                          <SortButton label="Cache" column="cache" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
-                          <SortButton label="Est. Cost" column="cost" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                    ) : mapSignal(usageQuery, query => {
+                      const rows = filteredRows(query);
+                      if (rows.length === 0) {
+                        return (
+                          <p class="gw-usage-empty-filter">
+                            No breakdown rows match “{query.trim()}”.{" "}
+                            <button type="button" class="gw-usage-filter-clear" onClick={clearQuery}>Clear filter</button>
+                          </p>
+                        );
+                      }
+                      return (
+                        <div class="gw-usage-list" role="table" aria-label="Usage breakdown">
+                          <div class="gw-usage-list-head" role="row">
+                            <SortButton
+                              label={perspective === "models" ? "Model / Plan" : "Plan / Model"}
+                              column="name"
+                              activeKey={sortKey}
+                              dir={sortDir}
+                              align="start"
+                              onSort={handleSort}
+                            />
+                            <SortButton label="Tokens" column="tokens" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                            <SortButton label="Requests" column="requests" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                            <SortButton label="Speed" column="speed" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                            <SortButton label="Cache" column="cache" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                            <SortButton label="Est. Cost" column="cost" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                          </div>
+                          {mapSignal(usageExpandedRow, expandedId =>
+                            rows.map(row => (
+                              <BreakdownRow
+                                key={row.id}
+                                row={row}
+                                perspective={perspective}
+                                expanded={expandedId === row.id}
+                                onToggle={toggleRow}
+                              />
+                            )),
+                          )}
                         </div>
-                        {rows.map(row => (
-                          <BreakdownRow
-                            key={row.id}
-                            row={row}
-                            perspective={perspective}
-                            expanded={expandedId === row.id}
-                            onToggle={toggleRow}
-                          />
-                        ))}
-                      </div>
-                    )}
+                      );
+                    })}
                   </section>
 
                   <PricingDisclosure />
                 </div>
               );
-            }))))));
+            }))));
 }
