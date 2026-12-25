@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/pkg/api"
 )
 
@@ -607,5 +608,217 @@ func TestAggregatePopulatesBucketWeightFields(t *testing.T) {
 	// Weighted speed across both buckets = 2200 * 1000 / 5000 = 440 tok/s (NOT simple mean (500 + 200)/2 = 350).
 	if math.Abs(resp.Totals.AvgTokensPerSec-440) > 1e-6 {
 		t.Fatalf("expected weighted totals speed 440, got %v", resp.Totals.AvgTokensPerSec)
+	}
+}
+
+func TestRecordTotalTokensByProtocol(t *testing.T) {
+	now := time.Date(2026, 12, 25, 1, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name          string
+		entry         UsageEntry
+		wantTotal     int64
+		wantReasoning int64
+	}{
+		{
+			name: "openai-chat overrides double-counted caller total",
+			entry: UsageEntry{
+				Protocol:        protocol.ProtocolOpenAIChat,
+				InputTokens:     100,
+				OutputTokens:    50,
+				ReasoningTokens: 20,
+				TotalTokens:     170,
+			},
+			wantTotal:     150,
+			wantReasoning: 20,
+		},
+		{
+			name: "openai-chat computes total when omitted",
+			entry: UsageEntry{
+				Protocol:        protocol.ProtocolOpenAIChat,
+				InputTokens:     100,
+				OutputTokens:    50,
+				ReasoningTokens: 20,
+			},
+			wantTotal:     150,
+			wantReasoning: 20,
+		},
+		{
+			name: "openai-chat includes cache fields without reasoning",
+			entry: UsageEntry{
+				Protocol:         protocol.ProtocolOpenAIChat,
+				InputTokens:      80,
+				OutputTokens:     50,
+				CacheReadTokens:  20,
+				CacheWriteTokens: 10,
+				ReasoningTokens:  20,
+				TotalTokens:      180,
+			},
+			wantTotal:     160,
+			wantReasoning: 20,
+		},
+		{
+			name: "openai-chat preserves summary-only total",
+			entry: UsageEntry{
+				Protocol:    protocol.ProtocolOpenAIChat,
+				TotalTokens: 500,
+			},
+			wantTotal:     500,
+			wantReasoning: 0,
+		},
+		{
+			name: "openai-responses overrides double-counted caller total",
+			entry: UsageEntry{
+				Protocol:        protocol.ProtocolOpenAIResponses,
+				InputTokens:     100,
+				OutputTokens:    50,
+				ReasoningTokens: 20,
+				TotalTokens:     170,
+			},
+			wantTotal:     150,
+			wantReasoning: 20,
+		},
+		{
+			name: "openai-responses includes cache fields without reasoning",
+			entry: UsageEntry{
+				Protocol:         protocol.ProtocolOpenAIResponses,
+				InputTokens:      80,
+				OutputTokens:     50,
+				CacheReadTokens:  20,
+				CacheWriteTokens: 10,
+				ReasoningTokens:  20,
+				TotalTokens:      180,
+			},
+			wantTotal:     160,
+			wantReasoning: 20,
+		},
+		{
+			name: "gemini adds independent thoughts when total omitted",
+			entry: UsageEntry{
+				Protocol:        protocol.ProtocolGemini,
+				InputTokens:     100,
+				OutputTokens:    50,
+				ReasoningTokens: 20,
+			},
+			wantTotal:     170,
+			wantReasoning: 20,
+		},
+		{
+			name: "gemini includes independent thoughts even if caller omitted them",
+			entry: UsageEntry{
+				Protocol:        protocol.ProtocolGemini,
+				InputTokens:     100,
+				OutputTokens:    50,
+				ReasoningTokens: 20,
+				TotalTokens:     150,
+			},
+			wantTotal:     170,
+			wantReasoning: 20,
+		},
+		{
+			name: "gemini preserves summary-only total",
+			entry: UsageEntry{
+				Protocol:    protocol.ProtocolGemini,
+				TotalTokens: 500,
+			},
+			wantTotal:     500,
+			wantReasoning: 0,
+		},
+		{
+			name: "gemini includes cache read and thoughts",
+			entry: UsageEntry{
+				Protocol:        protocol.ProtocolGemini,
+				InputTokens:     80,
+				OutputTokens:    50,
+				CacheReadTokens: 20,
+				ReasoningTokens: 20,
+				TotalTokens:     170,
+			},
+			wantTotal:     170,
+			wantReasoning: 20,
+		},
+		{
+			name: "anthropic fallback sums all fields when total is zero",
+			entry: UsageEntry{
+				Protocol:        protocol.ProtocolAnthropic,
+				InputTokens:     100,
+				OutputTokens:    50,
+				ReasoningTokens: 20,
+			},
+			wantTotal:     170,
+			wantReasoning: 20,
+		},
+		{
+			name: "anthropic preserves caller-supplied total",
+			entry: UsageEntry{
+				Protocol:        protocol.ProtocolAnthropic,
+				InputTokens:     100,
+				OutputTokens:    50,
+				ReasoningTokens: 20,
+				TotalTokens:     150,
+			},
+			wantTotal:     150,
+			wantReasoning: 20,
+		},
+		{
+			name: "openai-decisions keeps existing default behavior",
+			entry: UsageEntry{
+				Protocol:        protocol.ProtocolOpenAIDecisions,
+				InputTokens:     100,
+				OutputTokens:    50,
+				ReasoningTokens: 20,
+				TotalTokens:     170,
+			},
+			wantTotal:     170,
+			wantReasoning: 20,
+		},
+		{
+			name: "empty protocol preserves caller-supplied total",
+			entry: UsageEntry{
+				TotalTokens: 999,
+			},
+			wantTotal:     999,
+			wantReasoning: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := Open(filepath.Join(t.TempDir(), "usage.db"), time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+
+			e := tc.entry
+			e.Timestamp = now
+			e.PlanID = "plan"
+			e.Model = "model"
+			e.Status = 200
+			if err := st.Record(e); err != nil {
+				t.Fatal(err)
+			}
+
+			var gotTotal, gotReasoning int64
+			if err := st.db.QueryRow(`SELECT total_tokens, reasoning_tokens FROM gateway_usage`).Scan(&gotTotal, &gotReasoning); err != nil {
+				t.Fatal(err)
+			}
+			if gotTotal != tc.wantTotal || gotReasoning != tc.wantReasoning {
+				t.Fatalf("stored row = (total=%d, reasoning=%d), want (total=%d, reasoning=%d)", gotTotal, gotReasoning, tc.wantTotal, tc.wantReasoning)
+			}
+
+			reqs, toks, err := st.WindowTotals("plan", now.Add(-time.Second))
+			if err != nil || reqs != 1 || toks != tc.wantTotal {
+				t.Fatalf("WindowTotals = (%d, %d, %v), want (1, %d, nil)", reqs, toks, err, tc.wantTotal)
+			}
+
+			agg, err := st.Aggregate("test", now.Add(-time.Second), now.Add(time.Second), "plan")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if agg.Totals.TotalTokens != tc.wantTotal || agg.Totals.ReasoningTokens != tc.wantReasoning {
+				t.Fatalf("Aggregate totals = (total=%d, reasoning=%d), want (total=%d, reasoning=%d)",
+					agg.Totals.TotalTokens, agg.Totals.ReasoningTokens, tc.wantTotal, tc.wantReasoning)
+			}
+		})
 	}
 }

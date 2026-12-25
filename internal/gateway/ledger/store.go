@@ -15,6 +15,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
@@ -159,9 +160,7 @@ func (s *Store) Record(e UsageEntry) error {
 	if e.Timestamp.IsZero() {
 		e.Timestamp = time.Now().UTC()
 	}
-	if e.TotalTokens == 0 {
-		e.TotalTokens = e.InputTokens + e.OutputTokens + e.CacheReadTokens + e.CacheWriteTokens + e.ReasoningTokens
-	}
+	e.TotalTokens = totalTokensForProtocol(e)
 	ts := e.Timestamp.UTC().UnixMilli()
 	_, err := s.db.Exec(`
 INSERT INTO gateway_usage (
@@ -174,6 +173,29 @@ INSERT INTO gateway_usage (
 		e.TTFTMs, e.DurationMs, e.GenMs, e.IsRetry,
 	)
 	return err
+}
+
+func totalTokensForProtocol(e UsageEntry) int64 {
+	base := e.InputTokens + e.OutputTokens + e.CacheReadTokens + e.CacheWriteTokens
+	switch e.Protocol {
+	case protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses:
+		// OpenAI reports reasoning_tokens as a subset of output_tokens; avoid double counting.
+		if base > 0 || e.ReasoningTokens > 0 {
+			return base
+		}
+		return e.TotalTokens
+	case protocol.ProtocolGemini:
+		// Gemini reports thoughtsTokenCount separately from candidatesTokenCount.
+		if base > 0 || e.ReasoningTokens > 0 {
+			return base + e.ReasoningTokens
+		}
+		return e.TotalTokens
+	default:
+		if e.TotalTokens == 0 {
+			return base + e.ReasoningTokens
+		}
+		return e.TotalTokens
+	}
 }
 
 // WindowTotals returns upstream attempts and tokens for planID since the given timestamp.
