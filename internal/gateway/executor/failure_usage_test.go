@@ -330,7 +330,51 @@ func TestFirstFrameSSEErrorResponsesFailedUsagePreserved(t *testing.T) {
 	}
 	want := usageLedgerRow{
 		planID: "plan-0", model: "claude-0", status: http.StatusBadGateway, errorKind: ErrKindUpstreamUnavailable,
-		inputTokens: 24, outputTokens: 10, cacheReadTokens: 6, reasoningTokens: 4, totalTokens: 44,
+		// OpenAI Responses reports cached_tokens within input_tokens (24+6=30)
+		// and reasoning_tokens within output_tokens (10), so total_tokens is 40.
+		inputTokens: 24, outputTokens: 10, cacheReadTokens: 6, reasoningTokens: 4, totalTokens: 40,
+		isRetry: false,
+	}
+	if rows[0] != want {
+		t.Fatalf("row[0] = %+v, want %+v", rows[0], want)
+	}
+}
+
+func TestResponsesStreamSuccessLedgerExcludesDoubleCountedReasoning(t *testing.T) {
+	first := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":30,\"output_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":6},\"output_tokens_details\":{\"reasoning_tokens\":4}}}}\n\n")
+	})
+	exec, snap := newExecutorFixture(t, first)
+	snap.Plans["plan-0"].Endpoints = map[string]*config.EndpointSpec{
+		config.ProtocolOpenAIResponses: {BaseURL: first.server.URL},
+	}
+	snap.Routes[0].Match.Protocols = []string{config.ProtocolOpenAIResponses}
+	st := openTestLedger(t)
+	exec.Ledger = st
+
+	const body = `{"model":"coding-main","stream":true,"input":"hi"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	exec.ServeHTTP(rec, req, snap, codec.IngressInfo{
+		Protocol:       config.ProtocolOpenAIResponses,
+		Family:         config.FamilyGenerative,
+		Action:         "responses",
+		RequestedModel: "coding-main",
+		Stream:         true,
+	}, []byte(body))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rows := readUsageLedgerRows(t, st)
+	if len(rows) != 1 {
+		t.Fatalf("got %d rows, want 1: %+v", len(rows), rows)
+	}
+	want := usageLedgerRow{
+		planID: "plan-0", model: "claude-0", status: http.StatusOK,
+		inputTokens: 24, outputTokens: 10, cacheReadTokens: 6, reasoningTokens: 4, totalTokens: 40,
 		isRetry: false,
 	}
 	if rows[0] != want {
