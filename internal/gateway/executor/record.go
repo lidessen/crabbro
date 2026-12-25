@@ -36,25 +36,34 @@ func (e *Executor) applyFailureWithUsage(cand router.Candidate, fc FailureClass,
 			Failed: true, LatencyMs: latencyMs,
 			VendorRejected: status == http.StatusBadRequest && fc.Kind == ErrKindVendorRejection,
 		}, now)
+	}
+	e.applyCooldown(cand, fc, now)
+	e.recordFailureLedger(cand, routeID, sessionKey, status, fc.Kind, latencyMs, usage, now, accountedAttempts)
+	return epoch
+}
+
+func (e *Executor) applyCooldown(cand router.Candidate, fc FailureClass, now time.Time) {
+	signalReset := fc.Kind == ErrKindQuotaExhausted || fc.Kind == ErrKindRateLimit
+	if health := e.health(); health != nil {
 		switch fc.CooldownScope {
+		case "quota":
+			signalReset = health.BlockExhaustedQuota(cand.Plan.ID, cand.CredentialRef, fc.Summary)
 		case "key":
-			e.health().EnterKeyCooldownWithReason(cand.Plan.ID, cand.CredentialRef, fc.Summary, fc.CooldownDur, now)
+			health.EnterKeyCooldownWithReason(cand.Plan.ID, cand.CredentialRef, fc.Summary, fc.CooldownDur, now)
 		case "key_model":
-			e.health().EnterKeyModelCooldown(cand.Plan.ID, cand.CredentialRef, cand.Target.Model, fc.Summary, fc.CooldownDur, now)
+			health.EnterKeyModelCooldown(cand.Plan.ID, cand.CredentialRef, cand.Target.Model, fc.Summary, fc.CooldownDur, now)
 		case "plan":
-			e.health().EnterPlanCooldown(cand.Plan.ID, "plan", fc.Summary, fc.CooldownDur, now)
+			health.EnterPlanCooldown(cand.Plan.ID, "plan", fc.Summary, fc.CooldownDur, now)
 		case "model":
-			e.health().EnterModelCooldown(cand.Plan.ID, cand.Target.Model, fc.Summary, fc.CooldownDur, now)
+			health.EnterModelCooldown(cand.Plan.ID, cand.Target.Model, fc.Summary, fc.CooldownDur, now)
 		}
 	}
-	if e.AutoResetSignal != nil && (fc.Kind == ErrKindQuotaExhausted || fc.Kind == ErrKindRateLimit) {
+	if e.AutoResetSignal != nil && signalReset {
 		e.AutoResetSignal(cand.Plan.ID)
 	}
 	if e.Ledger != nil && fc.Kind == ErrKindRateLimit && e.Ledger.Calibrator != nil {
 		e.Ledger.Calibrator.NoteRateLimit(cand.Plan.ID, now)
 	}
-	e.recordFailureLedger(cand, routeID, sessionKey, status, fc.Kind, latencyMs, usage, now, accountedAttempts)
-	return epoch
 }
 
 func (e *Executor) recordFailureLedger(cand router.Candidate, routeID, sessionKey string, status int, errorKind string, latencyMs int64, usage shared.TokenUsage, now time.Time, accountedAttempts *int) {
@@ -83,7 +92,7 @@ func (e *Executor) recordFailureLedger(cand router.Candidate, routeID, sessionKe
 	}
 }
 
-func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, cand router.Candidate, usage shared.TokenUsage, ttftMs, totalMs, genMs int64, accountedAttempts *int, retry *vendorRetry) {
+func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, cand router.Candidate, usage shared.TokenUsage, ttftMs, totalMs, genMs int64, accountedAttempts *int, retry *attemptRetry) {
 	now := time.Now().UTC()
 	if e.Policy != nil {
 		e.Policy.Settle(ctx, usage)

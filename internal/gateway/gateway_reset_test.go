@@ -127,6 +127,10 @@ func TestGatewayAutoResetClearsCooldown(t *testing.T) {
 	gw, _ := newResetGateway(t, server.URL, policy, sink)
 
 	gw.Health.EnterPlanCooldown("zcode", "plan", "quota exhausted (429)", 5*time.Minute, time.Now().UTC())
+	ref := gw.Config.Snapshot().AllPlans["zcode"].CredentialRef()
+	if !gw.Health.BlockExhaustedQuota("zcode", ref, "quota exhausted (429)") {
+		t.Fatal("login did not enter quota isolation")
+	}
 	if cooling, _, _ := gw.Health.IsPlanCooling("zcode", time.Now().UTC()); !cooling {
 		t.Fatal("plan did not enter cooldown")
 	}
@@ -141,7 +145,7 @@ func TestGatewayAutoResetClearsCooldown(t *testing.T) {
 		cooling, _, _ := gw.Health.IsPlanCooling("zcode", time.Now().UTC())
 		for _, event := range sink.snapshot() {
 			if strings.HasPrefix(event, string(shared.EventGatewayQuotaReset)) {
-				return !cooling
+				return !cooling && !gw.Health.IsQuotaBlocked("zcode", ref)
 			}
 		}
 		return false

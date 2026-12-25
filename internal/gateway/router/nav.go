@@ -486,6 +486,7 @@ func (r *Router) NavLaneStatuses(plan *config.Plan, hasSecret bool, now time.Tim
 		if r.Health != nil {
 			h = r.Health.ModelSnapshot(plan.ID, m, now)
 			blocked = blocked ||
+				r.Health.IsQuotaBlocked(plan.ID, plan.CredentialRef()) ||
 				r.Health.IsKeyDisabled(plan.ID, plan.CredentialRef()) ||
 				r.Health.IsModelCooling(plan.ID, m, now) ||
 				r.Health.IsKeyCooling(plan.ID, plan.CredentialRef(), now) ||

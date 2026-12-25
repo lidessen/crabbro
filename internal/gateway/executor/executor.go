@@ -226,7 +226,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	var attempts []shared.GatewayAttempt
 	accountedAttempts := 0
 	minContextNeeded := 0
-	var retry vendorRetry
+	var retry attemptRetry
 	var lastStatus int
 	var lastHeaders http.Header
 	var lastErrBody []byte
@@ -299,14 +299,12 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	e.writeFailure(w, rec, ingress.Protocol, http.StatusBadGateway, "upstream_error", lastErrMsg, started)
 }
 
-// vendorRetry is local to one request. Any pre-commit upstream 400 classified
-// as vendor_rejection authorizes switching away from that vendor. Skip every
-// sibling credential and plan for a rejected vendor without consuming the
-// remaining attempt budget. Rejected (plan, model) pairs are hard-cooled only
-// when another candidate later succeeds in the same request, so a malformed
-// client payload cannot cool every candidate at once.
-type vendorRetry struct {
+// attemptRetry tracks exclusions for one request. A quota failure excludes the
+// login; a pre-commit vendor rejection excludes the vendor. Rejected
+// (plan, model) pairs are only hard-cooled if a different vendor succeeds.
+type attemptRetry struct {
 	state      provider.AttemptState
+	exhausted  map[[2]string]struct{}
 	rejected   map[string]struct{}
 	candidates []vendorRejection
 	index      map[[2]string]int
@@ -317,7 +315,7 @@ type vendorRejection struct {
 	epoch router.ModelEpoch
 }
 
-func (v *vendorRetry) reject(cand router.Candidate, epoch router.ModelEpoch) bool {
+func (v *attemptRetry) reject(cand router.Candidate, epoch router.ModelEpoch) bool {
 	if cand.Plan == nil {
 		return false
 	}
@@ -342,19 +340,37 @@ func (v *vendorRetry) reject(cand router.Candidate, epoch router.ModelEpoch) boo
 	return true
 }
 
-func (v *vendorRetry) excludes(cand router.Candidate) bool {
-	if v == nil || len(v.rejected) == 0 {
+func (v *attemptRetry) excludes(cand router.Candidate) bool {
+	if v == nil {
+		return false
+	}
+	if _, ok := v.exhausted[[2]string{cand.Plan.ID, cand.CredentialRef}]; ok {
+		return true
+	}
+	if len(v.rejected) == 0 {
 		return false
 	}
 	_, ok := v.rejected[codec.CandidateSignatureOrigin(cand).Vendor]
 	return ok
 }
 
+// A reset can reopen a login for new traffic, but not for the request that
+// just received an exhaustion response from that login.
+func (v *attemptRetry) noteQuotaFailure(cand router.Candidate, fc FailureClass) {
+	if v == nil || fc.Kind != ErrKindQuotaExhausted {
+		return
+	}
+	if v.exhausted == nil {
+		v.exhausted = make(map[[2]string]struct{})
+	}
+	v.exhausted[[2]string{cand.Plan.ID, cand.CredentialRef}] = struct{}{}
+}
+
 // commitCooldowns hard-cools candidates that were vendor-rejected earlier in
 // this request. Call only after another candidate succeeded. The epoch
 // captured at rejection time ensures a newer success or reset on the same
 // pair wins.
-func (v *vendorRetry) commitCooldowns(health *router.HealthStore, success router.Candidate, now time.Time) {
+func (v *attemptRetry) commitCooldowns(health *router.HealthStore, success router.Candidate, now time.Time) {
 	if v == nil || health == nil || len(v.candidates) == 0 {
 		return
 	}
@@ -385,7 +401,7 @@ type attemptOutcome struct {
 func (e *Executor) tryCandidate(
 	r *http.Request, w http.ResponseWriter, rec *shared.Request, cand router.Candidate,
 	sel *router.Selection, ingress codec.IngressInfo, rawBody []byte,
-	attempts *[]shared.GatewayAttempt, accountedAttempts *int, retry *vendorRetry, exStarted time.Time,
+	attempts *[]shared.GatewayAttempt, accountedAttempts *int, retry *attemptRetry, exStarted time.Time,
 ) attemptOutcome {
 	var state *provider.AttemptState
 	if retry != nil {
@@ -439,5 +455,5 @@ func (e *Executor) candidateCooling(cand router.Candidate) bool {
 	}
 	now := time.Now().UTC()
 	planCooling, _, _ := h.IsPlanCooling(cand.Plan.ID, now)
-	return planCooling || h.IsModelCooling(cand.Plan.ID, cand.Target.Model, now) || h.IsKeyCooling(cand.Plan.ID, cand.CredentialRef, now) || h.IsKeyDisabled(cand.Plan.ID, cand.CredentialRef) || h.IsKeyModelCooling(cand.Plan.ID, cand.CredentialRef, cand.Target.Model, now)
+	return h.IsQuotaBlocked(cand.Plan.ID, cand.CredentialRef) || planCooling || h.IsModelCooling(cand.Plan.ID, cand.Target.Model, now) || h.IsKeyCooling(cand.Plan.ID, cand.CredentialRef, now) || h.IsKeyDisabled(cand.Plan.ID, cand.CredentialRef) || h.IsKeyModelCooling(cand.Plan.ID, cand.CredentialRef, cand.Target.Model, now)
 }

@@ -309,6 +309,7 @@ type planState struct {
 	keyCool        map[string]time.Time
 	keyStep        map[string]int
 	keyReason      map[string]string
+	quotaBlocked   map[string]string // credential ref -> sanitized exhaustion reason
 	keyModelCool   map[string]time.Time
 	keyModelReason map[string]string
 	keyDisabled    map[string]bool
@@ -487,6 +488,40 @@ func (h *HealthStore) SetKeyDisabled(planID, ref string, disabled bool) {
 	}
 }
 
+// BlockExhaustedQuota isolates one configured login until a scoped reset and
+// reports whether this is a new block. Neither a quota refresh nor success
+// from an already in-flight request can undo explicit exhaustion.
+func (h *HealthStore) BlockExhaustedQuota(planID, ref, reason string) bool {
+	if h == nil || planID == "" || ref == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := h.ensureLocked(planID)
+	if _, blocked := st.quotaBlocked[ref]; blocked {
+		return false
+	}
+	if st.quotaBlocked == nil {
+		st.quotaBlocked = make(map[string]string)
+	}
+	st.quotaBlocked[ref] = SanitizeReason(reason)
+	return true
+}
+
+func (h *HealthStore) IsQuotaBlocked(planID, ref string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := h.plans[planID]
+	if st == nil {
+		return false
+	}
+	_, blocked := st.quotaBlocked[ref]
+	return blocked
+}
+
 func (h *HealthStore) ResetKeyCooldown(planID, ref, model string) {
 	if h == nil {
 		return
@@ -505,6 +540,7 @@ func (h *HealthStore) ResetKeyCooldown(planID, ref, model string) {
 	}
 	delete(st.keyCool, ref)
 	delete(st.keyReason, ref)
+	delete(st.quotaBlocked, ref)
 	delete(st.keyStep, ref)
 	for key := range st.keyModelCool {
 		if strings.HasPrefix(key, prefix) {
@@ -642,6 +678,7 @@ func (h *HealthStore) ResetCooldown(planID string) {
 		st.keyReason = map[string]string{}
 		st.keyModelCool = map[string]time.Time{}
 		st.keyModelReason = map[string]string{}
+		clear(st.quotaBlocked)
 	}
 	cb := h.OnChange
 	h.mu.Unlock()
@@ -805,6 +842,13 @@ func (h *HealthStore) SnapshotWithCredential(planID, ref string, present bool, n
 			ks.LastError = SanitizeReason(st.keyReason[ref])
 		}
 		ks.Healthy = !ks.Disabled && ks.CooldownUntil == nil
+		if reason, blocked := st.quotaBlocked[ref]; blocked {
+			ks.Healthy = false
+			ks.LastError = SanitizeReason(reason)
+			if present {
+				snap.LastError = ks.LastError
+			}
+		}
 		prefix := ref + "\x00"
 		for key, until := range st.keyModelCool {
 			if strings.HasPrefix(key, prefix) && now.Before(until) {

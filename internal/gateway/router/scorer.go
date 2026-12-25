@@ -636,7 +636,7 @@ func (r *Router) estimateWarmGravity(rt *config.Route, snap *config.Snapshot, wa
 		return 0
 	}
 	if ref := warm.LastCredentialRef; ref != "" {
-		if plan.CredentialRef() != ref ||
+		if r.Health.IsQuotaBlocked(plan.ID, ref) || plan.CredentialRef() != ref ||
 			(r.Secrets != nil && !r.Secrets.Has(ref)) ||
 			(r.Health != nil && (r.Health.IsKeyDisabled(plan.ID, ref) || r.Health.IsKeyCooling(plan.ID, ref, now) || r.Health.IsKeyModelCooling(plan.ID, ref, warm.LastModel, now))) {
 			return 0
@@ -722,6 +722,11 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 
 		ref := plan.CredentialRef()
 		cand.CredentialRef = ref
+		if r.Health.IsQuotaBlocked(plan.ID, ref) {
+			cand.RejectReason = "quota exhausted"
+			out = append(out, cand)
+			continue
+		}
 		if ref == "" || (r.Secrets != nil && !r.Secrets.Has(ref)) ||
 			(r.Health != nil && (r.Health.IsKeyDisabled(plan.ID, ref) || r.Health.IsKeyCooling(plan.ID, ref, now) || r.Health.IsKeyModelCooling(plan.ID, ref, tgt.Model, now))) {
 			cand.RejectReason = "no available credentials"

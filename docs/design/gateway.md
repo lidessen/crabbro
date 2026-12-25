@@ -394,7 +394,7 @@ Provider-reported expiry adds a bounded bonus (`<= +0.2`) to `QuotaUrgency`: res
 **Three-tier quota calibration ladder (no vendor balance API required):**
 1. **Tier 1 (Exact):** Parse `anthropic-ratelimit-*`, `x-ratelimit-remaining-*`, `x-ratelimit-reset-*` headers when upstream provides them.
 2. **Tier 2 (Local ledger):** Aggregate token/request totals from `usage.db` over each window (`rolling` sliding sum or `fixed` calendar boundary).
-3. **Tier 3 (Reactive AIMD):** On `429` or quota exhaustion error, mark active cooldown and temporarily cap effective concurrency/rate until recovery.
+3. **Tier 3 (Reactive AIMD):** A transient rate-limit error cools the model lane and temporarily lowers the plan's effective capacity estimate. Explicit credit or quota exhaustion instead isolates the login without advancing rate-limit backoff.
 
 #### 4.3 `QualityMatch(model, demand)` — asymmetric capability fit
 
@@ -481,18 +481,22 @@ Execution sequence per attempt (up to `route.policy.maxAttempts`, default `3`):
 
 If an upstream stream drops **after** headers are already committed to the client (`downstream_stream` error), the executor records the failure on the trace, applies a soft health penalty/cooldown to the plan, and emits a protocol-formatted terminal error event on the stream so the client can cleanly retry on the next turn (which will route away from the degraded plan). An upstream protocol-level error event delivered after commit (for example Anthropic `event: error` or any OpenAI choice with `finish_reason: "error"`) is likewise treated as an `upstream_stream` failure even when the connection closes cleanly and `io.Copy` returns nil; the Fast Path relies on the `UsageTap` error scan and skips injecting a duplicate terminal frame because the upstream error frame was already forwarded, while bridged translation returns the upstream error from `TranslateStream` and emits a clear terminal error.
 
+Other upstream protocol errors after commit keep the generic `upstream_stream` handling. An explicit credit or quota exhaustion event still isolates the login, and a transient rate-limit event cools only the model lane. In either case the committed response is never replayed.
+
 ### 7.3 Error classification and cooldown matrix
 
 | Failure Signal | Error Kind | Retry Next Candidate? | Cooldown Scope & Duration |
 |---|---|---|---|
-| `429 Too Many Requests` / SSE `rate_limit_error` | `rate_limit` | Yes | **Plan**; honor `Retry-After` / reset header, else exponential backoff (`15s`, `30s`, `60s`, max `5m`) |
-| `402 Payment Required` / quota exhausted error | `quota_exhausted` | Yes | **Plan**; cooldown `5m` (or until next window reset if earlier) |
+| `429 Too Many Requests` / SSE `rate_limit_error`, without explicit depletion | `rate_limit` | Yes | **Login + model**; honor `Retry-After` if present, else exponential backoff (`15s`, `30s`, `60s`, max `5m`) |
+| `402 Payment Required` / explicit credit or quota exhaustion | `quota_exhausted` | Yes, only on a different login before commit | **Login** (plan and credential reference); all models and routes using that login are isolated until reset |
 | `401` / `403` Auth / Invalid key | `auth_error` | Yes | **Plan**; long cooldown (`10m`), emits `gateway_plan_health_changed` |
 | `404` Model not found / `model_not_found` | `model_unavailable` | Yes | **Plan+Model** pair only (`10m`); other models on same plan stay healthy |
 | `400` Context length exceeded (`context_length_exceeded`) | `context_overflow` | Yes (only if a remaining candidate has larger `contextWindow`) | **None** |
 | `400` Other vendor validation rejection | `vendor_rejection` | Yes on any pre-commit hop; rejected vendors are tracked as a set and same-vendor siblings are skipped without consuming attempts until candidates or `maxAttempts` are exhausted | Soft plan/model demotion for one minute; after another candidate succeeds in the same request, hard `(plan, model)` cooldown (`60s`); all-rejected requests commit no hard cooldown and return the last upstream `400` |
 | `400` Explicit malformed JSON or missing required fields / `422` Other client payload errors | `client_bad_request` | **No** (return verbatim/translated error to client) | **None** |
 | `500` / `502` / `503` / `529` Overloaded / Dial / TTFT timeout | `upstream_unavailable` | Yes | **Plan**; short jittered cooldown (`10s` -> `30s`) |
+
+An explicit exhaustion response blocks the login even when the quota API reports a positive balance or unused capacity. A routine quota refresh does not clear that block: reported headroom does not prove the generation endpoint will accept a request. After replenishment, run `crabbro gateway cooldown-clear <plan>` (or reset that credential's cooldown); a verified coupon redemption also clears the block. A model-only reset does not clear a login-wide block. Isolation is in memory and is not reconstructed from ledger entries, which do not identify credentials. Neither reset nor failover replays a request on the login that rejected it.
 
 ### 7.4 Dedicated transport defaults
 

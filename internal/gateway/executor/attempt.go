@@ -33,7 +33,7 @@ type candidateAttempt struct {
 	rawBody              []byte
 	attempts             *[]shared.GatewayAttempt
 	accountedAttempts    *int
-	retry                *vendorRetry
+	retry                *attemptRetry
 	state                *provider.AttemptState
 	exStarted, attStart  time.Time
 	auth                 Authenticator
@@ -359,6 +359,7 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 		latMs := time.Since(attStart).Milliseconds()
 		usage := extractErrorBodyUsage(cand.EndpointProto, resp.Header.Get("Content-Type"), errBody)
 		fc := ClassifyHTTPFailure(resp.StatusCode, errBody, resp.Header, cand.Plan.ID, e.health(), cand.CredentialRef)
+		a.retry.noteQuotaFailure(cand, fc)
 		epoch := e.applyFailureWithUsage(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, resp.StatusCode, accountedAttempts, usage)
 
 		ctxMin := 0
@@ -424,6 +425,7 @@ func (e *Executor) handleSSEAttempt(a *candidateAttempt) attemptOutcome {
 		sseErrMsg = secret.ScrubText(sseErrMsg, scrubVals...)
 		usage := extractSSEUsage(cand.EndpointProto, peeked)
 		fc := ClassifySSEFailure(sseErrCode, sseErrMsg, cand.Plan.ID, e.health(), cand.CredentialRef)
+		a.retry.noteQuotaFailure(cand, fc)
 		status := sseFailureStatus(fc.Kind)
 		e.applyFailureWithUsage(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, status, accountedAttempts, usage)
 		ctxMin := 0

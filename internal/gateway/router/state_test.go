@@ -232,6 +232,30 @@ func TestKeyHealthSnapshotsAndScopedReset(t *testing.T) {
 	}
 }
 
+func TestQuotaBlockRequiresLoginReset(t *testing.T) {
+	h := NewHealthStore()
+	now := time.Now()
+	if !h.BlockExhaustedQuota("p", "a", "quota exhausted") || h.BlockExhaustedQuota("p", "a", "quota exhausted") {
+		t.Fatal("only the first exhaustion should raise a recovery signal")
+	}
+	h.RecordAttempt("p", "sibling", AttemptMetrics{}, now)
+	h.ResetKeyCooldown("p", "a", "sibling")
+	if got := h.SnapshotWithCredential("p", "a", true, now.Add(24*time.Hour)); got.Healthy || got.KeyState.Healthy || got.KeyState.LastError != "quota exhausted" {
+		t.Fatalf("login block must survive success, elapsed time and model-only reset: %+v", got)
+	}
+	if got := h.SnapshotWithCredential("p", "b", true, now); !got.Healthy {
+		t.Fatalf("replacement credential must not inherit the block: %+v", got)
+	}
+	h.ResetKeyCooldown("p", "a", "")
+	if h.IsQuotaBlocked("p", "a") || !h.BlockExhaustedQuota("p", "a", "quota exhausted") {
+		t.Fatal("login reset should reopen the login and allow a new exhaustion signal")
+	}
+	h.ResetCooldown("p")
+	if h.IsQuotaBlocked("p", "a") {
+		t.Fatal("plan reset should reopen the login")
+	}
+}
+
 func TestSuccessClearsVendorRejectionCooldownWithEpoch(t *testing.T) {
 	h := NewHealthStore()
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)

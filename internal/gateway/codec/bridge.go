@@ -307,6 +307,19 @@ func encodeIngressDecisionResponse(proto string, resp *ir.DecisionResponse) ([]b
 	}
 }
 
+// StreamUpstreamError describes a protocol error event in the upstream stream.
+// Its fields are upstream text, not safe diagnostics.
+type StreamUpstreamError struct {
+	Code, Message string
+}
+
+func (e *StreamUpstreamError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return "upstream stream error"
+}
+
 // TranslateStream streams upstream SSE events through the upstream decoder -> GenIR -> ingress encoder.
 func (b *Bridge) TranslateStream(cand Target, ingress IngressInfo, _ any, peeked []byte, src io.ReadCloser, dst io.Writer, flusher http.Flusher) (shared.TokenUsage, error) {
 	proto, model, _ := cand.CodecTarget()
@@ -339,14 +352,11 @@ func (b *Bridge) TranslateStream(cand Target, ingress IngressInfo, _ any, peeked
 
 	reader := io.MultiReader(bytes.NewReader(peeked), src)
 	if err := readSSEEvents(reader, func(event, data string) (bool, error) {
-		if _, errMsg, isErr := DetectSSEError(proto, event, []byte(data)); isErr {
+		if code, msg, isErr := DetectSSEError(proto, event, []byte(data)); isErr {
 			tap := NewUsageTap(proto)
 			_, _ = tap.processEvent(event, data)
 			mergeMaxUsage(&totalUsage, tap.usage)
-			if errMsg == "" {
-				errMsg = "upstream stream error"
-			}
-			return true, fmt.Errorf("%s", errMsg)
+			return true, &StreamUpstreamError{Code: code, Message: msg}
 		}
 		evs, done, decErr := dec.Feed(event, data)
 		if decErr != nil {

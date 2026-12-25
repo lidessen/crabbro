@@ -32,7 +32,7 @@ func (e *Executor) commitStream(
 	bridgeState any,
 	scrubVals []string,
 	accountedAttempts *int,
-	retry *vendorRetry,
+	retry *attemptRetry,
 	exStarted time.Time,
 	attStart time.Time,
 ) {
@@ -134,8 +134,22 @@ func (e *Executor) commitStream(
 		case timed.writeErr != nil:
 			failureStage = "downstream_stream"
 		default:
+			var upstreamErr *codec.StreamUpstreamError
+			if !upstreamErrSeen && errors.As(streamErr, &upstreamErr) {
+				upstreamErrCode, upstreamErrMsg, upstreamErrSeen = upstreamErr.Code, upstreamErr.Message, true
+			}
 			if health := e.health(); health != nil {
 				health.RecordAttempt(cand.Plan.ID, cand.Target.Model, router.AttemptMetrics{Failed: true, LatencyMs: totalDur}, finished.UTC())
+			}
+			var fc FailureClass
+			if upstreamErrSeen {
+				fc = ClassifySSEFailure(upstreamErrCode, upstreamErrMsg, cand.Plan.ID, e.health(), cand.CredentialRef)
+			}
+			if fc.Kind == ErrKindQuotaExhausted || fc.Kind == ErrKindRateLimit {
+				e.applyCooldown(cand, fc, finished.UTC())
+				failureStage, failureStatus = fc.Kind, sseFailureStatus(fc.Kind)
+				attempts[len(attempts)-1].CooldownApplied = fc.CooldownLabel
+			} else if health := e.health(); health != nil {
 				health.EnterPlanCooldown(cand.Plan.ID, "plan", "mid-stream drop", 10*time.Second, finished.UTC())
 				attempts[len(attempts)-1].CooldownApplied = "plan:10s"
 			}

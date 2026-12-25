@@ -4,8 +4,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/lidessen/crabbro/internal/gateway/router"
 )
 
 const (
@@ -145,9 +148,35 @@ func TestRateLimitCooldownScopes(t *testing.T) {
 		}
 	}
 	for _, fc := range []FailureClass{ClassifyHTTPFailure(http.StatusTooManyRequests, []byte("insufficient_quota"), nil, "p", nil), ClassifyHTTPFailure(http.StatusPaymentRequired, nil, nil, "p", nil), ClassifySSEFailure("quota", "", "p", nil)} {
-		if fc.CooldownScope != "key" {
+		if fc.Kind != ErrKindQuotaExhausted || fc.CooldownScope != "quota" || fc.CooldownDur != 0 {
 			t.Fatalf("quota: %+v", fc)
 		}
+	}
+}
+
+func TestQuotaFailureClassification(t *testing.T) {
+	health := router.NewHealthStore()
+	for _, body := range []string{
+		`{"error":{"message":"Insufficient credits"}}`,
+		`{"error":{"code":"insufficient_credits"}}`,
+		`{"error":{"code":"quota_exhausted"}}`,
+	} {
+		fc := ClassifyHTTPFailure(http.StatusTooManyRequests, []byte(body), nil, "p", health, "login")
+		if fc.Kind != ErrKindQuotaExhausted || fc.CooldownScope != "quota" || !fc.Retryable {
+			t.Fatalf("%s: %+v", body, fc)
+		}
+	}
+	fc := ClassifySSEFailure("rate_limit_error", "429: insufficient credits", "p", health, "login")
+	if fc.Kind != ErrKindQuotaExhausted || fc.CooldownScope != "quota" {
+		t.Fatalf("explicit depletion must beat a generic rate-limit envelope: %+v", fc)
+	}
+	fc = ClassifyHTTPFailure(http.StatusTooManyRequests, []byte("Requests per minute quota exceeded"), nil, "p", health, "login")
+	if fc.Kind != ErrKindRateLimit || fc.CooldownDur != 15*time.Second {
+		t.Fatalf("credit errors must not advance transient rate-limit backoff: %+v", fc)
+	}
+	fc = ClassifySSEFailure("rate_limit_error", "Requests per minute quota exceeded", "p", health, "login")
+	if fc.Kind != ErrKindRateLimit || fc.CooldownDur != 30*time.Second {
+		t.Fatalf("transient limits should still advance backoff: %+v", fc)
 	}
 }
 

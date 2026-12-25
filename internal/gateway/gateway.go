@@ -484,11 +484,9 @@ func (g *Gateway) Status() shared.GatewayStatusResponse {
 	now := time.Now().UTC()
 	healthy, cooling := 0, 0
 	for _, p := range snap.Plans {
-		if g.Health != nil {
-			if c, _, _ := g.Health.IsPlanCooling(p.ID, now); c {
-				cooling++
-				continue
-			}
+		if c, _, _ := g.Health.IsPlanCooling(p.ID, now); c || g.Health.IsQuotaBlocked(p.ID, p.CredentialRef()) {
+			cooling++
+			continue
 		}
 		healthy++
 	}

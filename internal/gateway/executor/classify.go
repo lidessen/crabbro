@@ -27,7 +27,7 @@ type FailureClass struct {
 	Kind          string
 	Retryable     bool
 	ContextOnly   bool
-	CooldownScope string // "" | "plan" | "model"
+	CooldownScope string // "" | "plan" | "model" | "key" | "key_model" | "quota"
 	CooldownDur   time.Duration
 	CooldownLabel string
 	Summary       string
@@ -57,6 +57,9 @@ func ClassifyHTTPFailure(status int, body []byte, h http.Header, planID string, 
 
 	switch status {
 	case http.StatusTooManyRequests:
+		if isQuotaExhaustion(lower) {
+			return quotaFailure("quota exhausted (429)")
+		}
 		dur := parseRetryAfter(h)
 		if dur <= 0 && health != nil {
 			if len(refs) > 0 {
@@ -68,13 +71,9 @@ func ClassifyHTTPFailure(status int, body []byte, h http.Header, planID string, 
 		if dur <= 0 {
 			dur = 15 * time.Second
 		}
-		if strings.Contains(lower, "insufficient_quota") || strings.Contains(lower, "quota exceeded") || strings.Contains(lower, "credit balance") {
-			dur = maxDuration(dur, 5*time.Minute)
-			return classifiedFailure(ErrKindQuotaExhausted, true, false, "key", dur, "key:"+dur.String(), "quota exhausted (429)")
-		}
 		return classifiedFailure(ErrKindRateLimit, true, false, "key_model", dur, "key_model:"+dur.String(), "rate limited (429)")
 	case http.StatusPaymentRequired:
-		return classifiedFailure(ErrKindQuotaExhausted, true, false, "key", 5*time.Minute, "key:5m", "payment or quota required (402)")
+		return quotaFailure("payment or quota required (402)")
 	case http.StatusUnauthorized:
 		return classifiedFailure(ErrKindAuthError, true, false, "key", 10*time.Minute, "key:10m", "upstream auth error (401)")
 	case http.StatusForbidden:
@@ -89,8 +88,8 @@ func ClassifyHTTPFailure(status int, body []byte, h http.Header, planID string, 
 			(strings.Contains(lower, "response_format") && (strings.Contains(lower, "unavailable") || strings.Contains(lower, "unsupported") || strings.Contains(lower, "not support"))) {
 			return classifiedFailure(ErrKindModelUnavailable, true, false, "model", 10*time.Minute, "model:10m", "model capability or endpoint unavailable")
 		}
-		if strings.Contains(lower, "credit balance is too low") || strings.Contains(lower, "insufficient_quota") {
-			return classifiedFailure(ErrKindQuotaExhausted, true, false, "key", 5*time.Minute, "key:5m", "quota exhausted")
+		if isQuotaExhaustion(lower) {
+			return quotaFailure("quota exhausted")
 		}
 		// Only a real, pre-commit HTTP 400 can indicate vendor-specific
 		// validation. Generic invalid_request_error also covers incompatible
@@ -130,6 +129,8 @@ func classifyGenerationResponse(proto string, body []byte) (FailureClass, bool) 
 func ClassifySSEFailure(code, msg, planID string, health *router.HealthStore, refs ...string) FailureClass {
 	combined := strings.ToLower(code + " " + msg)
 	switch {
+	case isQuotaExhaustion(combined) || strings.TrimSpace(code) == "402":
+		return quotaFailure("upstream SSE error (quota_exhausted)")
 	case strings.Contains(combined, "rate_limit") || strings.Contains(combined, "too many requests") || strings.Contains(combined, "429"):
 		dur := 15 * time.Second
 		if health != nil {
@@ -140,8 +141,8 @@ func ClassifySSEFailure(code, msg, planID string, health *router.HealthStore, re
 			}
 		}
 		return classifiedFailure(ErrKindRateLimit, true, false, "key_model", dur, "key_model:"+dur.String(), "upstream SSE error (rate_limit)")
-	case strings.Contains(combined, "quota") || strings.Contains(combined, "credit") || strings.Contains(combined, "balance"):
-		return classifiedFailure(ErrKindQuotaExhausted, true, false, "key", 5*time.Minute, "key:5m", "upstream SSE error (quota_exhausted)")
+	case strings.EqualFold(strings.TrimSpace(code), "quota"):
+		return quotaFailure("upstream SSE error (quota_exhausted)")
 	case strings.Contains(combined, "auth") || strings.Contains(combined, "invalid_api_key") || strings.Contains(combined, "permission"):
 		return classifiedFailure(ErrKindAuthError, true, false, "key", 10*time.Minute, "key:10m", "upstream SSE error (auth_error)")
 	case isContextOverflow(combined):
@@ -186,11 +187,19 @@ func parseRetryAfter(h http.Header) time.Duration {
 	return 0
 }
 
-func maxDuration(a, b time.Duration) time.Duration {
-	if a > b {
-		return a
-	}
-	return b
+func quotaFailure(summary string) FailureClass {
+	return classifiedFailure(ErrKindQuotaExhausted, true, false, "quota", 0, "key:quota_exhausted", summary)
+}
+
+var errorWordSeparators = strings.NewReplacer("_", " ", "-", " ")
+
+// Require depletion evidence. A generic "quota exceeded" can also refer
+// to requests or tokens per minute and is not enough to isolate a login.
+func isQuotaExhaustion(lower string) bool {
+	text := strings.Join(strings.Fields(errorWordSeparators.Replace(lower)), " ")
+	return strings.Contains(text, "insufficient quota") || strings.Contains(text, "quota exhausted") ||
+		strings.Contains(text, "insufficient credit") || strings.Contains(text, "insufficient balance") ||
+		strings.Contains(text, "credit balance is too low")
 }
 
 func isMalformedPayload(lower string) bool {

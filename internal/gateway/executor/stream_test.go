@@ -420,7 +420,8 @@ func TestChatStreamFailureRecordsCapturedUsage(t *testing.T) {
 		{name: "client_canceled", wantErrorKind: clientCanceled, wantStatus: statusClientClosedRequest},
 		{name: "downstream_stream", wantErrorKind: "downstream_stream", wantStatus: http.StatusBadGateway},
 		{name: "idle_timeout", wantErrorKind: "upstream_stream", wantStatus: http.StatusBadGateway},
-		{name: "upstream_stream", wantErrorKind: "upstream_stream", wantStatus: http.StatusBadGateway},
+		{name: "rate_limit", wantErrorKind: ErrKindRateLimit, wantStatus: http.StatusTooManyRequests},
+		{name: "quota_exhausted", wantErrorKind: ErrKindQuotaExhausted, wantStatus: http.StatusPaymentRequired},
 	}
 
 	for _, path := range paths {
@@ -457,9 +458,13 @@ func TestChatStreamFailureRecordsCapturedUsage(t *testing.T) {
 					exec.roundTrip = func(r *http.Request) (*http.Response, error) {
 						return chatStreamResponse(io.MultiReader(strings.NewReader(anthropicStreamUsage), blockingStreamReader(r))), nil
 					}
-				case "upstream_stream":
+				case "rate_limit", "quota_exhausted":
+					frame := anthropicStreamError
+					if mode.name == "quota_exhausted" {
+						frame = strings.Replace(frame, "slow down", "insufficient credits", 1)
+					}
 					exec.roundTrip = func(*http.Request) (*http.Response, error) {
-						return chatStreamResponse(strings.NewReader(anthropicStreamUsage + anthropicStreamError)), nil
+						return chatStreamResponse(strings.NewReader(anthropicStreamUsage + anthropicStreamText + frame)), nil
 					}
 				}
 
@@ -468,6 +473,17 @@ func TestChatStreamFailureRecordsCapturedUsage(t *testing.T) {
 				until := time.Now().Add(time.Second)
 				if mode.name == "idle_timeout" && ctx.Err() != nil {
 					t.Fatal("stream stalled until client deadline")
+				}
+
+				if mode.name == "rate_limit" || mode.name == "quota_exhausted" {
+					h := exec.Router.Health
+					if h.IsQuotaBlocked("plan-0", "plan-0") != (mode.name == "quota_exhausted") ||
+						h.IsKeyModelCooling("plan-0", "plan-0", "claude-0", time.Now()) != (mode.name == "rate_limit") {
+						t.Fatal("post-commit error applied the wrong isolation scope")
+					}
+					if rec.Code != http.StatusOK {
+						t.Fatalf("committed response status changed to %d", rec.Code)
+					}
 				}
 
 				got, err := st.Aggregate("test", since, until, "")

@@ -94,7 +94,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 	accountedAttempts := 0
 	var lastErr error
 	upstreamAttempts := 0
-	var retry vendorRetry
+	var retry attemptRetry
 	for _, cand := range sel.Candidates {
 		if upstreamAttempts >= maxAttempts {
 			break
@@ -207,6 +207,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			fc := ClassifyHTTPFailure(resp.StatusCode, respBytes, resp.Header, cand.Plan.ID, e.health(), cand.CredentialRef)
+			retry.noteQuotaFailure(cand, fc)
 			epoch := e.applyFailure(cand, fc, latMs, sel.Route.ID, "", resp.StatusCode, &accountedAttempts)
 			attempts = append(attempts, shared.GatewayAttempt{
 				Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Model: cand.Target.Model, Protocol: cand.EndpointProto,

@@ -170,7 +170,7 @@ func TestFirstFrameSSEErrorUsageAndStatusAndRetry(t *testing.T) {
 		},
 		{
 			name:       "quota exhausted uses 402",
-			sseBody:    "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"insufficient_quota\",\"message\":\"no credit\"},\"usage\":{\"input_tokens\":8,\"output_tokens\":0}}\n\n",
+			sseBody:    "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"insufficient credits\"},\"usage\":{\"input_tokens\":8,\"output_tokens\":0}}\n\n",
 			wantStatus: http.StatusPaymentRequired,
 			wantKind:   ErrKindQuotaExhausted,
 			wantIn:     8,
