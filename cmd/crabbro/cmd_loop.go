@@ -2,14 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 
-	"github.com/lidessen/crabbro/internal/shared"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/lidessen/crabbro/internal/shared"
 )
 
 func cmdRecord(cfg *clientConfig, args []string) error {
@@ -42,7 +44,7 @@ func cmdRecord(cfg *clientConfig, args []string) error {
 	}
 }
 
-func cmdFind(cfg *clientConfig, args []string) error {
+func cmdFind(ctx context.Context, cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("find", flag.ContinueOnError)
 	pretty := fs.Bool("pretty", false, "Human-readable output")
 	typ := fs.String("type", "", "Only flows of this resource type")
@@ -53,13 +55,11 @@ func cmdFind(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("usage: crabbro find \"<what you are looking for>\"")
 	}
 	body, _ := json.Marshal(map[string]any{"query": query, "type": *typ, "initiator": *initiator})
-	resp, err := doRequest(cfg, http.MethodPost, "/v1/find", bytes.NewReader(body))
+	status, raw, err := modelResponse(ctx, cfg, "/v1/find", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
+	if status != http.StatusOK {
 		return fmt.Errorf("%s", strings.TrimSpace(string(raw)))
 	}
 	if !*pretty {

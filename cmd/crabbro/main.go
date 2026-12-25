@@ -7,9 +7,12 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/lidessen/crabbro/internal/shared"
 )
@@ -66,7 +69,9 @@ func run() error {
 	case "record":
 		return cmdRecord(cfg, flag.Args()[1:])
 	case "find":
-		return cmdFind(cfg, flag.Args()[1:])
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return cmdFind(ctx, cfg, flag.Args()[1:])
 	case "verify":
 		return cmdVerify(cfg, flag.Args()[1:])
 	case "decision":

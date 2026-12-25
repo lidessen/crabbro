@@ -65,6 +65,20 @@ func doRequest(cfg *clientConfig, method, path string, body io.Reader) (*http.Re
 	return cfg.apiClient().Do(context.Background(), method, path, body)
 }
 
+// modelResponse reads a decision API response under the caller's context.
+func modelResponse(ctx context.Context, cfg *clientConfig, path string, body io.Reader) (int, []byte, error) {
+	if cfg.UDSExplicit && cfg.UDS == "" {
+		return 0, nil, fmt.Errorf("explicit Unix socket path is empty")
+	}
+	resp, err := cfg.apiClient().DoWithoutTimeout(ctx, http.MethodPost, path, body)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw, err
+}
+
 // formatDuration formats seconds as a human-readable duration string.
 func formatDuration(seconds int64) string {
 	d := time.Duration(seconds) * time.Second

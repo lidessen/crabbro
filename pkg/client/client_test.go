@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	daemon "github.com/lidessen/crabbro/internal/api"
@@ -431,5 +432,62 @@ func TestGatewayLifecycleClientInMemory(t *testing.T) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict || apiErr.Message != "busy" {
 		t.Fatalf("stop error: %v", err)
+	}
+}
+
+func TestRequestTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		path      string
+		noTimeout bool
+		cancel    bool
+		wantErr   error
+		wantTime  time.Duration
+	}{
+		{name: "control default", path: "/v1/status", wantErr: context.DeadlineExceeded, wantTime: 10 * time.Second},
+		{name: "slow find", path: "/v1/find", noTimeout: true, wantTime: 11 * time.Second},
+		{name: "slow draft", path: "/v1/rules/draft", noTimeout: true, wantTime: 11 * time.Second},
+		{name: "canceled model", path: "/v1/find", noTimeout: true, cancel: true, wantErr: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				started := make(chan struct{})
+				c := New(Options{
+					BaseURL: "http://daemon",
+					Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						close(started)
+						select {
+						case <-r.Context().Done():
+							return nil, r.Context().Err()
+						case <-time.After(11 * time.Second):
+							return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+						}
+					}),
+				})
+				if tc.cancel {
+					go func() {
+						<-started
+						cancel()
+					}()
+				}
+				start := time.Now()
+				request := c.Do
+				if tc.noTimeout {
+					request = c.DoWithoutTimeout
+				}
+				resp, err := request(ctx, http.MethodPost, tc.path, nil)
+				if resp != nil {
+					defer resp.Body.Close()
+				}
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("request error = %v, want %v", err, tc.wantErr)
+				}
+				if elapsed := time.Since(start); elapsed != tc.wantTime {
+					t.Fatalf("request duration = %v, want %v", elapsed, tc.wantTime)
+				}
+			})
+		})
 	}
 }

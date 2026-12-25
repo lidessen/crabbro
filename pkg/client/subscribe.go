@@ -72,7 +72,7 @@ func (c *Client) subscribeLoop(ctx context.Context, filter EventFilter, out chan
 }
 
 func (c *Client) streamOnce(ctx context.Context, after int64, filter EventFilter, out chan<- api.Event, last *int64) error {
-	resp, err := c.do(ctx, http.MethodGet, eventsPath(after, filter), nil, 0)
+	resp, err := c.do(ctx, http.MethodGet, eventsPath(after, filter), nil, 0, true)
 	if err != nil {
 		return err
 	}

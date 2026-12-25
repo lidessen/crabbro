@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/internal/shared"
@@ -48,7 +51,9 @@ func cmdRules(cfg *clientConfig, args []string) error {
 	case "from":
 		return cmdRulesFrom(cfg, subArgs)
 	case "draft":
-		return cmdRulesDraft(cfg, subArgs)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return cmdRulesDraft(ctx, cfg, subArgs)
 	case "validate":
 		return cmdRulesValidate(subArgs)
 	case "migrate":
@@ -567,7 +572,7 @@ func cmdRulesFrom(cfg *clientConfig, args []string) error {
 	return printAPI(cfg, http.MethodPost, "/v1/rules", bytes.NewReader(payload))
 }
 
-func cmdRulesDraft(cfg *clientConfig, args []string) error {
+func cmdRulesDraft(ctx context.Context, cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("rules draft", flag.ContinueOnError)
 	from := fs.String("from", "", "Captured request id to use as context")
 	apply := fs.Bool("apply", false, "Create the drafted rule")
@@ -581,7 +586,15 @@ func cmdRulesDraft(cfg *clientConfig, args []string) error {
 		"requestId":   *from,
 		"apply":       *apply,
 	})
-	return printAPI(cfg, http.MethodPost, "/v1/rules/draft", bytes.NewReader(payload))
+	status, raw, err := modelResponse(ctx, cfg, "/v1/rules/draft", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	if status >= 400 {
+		return fmt.Errorf("%s", strings.TrimSpace(string(raw)))
+	}
+	fmt.Println(strings.TrimSpace(string(raw)))
+	return nil
 }
 
 func cmdRulesValidate(args []string) error {

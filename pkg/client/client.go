@@ -86,10 +86,16 @@ func New(opt Options) *Client {
 // Do performs one HTTP request. UDS is tried first, then TCP.
 // A non-2xx response is returned with a nil error so callers can read the body.
 func (c *Client) Do(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
-	return c.do(ctx, method, path, body, c.timeout)
+	return c.do(ctx, method, path, body, c.timeout, false)
 }
 
-func (c *Client) do(ctx context.Context, method, path string, body io.Reader, timeout time.Duration) (*http.Response, error) {
+// DoWithoutTimeout performs one HTTP request with no client-wide deadline.
+// The caller's context controls cancellation, including during response reads.
+func (c *Client) DoWithoutTimeout(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+	return c.do(ctx, method, path, body, 0, false)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body io.Reader, timeout time.Duration, stream bool) (*http.Response, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -101,7 +107,6 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, ti
 			return nil, err
 		}
 	}
-	stream := timeout == 0
 	if c.baseURL != "" {
 		return c.roundTrip(ctx, c.baseURL, method, path, payload, timeout, stream, c.rt)
 	}
