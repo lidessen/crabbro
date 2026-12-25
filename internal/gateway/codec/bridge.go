@@ -340,6 +340,9 @@ func (b *Bridge) TranslateStream(cand Target, ingress IngressInfo, _ any, peeked
 	reader := io.MultiReader(bytes.NewReader(peeked), src)
 	if err := readSSEEvents(reader, func(event, data string) (bool, error) {
 		if _, errMsg, isErr := DetectSSEError(proto, event, []byte(data)); isErr {
+			tap := NewUsageTap(proto)
+			_, _ = tap.processEvent(event, data)
+			mergeMaxUsage(&totalUsage, tap.usage)
 			if errMsg == "" {
 				errMsg = "upstream stream error"
 			}

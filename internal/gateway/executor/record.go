@@ -25,6 +25,10 @@ func (e *Executor) health() *router.HealthStore {
 }
 
 func (e *Executor) applyFailure(cand router.Candidate, fc FailureClass, latencyMs int64, routeID, sessionKey string, status int, accountedAttempts *int) router.ModelEpoch {
+	return e.applyFailureWithUsage(cand, fc, latencyMs, routeID, sessionKey, status, accountedAttempts, shared.TokenUsage{})
+}
+
+func (e *Executor) applyFailureWithUsage(cand router.Candidate, fc FailureClass, latencyMs int64, routeID, sessionKey string, status int, accountedAttempts *int, usage shared.TokenUsage) router.ModelEpoch {
 	var epoch router.ModelEpoch
 	now := time.Now().UTC()
 	if e.health() != nil {
@@ -46,27 +50,37 @@ func (e *Executor) applyFailure(cand router.Candidate, fc FailureClass, latencyM
 	if e.AutoResetSignal != nil && (fc.Kind == ErrKindQuotaExhausted || fc.Kind == ErrKindRateLimit) {
 		e.AutoResetSignal(cand.Plan.ID)
 	}
+	if e.Ledger != nil && fc.Kind == ErrKindRateLimit && e.Ledger.Calibrator != nil {
+		e.Ledger.Calibrator.NoteRateLimit(cand.Plan.ID, now)
+	}
+	e.recordFailureLedger(cand, routeID, sessionKey, status, fc.Kind, latencyMs, usage, now, accountedAttempts)
+	return epoch
+}
+
+func (e *Executor) recordFailureLedger(cand router.Candidate, routeID, sessionKey string, status int, errorKind string, latencyMs int64, usage shared.TokenUsage, now time.Time, accountedAttempts *int) {
 	if e.Ledger != nil {
-		if fc.Kind == ErrKindRateLimit && e.Ledger.Calibrator != nil {
-			e.Ledger.Calibrator.NoteRateLimit(cand.Plan.ID, now)
-		}
 		_ = e.Ledger.Record(ledger.UsageEntry{
-			Timestamp:  now,
-			PlanID:     cand.Plan.ID,
-			Model:      cand.Target.Model,
-			Protocol:   cand.EndpointProto,
-			RouteID:    routeID,
-			SessionKey: sessionKey,
-			Status:     status,
-			ErrorKind:  fc.Kind,
-			DurationMs: latencyMs,
-			IsRetry:    accountedAttempts != nil && *accountedAttempts > 0,
+			Timestamp:        now,
+			PlanID:           cand.Plan.ID,
+			Model:            cand.Target.Model,
+			Protocol:         cand.EndpointProto,
+			RouteID:          routeID,
+			SessionKey:       sessionKey,
+			Status:           status,
+			ErrorKind:        errorKind,
+			InputTokens:      usage.InputTokens,
+			OutputTokens:     usage.OutputTokens,
+			CacheReadTokens:  usage.CacheReadTokens,
+			CacheWriteTokens: usage.CacheWriteTokens,
+			ReasoningTokens:  usage.ReasoningTokens,
+			TotalTokens:      usage.Total(),
+			DurationMs:       latencyMs,
+			IsRetry:          accountedAttempts != nil && *accountedAttempts > 0,
 		})
 	}
 	if accountedAttempts != nil {
 		*accountedAttempts++
 	}
-	return epoch
 }
 
 func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, cand router.Candidate, usage shared.TokenUsage, ttftMs, totalMs, genMs int64, accountedAttempts *int, retry *vendorRetry) {

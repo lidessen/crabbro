@@ -357,8 +357,9 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 			return &attemptOutcome{retryable: true, errMsg: "upstream response normalization failed"}
 		}
 		latMs := time.Since(attStart).Milliseconds()
+		usage := extractErrorBodyUsage(cand.EndpointProto, resp.Header.Get("Content-Type"), errBody)
 		fc := ClassifyHTTPFailure(resp.StatusCode, errBody, resp.Header, cand.Plan.ID, e.health(), cand.CredentialRef)
-		epoch := e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, resp.StatusCode, accountedAttempts)
+		epoch := e.applyFailureWithUsage(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, resp.StatusCode, accountedAttempts, usage)
 
 		ctxMin := 0
 		if fc.ContextOnly && cand.ModelSpec != nil {
@@ -400,6 +401,17 @@ func (e *Executor) handleSSEAttempt(a *candidateAttempt) attemptOutcome {
 	peeked, sseRest, sseErrCode, sseErrMsg, hasSSEErr, emptyEOF := peekFirstSSE(resp.Body, cand.EndpointProto)
 	if r.Context().Err() != nil {
 		resp.Body.Close()
+		latMs := time.Since(attStart).Milliseconds()
+		usage := extractSSEUsage(cand.EndpointProto, peeked)
+		e.recordFailureLedger(cand, sel.Route.ID, sel.Signals.SessionKey, statusClientClosedRequest, clientCanceled, latMs, usage, time.Now().UTC(), accountedAttempts)
+		*attempts = append(*attempts, shared.GatewayAttempt{
+			Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,
+			Model:     cand.Target.Model,
+			Protocol:  cand.EndpointProto,
+			Status:    statusClientClosedRequest,
+			ErrorKind: clientCanceled,
+			LatencyMs: latMs,
+		})
 		return attemptOutcome{}
 	}
 	if hasSSEErr || emptyEOF {
@@ -410,8 +422,10 @@ func (e *Executor) handleSSEAttempt(a *candidateAttempt) attemptOutcome {
 		}
 		sseErrCode = secret.ScrubText(sseErrCode, scrubVals...)
 		sseErrMsg = secret.ScrubText(sseErrMsg, scrubVals...)
+		usage := extractSSEUsage(cand.EndpointProto, peeked)
 		fc := ClassifySSEFailure(sseErrCode, sseErrMsg, cand.Plan.ID, e.health(), cand.CredentialRef)
-		e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusTooManyRequests, accountedAttempts)
+		status := sseFailureStatus(fc.Kind)
+		e.applyFailureWithUsage(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, status, accountedAttempts, usage)
 		ctxMin := 0
 		if fc.ContextOnly && cand.ModelSpec != nil {
 			ctxMin = cand.ModelSpec.ContextWindow
@@ -670,4 +684,42 @@ func planResponseTransform(plan *config.Plan) transform.ResponseSpec {
 		return transform.ResponseSpec{}
 	}
 	return plan.ResponseTransform
+}
+
+func extractSSEUsage(proto string, body []byte) shared.TokenUsage {
+	if len(body) == 0 {
+		return shared.TokenUsage{}
+	}
+	tap := codec.NewUsageTap(proto)
+	_, _ = tap.Write(body)
+	if body[len(body)-1] != '\n' {
+		_, _ = tap.Write([]byte{'\n'})
+	}
+	return tap.Usage()
+}
+
+func extractErrorBodyUsage(proto, contentType string, body []byte) shared.TokenUsage {
+	if strings.Contains(strings.ToLower(contentType), "text/event-stream") {
+		return extractSSEUsage(proto, body)
+	}
+	return codec.ExtractUsageJSON(proto, body)
+}
+
+func sseFailureStatus(kind string) int {
+	switch kind {
+	case ErrKindRateLimit:
+		return http.StatusTooManyRequests
+	case ErrKindQuotaExhausted:
+		return http.StatusPaymentRequired
+	case ErrKindAuthError:
+		return http.StatusUnauthorized
+	case ErrKindModelUnavailable:
+		return http.StatusNotFound
+	case ErrKindContextOverflow, ErrKindClientBadRequest, ErrKindVendorRejection:
+		return http.StatusBadRequest
+	case ErrKindDecisionRefusal:
+		return http.StatusUnprocessableEntity
+	default:
+		return http.StatusBadGateway
+	}
 }
