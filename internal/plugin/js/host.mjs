@@ -105,13 +105,15 @@ function startWorker(msg) {
   worker.on("message", (fromWorker) => {
     if (!fromWorker) return;
     if (fromWorker.type === "broker") {
-      send({
+      const frame = {
         type: "broker",
         id: fromWorker.id,
         package: msg.package,
         op: fromWorker.op,
         payload: fromWorker.payload,
-      });
+      };
+      if (fromWorker.callId) frame.callId = fromWorker.callId;
+      send(frame);
       return;
     }
     if (fromWorker.type === "result" || fromWorker.type === "ready") {

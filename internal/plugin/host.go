@@ -53,7 +53,7 @@ type Manager struct {
 	quotaSessions  map[string]*quotaProbeSession
 	cmd            *exec.Cmd
 	conn      net.Conn
-	pending   map[string]chan map[string]any
+	pending   map[string]*pendingCall
 	active    map[string]bool // packages the host has been told to start, this host run
 	writeMu   sync.Mutex
 	lastBeat  time.Time
@@ -102,7 +102,7 @@ func NewManager(dir string, secrets *secret.Store) (*Manager, error) {
 		Heartbeat: 2 * time.Second,
 		IdleGrace: 30 * time.Second,
 		HeapMB:    64,
-		pending:   map[string]chan map[string]any{},
+		pending:   map[string]*pendingCall{},
 	}
 	if err := m.load(); err != nil {
 		return nil, err
@@ -473,7 +473,7 @@ func (m *Manager) ensureHost() error {
 	}
 	m.conn = conn
 	m.sock = sock
-	m.pending = map[string]chan map[string]any{}
+	m.pending = map[string]*pendingCall{}
 	m.active = map[string]bool{}
 	go m.readLoop(conn, m.pending)
 	m.lastBeat = time.Now()
@@ -519,14 +519,22 @@ func (m *Manager) watch(stop chan struct{}, cmd *exec.Cmd) {
 	}
 }
 
+type pendingCall struct {
+	pkg    string
+	ctx    context.Context
+	cancel context.CancelFunc
+	ch     chan map[string]any
+}
+
 // readLoop is the only reader of the host connection. It hands each reply
 // to the call waiting for its id, so calls to different plugins run side by
 // side, and it fails every waiter if the connection ends.
-func (m *Manager) readLoop(conn net.Conn, pending map[string]chan map[string]any) {
+func (m *Manager) readLoop(conn net.Conn, pending map[string]*pendingCall) {
 	defer func() {
 		m.pendingMu.Lock()
-		for id, ch := range pending {
-			close(ch)
+		for id, call := range pending {
+			call.cancel()
+			close(call.ch)
 			delete(pending, id)
 		}
 		m.pendingMu.Unlock()
@@ -559,17 +567,17 @@ func (m *Manager) readLoop(conn net.Conn, pending map[string]chan map[string]any
 		case "heartbeat":
 			m.noteHeartbeat(msg)
 		case "broker":
-			go m.handleBroker(conn, msg)
+			go m.handleBroker(conn, pending, msg)
 		case "log":
 			// Operator log. Not a trace, and not forwarded with secrets.
 		default:
 			id, _ := msg["id"].(string)
 			m.pendingMu.Lock()
-			ch := pending[id]
+			call := pending[id]
 			m.pendingMu.Unlock()
-			if ch != nil {
+			if call != nil {
 				select {
-				case ch <- msg:
+				case call.ch <- msg:
 				default:
 				}
 			}
@@ -577,7 +585,7 @@ func (m *Manager) readLoop(conn net.Conn, pending map[string]chan map[string]any
 	}
 }
 
-func (m *Manager) handleBroker(conn net.Conn, msg map[string]any) {
+func (m *Manager) handleBroker(conn net.Conn, pending map[string]*pendingCall, msg map[string]any) {
 	op, _ := msg["op"].(string)
 	pkg, _ := msg["package"].(string)
 	id, _ := msg["id"].(string)
@@ -592,7 +600,13 @@ func (m *Manager) handleBroker(conn net.Conn, msg map[string]any) {
 	var err error
 	switch op {
 	case "decision.ask":
-		body, err = m.decisionAsk(payload)
+		callID, _ := msg["callId"].(string)
+		callCtx, ok := m.callContext(pending, pkg, callID)
+		if !ok {
+			err = fmt.Errorf("decision call unauthorized or ended")
+			break
+		}
+		body, err = m.decisionAsk(callCtx, payload)
 	case "history.list", "history.get":
 		err = fmt.Errorf("permission denied")
 	case "net.fetch":
@@ -643,7 +657,20 @@ func (m *Manager) handleBroker(conn net.Conn, msg map[string]any) {
 	_ = m.writeTo(conn, reply)
 }
 
-func (m *Manager) decisionAsk(payload map[string]any) (any, error) {
+func (m *Manager) callContext(pending map[string]*pendingCall, pkg, callID string) (context.Context, bool) {
+	if pending == nil || callID == "" {
+		return nil, false
+	}
+	m.pendingMu.Lock()
+	call := pending[callID]
+	m.pendingMu.Unlock()
+	if call == nil || call.pkg != pkg {
+		return nil, false
+	}
+	return call.ctx, true
+}
+
+func (m *Manager) decisionAsk(ctx context.Context, payload map[string]any) (any, error) {
 	if m.Decision == nil {
 		return map[string]any{"decisionDiagnostic": decision.Diagnostic{Category: "not_configured"}}, decision.ErrNotConfigured
 	}
@@ -657,8 +684,6 @@ func (m *Manager) decisionAsk(payload map[string]any) (any, error) {
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	res, err := m.Decision.Ask(ctx, prompt, kind, options)
 	out := map[string]any{
 		"choice": res.Choice, "text": res.Text, "decisionDiagnostic": res.Diagnostic,
@@ -737,9 +762,13 @@ func (m *Manager) roundTrip(ctx context.Context, msg map[string]any, timeout tim
 	m.mu.Unlock()
 	msg["id"] = id
 
+	pkg, _ := msg["package"].(string)
+	callCtx, cancelCall := context.WithTimeout(ctx, timeout)
+	defer cancelCall()
+
 	ch := make(chan map[string]any, 1)
 	m.pendingMu.Lock()
-	pending[id] = ch
+	pending[id] = &pendingCall{pkg: pkg, ctx: callCtx, cancel: cancelCall, ch: ch}
 	m.pendingMu.Unlock()
 	defer func() {
 		m.pendingMu.Lock()
@@ -750,18 +779,17 @@ func (m *Manager) roundTrip(ctx context.Context, msg map[string]any, timeout tim
 	if err := m.writeTo(conn, msg); err != nil {
 		return nil, err
 	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
 	select {
 	case frame, ok := <-ch:
 		if !ok {
 			return nil, fmt.Errorf("plugin host exited")
 		}
 		return frame, nil
-	case <-timer.C:
+	case <-callCtx.Done():
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("plugin timed out")
-	case <-ctx.Done():
-		return nil, ctx.Err()
 	}
 }
 

@@ -4,11 +4,13 @@ import { pathToFileURL } from "node:url";
 const pending = new Map();
 let seq = 1;
 
-function broker(op, payload) {
+function broker(op, payload, callId) {
   const id = "b" + seq++;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    parentPort.postMessage({ type: "broker", id, op, payload });
+    const frame = { type: "broker", id, op, payload };
+    if (callId) frame.callId = callId;
+    parentPort.postMessage(frame);
   });
 }
 
@@ -34,7 +36,7 @@ function makeCtx(msg) {
     env: msg.env || {},
     vars: payload.vars,
     decision: {
-      ask: (body) => broker("decision.ask", stripDecision(body)),
+      ask: (body) => broker("decision.ask", stripDecision(body), msg.id),
     },
     history: {
       list: (q) => broker("history.list", q || {}),
