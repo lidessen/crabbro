@@ -18,7 +18,7 @@ func (oaResponsesCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.Gen
 		Model          string          `json:"model"`
 		Instructions   string          `json:"instructions"`
 		Input          json.RawMessage `json:"input"`
-		Tools          []struct {
+		Tools          *[]struct {
 			Type        string         `json:"type"`
 			Name        string         `json:"name"`
 			Description string         `json:"description"`
@@ -60,12 +60,16 @@ func (oaResponsesCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.Gen
 		out.SchemaName = raw.Text.Format.Name
 		out.ResponseSchema = raw.Text.Format.Schema
 	}
-	for _, t := range raw.Tools {
-		out.Tools = append(out.Tools, ir.ToolDecl{
-			Name:        t.Name,
-			Description: t.Description,
-			Parameters:  t.Parameters,
-		})
+	if raw.Tools != nil {
+		out.ToolsSet = true
+		out.Tools = make([]ir.ToolDecl, 0, len(*raw.Tools))
+		for _, t := range *raw.Tools {
+			out.Tools = append(out.Tools, ir.ToolDecl{
+				Name:        t.Name,
+				Description: t.Description,
+				Parameters:  t.Parameters,
+			})
+		}
 	}
 	if raw.ToolChoice != nil {
 		switch tc := raw.ToolChoice.(type) {
@@ -277,6 +281,8 @@ func (oaResponsesCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 			tools = append(tools, tool)
 		}
 		payload["tools"] = tools
+	} else if req.ToolsSet {
+		payload["tools"] = []map[string]any{}
 	}
 	if req.ToolChoice != nil {
 		switch req.ToolChoice.Mode {
@@ -310,7 +316,7 @@ func (oaResponsesCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 	if req.Stream {
 		payload["stream"] = true
 	}
-	mergeExtraFields(payload, req.ExtraBody)
+	mergeExtraFields(payload, req)
 	if key := normalizePromptCacheKey(req.PromptCacheKey); key != "" {
 		if _, exists := payload["prompt_cache_key"]; !exists {
 			payload["prompt_cache_key"] = key

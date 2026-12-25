@@ -22,7 +22,7 @@ func (geminiCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenReque
 			Role  string    `json:"role"`
 			Parts []gemPart `json:"parts"`
 		} `json:"contents"`
-		Tools []struct {
+		Tools *[]struct {
 			FunctionDeclarations []struct {
 				Name        string         `json:"name"`
 				Description string         `json:"description"`
@@ -77,13 +77,17 @@ func (geminiCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenReque
 			}
 		}
 	}
-	for _, tg := range raw.Tools {
-		for _, fd := range tg.FunctionDeclarations {
-			out.Tools = append(out.Tools, ir.ToolDecl{
-				Name:        fd.Name,
-				Description: fd.Description,
-				Parameters:  fd.Parameters,
-			})
+	if raw.Tools != nil {
+		out.ToolsSet = true
+		out.Tools = make([]ir.ToolDecl, 0)
+		for _, tg := range *raw.Tools {
+			for _, fd := range tg.FunctionDeclarations {
+				out.Tools = append(out.Tools, ir.ToolDecl{
+					Name:        fd.Name,
+					Description: fd.Description,
+					Parameters:  fd.Parameters,
+				})
+			}
 		}
 	}
 	if raw.ToolConfig != nil && raw.ToolConfig.FunctionCallingConfig != nil {
@@ -274,6 +278,8 @@ func (geminiCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 			decls = append(decls, decl)
 		}
 		payload["tools"] = []map[string]any{{"functionDeclarations": decls}}
+	} else if req.ToolsSet {
+		payload["tools"] = []map[string]any{}
 	}
 	if req.ToolChoice != nil {
 		cfg := map[string]any{}
@@ -318,7 +324,7 @@ func (geminiCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 	if len(genCfg) > 0 {
 		payload["generationConfig"] = genCfg
 	}
-	mergeExtraFields(payload, req.ExtraBody)
+	mergeExtraFields(payload, req)
 	return json.Marshal(payload)
 }
 

@@ -111,7 +111,7 @@ func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRe
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
 		} `json:"messages"`
-		Tools []struct {
+		Tools *[]struct {
 			Type        string         `json:"type"`
 			Name        string         `json:"name"`
 			Description string         `json:"description"`
@@ -168,13 +168,17 @@ func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRe
 			out.Thinking = &ir.ThinkingConfig{Enabled: true, Effort: firstNonEmpty(effort, "medium")}
 		}
 	}
-	for _, t := range raw.Tools {
-		out.Tools = append(out.Tools, ir.ToolDecl{
-			Type:        t.Type,
-			Name:        t.Name,
-			Description: t.Description,
-			Parameters:  t.InputSchema,
-		})
+	if raw.Tools != nil {
+		out.ToolsSet = true
+		out.Tools = make([]ir.ToolDecl, 0, len(*raw.Tools))
+		for _, t := range *raw.Tools {
+			out.Tools = append(out.Tools, ir.ToolDecl{
+				Type:        t.Type,
+				Name:        t.Name,
+				Description: t.Description,
+				Parameters:  t.InputSchema,
+			})
+		}
 	}
 	if raw.ToolChoice != nil {
 		out.ToolChoice = &ir.ToolChoice{Mode: raw.ToolChoice.Type, Name: raw.ToolChoice.Name}
@@ -418,6 +422,8 @@ func (anthropicCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 				})
 			}
 			payload["tools"] = tools
+		} else if req.ToolsSet {
+			payload["tools"] = []map[string]any{}
 		}
 		if req.ToolChoice != nil {
 			switch req.ToolChoice.Mode {
@@ -461,7 +467,7 @@ func (anthropicCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 	if req.Stream {
 		payload["stream"] = true
 	}
-	mergeExtraFields(payload, req.ExtraBody)
+	mergeExtraFields(payload, req)
 	if req.PromptCacheKey != "" {
 		metadata, ok := payload["metadata"].(map[string]any)
 		if !ok && payload["metadata"] == nil {

@@ -39,6 +39,7 @@ type GenRequest struct {
 	System         []ContentPart
 	Messages       []Message
 	Tools          []ToolDecl
+	ToolsSet       bool // true when the request explicitly included a tools field (including [])
 	ToolChoice     *ToolChoice
 	Thinking       *ThinkingConfig
 	ResponseSchema map[string]any

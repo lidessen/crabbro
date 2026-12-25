@@ -16,7 +16,7 @@ type oaChatReqWire struct {
 	PromptCacheKey      string          `json:"prompt_cache_key,omitempty"`
 	Model               string          `json:"model"`
 	Messages            []oaChatMessage `json:"messages"`
-	Tools               []oaChatTool    `json:"tools,omitempty"`
+	Tools               *[]oaChatTool   `json:"tools,omitempty"`
 	ToolChoice          any             `json:"tool_choice,omitempty"`
 	MaxTokens           int             `json:"max_tokens,omitempty"`
 	MaxCompletionTokens int             `json:"max_completion_tokens,omitempty"`
@@ -101,12 +101,16 @@ func (oaChatCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenReque
 		}
 	}
 
-	for _, t := range raw.Tools {
-		out.Tools = append(out.Tools, ir.ToolDecl{
-			Name:        t.Function.Name,
-			Description: t.Function.Description,
-			Parameters:  t.Function.Parameters,
-		})
+	if raw.Tools != nil {
+		out.ToolsSet = true
+		out.Tools = make([]ir.ToolDecl, 0, len(*raw.Tools))
+		for _, t := range *raw.Tools {
+			out.Tools = append(out.Tools, ir.ToolDecl{
+				Name:        t.Function.Name,
+				Description: t.Function.Description,
+				Parameters:  t.Function.Parameters,
+			})
+		}
 	}
 	if raw.ToolChoice != nil {
 		switch tc := raw.ToolChoice.(type) {
@@ -309,6 +313,8 @@ func (oaChatCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 			tools = append(tools, map[string]any{"type": "function", "function": fn})
 		}
 		payload["tools"] = tools
+	} else if req.ToolsSet {
+		payload["tools"] = []map[string]any{}
 	}
 	if req.ToolChoice != nil {
 		switch req.ToolChoice.Mode {
@@ -349,7 +355,7 @@ func (oaChatCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 		payload["stream"] = true
 		payload["stream_options"] = map[string]any{"include_usage": true}
 	}
-	mergeExtraFields(payload, req.ExtraBody)
+	mergeExtraFields(payload, req)
 	if key := normalizePromptCacheKey(req.PromptCacheKey); key != "" {
 		if _, exists := payload["prompt_cache_key"]; !exists {
 			payload["prompt_cache_key"] = key

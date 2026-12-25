@@ -448,8 +448,19 @@ func stripForeignThinkingSignatures(req *ir.GenRequest) {
 	}
 }
 
-func mergeExtraFields(payload, extra map[string]any) {
-	for k, v := range extra {
+// mergeExtraFields injects absent defaults from req.ExtraBody. When the
+// request explicitly declared an empty tools list, skip tools and
+// tool-selection defaults (tool_choice / toolConfig) so upstreams do not
+// receive default tools or dangling tool-choice constraints.
+func mergeExtraFields(payload map[string]any, req *ir.GenRequest) {
+	if len(req.ExtraBody) == 0 {
+		return
+	}
+	skipToolDefaults := req.ToolsSet && len(req.Tools) == 0
+	for k, v := range req.ExtraBody {
+		if skipToolDefaults && (k == "tools" || k == "tool_choice" || k == "toolConfig") {
+			continue
+		}
 		if _, exists := payload[k]; !exists {
 			payload[k] = v
 		}
