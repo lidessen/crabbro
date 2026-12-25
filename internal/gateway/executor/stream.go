@@ -143,7 +143,7 @@ func (e *Executor) commitStream(
 			}
 			var fc FailureClass
 			if upstreamErrSeen {
-				fc = ClassifySSEFailure(upstreamErrCode, upstreamErrMsg, cand.Plan.ID, e.health(), cand.CredentialRef)
+				fc = classifySSEFailure(upstreamErrCode, upstreamErrMsg, resp.Header, cand.Plan.ID, e.health(), cand.CredentialRef)
 			}
 			if fc.Kind == ErrKindQuotaExhausted || fc.Kind == ErrKindRateLimit {
 				e.applyCooldown(cand, fc, finished.UTC())

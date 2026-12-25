@@ -424,7 +424,7 @@ func (e *Executor) handleSSEAttempt(a *candidateAttempt) attemptOutcome {
 		sseErrCode = secret.ScrubText(sseErrCode, scrubVals...)
 		sseErrMsg = secret.ScrubText(sseErrMsg, scrubVals...)
 		usage := extractSSEUsage(cand.EndpointProto, peeked)
-		fc := ClassifySSEFailure(sseErrCode, sseErrMsg, cand.Plan.ID, e.health(), cand.CredentialRef)
+		fc := classifySSEFailure(sseErrCode, sseErrMsg, resp.Header, cand.Plan.ID, e.health(), cand.CredentialRef)
 		a.retry.noteQuotaFailure(cand, fc)
 		status := sseFailureStatus(fc.Kind)
 		e.applyFailureWithUsage(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, status, accountedAttempts, usage)

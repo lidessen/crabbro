@@ -147,9 +147,14 @@ func TestRateLimitCooldownScopes(t *testing.T) {
 			t.Fatalf("rate limit: %+v", fc)
 		}
 	}
-	for _, fc := range []FailureClass{ClassifyHTTPFailure(http.StatusTooManyRequests, []byte("insufficient_quota"), nil, "p", nil), ClassifyHTTPFailure(http.StatusPaymentRequired, nil, nil, "p", nil), ClassifySSEFailure("quota", "", "p", nil)} {
+	for _, fc := range []FailureClass{ClassifyHTTPFailure(http.StatusTooManyRequests, []byte("insufficient_quota"), nil, "p", nil), ClassifyHTTPFailure(http.StatusPaymentRequired, nil, nil, "p", nil), ClassifySSEFailure("rate_limit_error", "insufficient credits", "p", nil)} {
 		if fc.Kind != ErrKindQuotaExhausted || fc.CooldownScope != "quota" || fc.CooldownDur != 0 {
 			t.Fatalf("quota: %+v", fc)
+		}
+	}
+	for _, fc := range []FailureClass{ClassifyHTTPFailure(http.StatusTooManyRequests, []byte("Daily quota exhausted"), nil, "p", nil), ClassifySSEFailure("quota", "quota exceeded", "p", nil)} {
+		if fc.Kind != ErrKindRateLimit || fc.CooldownScope != "key_model" || fc.CooldownDur != 15*time.Second {
+			t.Fatalf("transient quota: %+v", fc)
 		}
 	}
 }
@@ -159,7 +164,8 @@ func TestQuotaFailureClassification(t *testing.T) {
 	for _, body := range []string{
 		`{"error":{"message":"Insufficient credits"}}`,
 		`{"error":{"code":"insufficient_credits"}}`,
-		`{"error":{"code":"quota_exhausted"}}`,
+		`{"error":{"message":"credit balance is too low"}}`,
+		`{"error":{"code":"insufficient_quota"}}`,
 	} {
 		fc := ClassifyHTTPFailure(http.StatusTooManyRequests, []byte(body), nil, "p", health, "login")
 		if fc.Kind != ErrKindQuotaExhausted || fc.CooldownScope != "quota" || !fc.Retryable {
@@ -172,11 +178,47 @@ func TestQuotaFailureClassification(t *testing.T) {
 	}
 	fc = ClassifyHTTPFailure(http.StatusTooManyRequests, []byte("Requests per minute quota exceeded"), nil, "p", health, "login")
 	if fc.Kind != ErrKindRateLimit || fc.CooldownDur != 15*time.Second {
-		t.Fatalf("credit errors must not advance transient rate-limit backoff: %+v", fc)
+		t.Fatalf("rate limits should advance backoff: %+v", fc)
 	}
 	fc = ClassifySSEFailure("rate_limit_error", "Requests per minute quota exceeded", "p", health, "login")
 	if fc.Kind != ErrKindRateLimit || fc.CooldownDur != 30*time.Second {
 		t.Fatalf("transient limits should still advance backoff: %+v", fc)
+	}
+}
+
+func TestTransientQuotaLimitsHonorRetryAfter(t *testing.T) {
+	retry := http.Header{"Retry-After": {"90"}}
+	for _, tc := range []struct {
+		name string
+		fc   FailureClass
+	}{
+		{"HTTP 429 daily quota exhausted", ClassifyHTTPFailure(http.StatusTooManyRequests, []byte(`{"error":{"message":"Daily quota exhausted"}}`), retry, "p", nil)},
+		{"HTTP 429 quota exceeded", ClassifyHTTPFailure(http.StatusTooManyRequests, []byte(`{"error":{"message":"quota exceeded"}}`), retry, "p", nil)},
+		{"HTTP 429 insufficient credits still blocks", ClassifyHTTPFailure(http.StatusTooManyRequests, []byte(`{"error":{"message":"Insufficient credits"}}`), retry, "p", nil)},
+		{"SSE rate limit", classifySSEFailure("rate_limit_error", "slow down", retry, "p", nil)},
+		{"SSE quota code", classifySSEFailure("quota", "quota exceeded", retry, "p", nil)},
+		{"SSE quota message", classifySSEFailure("rate_limit_error", "Daily quota exhausted", retry, "p", nil)},
+		{"SSE insufficient credits still blocks", classifySSEFailure("rate_limit_error", "insufficient credits", retry, "p", nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if strings.Contains(tc.name, "insufficient credits") {
+				if tc.fc.Kind != ErrKindQuotaExhausted || tc.fc.CooldownScope != "quota" {
+					t.Fatalf("explicit depletion must isolate login: %+v", tc.fc)
+				}
+				return
+			}
+			if tc.fc.Kind != ErrKindRateLimit || tc.fc.CooldownScope != "key_model" || tc.fc.CooldownDur != 90*time.Second || tc.fc.CooldownLabel != "key_model:1m30s" {
+				t.Fatalf("temporary quota limit must honor Retry-After: %+v", tc.fc)
+			}
+		})
+	}
+	for _, fc := range []FailureClass{
+		ClassifyHTTPFailure(http.StatusTooManyRequests, []byte("Daily quota exhausted"), http.Header{"Retry-After": {"invalid"}}, "p", nil),
+		classifySSEFailure("rate_limit_error", "slow down", http.Header{"Retry-After": {"invalid"}}, "p", nil),
+	} {
+		if fc.Kind != ErrKindRateLimit || fc.CooldownDur != 15*time.Second {
+			t.Fatalf("invalid Retry-After must fall back to local backoff: %+v", fc)
+		}
 	}
 }
 

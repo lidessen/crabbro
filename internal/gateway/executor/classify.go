@@ -60,18 +60,7 @@ func ClassifyHTTPFailure(status int, body []byte, h http.Header, planID string, 
 		if isQuotaExhaustion(lower) {
 			return quotaFailure("quota exhausted (429)")
 		}
-		dur := parseRetryAfter(h)
-		if dur <= 0 && health != nil {
-			if len(refs) > 0 {
-				dur = health.NextKeyBackoff(planID, refs[0])
-			} else {
-				dur = health.NextRateLimitBackoff(planID)
-			}
-		}
-		if dur <= 0 {
-			dur = 15 * time.Second
-		}
-		return classifiedFailure(ErrKindRateLimit, true, false, "key_model", dur, "key_model:"+dur.String(), "rate limited (429)")
+		return rateLimitFailure("rate limited (429)", h, planID, health, refs...)
 	case http.StatusPaymentRequired:
 		return quotaFailure("payment or quota required (402)")
 	case http.StatusUnauthorized:
@@ -127,22 +116,16 @@ func classifyGenerationResponse(proto string, body []byte) (FailureClass, bool) 
 // text is never copied into FailureClass.Summary: a malicious or buggy
 // upstream can put API keys, prompts, or response dumps in either field.
 func ClassifySSEFailure(code, msg, planID string, health *router.HealthStore, refs ...string) FailureClass {
+	return classifySSEFailure(code, msg, nil, planID, health, refs...)
+}
+
+func classifySSEFailure(code, msg string, h http.Header, planID string, health *router.HealthStore, refs ...string) FailureClass {
 	combined := strings.ToLower(code + " " + msg)
 	switch {
 	case isQuotaExhaustion(combined) || strings.TrimSpace(code) == "402":
 		return quotaFailure("upstream SSE error (quota_exhausted)")
-	case strings.Contains(combined, "rate_limit") || strings.Contains(combined, "too many requests") || strings.Contains(combined, "429"):
-		dur := 15 * time.Second
-		if health != nil {
-			if len(refs) > 0 {
-				dur = health.NextKeyBackoff(planID, refs[0])
-			} else {
-				dur = health.NextRateLimitBackoff(planID)
-			}
-		}
-		return classifiedFailure(ErrKindRateLimit, true, false, "key_model", dur, "key_model:"+dur.String(), "upstream SSE error (rate_limit)")
-	case strings.EqualFold(strings.TrimSpace(code), "quota"):
-		return quotaFailure("upstream SSE error (quota_exhausted)")
+	case isRateLimitSignal(combined) || isTransientQuotaLimit(combined, code):
+		return rateLimitFailure("upstream SSE error (rate_limit)", h, planID, health, refs...)
 	case strings.Contains(combined, "auth") || strings.Contains(combined, "invalid_api_key") || strings.Contains(combined, "permission"):
 		return classifiedFailure(ErrKindAuthError, true, false, "key", 10*time.Minute, "key:10m", "upstream SSE error (auth_error)")
 	case isContextOverflow(combined):
@@ -191,15 +174,48 @@ func quotaFailure(summary string) FailureClass {
 	return classifiedFailure(ErrKindQuotaExhausted, true, false, "quota", 0, "key:quota_exhausted", summary)
 }
 
+func rateLimitFailure(summary string, h http.Header, planID string, health *router.HealthStore, refs ...string) FailureClass {
+	dur := parseRetryAfter(h)
+	if dur <= 0 && health != nil {
+		if len(refs) > 0 {
+			dur = health.NextKeyBackoff(planID, refs[0])
+		} else {
+			dur = health.NextRateLimitBackoff(planID)
+		}
+	}
+	if dur <= 0 {
+		dur = 15 * time.Second
+	}
+	return classifiedFailure(ErrKindRateLimit, true, false, "key_model", dur, "key_model:"+dur.String(), summary)
+}
+
 var errorWordSeparators = strings.NewReplacer("_", " ", "-", " ")
 
-// Require depletion evidence. A generic "quota exceeded" can also refer
-// to requests or tokens per minute and is not enough to isolate a login.
+func normalizedErrorText(lower string) string {
+	return strings.Join(strings.Fields(errorWordSeparators.Replace(lower)), " ")
+}
+
+// Require deterministic billing or balance depletion evidence. Ordinary
+// quota windows such as "quota exceeded" or "daily quota exhausted" are
+// transient limits and must not indefinitely isolate a login.
 func isQuotaExhaustion(lower string) bool {
-	text := strings.Join(strings.Fields(errorWordSeparators.Replace(lower)), " ")
-	return strings.Contains(text, "insufficient quota") || strings.Contains(text, "quota exhausted") ||
+	text := normalizedErrorText(lower)
+	return strings.Contains(text, "insufficient quota") ||
 		strings.Contains(text, "insufficient credit") || strings.Contains(text, "insufficient balance") ||
 		strings.Contains(text, "credit balance is too low")
+}
+
+func isRateLimitSignal(lower string) bool {
+	return strings.Contains(lower, "rate_limit") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "429")
+}
+
+func isTransientQuotaLimit(lower, code string) bool {
+	if strings.EqualFold(strings.TrimSpace(code), "quota") {
+		return true
+	}
+	text := normalizedErrorText(lower)
+	return strings.Contains(text, "quota exceeded") || strings.Contains(text, "quota exhausted") ||
+		strings.Contains(text, "daily quota")
 }
 
 func isMalformedPayload(lower string) bool {
