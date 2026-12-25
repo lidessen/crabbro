@@ -146,17 +146,23 @@ func (e *Executor) commitStream(
 		attempts[len(attempts)-1].ErrorKind = failureStage
 		if e.Ledger != nil {
 			_ = e.Ledger.Record(ledger.UsageEntry{
-				Timestamp:  finished.UTC(),
-				PlanID:     cand.Plan.ID,
-				Model:      cand.Target.Model,
-				Protocol:   cand.EndpointProto,
-				RouteID:    sel.Route.ID,
-				SessionKey: sel.Signals.SessionKey,
-				Status:     failureStatus,
-				ErrorKind:  failureStage,
-				TTFTMs:     ttftMs,
-				DurationMs: totalDur,
-				IsRetry:    *accountedAttempts > 0,
+				Timestamp:        finished.UTC(),
+				PlanID:           cand.Plan.ID,
+				Model:            cand.Target.Model,
+				Protocol:         cand.EndpointProto,
+				RouteID:          sel.Route.ID,
+				SessionKey:       sel.Signals.SessionKey,
+				Status:           failureStatus,
+				ErrorKind:        failureStage,
+				InputTokens:      usage.InputTokens,
+				OutputTokens:     usage.OutputTokens,
+				CacheReadTokens:  usage.CacheReadTokens,
+				CacheWriteTokens: usage.CacheWriteTokens,
+				ReasoningTokens:  usage.ReasoningTokens,
+				TotalTokens:      usage.Total(),
+				TTFTMs:           ttftMs,
+				DurationMs:       totalDur,
+				IsRetry:          *accountedAttempts > 0,
 			})
 		}
 		if e.Policy != nil {

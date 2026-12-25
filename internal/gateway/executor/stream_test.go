@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/ledger"
 )
 
 const chatStreamDelta = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"[DONE]\"}}]}\n\n"
@@ -323,5 +325,176 @@ func TestChatStreamIdleTimeout(t *testing.T) {
 				t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+const (
+	anthropicStreamUsage = "event: message_start\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-0\",\"usage\":{\"input_tokens\":11,\"output_tokens\":5,\"cache_read_input_tokens\":7,\"cache_creation_input_tokens\":3,\"output_tokens_details\":{\"thinking_tokens\":2}}}}\n\n"
+	anthropicStreamText = "event: content_block_start\n" +
+		"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+		"event: content_block_delta\n" +
+		"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n"
+	anthropicStreamError = "event: error\n" +
+		"data: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}\n\n"
+)
+
+func serveAnthropicStream(exec *Executor, snap *config.Snapshot, ctx context.Context, w http.ResponseWriter) {
+	const body = `{"model":"coding-main","messages":[{"role":"user","content":"hello"}],"stream":true}`
+	r := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)).WithContext(ctx)
+	exec.ServeHTTP(w, r, snap, codec.IngressInfo{
+		Protocol:       config.ProtocolAnthropic,
+		Family:         config.FamilyGenerative,
+		Action:         "messages",
+		RequestedModel: "coding-main",
+		Stream:         true,
+	}, []byte(body))
+}
+
+func newStreamPathFixture(t *testing.T, ingressProto string) (*Executor, *config.Snapshot) {
+	t.Helper()
+	upstream := newTestUpstream(t, http.NotFound)
+	exec, snap := newExecutorFixture(t, upstream)
+	if ingressProto != config.ProtocolAnthropic {
+		snap.Routes[0].Match.Protocols = []string{ingressProto}
+	}
+	return exec, snap
+}
+
+func blockingStreamReader(r *http.Request) io.Reader {
+	return streamReaderFunc(func([]byte) (int, error) {
+		<-r.Context().Done()
+		return 0, r.Context().Err()
+	})
+}
+
+type markerFailingWriter struct {
+	*httptest.ResponseRecorder
+	marker string
+}
+
+func (w *markerFailingWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.marker) {
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestChatStreamFailureRecordsCapturedUsage(t *testing.T) {
+	const (
+		wantInput      int64 = 11
+		wantOutput     int64 = 5
+		wantCacheRead  int64 = 7
+		wantCacheWrite int64 = 3
+		wantReasoning  int64 = 2
+	)
+	wantTotal := wantInput + wantOutput + wantCacheRead + wantCacheWrite + wantReasoning
+
+	paths := []struct {
+		name            string
+		ingressProto    string
+		serve           func(*Executor, *config.Snapshot, context.Context, http.ResponseWriter)
+		cancelMarker    string
+		writeFailMarker string
+	}{
+		{
+			name:            "fast",
+			ingressProto:    config.ProtocolAnthropic,
+			serve:           serveAnthropicStream,
+			cancelMarker:    `"input_tokens":11`,
+			writeFailMarker: `"text":"hi"`,
+		},
+		{
+			name:            "ir",
+			ingressProto:    config.ProtocolOpenAIChat,
+			serve:           serveChatStream,
+			cancelMarker:    `"role":"assistant"`,
+			writeFailMarker: `"content":"hi"`,
+		},
+	}
+	modes := []struct {
+		name          string
+		wantErrorKind string
+		wantStatus    int
+	}{
+		{name: "client_canceled", wantErrorKind: clientCanceled, wantStatus: statusClientClosedRequest},
+		{name: "downstream_stream", wantErrorKind: "downstream_stream", wantStatus: http.StatusBadGateway},
+		{name: "idle_timeout", wantErrorKind: "upstream_stream", wantStatus: http.StatusBadGateway},
+		{name: "upstream_stream", wantErrorKind: "upstream_stream", wantStatus: http.StatusBadGateway},
+	}
+
+	for _, path := range paths {
+		for _, mode := range modes {
+			t.Run(path.name+"/"+mode.name, func(t *testing.T) {
+				exec, snap := newStreamPathFixture(t, path.ingressProto)
+				st, err := ledger.Open(filepath.Join(t.TempDir(), "usage.db"), time.Hour)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer st.Close()
+				exec.Ledger = st
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				rec := httptest.NewRecorder()
+				var w http.ResponseWriter = rec
+				switch mode.name {
+				case "client_canceled":
+					w = &cancelingStreamWriter{ResponseRecorder: rec, cancel: cancel, marker: path.cancelMarker}
+					exec.roundTrip = func(r *http.Request) (*http.Response, error) {
+						return chatStreamResponse(io.MultiReader(strings.NewReader(anthropicStreamUsage), blockingStreamReader(r))), nil
+					}
+				case "downstream_stream":
+					w = &markerFailingWriter{ResponseRecorder: rec, marker: path.writeFailMarker}
+					exec.roundTrip = func(*http.Request) (*http.Response, error) {
+						return chatStreamResponse(strings.NewReader(anthropicStreamUsage + anthropicStreamText)), nil
+					}
+				case "idle_timeout":
+					snap.Plans["plan-0"].Timeout.Idle = "50ms"
+					idleCtx, idleCancel := context.WithTimeout(t.Context(), 5*time.Second)
+					defer idleCancel()
+					ctx = idleCtx
+					exec.roundTrip = func(r *http.Request) (*http.Response, error) {
+						return chatStreamResponse(io.MultiReader(strings.NewReader(anthropicStreamUsage), blockingStreamReader(r))), nil
+					}
+				case "upstream_stream":
+					exec.roundTrip = func(*http.Request) (*http.Response, error) {
+						return chatStreamResponse(strings.NewReader(anthropicStreamUsage + anthropicStreamError)), nil
+					}
+				}
+
+				since := time.Now().Add(-time.Second)
+				path.serve(exec, snap, ctx, w)
+				until := time.Now().Add(time.Second)
+				if mode.name == "idle_timeout" && ctx.Err() != nil {
+					t.Fatal("stream stalled until client deadline")
+				}
+
+				got, err := st.Aggregate("test", since, until, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Totals.Requests != 1 || got.Totals.Retries != 0 || got.Totals.Errors != 1 {
+					t.Fatalf("totals = %+v, want exactly one failed attempt row", got.Totals)
+				}
+				if got.Totals.InputTokens != wantInput || got.Totals.OutputTokens != wantOutput ||
+					got.Totals.CacheReadTokens != wantCacheRead || got.Totals.CacheWriteTokens != wantCacheWrite ||
+					got.Totals.ReasoningTokens != wantReasoning || got.Totals.TotalTokens != wantTotal {
+					t.Fatalf("tokens = %+v, want input=%d output=%d cache_read=%d cache_write=%d reasoning=%d total=%d",
+						got.Totals, wantInput, wantOutput, wantCacheRead, wantCacheWrite, wantReasoning, wantTotal)
+				}
+				attempts, err := st.RecentAttempts(context.Background(), since, until, 10)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(attempts) != 1 {
+					t.Fatalf("ledger rows = %d, want 1", len(attempts))
+				}
+				if attempts[0].Status != mode.wantStatus || attempts[0].ErrorKind != mode.wantErrorKind || attempts[0].OutputTokens != wantOutput {
+					t.Fatalf("attempt = %+v, want status=%d error_kind=%q output_tokens=%d",
+						attempts[0], mode.wantStatus, mode.wantErrorKind, wantOutput)
+				}
+			})
+		}
 	}
 }
