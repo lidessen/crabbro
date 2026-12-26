@@ -363,7 +363,7 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 		epoch := e.applyFailureWithUsage(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, resp.StatusCode, accountedAttempts, usage)
 
 		ctxMin := 0
-		if fc.ContextOnly && cand.ModelSpec != nil {
+		if fc.ContextOnly && cand.ModelSpec != nil && cand.ModelSpec.HasKnownContextWindow() {
 			ctxMin = cand.ModelSpec.ContextWindow
 		}
 		*attempts = append(*attempts, shared.GatewayAttempt{
@@ -429,7 +429,7 @@ func (e *Executor) handleSSEAttempt(a *candidateAttempt) attemptOutcome {
 		status := sseFailureStatus(fc.Kind)
 		e.applyFailureWithUsage(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, status, accountedAttempts, usage)
 		ctxMin := 0
-		if fc.ContextOnly && cand.ModelSpec != nil {
+		if fc.ContextOnly && cand.ModelSpec != nil && cand.ModelSpec.HasKnownContextWindow() {
 			ctxMin = cand.ModelSpec.ContextWindow
 		}
 		*attempts = append(*attempts, shared.GatewayAttempt{

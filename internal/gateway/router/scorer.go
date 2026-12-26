@@ -896,7 +896,7 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			out = append(out, cand)
 			continue
 		}
-		if ms.ContextWindow > 0 && inputTokens > ms.ContextWindow {
+		if ms.HasKnownContextWindow() && inputTokens > ms.ContextWindow {
 			cand.RejectReason = "exceeds model contextWindow"
 			cand.rejectKind = rejectKindContextWindow
 			cand.estimatedInputTokens = inputTokens

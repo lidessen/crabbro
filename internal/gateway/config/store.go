@@ -378,8 +378,8 @@ func (s *Store) warnContextWindowFallbacks(plans map[string]*Plan, catalog *Mode
 			}
 			registered := false
 			if catalog != nil {
-				def, prov := catalog.lookup(p.Provider, modelID)
-				registered = def != nil || prov != nil
+				defFamily, defExact, prov := catalog.lookup(p.Provider, modelID)
+				registered = defFamily != nil || defExact != nil || prov != nil
 			}
 			if registered {
 				log.Printf("gateway config warning: model %q on enabled plan %q has no contextWindow metadata in %s; falling back to default contextWindow %d (set contextWindow under models.yaml or in the plan model to avoid misrouting long-context requests)", modelID, p.ID, ModelsCatalogFile, provider.DefaultModelContextWindow)

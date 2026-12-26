@@ -394,3 +394,160 @@ func TestModelsCatalogValidationRejections(t *testing.T) {
 		t.Fatalf("expected symlink rejection, got ok=%v diags=%+v", ok, diags)
 	}
 }
+
+func TestModelsCatalogCanonicalFamilyInheritance(t *testing.T) {
+	reg := provider.NewEmptyRegistry()
+	if err := reg.RegisterPluginProvider("plugin-or", provider.ProviderSpec{
+		ID:                "openrouter",
+		DisplayName:       "OpenRouter",
+		PluginAuthMethods: []provider.AuthMethodSpec{{Kind: provider.APIKey}},
+		Endpoints: map[string]provider.EndpointDefault{
+			protocol.ProtocolOpenAIChat: {BaseURL: "https://or.example.com/v1"},
+			protocol.ProtocolAnthropic:  {BaseURL: "https://or.example.com/anthropic"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	catalogYAML := `version: 1
+defaults:
+  deepseek-v4.1-flash:
+    tier: strong
+    codingScore: 0.88
+    contextWindow: 128000
+    maxOutputTokens: 16384
+    capabilities:
+      vision: false
+    extraBody:
+      from_family: true
+  deepseek/deepseek-v4.1-flash:
+    tier: fast
+    extraBody:
+      from_exact_default: true
+  exact-200k:
+    contextWindow: 200000
+  no-ctx-family:
+    codingScore: 0.77
+  Vendor-A/Shared-Slug:
+    contextWindow: 96000
+  glm-5.4:
+    contextWindow: 100000
+  GLM-5.4:
+    contextWindow: 200000
+providers:
+  openrouter:
+    deepseek/deepseek-v4.1-flash:
+      endpoints: [openai-chat]
+      codingScore: 0.91
+      extraBody:
+        from_provider: true
+    OpenRouter/DeepSeek/DeepSeek-V4.1-Flash:
+      endpoints: [openai-chat]
+    other-vendor/DeepSeek-V4.1-Flash:
+      endpoints: [openai-chat]
+`
+	cat, diags := ParseModelCatalogBytes(ModelsCatalogFile, []byte(catalogYAML))
+	if len(diags) != 0 {
+		t.Fatalf("unexpected catalog diagnostics: %+v", diags)
+	}
+
+	planYAML := `version: 1
+id: or-plan
+provider: openrouter
+credential: or_key
+models:
+  deepseek/deepseek-v4.1-flash: {}
+  OpenRouter/DeepSeek/DeepSeek-V4.1-Flash: {}
+  other-vendor/DeepSeek-V4.1-Flash: {}
+  exact-200k: {}
+  vendor/no-ctx-family: {}
+  Vendor-A/Shared-Slug: {}
+  vendor-a/shared-slug: {}
+  vendor-b/shared-slug: {}
+  glm-5.4: {}
+  GLM-5.4: {}
+  zhipu/glm-5.4: {}
+  completely-unknown: {}
+  explicit-plan-ctx:
+    contextWindow: 200000
+`
+	p, diags := ValidatePlanBytesWithCatalog("or-plan.yaml", "or-plan", []byte(planYAML), reg, cat)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected plan diagnostics: %+v", diags)
+	}
+
+	// Precedence: canonical family -> exact default -> provider delta.
+	prefixed := p.Models["deepseek/deepseek-v4.1-flash"]
+	if prefixed.ContextWindow != 128000 || !prefixed.HasKnownContextWindow() || prefixed.MaxOutputTokens != 16384 {
+		t.Fatalf("prefixed model did not inherit canonical limits: %+v", prefixed)
+	}
+	if prefixed.Tier != TierFast || prefixed.EffectiveCodingScore() != 0.91 || prefixed.Capabilities.Vision {
+		t.Fatalf("prefixed model precedence wrong: %+v", prefixed)
+	}
+	if !slices.Equal(prefixed.Endpoints, []string{ProtocolOpenAIChat}) {
+		t.Fatalf("prefixed model endpoints = %v, want [openai-chat]", prefixed.Endpoints)
+	}
+	wantExtra := map[string]any{
+		"from_family":        true,
+		"from_exact_default": true,
+		"from_provider":      true,
+	}
+	if !reflect.DeepEqual(prefixed.ExtraBody, wantExtra) {
+		t.Fatalf("prefixed extraBody = %+v, want %+v", prefixed.ExtraBody, wantExtra)
+	}
+
+	// Multi-segment prefix + mixed case inherits canonical family default cleanly.
+	nested := p.Models["OpenRouter/DeepSeek/DeepSeek-V4.1-Flash"]
+	if nested.ContextWindow != 128000 || !nested.HasKnownContextWindow() || nested.Tier != TierStrong || nested.EffectiveCodingScore() != 0.88 {
+		t.Fatalf("nested prefixed model did not inherit canonical family: %+v", nested)
+	}
+	if !slices.Equal(nested.Endpoints, []string{ProtocolOpenAIChat}) {
+		t.Fatalf("nested prefixed endpoints = %v, want [openai-chat]", nested.Endpoints)
+	}
+
+	// Different vendor prefix still inherits canonical family default.
+	other := p.Models["other-vendor/DeepSeek-V4.1-Flash"]
+	if other.ContextWindow != 128000 || !other.HasKnownContextWindow() || other.Tier != TierStrong {
+		t.Fatalf("other-vendor model did not inherit canonical family: %+v", other)
+	}
+
+	// Explicit 200000 in defaults or plan is marked known, unlike fallback 200000.
+	if got := p.Models["exact-200k"]; got.ContextWindow != provider.DefaultModelContextWindow || !got.HasKnownContextWindow() {
+		t.Fatalf("explicit default 200000 must be known: %+v", got)
+	}
+	if got := p.Models["explicit-plan-ctx"]; got.ContextWindow != provider.DefaultModelContextWindow || !got.HasKnownContextWindow() {
+		t.Fatalf("explicit plan 200000 must be known: %+v", got)
+	}
+
+	// Canonical family entry without contextWindow keeps fallback unknown.
+	if got := p.Models["vendor/no-ctx-family"]; got.EffectiveCodingScore() != 0.77 || got.ContextWindow != provider.DefaultModelContextWindow || got.HasKnownContextWindow() {
+		t.Fatalf("no-ctx-family should inherit codingScore but stay unknown contextWindow: %+v", got)
+	}
+
+	// Unregistered model keeps fallback 200000 and HasKnownContextWindow() == false.
+	if got := p.Models["completely-unknown"]; got.ContextWindow != provider.DefaultModelContextWindow || got.HasKnownContextWindow() {
+		t.Fatalf("unknown model must not claim known contextWindow: %+v", got)
+	}
+
+	// Vendor-prefixed default matches exact and case-insensitive exact, without leaking across vendors.
+	if got := p.Models["Vendor-A/Shared-Slug"]; got.ContextWindow != 96000 || !got.HasKnownContextWindow() {
+		t.Fatalf("exact vendor-prefixed default failed: %+v", got)
+	}
+	if got := p.Models["vendor-a/shared-slug"]; got.ContextWindow != 96000 || !got.HasKnownContextWindow() {
+		t.Fatalf("case-insensitive vendor-prefixed default failed: %+v", got)
+	}
+	if got := p.Models["vendor-b/shared-slug"]; got.ContextWindow != provider.DefaultModelContextWindow || got.HasKnownContextWindow() {
+		t.Fatalf("vendor-prefixed default must not leak to another vendor: %+v", got)
+	}
+
+	// Ambiguous case-variant canonical keys keep exact matches and refuse arbitrary fallback.
+	if got := p.Models["glm-5.4"]; got.ContextWindow != 100000 || !got.HasKnownContextWindow() {
+		t.Fatalf("exact glm-5.4 match failed: %+v", got)
+	}
+	if got := p.Models["GLM-5.4"]; got.ContextWindow != 200000 || !got.HasKnownContextWindow() {
+		t.Fatalf("exact GLM-5.4 match failed: %+v", got)
+	}
+	if got := p.Models["zhipu/glm-5.4"]; got.ContextWindow != provider.DefaultModelContextWindow || got.HasKnownContextWindow() {
+		t.Fatalf("ambiguous canonical family must not match arbitrarily: %+v", got)
+	}
+}

@@ -250,7 +250,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		if e.candidateCooling(cand) {
 			continue
 		}
-		if minContextNeeded > 0 && cand.ModelSpec != nil && cand.ModelSpec.ContextWindow > 0 && cand.ModelSpec.ContextWindow <= minContextNeeded {
+		if minContextNeeded > 0 && cand.ModelSpec != nil && cand.ModelSpec.HasKnownContextWindow() && cand.ModelSpec.ContextWindow <= minContextNeeded {
 			continue
 		}
 

@@ -247,3 +247,123 @@ func TestContextWindowMixedUnavailableAndExceededReturns400(t *testing.T) {
 		t.Fatalf("expected contextWindow error, got %s", rec.Body.String())
 	}
 }
+
+func TestContextWindowFallbackPassesThroughToUpstream(t *testing.T) {
+	called := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"future-model","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`))
+	}))
+	defer upstream.Close()
+
+	sec := secret.New(t.TempDir())
+	if err := sec.Set("key", "secret"); err != nil {
+		t.Fatal(err)
+	}
+	planYAML := "version: 1\nid: p\ncredential: key\nendpoints:\n  anthropic:\n    baseUrl: " + upstream.URL + "\nmodels: [future-model]\n"
+	plan, diags := config.ValidatePlanBytesWithCatalog("p.yaml", "p", []byte(planYAML), nil, nil)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected plan diagnostics: %+v", diags)
+	}
+	route := &config.Route{
+		ID:     "route",
+		Family: config.FamilyGenerative,
+		Match:  config.RouteMatch{Protocols: []string{config.ProtocolAnthropic}, Models: []string{"coding-main"}},
+		Policy: config.RoutePolicy{Preset: config.PresetStrictFailover},
+		Targets: []config.Target{{
+			Plan: "p", Model: "future-model", EndpointProtocol: config.ProtocolAnthropic, Priority: 10,
+		}},
+	}
+	snap := &config.Snapshot{
+		Generation: 1,
+		Plans:      map[string]*config.Plan{"p": plan},
+		AllPlans:   map[string]*config.Plan{"p": plan},
+		Routes:     []*config.Route{route},
+		AllRoutes:  []*config.Route{route},
+	}
+	rtr := router.New(sec, router.NewSessionCacheStore(16), router.NewHealthStore(), nil)
+	exec := New(rtr, sec, nil, nil)
+	exec.Bridge = codec.NewBridge()
+
+	// >200k estimated input tokens must NOT be locally rejected when contextWindow is only the guessed fallback.
+	long := strings.Repeat("token ", 260000)
+	body := `{"model":"coding-main","max_tokens":64,"messages":[{"role":"user","content":"` + long + `"}]}`
+	rec := serveGatewayRequest(t, exec, snap, "/v1/messages", body)
+	if rec.Code != http.StatusOK || called != 1 {
+		t.Fatalf("status=%d called=%d body=%s, want 200 forwarded to upstream", rec.Code, called, rec.Body.String())
+	}
+}
+
+func TestContextWindowFailoverIgnoresUnknownFallbackLimit(t *testing.T) {
+	var order []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		order = append(order, payload.Model)
+		if payload.Model == "known-256k" || payload.Model == "unknown-first" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: maximum context length exceeded"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_ok","type":"message","role":"assistant","model":"` + payload.Model + `","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`))
+	}))
+	defer up.Close()
+
+	sec := secret.New(t.TempDir())
+	if err := sec.Set("key", "secret"); err != nil {
+		t.Fatal(err)
+	}
+	planYAML := "version: 1\nid: p\ncredential: key\nendpoints:\n  anthropic:\n    baseUrl: " + up.URL + "\nmodels:\n  known-256k:\n    contextWindow: 256000\n  unknown-fallback: {}\n  unknown-first: {}\n  known-200k:\n    contextWindow: 200000\n"
+	plan, diags := config.ValidatePlanBytesWithCatalog("p.yaml", "p", []byte(planYAML), nil, nil)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected plan diagnostics: %+v", diags)
+	}
+
+	makeExec := func(targets ...config.Target) (*Executor, *config.Snapshot) {
+		rt := &config.Route{
+			ID:      "r",
+			Family:  config.FamilyGenerative,
+			Match:   config.RouteMatch{Protocols: []string{config.ProtocolAnthropic}, Models: []string{"m"}},
+			Policy:  config.RoutePolicy{Preset: config.PresetStrictFailover, MaxAttempts: 2},
+			Targets: targets,
+		}
+		snap := &config.Snapshot{
+			Generation: 1,
+			Plans:      map[string]*config.Plan{"p": plan},
+			AllPlans:   map[string]*config.Plan{"p": plan},
+			Routes:     []*config.Route{rt},
+			AllRoutes:  []*config.Route{rt},
+		}
+		rtr := router.New(sec, router.NewSessionCacheStore(16), router.NewHealthStore(), nil)
+		exec := New(rtr, sec, nil, nil)
+		exec.Bridge = codec.NewBridge()
+		return exec, snap
+	}
+
+	// Known 256k failing with context_length_exceeded must still try unknown-fallback (not skip its guessed 200k).
+	order = nil
+	exec1, snap1 := makeExec(
+		config.Target{Plan: "p", Model: "known-256k", EndpointProtocol: config.ProtocolAnthropic, Priority: 10},
+		config.Target{Plan: "p", Model: "unknown-fallback", EndpointProtocol: config.ProtocolAnthropic, Priority: 20},
+	)
+	rec1 := serveGatewayRequest(t, exec1, snap1, "/v1/messages", `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+	if rec1.Code != http.StatusOK || len(order) != 2 || order[0] != "known-256k" || order[1] != "unknown-fallback" {
+		t.Fatalf("case 1: status=%d order=%v body=%s", rec1.Code, order, rec1.Body.String())
+	}
+
+	// Unknown-first failing with context_length_exceeded must NOT record guessed 200k as minContextNeeded.
+	order = nil
+	exec2, snap2 := makeExec(
+		config.Target{Plan: "p", Model: "unknown-first", EndpointProtocol: config.ProtocolAnthropic, Priority: 10},
+		config.Target{Plan: "p", Model: "known-200k", EndpointProtocol: config.ProtocolAnthropic, Priority: 20},
+	)
+	rec2 := serveGatewayRequest(t, exec2, snap2, "/v1/messages", `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+	if rec2.Code != http.StatusOK || len(order) != 2 || order[0] != "unknown-first" || order[1] != "known-200k" {
+		t.Fatalf("case 2: status=%d order=%v body=%s", rec2.Code, order, rec2.Body.String())
+	}
+}

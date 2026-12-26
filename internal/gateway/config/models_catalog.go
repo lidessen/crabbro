@@ -33,19 +33,79 @@ type rawModelCatalog struct {
 	Providers map[string]map[string]*rawModelSpec  `yaml:"providers,omitempty"`
 }
 
-func (c *ModelCatalog) lookup(providerID, modelID string) (def, prov *rawModelSpec) {
-	if c == nil {
-		return nil, nil
+// canonicalModelFamily strips any leading provider/vendor prefix segments and
+// lowercases the model name so vendor-prefixed IDs inherit canonical defaults
+// (e.g. "deepseek/deepseek-v4.1-flash" -> "deepseek-v4.1-flash").
+func canonicalModelFamily(modelID string) string {
+	s := strings.TrimSpace(modelID)
+	if idx := strings.LastIndexByte(s, '/'); idx >= 0 {
+		s = strings.TrimSpace(s[idx+1:])
 	}
-	if c.Defaults != nil {
-		def = c.Defaults[modelID]
+	return strings.ToLower(s)
+}
+
+func lookupCaseInsensitiveExact(defaults map[string]*rawModelSpec, modelID string) *rawModelSpec {
+	target := strings.ToLower(strings.TrimSpace(modelID))
+	if target == "" {
+		return nil
+	}
+	var match *rawModelSpec
+	found := false
+	for key, spec := range defaults {
+		if strings.ToLower(strings.TrimSpace(key)) != target {
+			continue
+		}
+		if found {
+			// Ambiguous case-variant keys: refuse to pick arbitrarily.
+			return nil
+		}
+		match = spec
+		found = true
+	}
+	return match
+}
+
+func lookupCanonicalFamily(defaults map[string]*rawModelSpec, canonical string) *rawModelSpec {
+	var match *rawModelSpec
+	found := false
+	for key, spec := range defaults {
+		if strings.ContainsRune(key, '/') {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(key)) != canonical {
+			continue
+		}
+		if found {
+			// Ambiguous case-variant canonical keys: refuse to pick arbitrarily.
+			return nil
+		}
+		match = spec
+		found = true
+	}
+	return match
+}
+
+func (c *ModelCatalog) lookup(providerID, modelID string) (defFamily, defExact, prov *rawModelSpec) {
+	if c == nil {
+		return nil, nil, nil
+	}
+	if len(c.Defaults) > 0 {
+		defExact = c.Defaults[modelID]
+		if defExact == nil {
+			defExact = lookupCaseInsensitiveExact(c.Defaults, modelID)
+		}
+		if canon := canonicalModelFamily(modelID); canon != "" {
+			if fam := lookupCanonicalFamily(c.Defaults, canon); fam != nil && fam != defExact {
+				defFamily = fam
+			}
+		}
 	}
 	if providerID != "" && c.Providers != nil {
 		if models := c.Providers[providerID]; models != nil {
 			prov = models[modelID]
 		}
 	}
-	return def, prov
+	return defFamily, defExact, prov
 }
 
 // LoadModelCatalog reads and validates models.yaml inside rootDir.

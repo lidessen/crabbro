@@ -161,4 +161,49 @@ providers:
 			t.Fatalf("warning count = %d, want 1: %q", got, out)
 		}
 	})
+
+	t.Run("canonical family default suppresses warning when contextWindow set and warns when omitted", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "plans"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeConfigFile(t, filepath.Join(dir, "plans"), "active.yaml", `version: 1
+id: active
+provider: zcode
+credential: zcode_key
+models: [deepseek/deepseek-v4.1-flash, vendor/no-ctx-model]
+`)
+		writeConfigFile(t, dir, ModelsCatalogFile, `version: 1
+defaults:
+  deepseek-v4.1-flash:
+    contextWindow: 128000
+  no-ctx-model:
+    codingScore: 0.8
+providers:
+  zcode:
+    deepseek/deepseek-v4.1-flash:
+      codingScore: 0.9
+`)
+		logs := captureConfigLog(t)
+		st := Open(dir)
+		snap := st.Snapshot()
+		ds := snap.Plans["active"].Models["deepseek/deepseek-v4.1-flash"]
+		if ds.ContextWindow != 128000 || !ds.HasKnownContextWindow() || ds.EffectiveCodingScore() != 0.9 {
+			t.Fatalf("unexpected canonical-matched model: %+v", ds)
+		}
+		noCtx := snap.Plans["active"].Models["vendor/no-ctx-model"]
+		if noCtx.ContextWindow != provider.DefaultModelContextWindow || noCtx.HasKnownContextWindow() {
+			t.Fatalf("no-ctx-model should fall back as unknown: %+v", noCtx)
+		}
+		out := logs.String()
+		if strings.Contains(out, `model "deepseek/deepseek-v4.1-flash"`) {
+			t.Fatalf("canonical-matched model with contextWindow must not warn: %q", out)
+		}
+		if !strings.Contains(out, `model "vendor/no-ctx-model"`) || !strings.Contains(out, "has no contextWindow metadata in models.yaml") {
+			t.Fatalf("canonical-matched model without contextWindow must emit non-blocking warning: %q", out)
+		}
+		if len(snap.Diagnostics) != 0 {
+			t.Fatalf("warnings must not become blocking diagnostics: %+v", snap.Diagnostics)
+		}
+	})
 }

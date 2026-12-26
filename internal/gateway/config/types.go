@@ -445,6 +445,13 @@ type ModelSpec struct {
 	contextWindowFallback bool
 }
 
+// HasKnownContextWindow reports whether ContextWindow came from explicit
+// metadata (provider catalog, models.yaml, or plan config) rather than the
+// guessed universal fallback limit.
+func (m *ModelSpec) HasKnownContextWindow() bool {
+	return m != nil && m.ContextWindow > 0 && !m.contextWindowFallback
+}
+
 // EffectiveTier returns the model tier, defaulting to strong.
 func (m *ModelSpec) EffectiveTier() string {
 	if m == nil || m.Tier == "" {

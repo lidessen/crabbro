@@ -286,12 +286,13 @@ func materializePlan(raw *rawPlan, reg *provider.Registry, catalog *ModelCatalog
 		if hasProvider {
 			defMs, hasCatalogModel = spec.Models[entry.id]
 		}
-		catDefault, catProvider := catalog.lookup(raw.Provider, entry.id)
+		catDefaultFamily, catDefaultExact, catProvider := catalog.lookup(raw.Provider, entry.id)
 		plan.Models[entry.id] = materializeModel(
 			entry.id,
 			defMs,
 			hasCatalogModel,
-			catDefault,
+			catDefaultFamily,
+			catDefaultExact,
 			catProvider,
 			entry.spec,
 			plan.Endpoints,
@@ -339,7 +340,8 @@ func materializeModel(
 	modelID string,
 	def provider.ModelDefault,
 	hasCatalogModel bool,
-	catDefault *rawModelSpec,
+	catDefaultFamily *rawModelSpec,
+	catDefaultExact *rawModelSpec,
 	catProvider *rawModelSpec,
 	user *rawModelSpec,
 	planEndpoints map[string]*EndpointSpec,
@@ -386,7 +388,10 @@ func materializeModel(
 		}
 	}
 
-	if applyRawModelOverride(ms, &capPatch, &endpointsOverride, catDefault) {
+	if applyRawModelOverride(ms, &capPatch, &endpointsOverride, catDefaultFamily) {
+		contextWindowExplicit = true
+	}
+	if applyRawModelOverride(ms, &capPatch, &endpointsOverride, catDefaultExact) {
 		contextWindowExplicit = true
 	}
 	if applyRawModelOverride(ms, &capPatch, &endpointsOverride, catProvider) {
