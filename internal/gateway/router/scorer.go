@@ -60,6 +60,7 @@ type Candidate struct {
 	RejectReason    string
 
 	rejectKind           rejectKind
+	retryAt              time.Time
 	estimatedInputTokens int
 	contextWindowLimit   int
 }
@@ -68,10 +69,15 @@ type rejectKind uint8
 
 const (
 	rejectKindNone rejectKind = iota
+	rejectKindDisabled
+	rejectKindQuotaExhausted
+	rejectKindRateLimitCooldown
 	rejectKindUnavailable
 	rejectKindContextWindow
 	rejectKindOther
 )
+
+const sessionTelemetryMaxAge = 30 * time.Minute
 
 // CodecTarget provides the minimal translation descriptor for a routed candidate.
 func (c Candidate) CodecTarget() (string, string, map[string]any) {
@@ -196,6 +202,146 @@ func (e *ContextWindowError) Error() string {
 
 // Unwrap supports errors.Is(err, ErrContextWindowExceeded).
 func (e *ContextWindowError) Unwrap() error { return ErrContextWindowExceeded }
+
+// ErrRateLimited indicates that every enabled candidate on the route was
+// excluded solely due to quota exhaustion or rate-limit cooldown.
+var ErrRateLimited = errors.New("all enabled targets are quota-exhausted or cooling")
+
+// RateLimitError describes a pure quota/cooldown routing rejection with the
+// earliest known retry/reset duration across excluded enabled candidates.
+type RateLimitError struct {
+	RouteID    string
+	Kind       string // "quota_exhausted" | "rate_limit"
+	RetryAfter time.Duration
+	Reason     string
+}
+
+func (e *RateLimitError) Error() string {
+	if e == nil {
+		return ErrRateLimited.Error()
+	}
+	if e.Reason != "" {
+		return fmt.Sprintf("no eligible targets for route %q: %s", e.RouteID, e.Reason)
+	}
+	return fmt.Sprintf("no eligible targets for route %q: %s", e.RouteID, ErrRateLimited)
+}
+
+// Unwrap supports errors.Is(err, ErrRateLimited).
+func (e *RateLimitError) Unwrap() error { return ErrRateLimited }
+
+func isQuotaOrRateLimitReason(reason string) bool {
+	switch reason {
+	case "rate limited (429)",
+		"quota exhausted",
+		"quota exhausted (429)",
+		"payment or quota required (402)",
+		"upstream SSE error (rate_limit)",
+		"upstream SSE error (quota_exhausted)",
+		"429 rate limited",
+		"insufficient balance":
+		return true
+	default:
+		return false
+	}
+}
+
+func remoteQuotaResetAt(q *quota.RemoteQuota, now time.Time) time.Time {
+	if q == nil || q.Stale {
+		return time.Time{}
+	}
+	var latest time.Time
+	consider := func(t *time.Time) {
+		if t != nil && t.After(now) && t.After(latest) {
+			latest = *t
+		}
+	}
+	for _, w := range q.Windows {
+		if (w.UsagePct != nil && *w.UsagePct >= 100) || (w.Trend != nil && w.Trend.Status == "exhausted") {
+			consider(w.ResetAt)
+		}
+	}
+	if q.UsagePct != nil && *q.UsagePct >= 100 {
+		consider(q.ResetAt)
+	}
+	return latest
+}
+
+// rateLimitSelectionError returns a *RateLimitError when at least one enabled
+// candidate exists on the route and EVERY enabled candidate was excluded
+// solely due to quota exhaustion or rate-limit cooldown (not genuine upstream
+// outage, auth error, capability mismatch, or missing model).
+func rateLimitSelectionError(routeID string, evaluated []Candidate, now time.Time) *RateLimitError {
+	enabled := 0
+	allQuota := true
+	var earliest time.Time
+	for i := range evaluated {
+		c := &evaluated[i]
+		if c.rejectKind == rejectKindDisabled {
+			continue
+		}
+		enabled++
+		switch c.rejectKind {
+		case rejectKindQuotaExhausted:
+		case rejectKindRateLimitCooldown:
+			allQuota = false
+		default:
+			return nil
+		}
+		if !c.retryAt.IsZero() && c.retryAt.After(now) && (earliest.IsZero() || c.retryAt.Before(earliest)) {
+			earliest = c.retryAt
+		}
+	}
+	if enabled == 0 {
+		return nil
+	}
+	kind := "rate_limit"
+	reason := "all enabled targets are temporarily rate-limited or cooling"
+	if allQuota {
+		kind = "quota_exhausted"
+		reason = "all enabled targets have exhausted quota"
+	}
+	var retryAfter time.Duration
+	if !earliest.IsZero() {
+		retryAfter = earliest.Sub(now)
+	}
+	return &RateLimitError{
+		RouteID:    routeID,
+		Kind:       kind,
+		RetryAfter: retryAfter,
+		Reason:     reason,
+	}
+}
+
+// calibratedInputTokens adjusts the byte-heuristic estimate using recent
+// upstream real input+cache token telemetry for the same sessionKey.
+// It falls back to rawEst when telemetry is missing/stale, when the session
+// shrank or grew significantly, or when the observed ratio is implausible.
+func calibratedInputTokens(rawEst int, warm SessionCacheEntry, hasWarm bool, now time.Time) int {
+	if !hasWarm || rawEst <= 0 || warm.LastInputTokens <= 0 || warm.LastEstimatedTokens <= 0 {
+		return rawEst
+	}
+	if warm.LastSuccessAt.IsZero() || now.Sub(warm.LastSuccessAt) > sessionTelemetryMaxAge {
+		return rawEst
+	}
+	lastEst := float64(warm.LastEstimatedTokens)
+	lastReal := float64(warm.LastInputTokens)
+	curEst := float64(rawEst)
+
+	growth := curEst / lastEst
+	if growth < 0.7 || growth > 1.3 {
+		return rawEst
+	}
+	ratio := lastReal / lastEst
+	if ratio < 0.5 || ratio > 1.5 {
+		return rawEst
+	}
+	if curEst >= lastEst {
+		// Treat new bytes conservatively at the raw heuristic rate while
+		// keeping the measured real count for the known prefix.
+		return max(1, int(math.Ceil(lastReal+(curEst-lastEst))))
+	}
+	return max(1, int(math.Ceil(curEst*ratio)))
+}
 
 // ResolveRoute resolves overrides, explicit matches, direct addresses, and fallback routes.
 func (r *Router) ResolveRoute(snap *config.Snapshot, sig Signals) (*config.Route, string, error) {
@@ -446,6 +592,8 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 			selectionErr = fmt.Errorf("%w on route %q", ErrWebSearchUnsupported, rt.ID)
 		} else if contextErr := contextWindowSelectionError(rt.ID, evaluated); contextErr != nil {
 			selectionErr = contextErr
+		} else if rateErr := rateLimitSelectionError(rt.ID, evaluated, now); rateErr != nil {
+			selectionErr = rateErr
 		} else if resolution == ResolutionDirect && len(evaluated) > 0 {
 			selectionErr = fmt.Errorf("no eligible targets for route %q: %s", rt.ID, evaluated[0].RejectReason)
 		}
@@ -742,14 +890,14 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		cand := Candidate{Target: tgt}
 		if !tgt.IsEnabled() {
 			cand.RejectReason = "target disabled"
-			cand.rejectKind = rejectKindUnavailable
+			cand.rejectKind = rejectKindDisabled
 			out = append(out, cand)
 			continue
 		}
 		plan := snap.Plans[tgt.Plan]
 		if plan == nil {
 			cand.RejectReason = "plan missing or disabled"
-			cand.rejectKind = rejectKindUnavailable
+			cand.rejectKind = rejectKindDisabled
 			out = append(out, cand)
 			continue
 		}
@@ -797,16 +945,40 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		cand.CredentialRef = ref
 		if r.Health.IsQuotaBlocked(plan.ID, ref) {
 			cand.RejectReason = "quota exhausted"
-			cand.rejectKind = rejectKindUnavailable
+			cand.rejectKind = rejectKindQuotaExhausted
 			out = append(out, cand)
 			continue
 		}
 		if ref == "" || (r.Secrets != nil && !r.Secrets.Has(ref)) ||
-			(r.Health != nil && (r.Health.IsKeyDisabled(plan.ID, ref) || r.Health.IsKeyCooling(plan.ID, ref, now) || r.Health.IsKeyModelCooling(plan.ID, ref, tgt.Model, now))) {
+			(r.Health != nil && r.Health.IsKeyDisabled(plan.ID, ref)) {
 			cand.RejectReason = "no available credentials"
 			cand.rejectKind = rejectKindUnavailable
 			out = append(out, cand)
 			continue
+		}
+		if r.Health != nil {
+			if cool, until, reason := r.Health.KeyCoolingReason(plan.ID, ref, now); cool {
+				cand.RejectReason = "no available credentials"
+				if isQuotaOrRateLimitReason(reason) {
+					cand.rejectKind = rejectKindRateLimitCooldown
+					cand.retryAt = until
+				} else {
+					cand.rejectKind = rejectKindUnavailable
+				}
+				out = append(out, cand)
+				continue
+			}
+			if cool, until, reason := r.Health.KeyModelCoolingReason(plan.ID, ref, tgt.Model, now); cool {
+				cand.RejectReason = "no available credentials"
+				if isQuotaOrRateLimitReason(reason) {
+					cand.rejectKind = rejectKindRateLimitCooldown
+					cand.retryAt = until
+				} else {
+					cand.rejectKind = rejectKindUnavailable
+				}
+				out = append(out, cand)
+				continue
+			}
 		}
 		var keyQuota, planQuota *quota.RemoteQuota
 		if r.Quotas != nil {
@@ -818,7 +990,8 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			}
 			if remoteQuotaExhausted(q) {
 				cand.RejectReason = "quota exhausted"
-				cand.rejectKind = rejectKindUnavailable
+				cand.rejectKind = rejectKindQuotaExhausted
+				cand.retryAt = remoteQuotaResetAt(q, now)
 				out = append(out, cand)
 				continue
 			}
@@ -834,15 +1007,25 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		}
 
 		if r.Health != nil {
-			if cool, until, scope := r.Health.IsPlanCooling(plan.ID, now); cool {
+			if cool, until, scope, reason := r.Health.PlanCoolingReason(plan.ID, now); cool {
 				cand.RejectReason = fmt.Sprintf("plan cooling (%s until %s)", scope, until.Format(time.RFC3339))
-				cand.rejectKind = rejectKindUnavailable
+				if isQuotaOrRateLimitReason(reason) {
+					cand.rejectKind = rejectKindRateLimitCooldown
+					cand.retryAt = until
+				} else {
+					cand.rejectKind = rejectKindUnavailable
+				}
 				out = append(out, cand)
 				continue
 			}
-			if r.Health.IsModelCooling(plan.ID, tgt.Model, now) {
+			if cool, until, reason := r.Health.ModelCoolingReason(plan.ID, tgt.Model, now); cool {
 				cand.RejectReason = "plan+model cooling"
-				cand.rejectKind = rejectKindUnavailable
+				if isQuotaOrRateLimitReason(reason) {
+					cand.rejectKind = rejectKindRateLimitCooldown
+					cand.retryAt = until
+				} else {
+					cand.rejectKind = rejectKindUnavailable
+				}
 				out = append(out, cand)
 				continue
 			}
@@ -860,7 +1043,7 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			out = append(out, cand)
 			continue
 		}
-		inputTokens := sig.inputTokensForModel(tgt.Model)
+		inputTokens := calibratedInputTokens(sig.inputTokensForModel(tgt.Model), warm, hasWarm, now)
 		if tgt.MinContextTokens > 0 && inputTokens < tgt.MinContextTokens {
 			cand.RejectReason = "below target minContextTokens"
 			cand.rejectKind = rejectKindOther
@@ -880,19 +1063,21 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			continue
 		}
 
-		quotaScore, blockedHard, blockedSoft := r.computeQuotaScore(plan, now)
+		quotaScore, blockedHard, blockedSoft, hardResetAt, softResetAt := r.computeQuotaScoreWithReset(plan, now)
 		if keyQuota != nil && !keyQuota.Stale && keyQuota.UsagePct != nil {
 			quotaScore = clamp01(1-*keyQuota.UsagePct/100) - 0.5
 		}
 		if blockedHard {
 			cand.RejectReason = "hard quota window exhausted"
-			cand.rejectKind = rejectKindUnavailable
+			cand.rejectKind = rejectKindQuotaExhausted
+			cand.retryAt = hardResetAt
 			out = append(out, cand)
 			continue
 		}
 		if blockedSoft && !allowSoftExhausted {
 			cand.RejectReason = "soft quota window exhausted"
-			cand.rejectKind = rejectKindUnavailable
+			cand.rejectKind = rejectKindQuotaExhausted
+			cand.retryAt = softResetAt
 			out = append(out, cand)
 			continue
 		}

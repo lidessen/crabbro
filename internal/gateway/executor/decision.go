@@ -45,6 +45,27 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 
 	sel, err := e.Router.Select(ctx, snap, sig)
 	if err != nil || sel == nil || len(sel.Candidates) == 0 {
+		if ctx.Err() == nil {
+			status := http.StatusBadGateway
+			errKind := "gateway_routing_error"
+			var contextErr *router.ContextWindowError
+			var rateLimitErr *router.RateLimitError
+			if errors.As(err, &contextErr) {
+				status = http.StatusBadRequest
+				errKind = ErrKindContextOverflow
+			} else if errors.As(err, &rateLimitErr) {
+				status = http.StatusTooManyRequests
+				errKind = rateLimitErr.Kind
+				if errKind == "" {
+					errKind = ErrKindRateLimit
+				}
+			}
+			rid := routeID
+			if sel != nil && sel.Route != nil {
+				rid = sel.Route.ID
+			}
+			e.recordRouterRejection(rid, model, config.ProtocolTypeSafeJev, sig.SessionKey, status, errKind, started)
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -126,9 +126,16 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		}
 		errKind := "gateway_routing_error"
 		var contextErr *router.ContextWindowError
+		var rateLimitErr *router.RateLimitError
 		if errors.As(err, &contextErr) {
 			status = http.StatusBadRequest
 			errKind = ErrKindContextOverflow
+		} else if errors.As(err, &rateLimitErr) {
+			status = http.StatusTooManyRequests
+			errKind = rateLimitErr.Kind
+			if errKind == "" {
+				errKind = ErrKindRateLimit
+			}
 		} else if errors.Is(err, router.ErrWebSearchUnsupported) {
 			status = http.StatusBadRequest
 			errKind = "invalid_request_error"
@@ -145,6 +152,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 				routeID = sel.Route.ID
 			}
 		}
+		scrubbedSession := secret.ScrubText(sig.SessionKey, siwcValues(snap, e.Secrets)...)
 		if rec != nil {
 			rec.Gateway.RouteID = routeID
 			if dec != nil {
@@ -153,10 +161,15 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 				rec.Gateway.RouteDecision = &clean
 			}
 			rec.Gateway.TurnPhase = sig.TurnPhase
-			rec.Gateway.SessionKey = secret.ScrubText(sig.SessionKey, siwcValues(snap, e.Secrets)...)
+			rec.Gateway.SessionKey = scrubbedSession
 		}
+		e.recordRouterRejection(routeID, ingress.RequestedModel, ingress.Protocol, scrubbedSession, status, errKind, started)
 		if contextErr != nil {
 			e.writeContextWindowError(w, rec, ingress.Protocol, contextErr, started)
+			return
+		}
+		if rateLimitErr != nil {
+			e.writeRateLimitError(w, rec, ingress.Protocol, rateLimitErr, started)
 			return
 		}
 		e.writeFailure(w, rec, ingress.Protocol, status, errKind, errMsg, started)
@@ -286,6 +299,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	}
 	if len(attempts) == 0 {
 		shared.ReportOffloadFailure(r.Context(), shared.OffloadRoutingUnavailable)
+		e.recordRouterRejection(sel.Route.ID, ingress.RequestedModel, ingress.Protocol, sel.Signals.SessionKey, http.StatusBadGateway, "gateway_routing_error", started)
 	} else {
 		lastKind := attempts[len(attempts)-1].ErrorKind
 		if lastKind == ErrKindUpstreamUnavailable || lastKind == ErrKindRateLimit || lastKind == ErrKindQuotaExhausted {

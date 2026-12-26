@@ -79,20 +79,67 @@ def print_usage_telemetry(db_path, days):
     print()
 
 
+def is_plan_quota_exhausted(plan):
+    rq = plan.get("remoteQuota") or {}
+    if rq and not rq.get("stale", False):
+        u = rq.get("usagePct")
+        if isinstance(u, (int, float)) and u >= 100:
+            return True
+        for w in rq.get("windows") or []:
+            wu = w.get("usagePct")
+            if isinstance(wu, (int, float)) and wu >= 100:
+                return True
+            if (w.get("trend") or {}).get("status") == "exhausted":
+                return True
+    for w in plan.get("windows") or []:
+        rem = w.get("remainingRatio")
+        if isinstance(rem, (int, float)) and rem <= 0:
+            return True
+    return False
+
+
+def is_plan_effectively_healthy(plan):
+    if not plan.get("enabled", True) or not plan.get("healthy", False):
+        return False
+    ks = plan.get("keyState")
+    if isinstance(ks, dict) and not ks.get("healthy", True):
+        return False
+    return not is_plan_quota_exhausted(plan)
+
+
+def format_alert(text, is_error=False):
+    if is_error and sys.stdout.isatty():
+        return f"\033[31m{text}\033[0m"
+    return text
+
+
 def print_route_redundancy(routes, plans):
-    plan_ok = {p["id"]: p.get("enabled", True) and p.get("healthy", False) for p in plans}
+    plan_ok = {p["id"]: is_plan_effectively_healthy(p) for p in plans}
+    plan_exhausted = {p["id"]: is_plan_quota_exhausted(p) for p in plans}
     print("=== 3. Route Multi-Plan Redundancy Check ===")
+    error_count = 0
     for r in routes:
         if not r.get("enabled", True):
             continue
         targets = [t for t in r.get("targets", []) if t.get("enabled", True)]
-        distinct_plans = sorted({t["plan"] for t in targets if plan_ok.get(t["plan"], False)})
-        warn = "  [WARN: <2 healthy plans]" if len(distinct_plans) < 2 else ""
+        configured_plans = sorted({t["plan"] for t in targets})
+        distinct_plans = [p for p in configured_plans if plan_ok.get(p, False)]
+        exhausted_plans = [p for p in configured_plans if plan_exhausted.get(p, False)]
+        is_multi_active = len(configured_plans) >= 2 or r.get("preset") == "balanced"
+        alert = ""
+        if len(distinct_plans) < 2:
+            if is_multi_active:
+                error_count += 1
+                alert = "  " + format_alert("[ERROR: <2 effective healthy plans]", is_error=True)
+            else:
+                alert = "  [WARN: <2 healthy plans]"
+        extra = f" exhausted_plans={exhausted_plans}" if exhausted_plans else ""
         print(
             f"  - {r['id']:<22} preset={r.get('preset','?'):<16} "
-            f"targets={len(targets):<2} healthy_plans={distinct_plans}{warn}"
+            f"targets={len(targets):<2} healthy_plans={distinct_plans}{extra}{alert}"
         )
     print()
+    return error_count
 
 
 def main():

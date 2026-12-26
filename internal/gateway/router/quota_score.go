@@ -11,9 +11,14 @@ import (
 )
 
 func (r *Router) computeQuotaScore(plan *config.Plan, now time.Time) (urgency float64, blockedHard bool, blockedSoft bool) {
+	urgency, blockedHard, blockedSoft, _, _ = r.computeQuotaScoreWithReset(plan, now)
+	return urgency, blockedHard, blockedSoft
+}
+
+func (r *Router) computeQuotaScoreWithReset(plan *config.Plan, now time.Time) (urgency float64, blockedHard bool, blockedSoft bool, hardResetAt time.Time, softResetAt time.Time) {
 	windows := r.ComputeWindowUsage(plan, now)
 	if len(windows) == 0 {
-		return 0.0, false, false
+		return 0.0, false, false, time.Time{}, time.Time{}
 	}
 
 	minSurplus := 0.0
@@ -22,10 +27,22 @@ func (r *Router) computeQuotaScore(plan *config.Plan, now time.Time) (urgency fl
 
 	for _, w := range windows {
 		if w.RemainingRatio <= 0 {
+			var resetAt time.Time
+			if w.ResetAt != "" {
+				if t, err := time.Parse(time.RFC3339, w.ResetAt); err == nil && t.After(now) {
+					resetAt = t
+				}
+			}
 			if w.Mode == "hard" {
 				blockedHard = true
+				if resetAt.After(hardResetAt) {
+					hardResetAt = resetAt
+				}
 			} else {
 				blockedSoft = true
+				if resetAt.After(softResetAt) {
+					softResetAt = resetAt
+				}
 			}
 		}
 		if w.Surplus < -0.15 {
@@ -40,12 +57,12 @@ func (r *Router) computeQuotaScore(plan *config.Plan, now time.Time) (urgency fl
 		}
 	}
 	if hasDeficit {
-		return minSurplus, blockedHard, blockedSoft
+		return minSurplus, blockedHard, blockedSoft, hardResetAt, softResetAt
 	}
 	if maxWeightedSurplus > -1e8 {
-		return maxWeightedSurplus, blockedHard, blockedSoft
+		return maxWeightedSurplus, blockedHard, blockedSoft, hardResetAt, softResetAt
 	}
-	return 0.0, blockedHard, blockedSoft
+	return 0.0, blockedHard, blockedSoft, hardResetAt, softResetAt
 }
 
 // remoteQuotaExhausted only uses current provider observations, never a

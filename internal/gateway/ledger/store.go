@@ -19,6 +19,11 @@ import (
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
+// RouterPlanID is the sentinel plan_id recorded in gateway_usage for
+// router-stage rejections that never dispatched to an upstream plan.
+// WindowTotals queries by real plan ID so these rows never inflate plan quotas.
+const RouterPlanID = "_router"
+
 // UsageEntry records one completed or attempted gateway exchange in usage.db.
 type UsageEntry struct {
 	Timestamp        time.Time

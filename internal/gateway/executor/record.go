@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -65,6 +66,27 @@ func (e *Executor) applyCooldown(cand router.Candidate, fc FailureClass, now tim
 	if e.Ledger != nil && fc.Kind == ErrKindRateLimit && e.Ledger.Calibrator != nil {
 		e.Ledger.Calibrator.NoteRateLimit(cand.Plan.ID, now)
 	}
+}
+
+func (e *Executor) recordRouterRejection(routeID, requestedModel, proto, sessionKey string, status int, errKind string, started time.Time) {
+	if e == nil || e.Ledger == nil {
+		return
+	}
+	model := requestedModel
+	if model == "" {
+		model = routeID
+	}
+	_ = e.Ledger.Record(ledger.UsageEntry{
+		Timestamp:  time.Now().UTC(),
+		PlanID:     ledger.RouterPlanID,
+		Model:      model,
+		Protocol:   proto,
+		RouteID:    routeID,
+		SessionKey: sessionKey,
+		Status:     status,
+		ErrorKind:  errKind,
+		DurationMs: time.Since(started).Milliseconds(),
+	})
 }
 
 func (e *Executor) recordFailureLedger(cand router.Candidate, routeID, sessionKey string, status int, errorKind string, latencyMs int64, usage shared.TokenUsage, now time.Time, accountedAttempts *int) {
@@ -140,14 +162,18 @@ func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, can
 		if cand.ModelSpec.AllowsPromptCache() {
 			warm = usage.CacheReadTokens + usage.CacheWriteTokens
 		}
+		realInput := usage.InputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
+		estInput := int64(sel.Signals.EstimateInputTokens(cand.Target.Model))
 		e.Router.Sessions.Update(router.SessionCacheEntry{
-			SessionKey:        cacheKey,
-			LastPlan:          cand.Plan.ID,
-			LastModel:         cand.Target.Model,
-			LastProtocol:      cand.EndpointProto,
-			LastCredentialRef: cand.CredentialRef,
-			WarmPrefixTokens:  warm,
-			LastSuccessAt:     now,
+			SessionKey:          cacheKey,
+			LastPlan:            cand.Plan.ID,
+			LastModel:           cand.Target.Model,
+			LastProtocol:        cand.EndpointProto,
+			LastCredentialRef:   cand.CredentialRef,
+			WarmPrefixTokens:    warm,
+			LastInputTokens:     realInput,
+			LastEstimatedTokens: estInput,
+			LastSuccessAt:       now,
 		})
 	}
 }
@@ -312,6 +338,58 @@ func contextWindowErrorPayload(proto string, ce *router.ContextWindowError) []by
 	}
 	payload, _ := json.Marshal(body)
 	return payload
+}
+
+func rateLimitErrorPayload(proto string, re *router.RateLimitError) []byte {
+	detail := "all enabled targets are temporarily rate-limited or cooling"
+	if re != nil && re.Reason != "" {
+		detail = re.Reason
+	}
+	var body map[string]any
+	switch proto {
+	case config.ProtocolAnthropic:
+		body = map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type":    "rate_limit_error",
+				"message": detail,
+			},
+		}
+	case config.ProtocolGemini, config.ProtocolGeminiDecisions:
+		body = map[string]any{
+			"error": map[string]any{
+				"code":    http.StatusTooManyRequests,
+				"message": detail,
+				"status":  "RESOURCE_EXHAUSTED",
+			},
+		}
+	default:
+		body = map[string]any{
+			"error": map[string]any{
+				"message": detail,
+				"type":    "rate_limit_error",
+				"param":   nil,
+				"code":    "rate_limit_exceeded",
+			},
+		}
+	}
+	payload, _ := json.Marshal(body)
+	return payload
+}
+
+func (e *Executor) writeRateLimitError(w http.ResponseWriter, rec *shared.Request, proto string, re *router.RateLimitError, started time.Time) {
+	if re != nil && re.RetryAfter > 0 {
+		secs := int(math.Ceil(re.RetryAfter.Seconds()))
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+	}
+	payload := rateLimitErrorPayload(proto, re)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusTooManyRequests)
+	_, _ = w.Write(payload)
+	e.finalizeRecord(rec, router.Candidate{}, nil, shared.TokenUsage{}, http.StatusTooManyRequests, w.Header(), payload, false, nil, started, "gateway")
 }
 
 func (e *Executor) writeContextWindowError(w http.ResponseWriter, rec *shared.Request, proto string, ce *router.ContextWindowError, started time.Time) {

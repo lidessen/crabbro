@@ -175,30 +175,42 @@ func TestContextWindowClassificationDoesNotChangeUnavailableRouting(t *testing.T
 	long := longString(1200)
 	body := `{"model":"coding-main","max_tokens":64,"messages":[{"role":"user","content":"` + long + `"}]}`
 	cases := []struct {
-		name  string
-		setup func(exec *Executor, snap *config.Snapshot)
+		name       string
+		wantStatus int
+		wantType   string
+		wantRetry  bool
+		setup      func(exec *Executor, snap *config.Snapshot)
 	}{
 		{
-			name: "target disabled",
+			name:       "target disabled",
+			wantStatus: http.StatusBadGateway,
+			wantType:   "gateway_routing_error",
 			setup: func(exec *Executor, snap *config.Snapshot) {
 				disabled := false
 				snap.Routes[0].Targets[0].Enabled = &disabled
 			},
 		},
 		{
-			name: "plan cooldown",
+			name:       "plan cooldown",
+			wantStatus: http.StatusTooManyRequests,
+			wantType:   "rate_limit_error",
+			wantRetry:  true,
 			setup: func(exec *Executor, snap *config.Snapshot) {
 				exec.Router.Health.EnterPlanCooldown("p", "plan", "rate limited (429)", time.Minute, time.Now().UTC())
 			},
 		},
 		{
-			name: "quota exhausted",
+			name:       "quota exhausted",
+			wantStatus: http.StatusTooManyRequests,
+			wantType:   "rate_limit_error",
 			setup: func(exec *Executor, snap *config.Snapshot) {
 				exec.Router.Health.BlockExhaustedQuota("p", "key", "quota exhausted")
 			},
 		},
 		{
-			name: "capability mismatch",
+			name:       "capability mismatch",
+			wantStatus: http.StatusBadGateway,
+			wantType:   "gateway_routing_error",
 			setup: func(exec *Executor, snap *config.Snapshot) {
 				snap.Plans["p"].Models["m"].Capabilities.Tools = false
 			},
@@ -213,11 +225,14 @@ func TestContextWindowClassificationDoesNotChangeUnavailableRouting(t *testing.T
 				reqBody = `{"model":"coding-main","max_tokens":64,"tools":[{"name":"t","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"` + long + `"}]}`
 			}
 			rec := serveGatewayRequest(t, exec, snap, "/v1/messages", reqBody)
-			if rec.Code == http.StatusBadRequest || !strings.Contains(rec.Body.String(), "gateway_routing_error") {
-				t.Fatalf("status = %d body=%s, want original 502 routing error", rec.Code, rec.Body.String())
+			if rec.Code == http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.wantType) {
+				t.Fatalf("status = %d body=%s, want %d %s", rec.Code, rec.Body.String(), tc.wantStatus, tc.wantType)
 			}
-			if rec.Code != http.StatusBadGateway {
-				t.Fatalf("status = %d, want 502", rec.Code)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+			if gotRetry := rec.Header().Get("Retry-After") != ""; gotRetry != tc.wantRetry {
+				t.Fatalf("Retry-After present = %v (%q), want %v", gotRetry, rec.Header().Get("Retry-After"), tc.wantRetry)
 			}
 			if strings.Contains(rec.Body.String(), "prompt is too long") {
 				t.Fatalf("unexpected contextWindow error: %s", rec.Body.String())

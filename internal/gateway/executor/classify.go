@@ -88,6 +88,10 @@ func ClassifyHTTPFailure(status int, body []byte, h http.Header, planID string, 
 			return classifiedFailure(ErrKindVendorRejection, true, false, "", 0, "", "upstream rejected request (400)")
 		}
 		return classifiedFailure(ErrKindClientBadRequest, false, false, "", 0, "", "upstream invalid request ("+strconv.Itoa(status)+")")
+	case http.StatusBadGateway, http.StatusServiceUnavailable:
+		// Scope 502/503 to the failing (plan, model) pair so healthy sibling
+		// models on multi-model plans remain eligible.
+		return classifiedFailure(ErrKindUpstreamUnavailable, true, false, "model", 15*time.Second, "model:15s", "upstream server error ("+strconv.Itoa(status)+")")
 	default:
 		if status >= 500 || status == 0 {
 			summary := "transport error"
@@ -102,13 +106,20 @@ func ClassifyHTTPFailure(status int, body []byte, h http.Header, planID string, 
 	}
 }
 
+// planUnavailableFailure returns a plan-scoped upstream unavailability class
+// for non-HTTP-502/503 failures (local response transform failures or empty 200
+// generation payloads) that reflect the whole endpoint rather than one model.
+func planUnavailableFailure(summary string) FailureClass {
+	return classifiedFailure(ErrKindUpstreamUnavailable, true, false, "plan", 15*time.Second, "plan:15s", summary)
+}
+
 // classifyGenerationResponse validates a buffered generative success before commit.
 func classifyGenerationResponse(proto string, body []byte) (FailureClass, bool) {
 	hasOutput, err := codec.HasGenerationOutput(proto, body)
 	if err == nil && hasOutput {
 		return FailureClass{}, false
 	}
-	return ClassifyHTTPFailure(http.StatusBadGateway, nil, nil, "", nil), true
+	return planUnavailableFailure("upstream server error (502)"), true
 }
 
 // ClassifySSEFailure maps a fake-200 SSE error code/message onto FailureClass.

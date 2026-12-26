@@ -342,7 +342,7 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 		errBody = []byte(scrub.ScrubText(string(errBody), scrubVals...))
 		if readErr != nil {
 			latMs := time.Since(attStart).Milliseconds()
-			fc := ClassifyHTTPFailure(http.StatusBadGateway, nil, nil, cand.Plan.ID, e.health(), cand.CredentialRef)
+			fc := planUnavailableFailure("upstream server error (502)")
 			e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts)
 			*attempts = append(*attempts, shared.GatewayAttempt{
 				Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,

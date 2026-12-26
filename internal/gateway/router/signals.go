@@ -158,6 +158,12 @@ func deriveSessionKey(profile, proto, hint, sysPrefix, firstUser string) string 
 	return "ses_" + hex.EncodeToString(sum[:8])
 }
 
+// EstimateInputTokens returns the raw byte/image heuristic input token estimate
+// for model before session-level telemetry calibration.
+func (sig Signals) EstimateInputTokens(model string) int {
+	return sig.inputTokensForModel(model)
+}
+
 // CacheSessionKey scopes prompt affinity to the Anthropic tool prefix while
 // keeping the conversation identifier used by traces and accounting stable.
 func (s Signals) CacheSessionKey() string {

@@ -92,15 +92,18 @@ func normalizeReason(reason string) string {
 	}, reason)), " ")
 }
 
-// SessionCacheEntry tracks the last warm upstream target for a session.
+// SessionCacheEntry tracks the last warm upstream target and recent real
+// input token telemetry for a session.
 type SessionCacheEntry struct {
-	SessionKey        string
-	LastPlan          string
-	LastModel         string
-	LastProtocol      string
-	LastCredentialRef string
-	WarmPrefixTokens  int64
-	LastSuccessAt     time.Time
+	SessionKey          string
+	LastPlan            string
+	LastModel           string
+	LastProtocol        string
+	LastCredentialRef   string
+	WarmPrefixTokens    int64
+	LastInputTokens     int64
+	LastEstimatedTokens int64
+	LastSuccessAt       time.Time
 }
 
 // SessionCacheStore is a concurrency-safe LRU of recent session placements.
@@ -298,12 +301,14 @@ type planState struct {
 	models         map[string]modelState
 	cooldownUntil  time.Time
 	cooldownScope  string
+	cooldownReason string
 	lastError      string
 	cooldownStep   int
 	inFlight       int
 	errorEWMA      float64
 	latencyEWMA    float64
 	modelCool      map[string]time.Time
+	modelReason    map[string]string
 	vendorCool     map[string]vendorRejectionCooldown
 	resetEpoch     uint64
 	keyCool        map[string]time.Time
@@ -339,7 +344,7 @@ func NewWarmHealthStore(db *ledger.Store, now time.Time) *HealthStore {
 		return h
 	}
 	for _, e := range entries {
-		if e.Model == "" || e.Status == 499 || e.ErrorKind == "client_canceled" || e.ErrorKind == "downstream_stream" || e.ErrorKind == "decision_refusal" || (e.Status == 0 && e.ErrorKind == "") {
+		if e.PlanID == ledger.RouterPlanID || e.Model == "" || e.Status == 499 || e.ErrorKind == "client_canceled" || e.ErrorKind == "downstream_stream" || e.ErrorKind == "decision_refusal" || (e.Status == 0 && e.ErrorKind == "") {
 			continue
 		}
 		a := AttemptMetrics{
@@ -363,7 +368,7 @@ func NewWarmHealthStore(db *ledger.Store, now time.Time) *HealthStore {
 func (h *HealthStore) ensureLocked(planID string) *planState {
 	st, ok := h.plans[planID]
 	if !ok {
-		st = &planState{modelCool: map[string]time.Time{}, vendorCool: map[string]vendorRejectionCooldown{}, keyCool: map[string]time.Time{}, keyStep: map[string]int{}, keyReason: map[string]string{}, keyModelCool: map[string]time.Time{}, keyModelReason: map[string]string{}, keyDisabled: map[string]bool{}}
+		st = &planState{modelCool: map[string]time.Time{}, modelReason: map[string]string{}, vendorCool: map[string]vendorRejectionCooldown{}, keyCool: map[string]time.Time{}, keyStep: map[string]int{}, keyReason: map[string]string{}, keyModelCool: map[string]time.Time{}, keyModelReason: map[string]string{}, keyDisabled: map[string]bool{}}
 		h.plans[planID] = st
 	}
 	return st
@@ -427,13 +432,26 @@ func (h *HealthStore) EnterKeyCooldownWithReason(planID, ref, reason string, dur
 	st.lastError = st.keyReason[ref]
 }
 func (h *HealthStore) IsKeyCooling(planID, ref string, now time.Time) bool {
+	cooling, _, _ := h.KeyCoolingReason(planID, ref, now)
+	return cooling
+}
+
+// KeyCoolingReason returns whether ref is cooling at now along with its expiry
+// and sanitized reason.
+func (h *HealthStore) KeyCoolingReason(planID, ref string, now time.Time) (bool, time.Time, string) {
 	if h == nil {
-		return false
+		return false, time.Time{}, ""
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st := h.plans[planID]
-	return st != nil && now.Before(st.keyCool[ref])
+	if st == nil {
+		return false, time.Time{}, ""
+	}
+	if until := st.keyCool[ref]; now.Before(until) {
+		return true, until, st.keyReason[ref]
+	}
+	return false, time.Time{}, ""
 }
 func (h *HealthStore) EnterKeyModelCooldown(planID, ref, model, reason string, dur time.Duration, now time.Time) {
 	if h == nil || ref == "" || model == "" || dur <= 0 {
@@ -451,13 +469,27 @@ func (h *HealthStore) EnterKeyModelCooldown(planID, ref, model, reason string, d
 }
 
 func (h *HealthStore) IsKeyModelCooling(planID, ref, model string, now time.Time) bool {
+	cooling, _, _ := h.KeyModelCoolingReason(planID, ref, model, now)
+	return cooling
+}
+
+// KeyModelCoolingReason returns whether (ref, model) is cooling at now along
+// with its expiry and sanitized reason.
+func (h *HealthStore) KeyModelCoolingReason(planID, ref, model string, now time.Time) (bool, time.Time, string) {
 	if h == nil {
-		return false
+		return false, time.Time{}, ""
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st := h.plans[planID]
-	return st != nil && now.Before(st.keyModelCool[ref+"\x00"+model])
+	if st == nil {
+		return false, time.Time{}, ""
+	}
+	key := ref + "\x00" + model
+	if until := st.keyModelCool[key]; now.Before(until) {
+		return true, until, st.keyModelReason[key]
+	}
+	return false, time.Time{}, ""
 }
 
 func (h *HealthStore) IsKeyDisabled(planID, ref string) bool {
@@ -565,8 +597,11 @@ func (h *HealthStore) EnterPlanCooldown(planID, scope, reason string, dur time.D
 	until := now.Add(dur)
 	if until.After(st.cooldownUntil) {
 		st.cooldownUntil = until
+		st.cooldownScope = scope
+		st.cooldownReason = cleanReason
+	} else if st.cooldownReason == "" {
+		st.cooldownReason = cleanReason
 	}
-	st.cooldownScope = scope
 	st.lastError = cleanReason
 	cb := h.OnChange
 	h.mu.Unlock()
@@ -587,6 +622,9 @@ func (h *HealthStore) EnterModelCooldown(planID, model, reason string, dur time.
 	until := now.Add(dur)
 	if until.After(st.modelCool[model]) {
 		st.modelCool[model] = until
+		st.modelReason[model] = cleanReason
+	} else if st.modelReason[model] == "" {
+		st.modelReason[model] = cleanReason
 	}
 	st.lastError = cleanReason
 	h.mu.Unlock()
@@ -621,39 +659,58 @@ func (h *HealthStore) EnterVendorRejectionCooldown(planID, model, reason string,
 
 // IsPlanCooling reports whether planID is in active cooldown at now.
 func (h *HealthStore) IsPlanCooling(planID string, now time.Time) (bool, time.Time, string) {
+	cooling, until, scope, _ := h.PlanCoolingReason(planID, now)
+	return cooling, until, scope
+}
+
+// PlanCoolingReason reports whether planID is in active cooldown at now along
+// with its expiry, scope, and sanitized reason.
+func (h *HealthStore) PlanCoolingReason(planID string, now time.Time) (bool, time.Time, string, string) {
 	if h == nil {
-		return false, time.Time{}, ""
+		return false, time.Time{}, "", ""
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st, ok := h.plans[planID]
 	if !ok || st.cooldownUntil.IsZero() {
-		return false, time.Time{}, ""
+		return false, time.Time{}, "", ""
 	}
 	if now.Before(st.cooldownUntil) {
-		return true, st.cooldownUntil, st.cooldownScope
+		return true, st.cooldownUntil, st.cooldownScope, st.cooldownReason
 	}
-	return false, time.Time{}, ""
+	return false, time.Time{}, "", ""
 }
 
 // IsModelCooling reports whether (planID, model) is in active model-level cooldown.
 func (h *HealthStore) IsModelCooling(planID, model string, now time.Time) bool {
+	cooling, _, _ := h.ModelCoolingReason(planID, model, now)
+	return cooling
+}
+
+// ModelCoolingReason reports whether (planID, model) is in active model-level
+// cooldown along with its expiry and sanitized reason.
+func (h *HealthStore) ModelCoolingReason(planID, model string, now time.Time) (bool, time.Time, string) {
 	if h == nil {
-		return false
+		return false, time.Time{}, ""
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st, ok := h.plans[planID]
 	if !ok {
-		return false
+		return false, time.Time{}, ""
 	}
-	if until, ok := st.modelCool[model]; ok && now.Before(until) {
-		return true
+	var until time.Time
+	var reason string
+	if u, ok := st.modelCool[model]; ok && now.Before(u) {
+		until, reason = u, st.modelReason[model]
 	}
-	if entry, ok := st.vendorCool[model]; ok && now.Before(entry.until) {
-		return true
+	if entry, ok := st.vendorCool[model]; ok && now.Before(entry.until) && entry.until.After(until) {
+		until, reason = entry.until, "upstream rejected request (400)"
 	}
-	return false
+	if !until.IsZero() {
+		return true, until, reason
+	}
+	return false, time.Time{}, ""
 }
 
 // ResetCooldown clears plan-level and model-level cooldowns for planID immediately.
@@ -666,12 +723,14 @@ func (h *HealthStore) ResetCooldown(planID string) {
 	if ok {
 		st.cooldownUntil = time.Time{}
 		st.cooldownScope = ""
+		st.cooldownReason = ""
 		st.cooldownStep = 0
 		st.errorEWMA = 0
 		st.latencyEWMA = 0
 		st.resetEpoch++
 		st.models = nil
 		st.modelCool = map[string]time.Time{}
+		st.modelReason = map[string]string{}
 		st.vendorCool = map[string]vendorRejectionCooldown{}
 		st.keyCool = map[string]time.Time{}
 		st.keyStep = map[string]int{}
