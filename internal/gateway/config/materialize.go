@@ -90,15 +90,15 @@ type rawCapabilitiesPatch struct {
 }
 
 type rawRequestTransformSpec struct {
-	StripHeaders     *[]string                   `yaml:"stripHeaders,omitempty"`
-	SetHeaders       map[string]string           `yaml:"setHeaders,omitempty"`
-	Path             *string                     `yaml:"path,omitempty"`
-	PathPrefix       *string                     `yaml:"pathPrefix,omitempty"`
-	Query            map[string]*string          `yaml:"query,omitempty"`
-	DropBodyFields   *[]string                   `yaml:"dropBodyFields,omitempty"`
-	RenameBodyFields map[string]string           `yaml:"renameBodyFields,omitempty"`
+	StripHeaders     *[]string                    `yaml:"stripHeaders,omitempty"`
+	SetHeaders       map[string]string            `yaml:"setHeaders,omitempty"`
+	Path             *string                      `yaml:"path,omitempty"`
+	PathPrefix       *string                      `yaml:"pathPrefix,omitempty"`
+	Query            map[string]*string           `yaml:"query,omitempty"`
+	DropBodyFields   *[]string                    `yaml:"dropBodyFields,omitempty"`
+	RenameBodyFields map[string]string            `yaml:"renameBodyFields,omitempty"`
 	BodyRewrites     *[]transform.JSONRewriteSpec `yaml:"bodyRewrites,omitempty"`
-	SetBodyFields    map[string]any              `yaml:"setBodyFields,omitempty"`
+	SetBodyFields    map[string]any               `yaml:"setBodyFields,omitempty"`
 }
 
 type rawResponseTransformSpec struct {
@@ -357,6 +357,7 @@ func materializeModel(
 	}
 	capPatch := cloneCapabilitiesPatch(base.Capabilities)
 	var endpointsOverride *[]string
+	contextWindowExplicit := false
 
 	if hasCatalogModel {
 		if def.Tier != "" {
@@ -367,6 +368,7 @@ func materializeModel(
 		}
 		if def.ContextWindow > 0 {
 			ms.ContextWindow = def.ContextWindow
+			contextWindowExplicit = true
 		}
 		if def.MaxOutputTokens > 0 {
 			ms.MaxOutputTokens = def.MaxOutputTokens
@@ -384,9 +386,18 @@ func materializeModel(
 		}
 	}
 
-	applyRawModelOverride(ms, &capPatch, &endpointsOverride, catDefault)
-	applyRawModelOverride(ms, &capPatch, &endpointsOverride, catProvider)
-	applyRawModelOverride(ms, &capPatch, nil, user)
+	if applyRawModelOverride(ms, &capPatch, &endpointsOverride, catDefault) {
+		contextWindowExplicit = true
+	}
+	if applyRawModelOverride(ms, &capPatch, &endpointsOverride, catProvider) {
+		contextWindowExplicit = true
+	}
+	if applyRawModelOverride(ms, &capPatch, nil, user) {
+		contextWindowExplicit = true
+	}
+	if !contextWindowExplicit {
+		ms.contextWindowFallback = true
+	}
 
 	ms.Capabilities = materializeCapabilities(capPatch)
 
@@ -421,10 +432,11 @@ func applyRawModelOverride(
 	capPatch *provider.CapabilitiesPatch,
 	endpointsOverride **[]string,
 	override *rawModelSpec,
-) {
+) bool {
 	if override == nil {
-		return
+		return false
 	}
+	contextWindowSet := false
 	if override.Tier != "" {
 		ms.Tier = override.Tier
 	}
@@ -433,6 +445,7 @@ func applyRawModelOverride(
 	}
 	if override.ContextWindow > 0 {
 		ms.ContextWindow = override.ContextWindow
+		contextWindowSet = true
 	}
 	if override.MaxOutputTokens > 0 {
 		ms.MaxOutputTokens = override.MaxOutputTokens
@@ -448,9 +461,10 @@ func applyRawModelOverride(
 		cp := append([]string(nil), (*override.Endpoints)...)
 		*endpointsOverride = &cp
 	}
+	return contextWindowSet
 }
 
-func defaultTransformSpec() transform.Spec         { return transform.Spec{} }
+func defaultTransformSpec() transform.Spec                 { return transform.Spec{} }
 func defaultResponseTransformSpec() transform.ResponseSpec { return transform.ResponseSpec{} }
 
 func applyProviderCapabilitiesPatch(dst *provider.CapabilitiesPatch, src provider.CapabilitiesPatch) {

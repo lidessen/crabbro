@@ -441,6 +441,8 @@ type ModelSpec struct {
 	CacheTTL          string                 `yaml:"cacheTtl,omitempty" json:"cacheTtl,omitempty"`
 	Capabilities      Capabilities           `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
 	ExtraBody         map[string]any         `yaml:"extraBody,omitempty" json:"extraBody,omitempty"`
+
+	contextWindowFallback bool
 }
 
 // EffectiveTier returns the model tier, defaulting to strong.

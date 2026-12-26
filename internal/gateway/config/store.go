@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -346,6 +347,7 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 	sortRoutes(allRoutes)
 	sortRoutes(enabledRoutes)
 
+	s.warnContextWindowFallbacks(nextPlans, nextCatalog)
 	snap := &Snapshot{
 		Generation:    s.gen,
 		Plans:         enabledPlans,
@@ -361,6 +363,31 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 		s.OnChange(snap)
 	}
 	return diags, complete
+}
+
+func (s *Store) warnContextWindowFallbacks(plans map[string]*Plan, catalog *ModelCatalog) {
+	for _, id := range sortedKeys(plans) {
+		p := plans[id]
+		if p == nil || !p.IsEnabled() {
+			continue
+		}
+		for _, modelID := range sortedKeys(p.Models) {
+			ms := p.Models[modelID]
+			if ms == nil || !ms.contextWindowFallback {
+				continue
+			}
+			registered := false
+			if catalog != nil {
+				def, prov := catalog.lookup(p.Provider, modelID)
+				registered = def != nil || prov != nil
+			}
+			if registered {
+				log.Printf("gateway config warning: model %q on enabled plan %q has no contextWindow metadata in %s; falling back to default contextWindow %d (set contextWindow under models.yaml or in the plan model to avoid misrouting long-context requests)", modelID, p.ID, ModelsCatalogFile, provider.DefaultModelContextWindow)
+				continue
+			}
+			log.Printf("gateway config warning: model %q on enabled plan %q is not registered in %s; falling back to default contextWindow %d (add contextWindow metadata under models.yaml or in the plan model to avoid misrouting long-context requests)", modelID, p.ID, ModelsCatalogFile, provider.DefaultModelContextWindow)
+		}
+	}
 }
 
 func (s *Store) loadPlansLocked(catalog *ModelCatalog) (plans map[string]*Plan, broken []string, diags []shared.Diagnostic, complete bool) {

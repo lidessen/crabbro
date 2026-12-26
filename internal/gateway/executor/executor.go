@@ -125,11 +125,14 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 			errMsg = err.Error()
 		}
 		errKind := "gateway_routing_error"
-		if errors.Is(err, router.ErrWebSearchUnsupported) {
+		var contextErr *router.ContextWindowError
+		if errors.As(err, &contextErr) {
+			status = http.StatusBadRequest
+			errKind = ErrKindContextOverflow
+		} else if errors.Is(err, router.ErrWebSearchUnsupported) {
 			status = http.StatusBadRequest
 			errKind = "invalid_request_error"
-		}
-		if errors.Is(err, router.ErrCountTokensUnsupported) {
+		} else if errors.Is(err, router.ErrCountTokensUnsupported) {
 			status = http.StatusBadRequest
 			errKind = "invalid_request_error"
 		}
@@ -151,6 +154,10 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 			}
 			rec.Gateway.TurnPhase = sig.TurnPhase
 			rec.Gateway.SessionKey = secret.ScrubText(sig.SessionKey, siwcValues(snap, e.Secrets)...)
+		}
+		if contextErr != nil {
+			e.writeContextWindowError(w, rec, ingress.Protocol, contextErr, started)
+			return
 		}
 		e.writeFailure(w, rec, ingress.Protocol, status, errKind, errMsg, started)
 		return

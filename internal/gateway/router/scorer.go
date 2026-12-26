@@ -58,7 +58,20 @@ type Candidate struct {
 	Nav             *shared.NavCostBreakdown
 	Eligible        bool
 	RejectReason    string
+
+	rejectKind           rejectKind
+	estimatedInputTokens int
+	contextWindowLimit   int
 }
+
+type rejectKind uint8
+
+const (
+	rejectKindNone rejectKind = iota
+	rejectKindUnavailable
+	rejectKindContextWindow
+	rejectKindOther
+)
 
 // CodecTarget provides the minimal translation descriptor for a routed candidate.
 func (c Candidate) CodecTarget() (string, string, map[string]any) {
@@ -157,6 +170,32 @@ var ErrWebSearchUnsupported = errors.New("no target with Anthropic Web Search en
 
 // ErrCountTokensUnsupported indicates that the route has no Anthropic endpoint.
 var ErrCountTokensUnsupported = errors.New("no target with an Anthropic count_tokens endpoint")
+
+// ErrContextWindowExceeded indicates that every otherwise-usable candidate
+// on the route was rejected solely because the request exceeds that model's
+// configured contextWindow.
+var ErrContextWindowExceeded = errors.New("request exceeds model context window")
+
+// ContextWindowError describes a pure contextWindow routing rejection with
+// enough detail for protocol-specific client errors.
+type ContextWindowError struct {
+	RouteID              string
+	EstimatedInputTokens int
+	MaxContextWindow     int
+}
+
+func (e *ContextWindowError) Error() string {
+	if e == nil {
+		return ErrContextWindowExceeded.Error()
+	}
+	if e.EstimatedInputTokens > 0 && e.MaxContextWindow > 0 {
+		return fmt.Sprintf("no eligible targets for route %q: estimated %d input tokens exceeds model contextWindow %d", e.RouteID, e.EstimatedInputTokens, e.MaxContextWindow)
+	}
+	return fmt.Sprintf("no eligible targets for route %q: %s", e.RouteID, ErrContextWindowExceeded)
+}
+
+// Unwrap supports errors.Is(err, ErrContextWindowExceeded).
+func (e *ContextWindowError) Unwrap() error { return ErrContextWindowExceeded }
 
 // ResolveRoute resolves overrides, explicit matches, direct addresses, and fallback routes.
 func (r *Router) ResolveRoute(snap *config.Snapshot, sig Signals) (*config.Route, string, error) {
@@ -405,6 +444,8 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 			return c.EndpointProto == config.ProtocolAnthropic && c.ModelSpec.Capabilities.WebSearch
 		}) {
 			selectionErr = fmt.Errorf("%w on route %q", ErrWebSearchUnsupported, rt.ID)
+		} else if contextErr := contextWindowSelectionError(rt.ID, evaluated); contextErr != nil {
+			selectionErr = contextErr
 		} else if resolution == ResolutionDirect && len(evaluated) > 0 {
 			selectionErr = fmt.Errorf("no eligible targets for route %q: %s", rt.ID, evaluated[0].RejectReason)
 		}
@@ -668,6 +709,31 @@ func (r *Router) evaluateCandidatesWithSoftFallback(snap *config.Snapshot, rt *c
 	return r.evalTargets(snap, rt, sig, demandTier, warm, hasWarm, now, true)
 }
 
+// contextWindowSelectionError reports a pure contextWindow rejection when at
+// least one otherwise-usable candidate reached the contextWindow check and was
+// rejected solely for exceeding it. Candidates rejected earlier for
+// unavailability or another non-context reason do not mask that diagnosis.
+func contextWindowSelectionError(routeID string, evaluated []Candidate) *ContextWindowError {
+	var best *Candidate
+	for i := range evaluated {
+		c := &evaluated[i]
+		if c.rejectKind != rejectKindContextWindow {
+			continue
+		}
+		if best == nil || c.contextWindowLimit > best.contextWindowLimit {
+			best = c
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return &ContextWindowError{
+		RouteID:              routeID,
+		EstimatedInputTokens: best.estimatedInputTokens,
+		MaxContextWindow:     best.contextWindowLimit,
+	}
+}
+
 func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, allowSoftExhausted bool) []Candidate {
 	weights := effectiveWeights(rt.Policy)
 	out := make([]Candidate, 0, len(rt.Targets))
@@ -676,12 +742,14 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		cand := Candidate{Target: tgt}
 		if !tgt.IsEnabled() {
 			cand.RejectReason = "target disabled"
+			cand.rejectKind = rejectKindUnavailable
 			out = append(out, cand)
 			continue
 		}
 		plan := snap.Plans[tgt.Plan]
 		if plan == nil {
 			cand.RejectReason = "plan missing or disabled"
+			cand.rejectKind = rejectKindUnavailable
 			out = append(out, cand)
 			continue
 		}
@@ -690,6 +758,7 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		ms := plan.Models[tgt.Model]
 		if ms == nil {
 			cand.RejectReason = "model not declared on plan"
+			cand.rejectKind = rejectKindOther
 			out = append(out, cand)
 			continue
 		}
@@ -698,6 +767,7 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		epProto, ep, rej := chooseEndpoint(rt, plan, tgt, ms, sig.Protocol)
 		if rej != "" {
 			cand.RejectReason = rej
+			cand.rejectKind = rejectKindOther
 			out = append(out, cand)
 			continue
 		}
@@ -706,16 +776,19 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		cand.NativeProtocol = epProto == sig.Protocol
 		if sig.NeedAdvisorOutputLimit && epProto == config.ProtocolAnthropic && ms.MaxOutputTokens <= 0 {
 			cand.RejectReason = "Anthropic advisor model needs maxOutputTokens"
+			cand.rejectKind = rejectKindOther
 			out = append(out, cand)
 			continue
 		}
 		if sig.Operation == "count_tokens" && (epProto != config.ProtocolAnthropic || !ms.AllowsCountTokens()) {
 			cand.RejectReason = "model endpoint does not support Anthropic count_tokens"
+			cand.rejectKind = rejectKindOther
 			out = append(out, cand)
 			continue
 		}
 		if rej := checkWebSearch(sig, epProto, ms); rej != "" {
 			cand.RejectReason = rej
+			cand.rejectKind = rejectKindOther
 			out = append(out, cand)
 			continue
 		}
@@ -724,12 +797,14 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		cand.CredentialRef = ref
 		if r.Health.IsQuotaBlocked(plan.ID, ref) {
 			cand.RejectReason = "quota exhausted"
+			cand.rejectKind = rejectKindUnavailable
 			out = append(out, cand)
 			continue
 		}
 		if ref == "" || (r.Secrets != nil && !r.Secrets.Has(ref)) ||
 			(r.Health != nil && (r.Health.IsKeyDisabled(plan.ID, ref) || r.Health.IsKeyCooling(plan.ID, ref, now) || r.Health.IsKeyModelCooling(plan.ID, ref, tgt.Model, now))) {
 			cand.RejectReason = "no available credentials"
+			cand.rejectKind = rejectKindUnavailable
 			out = append(out, cand)
 			continue
 		}
@@ -743,6 +818,7 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			}
 			if remoteQuotaExhausted(q) {
 				cand.RejectReason = "quota exhausted"
+				cand.rejectKind = rejectKindUnavailable
 				out = append(out, cand)
 				continue
 			}
@@ -760,16 +836,19 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		if r.Health != nil {
 			if cool, until, scope := r.Health.IsPlanCooling(plan.ID, now); cool {
 				cand.RejectReason = fmt.Sprintf("plan cooling (%s until %s)", scope, until.Format(time.RFC3339))
+				cand.rejectKind = rejectKindUnavailable
 				out = append(out, cand)
 				continue
 			}
 			if r.Health.IsModelCooling(plan.ID, tgt.Model, now) {
 				cand.RejectReason = "plan+model cooling"
+				cand.rejectKind = rejectKindUnavailable
 				out = append(out, cand)
 				continue
 			}
 			if plan.Limits.Concurrency > 0 && r.Health.InFlight(plan.ID) >= plan.Limits.Concurrency {
 				cand.RejectReason = "concurrency limit reached"
+				cand.rejectKind = rejectKindUnavailable
 				out = append(out, cand)
 				continue
 			}
@@ -777,27 +856,26 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 
 		if len(tgt.WhenTier) > 0 && !containsStr(tgt.WhenTier, demandTier) {
 			cand.RejectReason = "whenTier mismatch"
+			cand.rejectKind = rejectKindOther
 			out = append(out, cand)
 			continue
 		}
 		inputTokens := sig.inputTokensForModel(tgt.Model)
 		if tgt.MinContextTokens > 0 && inputTokens < tgt.MinContextTokens {
 			cand.RejectReason = "below target minContextTokens"
+			cand.rejectKind = rejectKindOther
 			out = append(out, cand)
 			continue
 		}
 		if tgt.MaxContextTokens > 0 && inputTokens > tgt.MaxContextTokens {
 			cand.RejectReason = "exceeds target maxContextTokens"
-			out = append(out, cand)
-			continue
-		}
-		if ms.ContextWindow > 0 && inputTokens > ms.ContextWindow {
-			cand.RejectReason = "exceeds model contextWindow"
+			cand.rejectKind = rejectKindOther
 			out = append(out, cand)
 			continue
 		}
 		if rej := checkCapabilities(sig, ms); rej != "" {
 			cand.RejectReason = rej
+			cand.rejectKind = rejectKindOther
 			out = append(out, cand)
 			continue
 		}
@@ -808,11 +886,21 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 		}
 		if blockedHard {
 			cand.RejectReason = "hard quota window exhausted"
+			cand.rejectKind = rejectKindUnavailable
 			out = append(out, cand)
 			continue
 		}
 		if blockedSoft && !allowSoftExhausted {
 			cand.RejectReason = "soft quota window exhausted"
+			cand.rejectKind = rejectKindUnavailable
+			out = append(out, cand)
+			continue
+		}
+		if ms.ContextWindow > 0 && inputTokens > ms.ContextWindow {
+			cand.RejectReason = "exceeds model contextWindow"
+			cand.rejectKind = rejectKindContextWindow
+			cand.estimatedInputTokens = inputTokens
+			cand.contextWindowLimit = ms.ContextWindow
 			out = append(out, cand)
 			continue
 		}

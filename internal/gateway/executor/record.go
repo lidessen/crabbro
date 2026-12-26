@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -274,6 +275,51 @@ func (e *Executor) finalizeRecord(
 		e.Sink.Emit(shared.EventResponseCompleted, rec.ID, map[string]any{"status": status})
 	}
 	e.Sink.Complete(rec)
+}
+
+func contextWindowErrorPayload(proto string, ce *router.ContextWindowError) []byte {
+	detail := "request exceeds the model context window"
+	if ce != nil && ce.EstimatedInputTokens > 0 && ce.MaxContextWindow > 0 {
+		detail = fmt.Sprintf("estimated %d input tokens exceeds the maximum context length of %d tokens", ce.EstimatedInputTokens, ce.MaxContextWindow)
+	}
+	var body map[string]any
+	switch proto {
+	case config.ProtocolAnthropic:
+		body = map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type":    "invalid_request_error",
+				"message": "prompt is too long: " + detail,
+			},
+		}
+	case config.ProtocolGemini, config.ProtocolGeminiDecisions:
+		body = map[string]any{
+			"error": map[string]any{
+				"code":    http.StatusBadRequest,
+				"message": detail,
+				"status":  "INVALID_ARGUMENT",
+			},
+		}
+	default:
+		body = map[string]any{
+			"error": map[string]any{
+				"message": detail,
+				"type":    "invalid_request_error",
+				"param":   nil,
+				"code":    "context_length_exceeded",
+			},
+		}
+	}
+	payload, _ := json.Marshal(body)
+	return payload
+}
+
+func (e *Executor) writeContextWindowError(w http.ResponseWriter, rec *shared.Request, proto string, ce *router.ContextWindowError, started time.Time) {
+	payload := contextWindowErrorPayload(proto, ce)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = w.Write(payload)
+	e.finalizeRecord(rec, router.Candidate{}, nil, shared.TokenUsage{}, http.StatusBadRequest, w.Header(), payload, false, nil, started, "gateway")
 }
 
 func (e *Executor) writeFailure(w http.ResponseWriter, rec *shared.Request, proto string, status int, code, msg string, started time.Time) {
