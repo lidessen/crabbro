@@ -310,8 +310,8 @@ reads the token file itself.
 | `history prune` | Delete expired or overflow rows |
 | `mitm status\|enable\|disable\|cert\|install-ca\|uninstall-ca\|setup-claude` | MITM and CA |
 | `mitm allow\|deny list\|add\|remove` | Domain patterns |
-| `plugin install\|list\|inspect\|tools\|enable\|disable\|uninstall\|invoke\|instance\|host` | Manage Crabbro native plugins on the Bun host |
-| `opencode install <source> --trust\|list\|inspect\|enable\|disable\|uninstall\|models\|accounts` | Manage explicitly trusted OpenCode-compatible provider packages |
+| `plugin install\|list\|inspect\|tools\|enable\|disable\|uninstall\|invoke\|instance\|host` | Manage native and OpenCode-compatible plugins (`--format native\|opencode`; `list` also accepts `all`, default: `all`) |
+| `opencode install <source> --trust\|list\|inspect\|enable\|disable\|uninstall\|models\|accounts` | Manage explicitly trusted OpenCode-compatible provider packages (including `models` and `accounts`) |
 | `gateway auth providers\|login\|status\|logout` | Gateway and trusted OpenCode provider authentication |
 
 `requests list` filters: `--since` (request id, RFC3339, or a duration like `5m`),
@@ -468,20 +468,29 @@ Native plugin install requires a package directory with `bun.lock`,
 `bun.lockb`, or `package-lock.json` and runs Bun with `--ignore-scripts` in a
 staged atomic swap. Lifecycle scripts never run; symlinks and native `.node`
 addons are rejected (addons require the `native` permission, which forces
-`isolation: process`). Native commands:
+`isolation: process`). Unified plugin commands use `--format`:
 
 ```sh
-crabbro plugin install <path> [--enable]
-crabbro plugin list | inspect <id> | tools <id> | host
-crabbro plugin enable <id> | disable <id> | uninstall <id>
+crabbro plugin list [--format all|native|opencode] [--pretty]
+crabbro plugin inspect <id> [--format native|opencode] [--pretty]
+crabbro plugin install <source> [--format native|opencode] [--trust] [--enable=true] [--pretty]
+crabbro plugin enable <id> | disable <id> | uninstall <id> [--format native|opencode] [--pretty]
+crabbro plugin tools <id> | host
 crabbro plugin instance add <plugin> <instance> [--config <file>]
 crabbro plugin instance list|enable|disable|remove ...
 crabbro plugin invoke <plugin> <instance> <tool> [--arguments <json>]
 ```
 
+Default rules: `list` defaults to all formats; `install` defaults to `native`
+(OpenCode-compatible install uses `--format opencode --trust`); operations by ID
+(`inspect`, `enable`, `disable`, `uninstall`) auto-match across formats and ask
+for `--format native` or `--format opencode` if an ID is ambiguous. Pretty
+output uses the `Format:` header.
+
 OpenCode-compatible provider packages must be explicitly trusted:
 
 ```sh
+crabbro plugin install <source> --format opencode --trust [--enable=true]
 crabbro opencode install <source> --trust [--enable=true]
 crabbro opencode list | inspect <id> | models <provider-or-id> [--plan <plan-id>] [--refresh] | accounts
 crabbro opencode enable <id> | disable <id> | uninstall <id>
@@ -499,7 +508,7 @@ under `~/.crabbro/secrets/opencode-<provider>-<plan>-<8-hex-sha256>` and
 provisions/updates the gateway plan for that `--plan` ID with the provider's
 models. `gateway auth logout <plan-id>` deletes the stored credential,
 invalidates caches/host handles, and reloads the gateway; `opencode uninstall`
-and native `plugin uninstall` do not delete files from `~/.crabbro/secrets/` or
+and `plugin uninstall` do not delete files from `~/.crabbro/secrets/` or
 the gateway plan, so log out or remove the credential separately before
 removing a package.
 

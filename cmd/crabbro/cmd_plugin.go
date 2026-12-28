@@ -24,11 +24,28 @@ func cmdPluginTo(cfg *clientConfig, args []string, out io.Writer) error {
 	return cmdPluginToIO(cfg, args, out, os.Stderr)
 }
 
+const pluginUsage = `usage: crabbro plugin <install|list|inspect|tools|invoke|enable|disable|uninstall|instance|host>
+
+Commands:
+  plugin list [--format all|native|opencode] [--pretty]
+  plugin install <source> [--format native|opencode] [--trust] [--enable=true] [--pretty]
+  plugin inspect <id> [--format native|opencode] [--pretty]
+  plugin enable <id> [--format native|opencode] [--pretty]
+  plugin disable <id> [--format native|opencode] [--pretty]
+  plugin uninstall <id> [--format native|opencode] [--pretty]
+  plugin tools <id>
+  plugin invoke <plugin> <instance> <tool> --arguments <json>
+  plugin instance <add|list|enable|disable|remove> ...
+  plugin host`
+
 func cmdPluginToIO(cfg *clientConfig, args []string, out, errOut io.Writer) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro plugin <install|list|inspect|tools|invoke|enable|disable|uninstall|instance|host>")
+		return errors.New("usage: crabbro plugin <install|list|inspect|tools|invoke|enable|disable|uninstall|instance|host>")
 	}
 	switch args[0] {
+	case "help", "-h", "--help":
+		_, err := fmt.Fprintln(out, pluginUsage)
+		return err
 	case "list":
 		return pluginListUnified(cfg, args[1:], out)
 	case "install":
@@ -77,7 +94,7 @@ func flagVisited(fs *flag.FlagSet, name string) bool {
 	return visited
 }
 
-func pluginListTypeFilter(raw string) (string, error) {
+func pluginListFormatFilter(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "all":
 		return "", nil
@@ -86,14 +103,14 @@ func pluginListTypeFilter(raw string) (string, error) {
 	case "opencode":
 		return api.PluginInterfaceOpenCode, nil
 	default:
-		return "", fmt.Errorf("invalid --type %q: expected all, native, or opencode", raw)
+		return "", fmt.Errorf("invalid --format %q: expected all, native, or opencode", raw)
 	}
 }
 
 func pluginListUnified(cfg *clientConfig, args []string, out io.Writer) error {
-	const usage = "usage: crabbro plugin list [--type all|native|opencode] [--pretty]"
+	const usage = "usage: crabbro plugin list [--format all|native|opencode] [--pretty]"
 	fs := flag.NewFlagSet("plugin list", flag.ContinueOnError)
-	interfaceFilter := fs.String("type", "all", "Filter by type: all, native, or opencode")
+	formatFilter := fs.String("format", "all", "Filter by format: all, native, or opencode")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
 	if helped, err := parsePluginFlags(fs, usage, args, out); helped || err != nil {
 		return err
@@ -101,7 +118,7 @@ func pluginListUnified(cfg *clientConfig, args []string, out io.Writer) error {
 	if fs.NArg() != 0 {
 		return errors.New(usage)
 	}
-	filter, err := pluginListTypeFilter(*interfaceFilter)
+	filter, err := pluginListFormatFilter(*formatFilter)
 	if err != nil {
 		return err
 	}
@@ -167,7 +184,7 @@ func writeUnifiedPluginSummary(out io.Writer, item api.UnifiedPluginJSON) error 
 	if _, err := fmt.Fprintf(out, "Enabled: %t\n", item.Enabled); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(out, "Type: %s\n", item.InterfaceLabel); err != nil {
+	if _, err := fmt.Fprintf(out, "Format: %s\n", item.InterfaceLabel); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(out, "Source: %s\n", formatPluginSource(item.Source)); err != nil {
@@ -210,7 +227,7 @@ func writeUnifiedPluginDetail(out io.Writer, item api.UnifiedPluginJSON) error {
 	if _, err := fmt.Fprintf(out, "Enabled: %t\n", item.Enabled); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(out, "Type: %s\n", item.InterfaceLabel); err != nil {
+	if _, err := fmt.Fprintf(out, "Format: %s\n", item.InterfaceLabel); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintln(out, "Source:"); err != nil {
@@ -278,13 +295,13 @@ func matchUnifiedPlugins(items []api.UnifiedPluginJSON, id string) []api.Unified
 }
 
 func ambiguousPluginError(id, action string) error {
-	return fmt.Errorf("plugin %q is ambiguous across types (native and opencode); pass --type native or --type opencode to %s it", id, action)
+	return fmt.Errorf("plugin %q is ambiguous across formats (native and opencode); pass --format native or --format opencode to %s it", id, action)
 }
 
 func pluginInspectUnified(cfg *clientConfig, args []string, out io.Writer) error {
-	const usage = "usage: crabbro plugin inspect <id> [--type native|opencode] [--pretty]"
+	const usage = "usage: crabbro plugin inspect <id> [--format native|opencode] [--pretty]"
 	fs := flag.NewFlagSet("plugin inspect", flag.ContinueOnError)
-	interfaceFilter := fs.String("type", "", "Plugin type to inspect: native or opencode")
+	formatFilter := fs.String("format", "", "Plugin format to inspect: native or opencode")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
 	if helped, err := parsePluginFlags(fs, usage, args, out); helped || err != nil {
 		return err
@@ -293,9 +310,9 @@ func pluginInspectUnified(cfg *clientConfig, args []string, out io.Writer) error
 		return errors.New(usage)
 	}
 	filter := ""
-	if flagVisited(fs, "type") {
+	if flagVisited(fs, "format") {
 		var err error
-		filter, err = pluginInterfaceChoice(*interfaceFilter)
+		filter, err = pluginFormatChoice(*formatFilter)
 		if err != nil {
 			return err
 		}
@@ -308,7 +325,7 @@ func pluginInspectUnified(cfg *clientConfig, args []string, out io.Writer) error
 	matches := matchUnifiedPlugins(resp.Items, id)
 	if len(matches) == 0 {
 		if filter != "" {
-			return fmt.Errorf("plugin %q not found for type %s", id, filter)
+			return fmt.Errorf("plugin %q not found for format %s", id, filter)
 		}
 		return fmt.Errorf("plugin %q not found", id)
 	}
@@ -322,21 +339,21 @@ func pluginInspectUnified(cfg *clientConfig, args []string, out io.Writer) error
 	return writeUnifiedPluginDetail(out, item)
 }
 
-func pluginInterfaceChoice(raw string) (string, error) {
+func pluginFormatChoice(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "native":
 		return api.PluginInterfaceNative, nil
 	case "opencode":
 		return api.PluginInterfaceOpenCode, nil
 	default:
-		return "", fmt.Errorf("invalid --type %q: expected native or opencode", raw)
+		return "", fmt.Errorf("invalid --format %q: expected native or opencode", raw)
 	}
 }
 
 func pluginInstallUnified(cfg *clientConfig, args []string, out, errOut io.Writer) error {
-	const usage = "usage: crabbro plugin install <source> [--type native|opencode] [--trust] [--enable=true] [--pretty]"
+	const usage = "usage: crabbro plugin install <source> [--format native|opencode] [--trust] [--enable=true] [--pretty]"
 	fs := flag.NewFlagSet("plugin install", flag.ContinueOnError)
-	interfaceFlag := fs.String("type", "native", "Plugin type: native or opencode")
+	formatFlag := fs.String("format", "native", "Plugin format: native or opencode")
 	trust := fs.Bool("trust", false, "Confirm trust in an OpenCode compatible provider package")
 	enable := fs.Bool("enable", true, "Enable the package")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
@@ -346,7 +363,7 @@ func pluginInstallUnified(cfg *clientConfig, args []string, out, errOut io.Write
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
 		return errors.New(usage)
 	}
-	iface, err := pluginInterfaceChoice(*interfaceFlag)
+	iface, err := pluginFormatChoice(*formatFlag)
 	if err != nil {
 		return err
 	}
@@ -419,9 +436,9 @@ func writeIndentedRawJSON(out io.Writer, raw []byte) error {
 }
 
 func pluginSetEnabledUnified(cfg *clientConfig, action string, args []string, out io.Writer) error {
-	usage := fmt.Sprintf("usage: crabbro plugin %s <id> [--type native|opencode] [--pretty]", action)
+	usage := fmt.Sprintf("usage: crabbro plugin %s <id> [--format native|opencode] [--pretty]", action)
 	fs := flag.NewFlagSet("plugin "+action, flag.ContinueOnError)
-	interfaceFlag := fs.String("type", "", "Plugin type: native or opencode")
+	formatFlag := fs.String("format", "", "Plugin format: native or opencode")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
 	if helped, err := parsePluginFlags(fs, usage, args, out); helped || err != nil {
 		return err
@@ -429,13 +446,13 @@ func pluginSetEnabledUnified(cfg *clientConfig, action string, args []string, ou
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
 		return errors.New(usage)
 	}
-	if flagVisited(fs, "type") {
-		if _, err := pluginInterfaceChoice(*interfaceFlag); err != nil {
+	if flagVisited(fs, "format") {
+		if _, err := pluginFormatChoice(*formatFlag); err != nil {
 			return err
 		}
 	}
 	id := strings.TrimSpace(fs.Arg(0))
-	iface, resolvedID, err := resolvePluginMutationTarget(cfg, id, *interfaceFlag, action)
+	iface, resolvedID, err := resolvePluginMutationTarget(cfg, id, *formatFlag, action)
 	if err != nil {
 		return err
 	}
@@ -470,9 +487,9 @@ func pluginSetEnabledUnified(cfg *clientConfig, action string, args []string, ou
 }
 
 func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) error {
-	const usage = "usage: crabbro plugin uninstall <id> [--type native|opencode] [--pretty]"
+	const usage = "usage: crabbro plugin uninstall <id> [--format native|opencode] [--pretty]"
 	fs := flag.NewFlagSet("plugin uninstall", flag.ContinueOnError)
-	interfaceFlag := fs.String("type", "", "Plugin type: native or opencode")
+	formatFlag := fs.String("format", "", "Plugin format: native or opencode")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
 	if helped, err := parsePluginFlags(fs, usage, args, out); helped || err != nil {
 		return err
@@ -480,13 +497,13 @@ func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) err
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
 		return errors.New(usage)
 	}
-	if flagVisited(fs, "type") {
-		if _, err := pluginInterfaceChoice(*interfaceFlag); err != nil {
+	if flagVisited(fs, "format") {
+		if _, err := pluginFormatChoice(*formatFlag); err != nil {
 			return err
 		}
 	}
 	id := strings.TrimSpace(fs.Arg(0))
-	iface, resolvedID, err := resolvePluginMutationTarget(cfg, id, *interfaceFlag, "uninstall")
+	iface, resolvedID, err := resolvePluginMutationTarget(cfg, id, *formatFlag, "uninstall")
 	if err != nil {
 		return err
 	}
@@ -512,9 +529,9 @@ func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) err
 	return err
 }
 
-func resolvePluginMutationTarget(cfg *clientConfig, id, interfaceRaw, action string) (string, string, error) {
-	if strings.TrimSpace(interfaceRaw) != "" {
-		filter, err := pluginInterfaceChoice(interfaceRaw)
+func resolvePluginMutationTarget(cfg *clientConfig, id, formatRaw, action string) (string, string, error) {
+	if strings.TrimSpace(formatRaw) != "" {
+		filter, err := pluginFormatChoice(formatRaw)
 		if err != nil {
 			return "", "", err
 		}

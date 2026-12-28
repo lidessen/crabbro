@@ -23,7 +23,7 @@ optional `run` pipeline stage. Built-in names under `crabbro.*` are reserved.
 |---|---|---|
 | What does it extend? | Proxy hooks, middleware, `uses` capabilities, tools, and declared gateway provider specs | Gateway provider connectivity: base URL, models, auth/OAuth loader, request transport, optional model filter and usage hook |
 | Manifest shape | `package.json` with a `crabbro` block (`api`, `entry`, permissions, isolation, activation, match, optional provider declarations) | OpenCode v1 provider module (factory with `auth`, `config`, `provider` hooks as implemented by the supported subset) |
-| How is it managed? | `crabbro plugin ...` and `GET /v1/plugins` | `crabbro opencode ...`, `crabbro gateway auth ...`, and `/v1/opencode-providers` |
+| How is it managed? | `crabbro plugin ...` (default `native` on `install`, `all` on `list`, auto-match by ID) and `GET /v1/plugins` | `crabbro plugin ... --format opencode`, `crabbro opencode ...` (`models`/`accounts`), `crabbro gateway auth ...`, and `/v1/opencode-providers` |
 | Runtime and isolation | One lazy Bun host; each active plugin runs in a worker with the sandbox preload, or a child process when `isolation: process` or `native` is set | One isolated Bun subprocess per provider host; requests are forwarded through the plugin's fetch loader and account-scoped credential callbacks |
 | Trust model | Operator installs a package; manifest permissions are brokered by the daemon. Installing a package is a trust decision | Install requires explicit `--trust` / `trust: true`; the package may own OAuth access and provider traffic, so trust is explicit and non-default |
 | Installation source | Local package directory with a lockfile (`bun.lock`, `bun.lockb`, or `package-lock.json`) | Local directory, local `.tgz` tarball, or npm package specifier |
@@ -224,7 +224,7 @@ catalogs and invokes these through the host RPC.
 
 ### 4.2 Installing and enabling
 
-`crabbro plugin install <path> [--enable]` (enable defaults to true):
+`crabbro plugin install <path> [--format native] [--enable=true]` (default format is `native`; enable defaults to true):
 
 1. Requires a directory containing `package.json` and a lockfile:
    `bun.lock`, `bun.lockb`, or `package-lock.json`.
@@ -262,16 +262,16 @@ key, authorization, headers, and model fields before the Go decision route) and
 package name stamped by the host; a worker cannot gain another package's
 credential by claiming its name.
 
-### 4.4 Native plugin commands
+### 4.4 Unified plugin commands
 
 ```text
-crabbro plugin install <path> [--enable]
-crabbro plugin list
-crabbro plugin inspect <id>
+crabbro plugin list [--format all|native|opencode] [--pretty]
+crabbro plugin inspect <id> [--format native|opencode] [--pretty]
+crabbro plugin install <source> [--format native|opencode] [--trust] [--enable=true] [--pretty]
+crabbro plugin enable <id> [--format native|opencode] [--pretty]
+crabbro plugin disable <id> [--format native|opencode] [--pretty]
+crabbro plugin uninstall <id> [--format native|opencode] [--pretty]
 crabbro plugin tools <id>
-crabbro plugin enable <id>
-crabbro plugin disable <id>
-crabbro plugin uninstall <id>
 crabbro plugin invoke <plugin> <instance> <tool> [--arguments <json>]
 crabbro plugin instance add <plugin> <instance> [--config <file>]
 crabbro plugin instance list <plugin>
@@ -281,6 +281,10 @@ crabbro plugin instance remove <plugin> <instance>
 crabbro plugin host
 ```
 
+- `list` defaults to all formats (`all`) and accepts `--format all|native|opencode`.
+- `install` defaults to `native`; OpenCode-compatible install uses `--format opencode --trust`.
+- Operations by ID (`inspect`, `enable`, `disable`, `uninstall`) auto-match across formats and prompt for `--format native` or `--format opencode` if an ID is ambiguous.
+- `--pretty` output labels each plugin's format with `Format:`.
 - `list` and `host` do not start the host.
 - `inspect` and `tools` activate the plugin in order to query its catalogs.
 - `disable` terminates the plugin worker and removes its providers; `uninstall`
@@ -318,6 +322,7 @@ persisted in `trusted.json`; raw credentials are never persisted there.
 ### 5.2 Installing and explicitly trusting
 
 ```text
+crabbro plugin install <source> --format opencode --trust [--enable=true] [--pretty]
 crabbro opencode install <source> --trust [--enable=true] [--pretty]
 ```
 
@@ -354,6 +359,10 @@ crabbro opencode uninstall <id>
 crabbro opencode models <provider-or-id> [--plan <plan-id>] [--refresh] [--pretty]
 crabbro opencode accounts [--pretty]
 ```
+
+`list`, `inspect`, `install`, `enable`, `disable`, and `uninstall` are also
+available through the unified `crabbro plugin` CLI with `--format opencode`
+(or auto-match by ID for `inspect`, `enable`, `disable`, and `uninstall`).
 
 `<id>` resolves by package ID or provider ID where the store supports lookup
 (for example `inspect`, `models`, and auth targets accept either the package ID

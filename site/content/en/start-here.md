@@ -49,20 +49,20 @@ background updates. Both native plugins and OpenCode provider packages use this
 same managed runtime through `bunruntime.Ensure` and honor the same overrides.
 
 ```sh
-# Native plugins (private runtime, lockfile required, no lifecycle scripts)
-crabbro plugin install ./my-plugin [--enable]
+# Native plugins (default format for install; private runtime, lockfile required, no lifecycle scripts)
+crabbro plugin install ./my-plugin [--enable=true]
 crabbro plugin list
 crabbro plugin inspect my-plugin
 
 # OpenCode-compatible provider packages (explicit trust required)
-crabbro opencode install opencode-gemini-app --trust
-crabbro opencode list
+crabbro plugin install opencode-gemini-app --format opencode --trust
+crabbro plugin list --format opencode
 crabbro gateway auth login gemini-app --plan gemini-plan
 crabbro gateway auth status
 
 # Revoke access before uninstalling (uninstall does not delete stored credentials)
 crabbro gateway auth logout gemini-plan
-crabbro opencode uninstall gemini-app
+crabbro plugin uninstall gemini-app
 ```
 
 Native plugins store state in `~/.crabbro/plugins/` (with private

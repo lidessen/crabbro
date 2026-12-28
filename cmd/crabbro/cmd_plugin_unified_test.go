@@ -252,7 +252,7 @@ func TestPluginUnifiedListAndPretty(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := cmdPluginTo(cfg, []string{"list", "--type", "all"}, &out); err != nil {
+	if err := cmdPluginTo(cfg, []string{"list", "--format", "all"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || len(resp.Items) != 3 || len(resp.Plugins) != 2 {
@@ -260,7 +260,7 @@ func TestPluginUnifiedListAndPretty(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := cmdPluginTo(cfg, []string{"list", "--type", "native"}, &out); err != nil {
+	if err := cmdPluginTo(cfg, []string{"list", "--format", "native"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || len(resp.Items) != 2 || len(resp.Plugins) != 2 {
@@ -268,7 +268,7 @@ func TestPluginUnifiedListAndPretty(t *testing.T) {
 	}
 	listNativeReqs := m.matching(http.MethodGet, "/v1/plugins")
 	if got := listNativeReqs[len(listNativeReqs)-1].Query.Get("interface"); got != "native" {
-		t.Fatalf("list --type native HTTP query interface = %q, want %q", got, "native")
+		t.Fatalf("list --format native HTTP query interface = %q, want %q", got, "native")
 	}
 	for _, item := range resp.Items {
 		if item.Interface != api.PluginInterfaceNative || item.InterfaceLabel != "Crabbro native" {
@@ -277,7 +277,7 @@ func TestPluginUnifiedListAndPretty(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := cmdPluginTo(cfg, []string{"list", "--type", "opencode"}, &out); err != nil {
+	if err := cmdPluginTo(cfg, []string{"list", "--format", "opencode"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"plugins":[]`) {
@@ -295,13 +295,13 @@ func TestPluginUnifiedListAndPretty(t *testing.T) {
 		t.Fatal(err)
 	}
 	pretty := out.String()
-	if strings.Contains(pretty, "Interface:") {
-		t.Fatalf("pretty list must use Type header instead of Interface:\n%s", pretty)
+	if strings.Contains(pretty, "Interface:") || strings.Contains(pretty, "Type:") {
+		t.Fatalf("pretty list must use Format header instead of Interface/Type:\n%s", pretty)
 	}
 	for _, want := range []string{
 		"Name: Alpha Native",
-		"Type: Crabbro native",
-		"Type: OpenCode compatible",
+		"Format: Crabbro native",
+		"Format: OpenCode compatible",
 		"Source: GitHub (github:org/alpha)",
 		"Source: Local path (/opt/crabbro/beta)",
 		"Source: npm package (npm:opencode-gemini-app)",
@@ -326,9 +326,9 @@ func TestPluginUnifiedListAndPretty(t *testing.T) {
 	}
 
 	for _, bad := range []string{"", "bogus", "natives", "crabbro-native", "opencode-compatible"} {
-		err := cmdPluginTo(cfg, []string{"list", "--type", bad}, &bytes.Buffer{})
-		if err == nil || !strings.Contains(err.Error(), "--type") || !strings.Contains(err.Error(), "all, native, or opencode") {
-			t.Fatalf("list --type %q error = %v", bad, err)
+		err := cmdPluginTo(cfg, []string{"list", "--format", bad}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "--format") || !strings.Contains(err.Error(), "all, native, or opencode") {
+			t.Fatalf("list --format %q error = %v", bad, err)
 		}
 	}
 }
@@ -378,29 +378,29 @@ func TestPluginUnifiedInspectAndAmbiguity(t *testing.T) {
 	if err := cmdPluginTo(cfg, []string{"inspect", "native-alpha", "--pretty"}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out.String(), "Interface:") {
-		t.Fatalf("pretty inspect must use Type header instead of Interface:\n%s", out.String())
+	if strings.Contains(out.String(), "Interface:") || strings.Contains(out.String(), "Type:") {
+		t.Fatalf("pretty inspect must use Format header instead of Interface/Type:\n%s", out.String())
 	}
-	for _, want := range []string{"Type: Crabbro native", "Source:", "  Kind: github", "Trust:", "Access:", "  Account:", "  Requests:", "  Network:", "  Permissions:"} {
+	for _, want := range []string{"Format: Crabbro native", "Source:", "  Kind: github", "Trust:", "Access:", "  Account:", "  Requests:", "  Network:", "  Permissions:"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("pretty inspect missing %q:\n%s", want, out.String())
 		}
 	}
 
 	err := cmdPluginTo(cfg, []string{"inspect", "shared"}, &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "--type native") || !strings.Contains(err.Error(), "--type opencode") {
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "--format native") || !strings.Contains(err.Error(), "--format opencode") {
 		t.Fatalf("ambiguous inspect error = %v", err)
 	}
-	if err := cmdPluginTo(cfg, []string{"inspect", "--type", "native", "shared"}, &out); err != nil {
+	if err := cmdPluginTo(cfg, []string{"inspect", "--format", "native", "shared"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := cmdPluginTo(cfg, []string{"inspect", "--type", "opencode", "shared"}, &out); err != nil {
+	if err := cmdPluginTo(cfg, []string{"inspect", "--format", "opencode", "shared"}, &out); err != nil {
 		t.Fatal(err)
 	}
-	err = cmdPluginTo(cfg, []string{"inspect", "--type", "opencode", "missing"}, &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "for type opencode") {
-		t.Fatalf("missing typed inspect error = %v", err)
+	err = cmdPluginTo(cfg, []string{"inspect", "--format", "opencode", "missing"}, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "for format opencode") {
+		t.Fatalf("missing formatted inspect error = %v", err)
 	}
 }
 
@@ -408,7 +408,7 @@ func TestPluginUnifiedInstallNativeAndOpenCode(t *testing.T) {
 	m := newUnifiedPluginMockDaemon(t)
 	cfg := m.config()
 
-	// Default --type is native and keeps POST /v1/plugins behavior.
+	// Default --format is native and keeps POST /v1/plugins behavior.
 	var out bytes.Buffer
 	if err := cmdPluginTo(cfg, []string{"install", "/opt/plugins/new", "--enable=false"}, &out); err != nil {
 		t.Fatal(err)
@@ -423,7 +423,7 @@ func TestPluginUnifiedInstallNativeAndOpenCode(t *testing.T) {
 	// Missing --trust prints the complete pre-install disclosure to stderr and fails.
 	out.Reset()
 	var errOut bytes.Buffer
-	err := cmdPluginToIO(cfg, []string{"install", "npm:evil-provider", "--type", "opencode"}, &out, &errOut)
+	err := cmdPluginToIO(cfg, []string{"install", "npm:evil-provider", "--format", "opencode"}, &out, &errOut)
 	if err == nil || !strings.Contains(err.Error(), "--trust") {
 		t.Fatalf("untrusted opencode install error = %v", err)
 	}
@@ -446,10 +446,10 @@ func TestPluginUnifiedInstallNativeAndOpenCode(t *testing.T) {
 		t.Fatal("untrusted opencode install reached provider API")
 	}
 
-	// With --type opencode, --trust writes disclosure to stderr and pure JSON to stdout.
+	// With --format opencode, --trust writes disclosure to stderr and pure JSON to stdout.
 	out.Reset()
 	errOut.Reset()
-	if err := cmdPluginToIO(cfg, []string{"install", "--type", "opencode", "--trust", "npm:good-provider"}, &out, &errOut); err != nil {
+	if err := cmdPluginToIO(cfg, []string{"install", "--format", "opencode", "--trust", "npm:good-provider"}, &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(errOut.String(), "Access disclosure before installing") {
@@ -472,7 +472,7 @@ func TestPluginUnifiedInstallNativeAndOpenCode(t *testing.T) {
 	// Failing disclosure writer must abort BEFORE calling InstallOpenCodeProvider.
 	out.Reset()
 	writeErr := errors.New("stderr broken pipe")
-	err = cmdPluginToIO(cfg, []string{"install", "--type", "opencode", "--trust", "npm:abort-provider"}, &out, failingWriter{err: writeErr})
+	err = cmdPluginToIO(cfg, []string{"install", "--format", "opencode", "--trust", "npm:abort-provider"}, &out, failingWriter{err: writeErr})
 	if err == nil || !errors.Is(err, writeErr) {
 		t.Fatalf("expected disclosure write error, got %v", err)
 	}
@@ -483,7 +483,7 @@ func TestPluginUnifiedInstallNativeAndOpenCode(t *testing.T) {
 	// "--" end-of-options marker is preserved: the source may start with dashes.
 	out.Reset()
 	errOut.Reset()
-	if err := cmdPluginToIO(cfg, []string{"install", "--type", "opencode", "--trust", "--enable=false", "--", "--source-only"}, &out, &errOut); err != nil {
+	if err := cmdPluginToIO(cfg, []string{"install", "--format", "opencode", "--trust", "--enable=false", "--", "--source-only"}, &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.installBodies) != 2 || m.installBodies[1].Source != "--source-only" || m.installBodies[1].Enable == nil || *m.installBodies[1].Enable {
@@ -510,7 +510,7 @@ func TestPluginUnifiedEnableDisableUninstallAcrossInterfaces(t *testing.T) {
 		t.Fatal("native enable did not call native endpoint")
 	}
 	out.Reset()
-	if err := cmdPluginTo(cfg, []string{"disable", "--type", "native", "native-beta", "--pretty"}, &out); err != nil {
+	if err := cmdPluginTo(cfg, []string{"disable", "--format", "native", "native-beta", "--pretty"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.matching(http.MethodPost, "/v1/plugins/native-beta/disable")) != 1 || !strings.Contains(out.String(), "enabled=false") {
@@ -533,7 +533,7 @@ func TestPluginUnifiedEnableDisableUninstallAcrossInterfaces(t *testing.T) {
 		t.Fatal("opencode enable did not call opencode endpoint")
 	}
 	out.Reset()
-	if err := cmdPluginTo(cfg, []string{"disable", "--type", "opencode", "oc-gemini"}, &out); err != nil {
+	if err := cmdPluginTo(cfg, []string{"disable", "--format", "opencode", "oc-gemini"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.matching(http.MethodPost, "/v1/opencode-providers/oc-gemini/disable")) != 1 {
@@ -548,22 +548,22 @@ func TestPluginUnifiedEnableDisableUninstallAcrossInterfaces(t *testing.T) {
 	}
 
 	err := cmdPluginTo(cfg, []string{"enable", "shared"}, &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "--type") {
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "--format") {
 		t.Fatalf("ambiguous enable error = %v", err)
 	}
-	if err := cmdPluginTo(cfg, []string{"enable", "--type", "native", "shared"}, &bytes.Buffer{}); err != nil {
+	if err := cmdPluginTo(cfg, []string{"enable", "--format", "native", "shared"}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.matching(http.MethodPost, "/v1/plugins/shared/enable")) != 1 {
 		t.Fatal("explicit native shared enable missed native endpoint")
 	}
-	if err := cmdPluginTo(cfg, []string{"disable", "--type", "opencode", "shared"}, &bytes.Buffer{}); err != nil {
+	if err := cmdPluginTo(cfg, []string{"disable", "--format", "opencode", "shared"}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.matching(http.MethodPost, "/v1/opencode-providers/shared/disable")) != 1 {
 		t.Fatal("explicit opencode shared disable missed opencode endpoint")
 	}
-	if err := cmdPluginTo(cfg, []string{"uninstall", "--type", "native", "native-alpha"}, &bytes.Buffer{}); err != nil {
+	if err := cmdPluginTo(cfg, []string{"uninstall", "--format", "native", "native-alpha"}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.matching(http.MethodDelete, "/v1/plugins/native-alpha")) != 1 {
@@ -571,9 +571,22 @@ func TestPluginUnifiedEnableDisableUninstallAcrossInterfaces(t *testing.T) {
 	}
 }
 
-func TestPluginUnifiedTypeValidationHelpAndRejectsOldFlag(t *testing.T) {
+func TestPluginUnifiedFormatValidationHelpAndRejectsOldFlags(t *testing.T) {
 	m := newUnifiedPluginMockDaemon(t)
 	cfg := m.config()
+
+	var topHelp bytes.Buffer
+	if err := cmdPluginTo(cfg, []string{"--help"}, &topHelp); err != nil {
+		t.Fatalf("plugin --help failed: %v", err)
+	}
+	for _, stale := range []string{"--type", "--interface", "--native", "--opencode"} {
+		if strings.Contains(topHelp.String(), stale) {
+			t.Fatalf("plugin --help leaked stale flag %q:\n%s", stale, topHelp.String())
+		}
+	}
+	if !strings.Contains(topHelp.String(), "--format") {
+		t.Fatalf("plugin --help missing --format:\n%s", topHelp.String())
+	}
 
 	nonListSubcommands := [][]string{
 		{"inspect", "native-alpha"},
@@ -584,9 +597,9 @@ func TestPluginUnifiedTypeValidationHelpAndRejectsOldFlag(t *testing.T) {
 	}
 	for _, base := range nonListSubcommands {
 		for _, bad := range []string{"", "all", "bogus", "crabbro-native", "opencode-compatible"} {
-			args := append([]string{base[0], "--type", bad}, base[1:]...)
+			args := append([]string{base[0], "--format", bad}, base[1:]...)
 			err := cmdPluginTo(cfg, args, &bytes.Buffer{})
-			if err == nil || !strings.Contains(err.Error(), "--type") || !strings.Contains(err.Error(), "native or opencode") {
+			if err == nil || !strings.Contains(err.Error(), "--format") || !strings.Contains(err.Error(), "native or opencode") {
 				t.Fatalf("cmd %v error = %v", args, err)
 			}
 		}
@@ -605,17 +618,24 @@ func TestPluginUnifiedTypeValidationHelpAndRejectsOldFlag(t *testing.T) {
 		if err := cmdPluginTo(cfg, []string{base[0], "--help"}, &helpOut); err != nil {
 			t.Fatalf("%s --help failed: %v", base[0], err)
 		}
-		if !strings.Contains(helpOut.String(), "--type") || strings.Contains(helpOut.String(), "--interface") {
-			t.Fatalf("%s --help output = %q", base[0], helpOut.String())
+		if !strings.Contains(helpOut.String(), "--format") {
+			t.Fatalf("%s --help output missing --format = %q", base[0], helpOut.String())
+		}
+		for _, stale := range []string{"--type", "--interface", "--native", "--opencode"} {
+			if strings.Contains(helpOut.String(), stale) {
+				t.Fatalf("%s --help output leaked stale flag %q = %q", base[0], stale, helpOut.String())
+			}
 		}
 
-		for _, oldFlagArgs := range [][]string{
-			append([]string{base[0], "--interface", "native"}, base[1:]...),
-			append([]string{base[0], "--interface=opencode"}, base[1:]...),
-		} {
-			err := cmdPluginTo(cfg, oldFlagArgs, &bytes.Buffer{})
-			if err == nil || !strings.Contains(err.Error(), "--type") || strings.Contains(err.Error(), "--interface") {
-				t.Fatalf("old flag cmd %v must be rejected with --type usage, got: %v", oldFlagArgs, err)
+		for _, oldFlag := range []string{"--type", "--interface", "--native", "--opencode"} {
+			for _, oldFlagArgs := range [][]string{
+				append([]string{base[0], oldFlag, "native"}, base[1:]...),
+				append([]string{base[0], oldFlag + "=opencode"}, base[1:]...),
+			} {
+				err := cmdPluginTo(cfg, oldFlagArgs, &bytes.Buffer{})
+				if err == nil || !strings.Contains(err.Error(), "--format") || strings.Contains(err.Error(), oldFlag) {
+					t.Fatalf("old flag cmd %v must be rejected with --format usage, got: %v", oldFlagArgs, err)
+				}
 			}
 		}
 	}

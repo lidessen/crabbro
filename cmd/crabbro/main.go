@@ -127,9 +127,14 @@ Commands:
   sources list              List apps and pages the proxy has seen
   scope status              Show the session view filter
   scope pick|omit|off|on|reset|bypass
-  plugin list               List installed plugins (does not start a worker)
-  plugin install <path>     Install from a directory with package-lock.json
-  plugin inspect <id>       Read tools and uses (starts the worker)
+  plugin list [--format all|native|opencode] [--pretty]
+                            List installed plugins (does not start a worker)
+  plugin install <source> [--format native|opencode] [--trust] [--enable=true] [--pretty]
+                            Install a native or OpenCode-compatible plugin
+  plugin inspect <id> [--format native|opencode] [--pretty]
+                            Inspect a plugin (starts worker for native plugins)
+  plugin enable|disable|uninstall <id> [--format native|opencode] [--pretty]
+                            Manage an installed plugin
   plugin invoke <p> <i> <t> Call a tool
   opencode <install|list|inspect|enable|disable|uninstall|models|accounts>
                             Manage trusted OpenCode v1 providers
