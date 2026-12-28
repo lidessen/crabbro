@@ -11,6 +11,14 @@ import (
 	"github.com/lidessen/crabbro/pkg/api"
 )
 
+func evalBillingNav(plan *config.Plan, q *quota.RemoteQuota, now time.Time) navQuotaResult {
+	r := New(nil, nil, nil, nil)
+	if q != nil {
+		r.Quotas = quotaFixture{plan.ID: q}
+	}
+	return r.navQuotaEval(plan, "", 0, false, now)
+}
+
 func TestBillingQuotaAdjustmentAndNavPace(t *testing.T) {
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
@@ -18,8 +26,8 @@ func TestBillingQuotaAdjustmentAndNavPace(t *testing.T) {
 	if got := billingQuotaAdjustment(plain, nil, now); got != 0 {
 		t.Fatalf("unspecified plan adjustment = %v, want 0", got)
 	}
-	if p, s := applyBillingNavPace(plain, nil, 0, 0, now); p != 0 || s != 0 {
-		t.Fatalf("unspecified nav pace = (%v, %v), want (0, 0)", p, s)
+	if res := evalBillingNav(plain, nil, now); res.tollSec != 0 {
+		t.Fatalf("unspecified nav eval = %+v, want tollSec=0", res)
 	}
 
 	rollover := &config.Plan{ID: "roll", Billing: &api.PlanBilling{
@@ -30,8 +38,8 @@ func TestBillingQuotaAdjustmentAndNavPace(t *testing.T) {
 	if got := billingQuotaAdjustment(rollover, nil, now); got != 0 {
 		t.Fatalf("rollover adjustment = %v, want 0", got)
 	}
-	if p, s := applyBillingNavPace(rollover, nil, 0, 0, now); p != 0 || s != 0 {
-		t.Fatalf("rollover nav pace = (%v, %v), want (0, 0)", p, s)
+	if res := evalBillingNav(rollover, nil, now); res.tollSec != 0 {
+		t.Fatalf("rollover nav eval = %+v, want tollSec=0", res)
 	}
 
 	payg := &config.Plan{ID: "payg", Billing: &api.PlanBilling{
@@ -41,24 +49,24 @@ func TestBillingQuotaAdjustmentAndNavPace(t *testing.T) {
 	if got := billingQuotaAdjustment(payg, nil, now); got >= 0 {
 		t.Fatalf("pay-as-you-go adjustment = %v, want negative bias", got)
 	}
-	if p, s := applyBillingNavPace(payg, nil, 0, 0, now); p <= 0 || s != 0 {
-		t.Fatalf("pay-as-you-go nav pace = (%v, %v), want (pressure>0, spare=0)", p, s)
+	if res := evalBillingNav(payg, nil, now); res.tollSec <= 0 {
+		t.Fatalf("pay-as-you-go nav eval = %+v, want positive toll", res)
 	}
 
 	sub := &config.Plan{ID: "sub", Billing: &api.PlanBilling{Kind: api.BillingKindSubscription}}
 	if got := billingQuotaAdjustment(sub, nil, now); got <= 0 {
 		t.Fatalf("recurring subscription adjustment = %v, want positive bias", got)
 	}
-	if p, s := applyBillingNavPace(sub, nil, 0, 0, now); p != 0 || s <= 0 {
-		t.Fatalf("recurring subscription nav pace = (%v, %v), want (0, spare>0)", p, s)
+	if res := evalBillingNav(sub, nil, now); res.tollSec >= 0 {
+		t.Fatalf("recurring subscription nav eval = %+v, want rebate (tollSec<0)", res)
 	}
 	// Hot subscription must not receive recurring preference.
 	hotUsage := 97.0
 	if got := billingQuotaAdjustment(sub, &quota.RemoteQuota{UsagePct: &hotUsage}, now); got != 0 {
 		t.Fatalf("hot subscription adjustment = %v, want 0", got)
 	}
-	if p, s := applyBillingNavPace(sub, &quota.RemoteQuota{UsagePct: &hotUsage}, 0.7, 0, now); p != 0.7 || s != 0 {
-		t.Fatalf("hot subscription nav pace = (%v, %v), want (0.7, 0)", p, s)
+	if res := evalBillingNav(sub, &quota.RemoteQuota{UsagePct: &hotUsage}, now); res.tollSec <= 0 {
+		t.Fatalf("hot subscription nav eval = %+v, want positive toll", res)
 	}
 
 	pass := &config.Plan{ID: "pass", Billing: &api.PlanBilling{
@@ -184,8 +192,8 @@ func TestBillingExpiryMild30dBoundariesAndMonotonicity(t *testing.T) {
 		if got := billingQuotaAdjustment(pass, nil, now); got != 0 {
 			t.Fatalf("left=%v: billingQuotaAdjustment = %v, want 0", left, got)
 		}
-		if p, s := applyBillingNavPace(pass, nil, 0, 0, now); p != 0 || s != 0 {
-			t.Fatalf("left=%v: applyBillingNavPace = (%v, %v), want (0, 0)", left, p, s)
+		if res := evalBillingNav(pass, nil, now); res.tollSec != 0 {
+			t.Fatalf("left=%v: evalBillingNav = %+v, want tollSec=0", left, res)
 		}
 	}
 
@@ -194,7 +202,7 @@ func TestBillingExpiryMild30dBoundariesAndMonotonicity(t *testing.T) {
 		t.Fatalf("15d mild boost = %.15f, want %.15f", got, want)
 	}
 
-	// Monotonic non-decreasing as remaining time decreases, capped at existing
+	// Monotonic non-decreasing rebate as remaining time decreases, capped at
 	// per-plane ceilings, and continuous across the 30d and 24h boundaries.
 	sampleLefts := []time.Duration{
 		30 * 24 * time.Hour,
@@ -216,12 +224,12 @@ func TestBillingExpiryMild30dBoundariesAndMonotonicity(t *testing.T) {
 	}
 	prevMild := -1.0
 	prevScore := -1.0
-	prevSpare := -1.0
+	prevRebate := -1.0
 	for _, left := range sampleLefts {
 		now := expiry.Add(-left)
 		mild := billingExpiryMildBoost(expiry, now)
 		score := billingQuotaAdjustment(pass, nil, now)
-		_, spare := applyBillingNavPace(pass, nil, 0, 0, now)
+		rebate := -evalBillingNav(pass, nil, now).tollSec
 
 		if mild < prevMild {
 			t.Fatalf("mild boost not monotonic at left=%v: %v < %v", left, mild, prevMild)
@@ -235,13 +243,13 @@ func TestBillingExpiryMild30dBoundariesAndMonotonicity(t *testing.T) {
 		if score > expiryBoostMax {
 			t.Fatalf("billingQuotaAdjustment exceeds cap at left=%v: %v > %v", left, score, expiryBoostMax)
 		}
-		if spare < prevSpare {
-			t.Fatalf("applyBillingNavPace spare not monotonic at left=%v: %v < %v", left, spare, prevSpare)
+		if rebate < prevRebate-1e-12 {
+			t.Fatalf("nav rebate not monotonic at left=%v: %v < %v", left, rebate, prevRebate)
 		}
-		if spare > navExpiryBoostMax {
-			t.Fatalf("applyBillingNavPace spare exceeds cap at left=%v: %v > %v", left, spare, navExpiryBoostMax)
+		if rebate > navQuotaRebateCapFast+1e-12 {
+			t.Fatalf("nav rebate exceeds cap at left=%v: %v > %v", left, rebate, navQuotaRebateCapFast)
 		}
-		prevMild, prevScore, prevSpare = mild, score, spare
+		prevMild, prevScore, prevRebate = mild, score, rebate
 	}
 
 	// Continuity around 30d and 24h transitions (1s steps).
@@ -255,11 +263,11 @@ func TestBillingExpiryMild30dBoundariesAndMonotonicity(t *testing.T) {
 	if math.Abs(score24h-score24hPlus) > 1e-6 || math.Abs(score24hMinus-score24h) > 5e-6 {
 		t.Fatalf("24h discontinuity in score: plus=%.10f exact=%.10f minus=%.10f", score24hPlus, score24h, score24hMinus)
 	}
-	_, spare24hPlus := applyBillingNavPace(pass, nil, 0, 0, expiry.Add(-(24*time.Hour + time.Second)))
-	_, spare24h := applyBillingNavPace(pass, nil, 0, 0, expiry.Add(-24*time.Hour))
-	_, spare24hMinus := applyBillingNavPace(pass, nil, 0, 0, expiry.Add(-(24*time.Hour - time.Second)))
-	if math.Abs(spare24h-spare24hPlus) > 1e-6 || math.Abs(spare24hMinus-spare24h) > 1.5e-5 {
-		t.Fatalf("24h discontinuity in nav spare: plus=%.10f exact=%.10f minus=%.10f", spare24hPlus, spare24h, spare24hMinus)
+	rebate24hPlus := -evalBillingNav(pass, nil, expiry.Add(-(24*time.Hour + time.Second))).tollSec
+	rebate24h := -evalBillingNav(pass, nil, expiry.Add(-24*time.Hour)).tollSec
+	rebate24hMinus := -evalBillingNav(pass, nil, expiry.Add(-(24*time.Hour - time.Second))).tollSec
+	if math.Abs(rebate24h-rebate24hPlus) > 1e-4 || math.Abs(rebate24hMinus-rebate24h) > 1e-4 {
+		t.Fatalf("24h discontinuity in nav rebate: plus=%.10f exact=%.10f minus=%.10f", rebate24hPlus, rebate24h, rebate24hMinus)
 	}
 
 	// Near-zero remaining time converges to baseline ceilings.
@@ -267,8 +275,8 @@ func TestBillingExpiryMild30dBoundariesAndMonotonicity(t *testing.T) {
 	if got := billingQuotaAdjustment(pass, nil, nearZero); got != expiryBoostMax {
 		t.Fatalf("t->0+ score = %.15f, want %.15f", got, expiryBoostMax)
 	}
-	if _, spare := applyBillingNavPace(pass, nil, 0, 0, nearZero); spare != navExpiryBoostMax {
-		t.Fatalf("t->0+ nav spare = %.15f, want %.15f", spare, navExpiryBoostMax)
+	if rebate := -evalBillingNav(pass, nil, nearZero).tollSec; math.Abs(rebate-navQuotaRebateCapFast) > 1e-9 {
+		t.Fatalf("t->0+ nav rebate = %.15f, want %.15f", rebate, navQuotaRebateCapFast)
 	}
 	if got := billingExpiryMildBoost(expiry, nearZero); math.Abs(got-billingExpiryMildMax) > 1e-9 {
 		t.Fatalf("t->0+ mild boost = %.15f, want %.15f", got, billingExpiryMildMax)
@@ -283,34 +291,33 @@ func TestBillingCreditRecurringCombination(t *testing.T) {
 		ExpiresAt: expiry.Format(time.RFC3339),
 	}}
 
-	// Outside 30d: recurring bias/floor only.
+	// Outside 30d: recurring bias/rebate floor only.
 	nowFar := expiry.Add(-31 * 24 * time.Hour)
 	if got := billingQuotaAdjustment(creditRecurring, nil, nowFar); got != billingRecurringScoreBias {
 		t.Fatalf("credit+recurring 31d score = %v, want %v", got, billingRecurringScoreBias)
 	}
-	if p, s := applyBillingNavPace(creditRecurring, nil, 0, 0, nowFar); p != 0 || s != navBillingRecurringSpareFloor {
-		t.Fatalf("credit+recurring 31d nav = (%v, %v), want (0, %v)", p, s, navBillingRecurringSpareFloor)
+	if res := evalBillingNav(creditRecurring, nil, nowFar); math.Abs(res.tollSec+navBillingRecurRebateSec) > 1e-9 {
+		t.Fatalf("credit+recurring 31d nav = %+v, want tollSec=-%v", res, navBillingRecurRebateSec)
 	}
 
-	// At 15d: mild30d (0.025) is below recurring bias (0.05) and floor (0.10).
+	// At 15d: log expiry rebate (-ln(2) ~= -0.69s) already exceeds recurring floor (-0.3s).
 	now15d := expiry.Add(-15 * 24 * time.Hour)
 	if got := billingQuotaAdjustment(creditRecurring, nil, now15d); got != billingRecurringScoreBias {
 		t.Fatalf("credit+recurring 15d score = %v, want %v", got, billingRecurringScoreBias)
 	}
-	if p, s := applyBillingNavPace(creditRecurring, nil, 0, 0, now15d); p != 0 || s != navBillingRecurringSpareFloor {
-		t.Fatalf("credit+recurring 15d nav = (%v, %v), want (0, %v)", p, s, navBillingRecurringSpareFloor)
+	if res := evalBillingNav(creditRecurring, nil, now15d); res.tollSec >= -navBillingRecurRebateSec {
+		t.Fatalf("credit+recurring 15d nav = %+v, want stronger rebate than -%v", res, navBillingRecurRebateSec)
 	}
 
-	// Inside 24h: combined sprint24h + mild30d overtakes recurring bias and floor.
+	// Inside 24h: expiry sprint overtakes recurring bias and floor strongly.
 	now23h := expiry.Add(-23 * time.Hour)
 	wantScore := min(expiryBoostMax, expiryBoostMax*expiryTimeFactor(expiry, now23h, expiryBoostHorizon)+billingExpiryMildBoost(expiry, now23h))
 	if got := billingQuotaAdjustment(creditRecurring, nil, now23h); got != wantScore || got <= billingRecurringScoreBias {
 		t.Fatalf("credit+recurring 23h score = %.15f, want %.15f (> %v)", got, wantScore, billingRecurringScoreBias)
 	}
 	now20h := expiry.Add(-20 * time.Hour)
-	wantSpare := min(navExpiryBoostMax, expiryTimeFactor(expiry, now20h, navExpiryHorizon)+billingExpiryMildBoost(expiry, now20h))
-	if p, s := applyBillingNavPace(creditRecurring, nil, 0, 0, now20h); p != 0 || s != wantSpare || s <= navBillingRecurringSpareFloor {
-		t.Fatalf("credit+recurring 20h nav = (%v, %.15f), want (0, %.15f > %v)", p, s, wantSpare, navBillingRecurringSpareFloor)
+	if res := evalBillingNav(creditRecurring, nil, now20h); res.tollSec >= -2.0 {
+		t.Fatalf("credit+recurring 20h nav = %+v, want strong expiry rebate", res)
 	}
 
 	// Past expiry: falls back to recurring bias/floor unchanged.
@@ -318,8 +325,8 @@ func TestBillingCreditRecurringCombination(t *testing.T) {
 	if got := billingQuotaAdjustment(creditRecurring, nil, nowPast); got != billingRecurringScoreBias {
 		t.Fatalf("credit+recurring past score = %v, want %v", got, billingRecurringScoreBias)
 	}
-	if p, s := applyBillingNavPace(creditRecurring, nil, 0, 0, nowPast); p != 0 || s != navBillingRecurringSpareFloor {
-		t.Fatalf("credit+recurring past nav = (%v, %v), want (0, %v)", p, s, navBillingRecurringSpareFloor)
+	if res := evalBillingNav(creditRecurring, nil, nowPast); math.Abs(res.tollSec+navBillingRecurRebateSec) > 1e-9 {
+		t.Fatalf("credit+recurring past nav = %+v, want tollSec=-%v", res, navBillingRecurRebateSec)
 	}
 }
 
@@ -346,21 +353,21 @@ func TestBillingMild30dZeroImpactOnMeteredRolloverAndUnspecified(t *testing.T) {
 		if got := billingQuotaAdjustment(plain, nil, now); got != 0 {
 			t.Fatalf("left=%v plain score = %v, want 0", left, got)
 		}
-		if p, s := applyBillingNavPace(plain, nil, 0.1, 0.3, now); p != 0.1 || s != 0.3 {
-			t.Fatalf("left=%v plain nav = (%v, %v), want (0.1, 0.3)", left, p, s)
+		if res := evalBillingNav(plain, nil, now); res.tollSec != 0 {
+			t.Fatalf("left=%v plain nav = %+v, want tollSec=0", left, res)
 		}
 		if got := billingQuotaAdjustment(rollover, nil, now); got != 0 {
 			t.Fatalf("left=%v rollover score = %v, want 0", left, got)
 		}
-		if p, s := applyBillingNavPace(rollover, nil, 0.1, 0.3, now); p != 0.1 || s != 0.3 {
-			t.Fatalf("left=%v rollover nav = (%v, %v), want (0.1, 0.3)", left, p, s)
+		if res := evalBillingNav(rollover, nil, now); res.tollSec != 0 {
+			t.Fatalf("left=%v rollover nav = %+v, want tollSec=0", left, res)
 		}
 		for _, m := range []*config.Plan{metered, payg} {
 			if got := billingQuotaAdjustment(m, nil, now); got != billingMeteredScoreBias {
 				t.Fatalf("left=%v %s score = %v, want %v", left, m.ID, got, billingMeteredScoreBias)
 			}
-			if p, s := applyBillingNavPace(m, nil, 0, 0.3, now); p != navBillingMeteredPressureFloor || s != 0.3 {
-				t.Fatalf("left=%v %s nav = (%v, %v), want (%v, 0.3)", left, m.ID, p, s, navBillingMeteredPressureFloor)
+			if res := evalBillingNav(m, nil, now); res.tollSec != navBillingMeteredTollSec {
+				t.Fatalf("left=%v %s nav = %+v, want tollSec=%v", left, m.ID, res, navBillingMeteredTollSec)
 			}
 		}
 	}
@@ -378,17 +385,22 @@ func TestNavBillingExpiryThresholdUnchangedAndNoScoreThreshold(t *testing.T) {
 	belowThreshold := 90.1 // remaining = 0.099 (below navExpiryMinRemaining)
 	lowRemaining := 95.0   // remaining = 0.05 (below navExpiryMinRemaining)
 
-	for _, left := range []time.Duration{15 * 24 * time.Hour, 12 * time.Hour, time.Second} {
+	for _, left := range []time.Duration{12 * time.Hour, time.Second} {
 		now := expiry.Add(-left)
-		wantCombinedNav := min(navExpiryBoostMax, expiryTimeFactor(expiry, now, navExpiryHorizon)+billingExpiryMildBoost(expiry, now))
-		if p, s := applyBillingNavPace(pass, &quota.RemoteQuota{UsagePct: &atThreshold}, 0, 0, now); p != 0 || s != wantCombinedNav*0.10 {
-			t.Fatalf("left=%v at 10%% nav = (%v, %.15f), want (0, %.15f)", left, p, s, wantCombinedNav*0.10)
+		// With ExpiresAt on the remote quota window too, at 10% remaining and
+		// <=12h left (tau <= 0.017), r/tau >= 6 -> earns expiry rebate.
+		qAt := &quota.RemoteQuota{UsagePct: &atThreshold, ExpiresAt: &expiry}
+		if res := evalBillingNav(pass, qAt, now); res.tollSec >= 0 {
+			t.Fatalf("left=%v at 10%% nav = %+v, want expiry rebate", left, res)
 		}
-		if p, s := applyBillingNavPace(pass, &quota.RemoteQuota{UsagePct: &belowThreshold}, 0, 0, now); p != 0 || s != 0 {
-			t.Fatalf("left=%v below 10%% nav = (%v, %v), want (0, 0)", left, p, s)
+		// Below 10% remaining must never earn an expiry rebate.
+		qBelow := &quota.RemoteQuota{UsagePct: &belowThreshold, ExpiresAt: &expiry}
+		if res := evalBillingNav(pass, qBelow, now); res.tollSec < 0 {
+			t.Fatalf("left=%v below 10%% nav = %+v, must not earn rebate", left, res)
 		}
-		if p, s := applyBillingNavPace(pass, &quota.RemoteQuota{UsagePct: &lowRemaining}, 0, 0.25, now); p != 0 || s != 0.25 {
-			t.Fatalf("left=%v at 5%% nav preserved spare = (%v, %v), want (0, 0.25)", left, p, s)
+		qLow := &quota.RemoteQuota{UsagePct: &lowRemaining, ExpiresAt: &expiry}
+		if res := evalBillingNav(pass, qLow, now); res.tollSec < 0 {
+			t.Fatalf("left=%v at 5%% nav = %+v, must not earn rebate", left, res)
 		}
 
 		// quota_score.go has no 10% threshold and scales linearly by remainingUsableRatio.

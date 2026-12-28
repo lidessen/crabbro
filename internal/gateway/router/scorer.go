@@ -633,10 +633,10 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 			return eligible[i].Target.Priority < eligible[j].Target.Priority
 		}
 		if navRank {
-			iEmergency := isEmergencyFallbackTarget(eligible[i].Target)
-			jEmergency := isEmergencyFallbackTarget(eligible[j].Target)
-			if iEmergency != jEmergency {
-				return !iEmergency
+			iBand := navCandidateBand(eligible[i])
+			jBand := navCandidateBand(eligible[j])
+			if iBand != jBand {
+				return iBand < jBand
 			}
 			if eligible[i].Nav != nil && eligible[j].Nav != nil &&
 				math.Abs(eligible[i].Nav.TotalCostSec-eligible[j].Nav.TotalCostSec) > 1e-9 {
@@ -1160,8 +1160,24 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 	}
 	// Navigation cost breakdowns ride along on every eligible candidate for
 	// explainability; balanced routes additionally rank by TotalCostSec.
-	r.computeNavCosts(out, rt, sig, demandTier, warm, hasWarm, now)
+	r.computeNavCosts(snap, out, rt, sig, demandTier, warm, hasWarm, now)
 	return out
+}
+
+// navCandidateBand partitions balanced-route candidates into three ordered bands:
+//   - Band 0: regular healthy targets (priority < 150, above trunk-reservation floor)
+//   - Band 1: reserved-overflow targets (priority < 150, at/below reservation floor R;
+//     soft cutoff so higher-priority routes keep their headroom while healthy Band 0
+//     pools exist, yet still rescue traffic before metered emergency anchors)
+//   - Band 2: emergency fallback targets (priority >= 150)
+func navCandidateBand(c Candidate) int {
+	if isEmergencyFallbackTarget(c.Target) {
+		return 2
+	}
+	if c.Nav != nil && c.Nav.ReservedOverflow {
+		return 1
+	}
+	return 0
 }
 
 // Compare only eligible peers. Unknown measurements are neutral. Fade both

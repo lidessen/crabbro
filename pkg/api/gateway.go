@@ -52,6 +52,9 @@ type NavCostBreakdown struct {
 	TierGuardSec     float64 `json:"tierGuardSec"`
 	ReservationSec   float64 `json:"reservationSec"`
 	TotalCostSec     float64 `json:"totalCostSec"`
+	PaceRatio        float64 `json:"paceRatio,omitempty"`
+	ReservePct       float64 `json:"reservePct,omitempty"`
+	ReservedOverflow bool    `json:"reservedOverflow,omitempty"`
 }
 
 // CandidateScores records the multi-objective utility breakdown for one target.
@@ -160,6 +163,8 @@ type GatewayWindowUsage struct {
 	MaxTokens      int64   `json:"maxTokens,omitempty"`
 	UsedRequests   int64   `json:"usedRequests"`
 	MaxRequests    int64   `json:"maxRequests,omitempty"`
+	UsedUSD        float64 `json:"usedUsd,omitempty"`
+	MaxUSD         float64 `json:"maxUsd,omitempty"`
 	RemainingRatio float64 `json:"remainingRatio"`
 	TimeLeftRatio  float64 `json:"timeLeftRatio"`
 	Surplus        float64 `json:"surplus"`
@@ -318,6 +323,7 @@ type GatewayPlanNavLane struct {
 	BaseETASec      float64 `json:"baseEtaSec"`
 	QueueSec        float64 `json:"queueSec,omitempty"`
 	QuotaTollSec    float64 `json:"quotaTollSec,omitempty"`
+	PaceRatio       float64 `json:"paceRatio,omitempty"`
 	IncidentSec     float64 `json:"incidentSec,omitempty"`
 	TotalCostSec    float64 `json:"totalCostSec"`
 }

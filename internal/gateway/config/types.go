@@ -378,22 +378,68 @@ func (a AutoResetSpec) MinIntervalDuration() time.Duration {
 	return 5 * time.Minute
 }
 
-// LimitsSpec configures rate and rolling-window budgets for a plan.
+// LimitsSpec configures rate, trunk-reservation, and rolling-window budgets for a plan.
 type LimitsSpec struct {
 	RPM         int          `yaml:"rpm,omitempty" json:"rpm,omitempty"`
 	TPM         int          `yaml:"tpm,omitempty" json:"tpm,omitempty"`
 	Concurrency int          `yaml:"concurrency,omitempty" json:"concurrency,omitempty"`
+	ReservePct  *float64     `yaml:"reservePct,omitempty" json:"reservePct,omitempty"`
 	Windows     []WindowSpec `yaml:"windows,omitempty" json:"windows,omitempty"`
+}
+
+// TokenPricing converts token usage into USD for local maxUsd quota windows.
+type TokenPricing struct {
+	InputPerMillion      float64 `yaml:"inputPerMillion,omitempty" json:"inputPerMillion,omitempty"`
+	OutputPerMillion     float64 `yaml:"outputPerMillion,omitempty" json:"outputPerMillion,omitempty"`
+	CacheReadPerMillion  float64 `yaml:"cacheReadPerMillion,omitempty" json:"cacheReadPerMillion,omitempty"`
+	CacheWritePerMillion float64 `yaml:"cacheWritePerMillion,omitempty" json:"cacheWritePerMillion,omitempty"`
+	ReasoningPerMillion  float64 `yaml:"reasoningPerMillion,omitempty" json:"reasoningPerMillion,omitempty"`
+}
+
+// Cost computes the USD cost of usage under this pricing table.
+func (p *TokenPricing) Cost(usage shared.TokenUsage) float64 {
+	if p == nil {
+		return 0
+	}
+	const million = 1_000_000.0
+	return (float64(usage.InputTokens)*p.InputPerMillion +
+		float64(usage.OutputTokens)*p.OutputPerMillion +
+		float64(usage.CacheReadTokens)*p.CacheReadPerMillion +
+		float64(usage.CacheWriteTokens)*p.CacheWritePerMillion +
+		float64(usage.ReasoningTokens)*p.ReasoningPerMillion) / million
+}
+
+// HasPositiveRate reports whether at least one token pricing rate is strictly positive.
+func (p *TokenPricing) HasPositiveRate() bool {
+	if p == nil {
+		return false
+	}
+	return p.InputPerMillion > 0 ||
+		p.OutputPerMillion > 0 ||
+		p.CacheReadPerMillion > 0 ||
+		p.CacheWritePerMillion > 0 ||
+		p.ReasoningPerMillion > 0
+}
+
+// Clone returns a shallow copy of p, or nil when p is nil.
+func (p *TokenPricing) Clone() *TokenPricing {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
 }
 
 // WindowSpec configures one rolling or fixed quota window.
 type WindowSpec struct {
-	Name          string `yaml:"name,omitempty" json:"name,omitempty"`
-	Duration      string `yaml:"duration" json:"duration"`
-	MaxTokens     int64  `yaml:"maxTokens,omitempty" json:"maxTokens,omitempty"`
-	MaxRequests   int64  `yaml:"maxRequests,omitempty" json:"maxRequests,omitempty"`
-	ResetSchedule string `yaml:"resetSchedule,omitempty" json:"resetSchedule,omitempty"`
-	Mode          string `yaml:"mode,omitempty" json:"mode,omitempty"`
+	Name          string        `yaml:"name,omitempty" json:"name,omitempty"`
+	Duration      string        `yaml:"duration" json:"duration"`
+	MaxTokens     int64         `yaml:"maxTokens,omitempty" json:"maxTokens,omitempty"`
+	MaxRequests   int64         `yaml:"maxRequests,omitempty" json:"maxRequests,omitempty"`
+	MaxUSD        float64       `yaml:"maxUsd,omitempty" json:"maxUsd,omitempty"`
+	Pricing       *TokenPricing `yaml:"pricing,omitempty" json:"pricing,omitempty"`
+	ResetSchedule string        `yaml:"resetSchedule,omitempty" json:"resetSchedule,omitempty"`
+	Mode          string        `yaml:"mode,omitempty" json:"mode,omitempty"`
 }
 
 // DurationVal parses Duration or returns 0 on error.
@@ -439,6 +485,7 @@ type ModelSpec struct {
 	ContextWindow     int                    `yaml:"contextWindow,omitempty" json:"contextWindow,omitempty"`
 	MaxOutputTokens   int                    `yaml:"maxOutputTokens,omitempty" json:"maxOutputTokens,omitempty"`
 	CacheTTL          string                 `yaml:"cacheTtl,omitempty" json:"cacheTtl,omitempty"`
+	Pricing           *TokenPricing          `yaml:"pricing,omitempty" json:"pricing,omitempty"`
 	Capabilities      Capabilities           `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
 	ExtraBody         map[string]any         `yaml:"extraBody,omitempty" json:"extraBody,omitempty"`
 
@@ -650,6 +697,7 @@ type Target struct {
 	Priority         int      `yaml:"priority,omitempty" json:"priority,omitempty"`
 	Weight           float64  `yaml:"weight,omitempty" json:"weight,omitempty"`
 	Enabled          *bool    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	MinRemainingPct  *float64 `yaml:"minRemainingPct,omitempty" json:"minRemainingPct,omitempty"`
 	MinContextTokens int      `yaml:"minContextTokens,omitempty" json:"minContextTokens,omitempty"`
 	MaxContextTokens int      `yaml:"maxContextTokens,omitempty" json:"maxContextTokens,omitempty"`
 	WhenTier         []string `yaml:"whenTier,omitempty" json:"whenTier,omitempty"`

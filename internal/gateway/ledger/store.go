@@ -217,6 +217,44 @@ WHERE plan_id = ? AND ts >= ?`,
 	return requests, tokens, err
 }
 
+// WindowTokenUsageByModel returns per-model summed token breakdowns for planID
+// since the given timestamp so local USD budget windows can price each model.
+func (s *Store) WindowTokenUsageByModel(planID string, since time.Time) (map[string]shared.TokenUsage, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`
+SELECT model,
+       COALESCE(SUM(input_tokens), 0),
+       COALESCE(SUM(output_tokens), 0),
+       COALESCE(SUM(cache_read_tokens), 0),
+       COALESCE(SUM(cache_write_tokens), 0),
+       COALESCE(SUM(reasoning_tokens), 0)
+FROM gateway_usage
+WHERE plan_id = ? AND ts >= ?
+GROUP BY model`,
+		planID, since.UTC().UnixMilli(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	byModel := make(map[string]shared.TokenUsage)
+	for rows.Next() {
+		var model string
+		var u shared.TokenUsage
+		if err := rows.Scan(&model, &u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens, &u.ReasoningTokens); err != nil {
+			return nil, err
+		}
+		byModel[model] = u
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return byModel, nil
+}
+
 // ErrTrendUnavailable indicates that usage totals succeeded while the optional
 // trend bucket query failed.
 var ErrTrendUnavailable = errors.New("usage trend unavailable")

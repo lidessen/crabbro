@@ -199,6 +199,10 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 				fmt.Printf("  %-18s model=%-22s protocol=%-14s eligible=%t total=%.3f (Q=%.2f C=%.2f continuity=%.2f U=%.2f P=%.2f W=%.2f H=%.2f) %s\n",
 					c.Plan, c.Model, c.Protocol, c.Eligible, c.Scores.Total,
 					c.Scores.Quality, c.Scores.Cache, c.Scores.Continuity, c.Scores.Quota, c.Scores.Protocol, c.Scores.Weight, c.Scores.Health, c.RejectReason)
+				if n := c.Nav; n != nil {
+					fmt.Printf("    nav profile=%s congestion=%s eta=%.1fs queue=%.1fs quota_toll=%+.1fs incident=%.1fs cache=%.1fs tier_guard=%.1fs total_cost=%.1fs%s\n",
+						n.Profile, n.Congestion, n.BaseETASec, n.QueueSec, n.QuotaTollSec, n.IncidentSec, n.CacheSavingSec, n.TierGuardSec, n.TotalCostSec, formatNavQuotaMeta(n))
+				}
 			}
 		}
 		return nil
@@ -318,8 +322,8 @@ func printGatewayWhy(w io.Writer, trace *shared.GatewayTrace, plans []shared.Gat
 		for _, c := range trace.RouteDecision.Candidates {
 			fmt.Fprintf(w, "  candidate=%s/%s eligible=%t quality=%.3f cache=%.3f quota=%.3f total=%.3f continuity=%.3f reason=%s\n", c.Plan, c.Model, c.Eligible, c.Scores.Quality, c.Scores.Cache, c.Scores.Quota, c.Scores.Total, c.Scores.Continuity, c.RejectReason)
 			if n := c.Nav; n != nil {
-				fmt.Fprintf(w, "    nav profile=%s congestion=%s eta=%.1fs queue=%.1fs quota_toll=%.1fs incident=%.1fs cache=%.1fs tier_guard=%.1fs total_cost=%.1fs\n",
-					n.Profile, n.Congestion, n.BaseETASec, n.QueueSec, n.QuotaTollSec, n.IncidentSec, n.CacheSavingSec, n.TierGuardSec, n.TotalCostSec)
+				fmt.Fprintf(w, "    nav profile=%s congestion=%s eta=%.1fs queue=%.1fs quota_toll=%.1fs incident=%.1fs cache=%.1fs tier_guard=%.1fs total_cost=%.1fs%s\n",
+					n.Profile, n.Congestion, n.BaseETASec, n.QueueSec, n.QuotaTollSec, n.IncidentSec, n.CacheSavingSec, n.TierGuardSec, n.TotalCostSec, formatNavQuotaMeta(n))
 			}
 		}
 	}
@@ -359,6 +363,23 @@ func printGatewayWhy(w io.Writer, trace *shared.GatewayTrace, plans []shared.Gat
 	if found == 0 {
 		fmt.Fprintln(w, "  no matching plans reported")
 	}
+}
+
+func formatNavQuotaMeta(n *shared.NavCostBreakdown) string {
+	if n == nil {
+		return ""
+	}
+	var b strings.Builder
+	if n.PaceRatio > 0 {
+		fmt.Fprintf(&b, " pace=%.2fx", n.PaceRatio)
+	}
+	if n.ReservePct > 0 {
+		fmt.Fprintf(&b, " reserve=%.0f%%", n.ReservePct)
+	}
+	if n.ReservedOverflow {
+		b.WriteString(" overflow=reserved")
+	}
+	return b.String()
 }
 
 // reorderFlags moves flag tokens ahead of positional arguments so invocations

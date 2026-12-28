@@ -75,6 +75,7 @@ type rawModelSpec struct {
 	ContextWindow     int                       `yaml:"contextWindow,omitempty"`
 	MaxOutputTokens   int                       `yaml:"maxOutputTokens,omitempty"`
 	CacheTTL          string                    `yaml:"cacheTtl,omitempty"`
+	Pricing           *TokenPricing             `yaml:"pricing,omitempty"`
 	Capabilities      rawCapabilitiesPatch      `yaml:"capabilities,omitempty"`
 	ExtraBody         map[string]any            `yaml:"extraBody,omitempty"`
 }
@@ -457,6 +458,9 @@ func applyRawModelOverride(
 	}
 	if override.CacheTTL != "" {
 		ms.CacheTTL = override.CacheTTL
+	}
+	if override.Pricing != nil {
+		ms.Pricing = override.Pricing.Clone()
 	}
 	applyCapabilitiesPatch(capPatch, override.Capabilities)
 	ms.ExtraBody = mergeExtraBody(ms.ExtraBody, override.ExtraBody)

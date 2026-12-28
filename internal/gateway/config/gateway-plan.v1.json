@@ -58,6 +58,7 @@
         "rpm": { "type": "integer", "minimum": 1 },
         "tpm": { "type": "integer", "minimum": 1 },
         "concurrency": { "type": "integer", "minimum": 1 },
+        "reservePct": { "type": "number", "minimum": 0, "maximum": 95, "description": "Percentage of quota windows reserved for strictly higher-priority routes sharing this plan (0 opts out; omitted defaults to 25% when shared)." },
         "windows": {
           "type": "array",
           "maxItems": 8,
@@ -67,13 +68,16 @@
             "required": ["duration"],
             "anyOf": [
               { "required": ["maxTokens"] },
-              { "required": ["maxRequests"] }
+              { "required": ["maxRequests"] },
+              { "required": ["maxUsd"] }
             ],
             "properties": {
               "name": { "type": "string", "minLength": 1, "maxLength": 64 },
               "duration": { "$ref": "#/$defs/duration" },
               "maxTokens": { "type": "integer", "minimum": 1 },
               "maxRequests": { "type": "integer", "minimum": 1 },
+              "maxUsd": { "type": "number", "exclusiveMinimum": 0 },
+              "pricing": { "$ref": "#/$defs/tokenPricing" },
               "resetSchedule": { "enum": ["rolling", "fixed", "hourly", "daily", "weekly", "monthly"] },
               "mode": { "enum": ["soft", "hard"] }
             }
@@ -217,6 +221,7 @@
         "contextWindow": { "type": "integer", "minimum": 1024 },
         "maxOutputTokens": { "type": "integer", "minimum": 1 },
         "cacheTtl": { "$ref": "#/$defs/duration" },
+        "pricing": { "$ref": "#/$defs/tokenPricing" },
         "capabilities": {
           "type": "object",
           "additionalProperties": false,
@@ -236,6 +241,17 @@
         },
         "requestTransform": { "$ref": "#/$defs/requestTransform" },
         "responseTransform": { "$ref": "#/$defs/responseTransform" }
+      }
+    },
+    "tokenPricing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "inputPerMillion": { "type": "number", "minimum": 0 },
+        "outputPerMillion": { "type": "number", "minimum": 0 },
+        "cacheReadPerMillion": { "type": "number", "minimum": 0 },
+        "cacheWritePerMillion": { "type": "number", "minimum": 0 },
+        "reasoningPerMillion": { "type": "number", "minimum": 0 }
       }
     }
   }

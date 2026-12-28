@@ -3,6 +3,7 @@ package router
 import (
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
@@ -42,14 +43,31 @@ const (
 	// navQueueScaleSec is the queue cost of a fully loaded lane. The convex
 	// load^2 shape makes concurrent bursts fan out to sibling lanes.
 	navQueueScaleSec = 12.0
-	// Quota toll scales per profile: foreground charges hot windows at a
-	// moderate toll that steers fresh traffic away without out-pricing a
-	// real speed advantage; background is far more sensitive to rebates for
-	// spare/expiring capacity.
-	navQuotaTollSec          = 2.0
-	navQuotaRebateSec        = 1.0
-	navEconomyQuotaTollSec   = 2.0
-	navEconomyQuotaRebateSec = 7.0
+	// First-principles quota regulation constants:
+	//   - Trunk reservation R reserves a default 25% floor of shared plans for
+	//     strictly higher-priority routes (overridable via plan limits.reservePct
+	//     or per-target minRemainingPct).
+	//   - Log shadow price maps bottleneck pace ratio rho = r_eff / tau onto
+	//     equivalent seconds:
+	//       rho < 1 (overspeed): toll   = min(cap+, -K+ * ln(rho))
+	//       rho > 1 (surplus):   rebate = -min(cap-, K- * ln(rho))
+	//     Foreground (fastest) brakes strongly against hot windows while keeping
+	//     rebates modest so interactive traffic stays snappy; background (economy)
+	//     amplifies both braking and surplus soaking.
+	navDefaultSharedReserve  = 0.25
+	navMinTimeLeftRatio      = 0.01
+	navQuotaTollScaleFast    = 4.0
+	navQuotaTollCapFast      = 12.0
+	navQuotaRebateScaleFast  = 1.0
+	navQuotaRebateCapFast    = 4.0
+	navQuotaTollScaleEco     = 6.0
+	navQuotaTollCapEco       = 18.0
+	navQuotaRebateScaleEco   = 4.0
+	navQuotaRebateCapEco     = 18.0
+	navBillingMeteredTollSec = 0.8
+	navBillingMeteredEcoSec  = 1.2
+	navBillingRecurRebateSec = 0.3
+	navBillingRecurEcoSec    = 0.7
 	// navEconomyEtaWeight compresses speed pressure for latency-insensitive work.
 	navEconomyEtaWeight = 0.4
 	// navEconomyReservationShare values freeing the fast lane for foreground
@@ -90,38 +108,36 @@ const (
 	// severe incident and forfeits warm-cache and tool-loop continuity savings
 	// so healthy sibling lanes take over mid-loop.
 	navSevereIncidentError = navCongestedError
-	// Quota pace thresholds shared with the legacy scorer.
+	// Quota pace threshold shared with the legacy scorer.
 	navHotUsagePct = 95.0
 	// navExpiryMinRemaining is the usable remaining ratio a window needs to
-	// earn an expiry rebate for resetting inside navExpiryHorizon.
+	// earn an expiry rebate.
 	navExpiryMinRemaining = 0.10
 	// navRemainingEpsilon absorbs IEEE-754 rounding at exact percentage
 	// boundaries (e.g. 90% used must count as exactly 10% remaining).
 	navRemainingEpsilon = 1e-9
 	navExpiryHorizon    = 24 * time.Hour
-	navExpiryBoostMax   = 1.0
-	// Conservative floors derived only from explicit plan billing metadata.
-	// Unspecified plans contribute 0 so existing routes are unaffected.
-	navBillingMeteredPressureFloor = 0.20
-	navBillingRecurringSpareFloor  = 0.10
 )
 
 // navCost is the in-memory accumulator for one candidate; wire() renders the
 // shared breakdown.
 type navCost struct {
-	profile         string
-	congestion      string
-	baseETASec      float64
-	queueSec        float64
-	quotaTollSec    float64
-	incidentSec     float64
-	crossProtoSec   float64
-	priorityBiasSec float64
-	cacheSavingSec  float64
-	tierGuardSec    float64
-	reservationSec  float64
-	etaWeight       float64
-	totalSec        float64
+	profile          string
+	congestion       string
+	baseETASec       float64
+	queueSec         float64
+	quotaTollSec     float64
+	incidentSec      float64
+	crossProtoSec    float64
+	priorityBiasSec  float64
+	cacheSavingSec   float64
+	tierGuardSec     float64
+	reservationSec   float64
+	etaWeight        float64
+	totalSec         float64
+	paceRatio        float64
+	reservePct       float64
+	reservedOverflow bool
 }
 
 func (n navCost) wire() *shared.NavCostBreakdown {
@@ -138,6 +154,9 @@ func (n navCost) wire() *shared.NavCostBreakdown {
 		TierGuardSec:     round2(n.tierGuardSec),
 		ReservationSec:   round2(n.reservationSec),
 		TotalCostSec:     round2(n.totalSec),
+		PaceRatio:        round2(n.paceRatio),
+		ReservePct:       round2(n.reservePct),
+		ReservedOverflow: n.reservedOverflow,
 	}
 }
 
@@ -236,14 +255,168 @@ func navTierGuardSec(ms *config.ModelSpec, demandTier string) float64 {
 	}
 }
 
-// navQuotaPace reduces one plan's quota signals into pressure (hot windows
-// about to exhaust) and spare (underutilized or expiring capacity), both in
-// [0,1]. Provider-reported trends win; per-window ResetAt drives expiry
-// rebates for windows resetting soon with usable headroom; the ledger's
-// declared windows back plans without quota sync.
-func (r *Router) navQuotaPace(plan *config.Plan, ref string, now time.Time) (pressure, spare float64) {
+// navQuotaWindow captures one active quota window's normalized state:
+// remaining capacity ratio r in [0, 1], remaining time fraction tau in [0.01, 1],
+// and whether unused capacity expires at window reset (earning surplus rebates
+// when r > tau) vs rolling/rollover capacity (braking & reservation only).
+type navQuotaWindow struct {
+	rem      float64
+	tau      float64
+	expiring bool
+}
+
+// navQuotaResult is the first-principles quota regulation outcome for one
+// (plan, route target) evaluation.
+type navQuotaResult struct {
+	tollSec          float64
+	paceRatio        float64
+	reservePct       float64
+	reservedOverflow bool
+}
+
+// higherPriorityPlans returns the set of plan IDs targeted by any enabled,
+// non-emergency target on an enabled route with strictly higher importance
+// (smaller Route.Priority) than rt.
+func higherPriorityPlans(snap *config.Snapshot, rt *config.Route) map[string]bool {
+	if snap == nil || rt == nil || len(snap.Routes) <= 1 {
+		return nil
+	}
+	var shared map[string]bool
+	for _, other := range snap.Routes {
+		if other == nil || !other.IsEnabled() || other.ID == rt.ID {
+			continue
+		}
+		if other.Priority >= rt.Priority {
+			continue
+		}
+		for _, tgt := range other.Targets {
+			if !tgt.IsEnabled() || isEmergencyFallbackTarget(tgt) {
+				continue
+			}
+			if shared == nil {
+				shared = make(map[string]bool)
+			}
+			shared[tgt.Plan] = true
+		}
+	}
+	return shared
+}
+
+// effectiveReserveRatio returns the trunk-reservation floor R in [0, 0.95] for
+// one candidate target. Priority order:
+//  1. Explicit target.minRemainingPct (always applies).
+//  2. If the plan is shared with a strictly higher-priority enabled route:
+//     plan.limits.reservePct when set, otherwise the 25% default.
+//  3. Otherwise 0.
+func effectiveReserveRatio(plan *config.Plan, tgt config.Target, sharedWithHigher bool) float64 {
+	if tgt.MinRemainingPct != nil {
+		return clampRange(*tgt.MinRemainingPct/100.0, 0, 0.95)
+	}
+	if !sharedWithHigher {
+		return 0
+	}
+	if plan != nil && plan.Limits.ReservePct != nil {
+		return clampRange(*plan.Limits.ReservePct/100.0, 0, 0.95)
+	}
+	return navDefaultSharedReserve
+}
+
+// navQuotaShadowPrice converts a dimensionless pace ratio rho = r_eff / tau
+// into equivalent seconds using the closed-form logarithmic shadow price.
+func navQuotaShadowPrice(rho float64, economy bool) float64 {
+	if rho <= 0 || math.IsNaN(rho) || math.IsInf(rho, 0) {
+		if economy {
+			return navQuotaTollCapEco
+		}
+		return navQuotaTollCapFast
+	}
+	if math.Abs(rho-1.0) <= 1e-9 {
+		return 0
+	}
+	if rho < 1.0 {
+		scale, capSec := navQuotaTollScaleFast, navQuotaTollCapFast
+		if economy {
+			scale, capSec = navQuotaTollScaleEco, navQuotaTollCapEco
+		}
+		return math.Min(capSec, -scale*math.Log(rho))
+	}
+	scale, capSec := navQuotaRebateScaleFast, navQuotaRebateCapFast
+	if economy {
+		scale, capSec = navQuotaRebateScaleEco, navQuotaRebateCapEco
+	}
+	return -math.Min(capSec, scale*math.Log(rho))
+}
+
+func windowDurationFromName(name string) time.Duration {
+	if isFiveHourWindow(name) {
+		return 5 * time.Hour
+	}
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "hourly", "1 hour", "1h":
+		return time.Hour
+	case "daily", "day", "24h", "24 hours":
+		return 24 * time.Hour
+	case "weekly", "week", "7d":
+		return 7 * 24 * time.Hour
+	case "monthly", "month", "30d":
+		return 30 * 24 * time.Hour
+	default:
+		return 0
+	}
+}
+
+// collectRemoteQuotaWindows extracts normalized (r_w, tau_w, expiring) windows
+// from a fresh provider quota snapshot. Unknown headroom is skipped.
+func collectRemoteQuotaWindows(q *quota.RemoteQuota, now time.Time) []navQuotaWindow {
+	if q == nil || q.Stale || fiveHourExhausted(q) {
+		return nil
+	}
+	var out []navQuotaWindow
+	for _, w := range q.Windows {
+		rem, known := windowKnownRemaining(w)
+		if !known {
+			continue
+		}
+		tau := 0.5
+		if w.Trend != nil && w.Trend.WindowHours > 0 {
+			tau = clampRange(1.0-w.Trend.ElapsedPct/100.0, navMinTimeLeftRatio, 1.0)
+		} else if w.ResetAt != nil {
+			if dur := windowDurationFromName(w.Name); dur > 0 {
+				if w.ResetAt.After(now) {
+					tau = clampRange(float64(w.ResetAt.Sub(now))/float64(dur), navMinTimeLeftRatio, 1.0)
+				} else {
+					tau = navMinTimeLeftRatio
+				}
+			} else if w.ResetAt.After(now) {
+				tau = clampRange(float64(w.ResetAt.Sub(now))/float64(navExpiryHorizon), navMinTimeLeftRatio, 1.0)
+			}
+		}
+		out = append(out, navQuotaWindow{rem: rem, tau: tau, expiring: true})
+	}
+	if len(q.Windows) == 0 && q.UsagePct != nil {
+		rem := clamp01((100 - *q.UsagePct) / 100)
+		tau := 0.5
+		if q.ResetAt != nil && q.ResetAt.After(now) {
+			tau = clampRange(float64(q.ResetAt.Sub(now))/float64(navExpiryHorizon), navMinTimeLeftRatio, 1.0)
+		} else if q.ExpiresAt != nil && q.ExpiresAt.After(now) {
+			tau = clampRange(float64(q.ExpiresAt.Sub(now))/float64(billingExpiryMildHorizon), navMinTimeLeftRatio, 1.0)
+		}
+		out = append(out, navQuotaWindow{rem: rem, tau: tau, expiring: true})
+	}
+	return out
+}
+
+// navQuotaEval evaluates a plan's quota windows, trunk-reservation floor R,
+// expiring billing deadlines, and reset coupons into a single closed-form
+// shadow price and overflow flag.
+func (r *Router) navQuotaEval(plan *config.Plan, ref string, reserve float64, economy bool, now time.Time) navQuotaResult {
+	res := navQuotaResult{reservePct: reserve * 100}
+	if plan == nil {
+		return res
+	}
+
 	var activeQuota *quota.RemoteQuota
-	if r.Quotas != nil {
+	if r != nil && r.Quotas != nil {
 		q, _ := r.Quotas.Get(plan.ID + "/" + ref)
 		if q == nil || len(q.Windows) == 0 {
 			if pq, _ := r.Quotas.Get(plan.ID); pq != nil {
@@ -252,128 +425,144 @@ func (r *Router) navQuotaPace(plan *config.Plan, ref string, now time.Time) (pre
 		}
 		if q != nil && !q.Stale {
 			activeQuota = q
-			pressure, spare = remoteQuotaPace(q, now)
 		}
 	}
-	for _, w := range r.computeWindowUsage(plan, now) {
-		if w.RemainingRatio <= 0.5 && w.Surplus < 0 {
-			if p := clamp01(-w.Surplus); p > pressure {
-				pressure = p
-			}
-		}
-		// Only windows with known headroom earn an expiry rebate: a failed or
-		// unavailable ledger query falls back to RemainingRatio 1.0 for display
-		// but must not grant quota that is not proven available.
-		if w.knownHeadroom && w.ResetAt != "" && w.RemainingRatio+navRemainingEpsilon >= navExpiryMinRemaining {
-			if resetAt, err := time.Parse(time.RFC3339, w.ResetAt); err == nil {
-				if factor := expiryTimeFactor(resetAt, now, navExpiryHorizon); factor > 0 {
-					spare = max(spare, factor*w.RemainingRatio)
-				}
-			}
-		}
-	}
-	return applyBillingNavPace(plan, activeQuota, pressure, spare, now)
-}
 
-// applyBillingNavPace folds optional structured plan billing metadata into
-// (pressure, spare). Omitted or rollover metadata leaves both unchanged.
-func applyBillingNavPace(plan *config.Plan, q *quota.RemoteQuota, pressure, spare float64, now time.Time) (float64, float64) {
-	if plan == nil || plan.Billing == nil {
-		return pressure, spare
-	}
-	b := plan.Billing
-	if b.IsMetered() {
-		return max(pressure, navBillingMeteredPressureFloor), spare
-	}
-	if b.IsRollover() {
-		return pressure, spare
-	}
-	if q != nil && !q.Stale && (fiveHourExhausted(q) || remoteQuotaExhausted(q)) {
-		return pressure, spare
-	}
-	if b.IsRecurring() && pressure == 0 {
-		spare = max(spare, navBillingRecurringSpareFloor)
-	}
-	if expiry, ok := b.ExpiringDeadline(); ok {
-		ratio := remainingUsableRatio(q)
-		if ratio+navRemainingEpsilon >= navExpiryMinRemaining {
-			sprint := expiryTimeFactor(expiry, now, navExpiryHorizon)
-			mild := billingExpiryMildBoost(expiry, now)
-			if combined := min(navExpiryBoostMax, sprint+mild); combined > 0 {
-				spare = max(spare, combined*ratio)
-			}
-		}
-	}
-	return pressure, spare
-}
+	rollover := plan.Billing != nil && plan.Billing.IsRollover()
+	metered := plan.Billing != nil && plan.Billing.IsMetered()
 
-// remoteQuotaPace reads provider-reported windows: hot (status or >= 95%
-// usage/projection) builds pressure; underutilized windows, reset coupons,
-// and individual windows resetting inside navExpiryHorizon with usable
-// remaining capacity build spare.
-func remoteQuotaPace(q *quota.RemoteQuota, now time.Time) (pressure, spare float64) {
-	if q == nil || q.Stale || fiveHourExhausted(q) {
-		return 0, 0
-	}
-	if q.UsagePct != nil {
-		u := clampRange(*q.UsagePct, 0, 100)
-		if u >= navHotUsagePct {
-			pressure = max(pressure, clamp01((u-90)/10))
-		}
-		spare = max(spare, clamp01((40-u)/40))
-	}
-	if q.ResetsRemaining > 0 && q.SoonestResetExpiry != nil {
-		if factor := expiryTimeFactor(*q.SoonestResetExpiry, now, navExpiryHorizon); factor > 0 {
-			if ratio := remainingUsableRatio(q); ratio > 0.25 {
-				spare = max(spare, factor*ratio)
+	windows := collectRemoteQuotaWindows(activeQuota, now)
+	if r != nil {
+		for _, w := range r.computeWindowUsage(plan, now) {
+			if !w.knownHeadroom {
+				continue
 			}
+			windows = append(windows, navQuotaWindow{
+				rem:      clamp01(w.RemainingRatio),
+				tau:      clampRange(w.TimeLeftRatio, navMinTimeLeftRatio, 1.0),
+				expiring: w.ResetAt != "",
+			})
 		}
 	}
-	for _, w := range q.Windows {
-		if w.Trend != nil {
-			t := w.Trend
-			if t.Status == "hot" {
-				strength := 1.0
-				if t.ProjectedEndPct != nil {
-					strength = clamp01((*t.ProjectedEndPct - 90) / 10)
+
+	hasBottleneck := false
+	minRho := math.Inf(1)
+	for _, w := range windows {
+		expiring := w.expiring && !rollover && !metered
+		var rEff float64
+		if reserve > 0 && w.rem <= reserve+navRemainingEpsilon {
+			res.reservedOverflow = true
+			// Inside Band 1 (ReservedOverflow), rank overflow candidates by
+			// their actual remaining headroom rather than collapsing to zero.
+			rEff = math.Max(w.rem, 0.001)
+		} else if reserve > 0 {
+			rEff = (w.rem - reserve) / (1.0 - reserve)
+		} else {
+			rEff = w.rem
+		}
+		rho := rEff / w.tau
+		// A healthy non-expiring (rolling/rollover) window is neutral: it must
+		// neither fabricate an expiry rebate nor suppress a genuine expiring
+		// sibling window's surplus. Once it begins braking (rho < 1) or enters
+		// reservation overflow, it participates in the bottleneck normally.
+		if !expiring && !res.reservedOverflow && rho >= 1.0 {
+			continue
+		}
+		// Never grant a surplus rebate when a window is already below the 10%
+		// near-exhaustion guard.
+		if w.rem+navRemainingEpsilon < navExpiryMinRemaining && rho > 1.0 {
+			rho = 1.0
+		}
+		if !hasBottleneck || rho < minRho {
+			minRho = rho
+			hasBottleneck = true
+		}
+	}
+
+	exhausted := activeQuota != nil && (fiveHourExhausted(activeQuota) || remoteQuotaExhausted(activeQuota))
+
+	// Expiring reset coupons boost surplus only when no real window is braking
+	// or inside its reservation buffer.
+	if activeQuota != nil && !exhausted && !res.reservedOverflow && !metered && !rollover &&
+		activeQuota.ResetsRemaining > 0 && activeQuota.SoonestResetExpiry != nil &&
+		(!hasBottleneck || minRho >= 1.0) {
+		if left := activeQuota.SoonestResetExpiry.Sub(now); left > 0 && left < navExpiryHorizon {
+			if rem := remainingUsableRatio(activeQuota); rem > 0.25 {
+				tau := clampRange(float64(left)/float64(navExpiryHorizon), navMinTimeLeftRatio, 1.0)
+				if couponRho := rem / tau; !hasBottleneck || couponRho > minRho {
+					minRho = couponRho
+					hasBottleneck = true
 				}
-				pressure = max(pressure, strength)
-			}
-			if t.Status == "underutilized" || (t.ProjectedEndPct != nil && *t.ProjectedEndPct < 60) {
-				strength := 1.0
-				if t.ProjectedEndPct != nil {
-					strength = clamp01((60 - *t.ProjectedEndPct) / 60)
-				}
-				spare = max(spare, strength)
-			}
-		}
-		if w.UsagePct != nil {
-			u := clampRange(*w.UsagePct, 0, 100)
-			if u >= navHotUsagePct {
-				pressure = max(pressure, clamp01((u-90)/10))
-			}
-		}
-		// A window's own ResetAt grants an expiring rebate only when the
-		// provider actually reported headroom: unknown capacity must not earn
-		// a full rebate from the legacy 1.0 default.
-		if remaining, known := windowKnownRemaining(w); known && w.ResetAt != nil && remaining+navRemainingEpsilon >= navExpiryMinRemaining {
-			if factor := expiryTimeFactor(*w.ResetAt, now, navExpiryHorizon); factor > 0 {
-				spare = max(spare, factor*remaining)
 			}
 		}
 	}
-	return pressure, spare
+
+	// Structured billing metadata:
+	//   - metered: never earns a rebate, always pays a conservative toll floor.
+	//   - expiring deadline (< 30d) with >= 10% usable headroom: contributes an
+	//     expiring time-fraction pace ratio (braking windows still dominate).
+	//   - recurring subscription with healthy/unreported quota: modest rebate floor.
+	if plan.Billing != nil && !rollover {
+		b := plan.Billing
+		if !metered && !exhausted && !res.reservedOverflow {
+			if expiry, ok := b.ExpiringDeadline(); ok {
+				if left := expiry.Sub(now); left > 0 && left < billingExpiryMildHorizon {
+					rem := remainingUsableRatio(activeQuota)
+					if rem+navRemainingEpsilon >= navExpiryMinRemaining {
+						tau := clampRange(float64(left)/float64(billingExpiryMildHorizon), navMinTimeLeftRatio, 1.0)
+						expRho := rem / tau
+						if !hasBottleneck {
+							minRho = expRho
+							hasBottleneck = true
+						} else if minRho >= 1.0 && expRho > minRho {
+							minRho = expRho
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if hasBottleneck {
+		res.paceRatio = minRho
+		res.tollSec = navQuotaShadowPrice(minRho, economy)
+	}
+
+	if metered {
+		floor := navBillingMeteredTollSec
+		if economy {
+			floor = navBillingMeteredEcoSec
+		}
+		if res.tollSec < floor {
+			res.tollSec = floor
+		}
+		return res
+	}
+
+	if plan.Billing != nil && plan.Billing.IsRecurring() && !rollover && !exhausted && !res.reservedOverflow &&
+		(!hasBottleneck || minRho >= 1.0) {
+		rebate := -navBillingRecurRebateSec
+		if economy {
+			rebate = -navBillingRecurEcoSec
+		}
+		if res.tollSec > rebate {
+			res.tollSec = rebate
+		}
+	}
+
+	return res
 }
 
 // computeNavCosts attaches a NavCost breakdown to every eligible candidate.
 // It runs after the per-candidate scoring loop because the background
 // reservation discount needs the cheapest lane ETA across the pool.
-func (r *Router) computeNavCosts(cands []Candidate, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time) {
+func (r *Router) computeNavCosts(snap *config.Snapshot, cands []Candidate, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time) {
 	if sig.Operation == "count_tokens" {
 		return
 	}
 	profile := NavProfile(sig.Urgency)
 	economy := profile == shared.NavProfileEconomy
+	sharedHigher := higherPriorityPlans(snap, rt)
 
 	navs := make([]navCost, len(cands))
 	minETA := math.Inf(1)
@@ -389,12 +578,12 @@ func (r *Router) computeNavCosts(cands []Candidate, rt *config.Route, sig Signal
 		n.queueSec = navQueueSec(load)
 		n.congestion = navCongestion(false, c.ModelHealth.demoted, load, c.ModelHealth.ErrorEWMA)
 		n.incidentSec = navIncidentSec(c.ModelHealth)
-		pressure, spare := r.navQuotaPace(c.Plan, c.CredentialRef, now)
-		tollScale, rebateScale := navQuotaTollSec, navQuotaRebateSec
-		if economy {
-			tollScale, rebateScale = navEconomyQuotaTollSec, navEconomyQuotaRebateSec
-		}
-		n.quotaTollSec = tollScale*pressure - rebateScale*spare
+		reserve := effectiveReserveRatio(c.Plan, c.Target, sharedHigher[c.Plan.ID])
+		qRes := r.navQuotaEval(c.Plan, c.CredentialRef, reserve, economy, now)
+		n.quotaTollSec = qRes.tollSec
+		n.paceRatio = qRes.paceRatio
+		n.reservePct = qRes.reservePct
+		n.reservedOverflow = qRes.reservedOverflow
 		if !c.NativeProtocol && rt.Policy.PreferNative() {
 			n.crossProtoSec = navCrossProtocolSec
 		}
@@ -461,8 +650,8 @@ func (r *Router) NavLaneStatuses(plan *config.Plan, hasSecret bool, now time.Tim
 	if r == nil || plan == nil || len(plan.Models) == 0 {
 		return nil
 	}
-	pressure, spare := r.navQuotaPace(plan, plan.CredentialRef(), now)
-	toll := navQuotaTollSec*pressure - navQuotaRebateSec*spare
+	qRes := r.navQuotaEval(plan, plan.CredentialRef(), 0, false, now)
+	toll := qRes.tollSec
 	inFlight := 0
 	if r.Health != nil {
 		inFlight = r.Health.InFlight(plan.ID)
@@ -510,6 +699,7 @@ func (r *Router) NavLaneStatuses(plan *config.Plan, hasSecret bool, now time.Tim
 			BaseETASec:      round2(eta),
 			QueueSec:        round2(queue),
 			QuotaTollSec:    round2(toll),
+			PaceRatio:       round2(qRes.paceRatio),
 			IncidentSec:     round2(incident),
 			TotalCostSec:    round2(eta + queue + toll + incident),
 		})

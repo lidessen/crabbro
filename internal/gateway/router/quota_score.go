@@ -342,12 +342,21 @@ func (r *Router) computeWindowUsage(plan *config.Plan, now time.Time) []windowUs
 		}
 		since, resetAt, timeLeftRatio := windowBounds(w, dur, now)
 		var usedReqs, usedToks int64
+		var usedUSD float64
 		known := false
 		if r.Ledger != nil {
 			var err error
-			usedReqs, usedToks, err = r.Ledger.WindowTotals(plan.ID, since)
-			if err == nil {
-				known = w.MaxTokens > 0 || w.MaxRequests > 0
+			if w.MaxTokens > 0 || w.MaxRequests > 0 {
+				usedReqs, usedToks, err = r.Ledger.WindowTotals(plan.ID, since)
+				if err == nil {
+					known = true
+				}
+			}
+			if w.MaxUSD > 0 {
+				if byModel, usdErr := r.Ledger.WindowTokenUsageByModel(plan.ID, since); usdErr == nil {
+					usedUSD = planWindowCostUSD(plan, w, byModel)
+					known = true
+				}
 			}
 		}
 		source := "ledger"
@@ -360,6 +369,12 @@ func (r *Router) computeWindowUsage(plan *config.Plan, now time.Time) []windowUs
 		}
 		if w.MaxRequests > 0 {
 			rem := clamp01(float64(w.MaxRequests-usedReqs) / float64(w.MaxRequests))
+			if rem < remRatio {
+				remRatio = rem
+			}
+		}
+		if w.MaxUSD > 0 {
+			rem := clamp01((w.MaxUSD - usedUSD) / w.MaxUSD)
 			if rem < remRatio {
 				remRatio = rem
 			}
@@ -400,6 +415,8 @@ func (r *Router) computeWindowUsage(plan *config.Plan, now time.Time) []windowUs
 				MaxTokens:      w.MaxTokens,
 				UsedRequests:   usedReqs,
 				MaxRequests:    w.MaxRequests,
+				UsedUSD:        round2(usedUSD),
+				MaxUSD:         w.MaxUSD,
 				RemainingRatio: remRatio,
 				TimeLeftRatio:  timeLeftRatio,
 				Surplus:        remRatio - timeLeftRatio,
@@ -443,6 +460,27 @@ func (r *Router) computeWindowUsage(plan *config.Plan, now time.Time) []windowUs
 		})
 	}
 	return out
+}
+
+// planWindowCostUSD prices per-model ledger token totals using each model's
+// declared pricing table, falling back to the window's default pricing.
+func planWindowCostUSD(plan *config.Plan, w config.WindowSpec, byModel map[string]shared.TokenUsage) float64 {
+	var total float64
+	for model, usage := range byModel {
+		var pricing *config.TokenPricing
+		if plan != nil {
+			if ms := plan.Models[model]; ms != nil && ms.Pricing != nil {
+				pricing = ms.Pricing
+			}
+		}
+		if pricing == nil {
+			pricing = w.Pricing
+		}
+		if pricing != nil {
+			total += pricing.Cost(usage)
+		}
+	}
+	return total
 }
 
 func windowBounds(w config.WindowSpec, dur time.Duration, now time.Time) (since, resetAt time.Time, timeLeftRatio float64) {

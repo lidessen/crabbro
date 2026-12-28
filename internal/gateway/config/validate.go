@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"strings"
@@ -187,6 +188,9 @@ func ValidatePlanBytesWithCatalog(filename, expectedID string, data []byte, reg 
 				}
 			}
 		}
+		if ms.Pricing != nil && !validTokenPricing(ms.Pricing) {
+			diags = append(diags, shared.Diagnostic{File: filename, Path: "$.models." + model + ".pricing", Message: "pricing rates must be finite and non-negative"})
+		}
 		if endpointsResolved {
 			for i, proto := range ms.Endpoints {
 				if plan.Endpoints[proto] == nil {
@@ -195,10 +199,31 @@ func ValidatePlanBytesWithCatalog(filename, expectedID string, data []byte, reg 
 			}
 		}
 	}
+	if plan.Limits.ReservePct != nil {
+		v := *plan.Limits.ReservePct
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 95 {
+			diags = append(diags, shared.Diagnostic{File: filename, Path: "$.limits.reservePct", Message: "reservePct must be between 0 and 95"})
+		}
+	}
+	hasModelPricing := false
+	for _, ms := range plan.Models {
+		if ms != nil && ms.Pricing.HasPositiveRate() {
+			hasModelPricing = true
+			break
+		}
+	}
 	for i, w := range plan.Limits.Windows {
 		d, err := ParseDuration(w.Duration)
 		if err != nil || d <= 0 {
 			diags = append(diags, shared.Diagnostic{File: filename, Path: fmt.Sprintf("$.limits.windows[%d].duration", i), Message: "invalid window duration"})
+		}
+		if w.Pricing != nil && !validTokenPricing(w.Pricing) {
+			diags = append(diags, shared.Diagnostic{File: filename, Path: fmt.Sprintf("$.limits.windows[%d].pricing", i), Message: "pricing rates must be finite and non-negative"})
+		}
+		if w.MaxUSD < 0 || math.IsNaN(w.MaxUSD) || math.IsInf(w.MaxUSD, 0) {
+			diags = append(diags, shared.Diagnostic{File: filename, Path: fmt.Sprintf("$.limits.windows[%d].maxUsd", i), Message: "maxUsd must be a positive finite number"})
+		} else if w.MaxUSD > 0 && !w.Pricing.HasPositiveRate() && !hasModelPricing {
+			diags = append(diags, shared.Diagnostic{File: filename, Path: fmt.Sprintf("$.limits.windows[%d].maxUsd", i), Message: "maxUsd requires positive token pricing on the window or at least one model"})
 		}
 		switch w.ResetSchedule {
 		case "", "rolling", "fixed", "hourly", "daily", "weekly", "monthly":
@@ -298,6 +323,16 @@ func ValidateRouteBytes(filename, expectedID string, data []byte) (*Route, []sha
 		}
 	}
 	for i, tgt := range route.Targets {
+		if tgt.MinRemainingPct != nil {
+			v := *tgt.MinRemainingPct
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 95 {
+				diags = append(diags, shared.Diagnostic{
+					File:    filename,
+					Path:    fmt.Sprintf("$.targets[%d].minRemainingPct", i),
+					Message: "minRemainingPct must be between 0 and 95",
+				})
+			}
+		}
 		if tgt.MinContextTokens > 0 && tgt.MaxContextTokens > 0 && tgt.MinContextTokens > tgt.MaxContextTokens {
 			diags = append(diags, shared.Diagnostic{
 				File:    filename,
@@ -492,4 +527,22 @@ func containsProtocol(list []string, value string) bool {
 		}
 	}
 	return false
+}
+
+func validTokenPricing(p *TokenPricing) bool {
+	if p == nil {
+		return true
+	}
+	for _, v := range []float64{
+		p.InputPerMillion,
+		p.OutputPerMillion,
+		p.CacheReadPerMillion,
+		p.CacheWritePerMillion,
+		p.ReasoningPerMillion,
+	} {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return false
+		}
+	}
+	return true
 }
