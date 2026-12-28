@@ -7,9 +7,10 @@ import {
   type SecretSummary,
 } from "../bridge";
 import { emptyAnswer, type Freshness, type PlanView } from "../gateway-contract";
-import { activeView } from "../navigation";
+import { activeView, selectSettingsSection, settingsSection } from "../navigation";
 import { PlanIcon, resolvePlanProvider, type PlanProviderId } from "./gateway/plan-icon";
 import { resolvePlanDisplayName } from "./gateway/usage-model";
+import { PluginsView, refreshPlugins } from "./plugins-view";
 import { Icon } from "./workbench-icons";
 import "./operations.css";
 
@@ -794,6 +795,41 @@ const rightPaneKey = derived(() => {
   return "empty";
 });
 
+function SettingsSubnav() {
+  return (
+    <div class="ops-settings-subnav" role="navigation" aria-label="Settings sections">
+      {mapSignal(settingsSection, section => (
+        <div class="ops-rules-filters ops-settings-tabs">
+          <a
+            href="#settings"
+            class="ops-rules-filter ops-settings-tab"
+            aria-current={section === "credentials" ? "page" : undefined}
+            onClick={(event: MouseEvent) => {
+              event.preventDefault();
+              selectSettingsSection("credentials");
+              void refreshSettings();
+            }}
+          >
+            Credentials
+          </a>
+          <a
+            href="#settings/plugins"
+            class="ops-rules-filter ops-settings-tab"
+            aria-current={section === "plugins" ? "page" : undefined}
+            onClick={(event: MouseEvent) => {
+              event.preventDefault();
+              selectSettingsSection("plugins");
+              void refreshPlugins();
+            }}
+          >
+            Plugins
+          </a>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function SettingsView() {
   return (
     <section
@@ -801,6 +837,8 @@ export function SettingsView() {
       aria-label="Settings"
       data-mobile-pane={mobilePane}
     >
+      <SettingsSubnav />
+      {mapSignal(settingsSection, section => section === "plugins" ? <PluginsView /> : (
       <div class="ops-settings-shell">
         <div class="ops-settings-list-pane">
           <header class="ops-settings-head">
@@ -1003,6 +1041,7 @@ export function SettingsView() {
           })}
         </div>
       </div>
+      ))}
     </section>
   );
 }

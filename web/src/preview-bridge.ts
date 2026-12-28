@@ -1,4 +1,19 @@
-import type { CaptureBrowserResult, RequestDetail, RecordingState, SecretSummary } from "./bridge";
+import type {
+  CaptureBrowserResult,
+  NativePlugin,
+  OpenCodeAccountStatus,
+  OpenCodeAuthCompleteRequest,
+  OpenCodeAuthCompleteResponse,
+  OpenCodeAuthStartRequest,
+  OpenCodeAuthStartResponse,
+  OpenCodeInstallRequest,
+  OpenCodeModelsResponse,
+  OpenCodeProvider,
+  PluginsSnapshot,
+  RequestDetail,
+  RecordingState,
+  SecretSummary,
+} from "./bridge";
 import type { OffloadRule, Rule, Snapshot } from "./data";
 import type {
   ExchangeView,
@@ -889,10 +904,152 @@ interface PreviewState {
   offloads: OffloadRule[];
   requests: ExchangeView[];
   secrets: SecretSummary[];
+  nativePlugins: NativePlugin[];
+  openCodeProviders: OpenCodeProvider[];
+  openCodeAccounts: OpenCodeAccountStatus[];
+  pendingAuthSessions: Map<string, { providerId: string; planId?: string; method: string }>;
   resetHistory: ResetHistoryView[];
   resetGuards: ResetGuardView[];
   nextHistoryId: number;
   recording: RecordingState;
+}
+
+function createInitialNativePlugins(): NativePlugin[] {
+  return [
+    {
+      id: "crabbro-header-guard",
+      name: "Header Guard",
+      version: "1.2.0",
+      path: "builtin://header-guard",
+      entry: "index.js",
+      api: "crabbro/plugin-v1",
+      enabled: true,
+      priority: 10,
+      failureMode: "fail-closed",
+      isolation: "worker-sandbox",
+      permissions: ["request.headers.read", "request.headers.write"],
+      activation: ["proxy.request"],
+      digest: "sha256:9f4b3e7c218d4029a5e3c1b07d8e6f1234567890abcdef1234567890abcdef12",
+      match: {
+        hosts: ["api.anthropic.com", "api.openai.com"],
+        methods: ["POST"],
+        pathPrefix: "/v1/",
+      },
+    },
+    {
+      id: "local-cost-annotator",
+      name: "Cost Annotator",
+      version: "0.3.4",
+      path: "./plugins/local-cost-annotator",
+      entry: "dist/main.mjs",
+      api: "crabbro/plugin-v1",
+      enabled: false,
+      priority: 40,
+      failureMode: "fail-open",
+      isolation: "worker-sandbox",
+      permissions: ["response.metadata.write"],
+      activation: ["proxy.response"],
+      digest: "sha256:2b8d7a104f3c9920d1a6b3e4f5c678901234567890abcdefabcdef1234567890",
+      match: {
+        pathPrefix: "/v1/messages",
+      },
+    },
+  ];
+}
+
+function createInitialOpenCodeProviders(): OpenCodeProvider[] {
+  return [
+    {
+      id: "opencode-anthropic-oauth",
+      packageName: "@opencode/provider-anthropic",
+      version: "0.9.2",
+      source: "@opencode/provider-anthropic@0.9.2",
+      trusted: true,
+      enabled: true,
+      providerId: "anthropic-oauth",
+      displayName: "Anthropic OAuth (OpenCode)",
+      baseUrl: "https://api.anthropic.com",
+      models: [
+        {
+          id: "claude-sonnet-4-5",
+          name: "Claude Sonnet 4.5",
+          contextWindow: 200_000,
+          maxOutputTokens: 16_384,
+          reasoning: true,
+          toolCall: true,
+        },
+        {
+          id: "claude-opus-4-1",
+          name: "Claude Opus 4.1",
+          contextWindow: 200_000,
+          maxOutputTokens: 32_768,
+          reasoning: true,
+          toolCall: true,
+        },
+      ],
+      authMethods: [
+        { index: 0, type: "oauth", label: "Browser OAuth (auto callback)" },
+        { index: 1, type: "oauth", label: "Paste redirect code" },
+      ],
+      hasUsage: true,
+      hasModelFilter: true,
+      installedAt: hoursFromNow(-168),
+      trustedAt: hoursFromNow(-168),
+    },
+    {
+      id: "opencode-local-lab",
+      packageName: "lab-provider-preview",
+      version: "0.1.0-local",
+      source: "/Users/developer/src/lab-provider-preview",
+      trusted: true,
+      enabled: false,
+      providerId: "lab-relay",
+      displayName: "Lab Relay Provider",
+      baseUrl: "https://relay.example.invalid",
+      models: [
+        {
+          id: "lab-coder-1",
+          name: "Lab Coder 1",
+          contextWindow: 128_000,
+          maxOutputTokens: 8_192,
+          reasoning: false,
+          toolCall: true,
+        },
+      ],
+      authMethods: [
+        { index: 0, type: "oauth", label: "Device / code authorization" },
+      ],
+      hasUsage: false,
+      hasModelFilter: true,
+      installedAt: hoursFromNow(-36),
+      trustedAt: hoursFromNow(-36),
+    },
+  ];
+}
+
+function createInitialOpenCodeAccounts(): OpenCodeAccountStatus[] {
+  return [
+    {
+      planId: "anthropic-oauth-work",
+      providerId: "anthropic-oauth",
+      credentialRef: "opencode-anthropic-oauth-work",
+      signedIn: true,
+      accountId: "acct_preview_work",
+      expiresAt: hoursFromNow(14 * 24),
+      expired: false,
+      eligibleModels: ["claude-sonnet-4-5", "claude-opus-4-1"],
+    },
+    {
+      planId: "lab-relay-dev",
+      providerId: "lab-relay",
+      credentialRef: "opencode-lab-relay-dev",
+      signedIn: false,
+      accountId: "acct_preview_expired",
+      expiresAt: hoursFromNow(-48),
+      expired: true,
+      eligibleModels: ["lab-coder-1"],
+    },
+  ];
 }
 
 function createPreviewState(): PreviewState {
@@ -904,6 +1061,10 @@ function createPreviewState(): PreviewState {
     offloads: createInitialOffloads(),
     requests: createInitialRequests(),
     secrets: createInitialSecrets(),
+    nativePlugins: createInitialNativePlugins(),
+    openCodeProviders: createInitialOpenCodeProviders(),
+    openCodeAccounts: createInitialOpenCodeAccounts(),
+    pendingAuthSessions: new Map(),
     resetHistory: createInitialResetHistory(),
     resetGuards: createInitialResetGuards(),
     nextHistoryId: 43,
@@ -1184,6 +1345,195 @@ export async function saveSecret(_name: string, _value: string): Promise<void> {
 
 export async function deleteSecret(name: string): Promise<void> {
   state.secrets = state.secrets.filter(secret => secret.name !== name);
+}
+
+function cloneNativePlugin(plugin: NativePlugin): NativePlugin {
+  return {
+    ...plugin,
+    permissions: plugin.permissions ? [...plugin.permissions] : [],
+    activation: plugin.activation ? [...plugin.activation] : [],
+    match: plugin.match
+      ? {
+          hosts: plugin.match.hosts ? [...plugin.match.hosts] : undefined,
+          methods: plugin.match.methods ? [...plugin.match.methods] : undefined,
+          pathPrefix: plugin.match.pathPrefix,
+        }
+      : undefined,
+  };
+}
+
+function cloneOpenCodeProvider(provider: OpenCodeProvider): OpenCodeProvider {
+  return {
+    ...provider,
+    models: provider.models.map(model => ({ ...model })),
+    authMethods: provider.authMethods.map(method => ({ ...method })),
+  };
+}
+
+function cloneOpenCodeAccount(account: OpenCodeAccountStatus): OpenCodeAccountStatus {
+  return {
+    ...account,
+    eligibleModels: [...account.eligibleModels],
+  };
+}
+
+export async function listPluginsSnapshot(): Promise<PluginsSnapshot> {
+  return {
+    nativeAvailable: true,
+    nativePlugins: state.nativePlugins.map(cloneNativePlugin),
+    openCodeAvailable: true,
+    openCodeStatus: "available",
+    openCodeProviders: state.openCodeProviders.map(cloneOpenCodeProvider),
+    accountsAvailable: true,
+    openCodeAccounts: state.openCodeAccounts.map(cloneOpenCodeAccount),
+  };
+}
+
+export async function getOpenCodeProvider(id: string): Promise<OpenCodeProvider> {
+  const found = state.openCodeProviders.find(item => item.id === id);
+  if (!found) throw new Error(`OpenCode provider not found: ${id}`);
+  return cloneOpenCodeProvider(found);
+}
+
+export async function installOpenCodeProvider(req: OpenCodeInstallRequest): Promise<OpenCodeProvider> {
+  const source = req.source.trim();
+  if (!source) throw new Error("OpenCode provider source is required.");
+  if (!req.trust) {
+    throw new Error("Installing an OpenCode-compatible plugin requires explicit trust confirmation.");
+  }
+  const cleanName = source.replace(/^github:/i, "").replace(/[@/\\:]+/g, "-").replace(/^-+|-+$/g, "") || "custom-provider";
+  const now = new Date().toISOString();
+  const provider: OpenCodeProvider = {
+    id: `opencode-${cleanName}`.slice(0, 64),
+    packageName: source.split("@").filter(Boolean)[0] || source,
+    version: "0.1.0-preview",
+    source,
+    trusted: true,
+    enabled: req.enable ?? true,
+    providerId: cleanName.toLowerCase().slice(0, 32),
+    displayName: `${cleanName} (OpenCode)`,
+    baseUrl: "https://provider.example.invalid",
+    models: [
+      {
+        id: `${cleanName.toLowerCase()}-chat`,
+        name: "Default Model",
+        contextWindow: 128_000,
+        maxOutputTokens: 8_192,
+        reasoning: false,
+        toolCall: true,
+      },
+    ],
+    authMethods: [
+      { index: 0, type: "oauth", label: "Browser OAuth (auto callback)" },
+      { index: 1, type: "oauth", label: "Paste redirect code" },
+    ],
+    hasUsage: true,
+    hasModelFilter: false,
+    installedAt: now,
+    trustedAt: now,
+  };
+  state.openCodeProviders = [
+    ...state.openCodeProviders.filter(item => item.id !== provider.id),
+    provider,
+  ];
+  return cloneOpenCodeProvider(provider);
+}
+
+export async function setOpenCodeProviderEnabled(id: string, enabled: boolean): Promise<void> {
+  const target = state.openCodeProviders.find(item => item.id === id);
+  if (!target) throw new Error(`OpenCode provider not found: ${id}`);
+  target.enabled = enabled;
+}
+
+export async function uninstallOpenCodeProvider(id: string): Promise<void> {
+  const target = state.openCodeProviders.find(item => item.id === id);
+  if (!target) throw new Error(`OpenCode provider not found: ${id}`);
+  state.openCodeProviders = state.openCodeProviders.filter(item => item.id !== id);
+  state.openCodeAccounts = state.openCodeAccounts.filter(account => account.providerId !== target.providerId);
+}
+
+export async function startOpenCodeAuth(id: string, req: OpenCodeAuthStartRequest): Promise<OpenCodeAuthStartResponse> {
+  const provider = state.openCodeProviders.find(item => item.id === id);
+  if (!provider) throw new Error(`OpenCode provider not found: ${id}`);
+  const methodSpec = provider.authMethods.find(m => m.index === req.methodIndex);
+  const flow: "auto" | "code" = methodSpec && /code|paste|device/i.test(methodSpec.label) ? "code" : "auto";
+  const sessionId = `preview-auth-${Date.now()}`;
+  const planId = req.planId?.trim() || `${provider.providerId}-default`;
+  state.pendingAuthSessions.set(sessionId, { providerId: provider.providerId, planId, method: flow });
+  return {
+    sessionId,
+    providerId: provider.providerId,
+    planId,
+    url: `https://auth.example.invalid/oauth/authorize?provider=${encodeURIComponent(provider.providerId)}&session=${encodeURIComponent(sessionId)}`,
+    instructions: flow === "code"
+      ? "Open the link, complete authorization, then paste the redirect URL or code below."
+      : "Open the link in your browser to finish authorization automatically.",
+    method: flow,
+  };
+}
+
+export async function completeOpenCodeAuth(id: string, req: OpenCodeAuthCompleteRequest): Promise<OpenCodeAuthCompleteResponse> {
+  const provider = state.openCodeProviders.find(item => item.id === id);
+  if (!provider) throw new Error(`OpenCode provider not found: ${id}`);
+  const session = state.pendingAuthSessions.get(req.sessionId);
+  if (!session) throw new Error("Authorization session not found or already cancelled.");
+  if (session.method === "code" && !req.input?.trim()) {
+    throw new Error("Paste the redirect URL or authorization code to complete sign-in.");
+  }
+  state.pendingAuthSessions.delete(req.sessionId);
+  const planId = req.planId?.trim() || session.planId || `${provider.providerId}-default`;
+  const credentialRef = `opencode-${planId}`;
+  const expiresAt = hoursFromNow(30 * 24);
+  const eligibleModels = provider.models.map(model => model.id);
+  const nextAccount: OpenCodeAccountStatus = {
+    planId,
+    providerId: provider.providerId,
+    credentialRef,
+    signedIn: true,
+    accountId: "acct_preview_signed_in",
+    expiresAt,
+    expired: false,
+    eligibleModels,
+  };
+  state.openCodeAccounts = [
+    ...state.openCodeAccounts.filter(account => !(account.providerId === provider.providerId && account.planId === planId)),
+    nextAccount,
+  ];
+  return {
+    providerId: provider.providerId,
+    planId,
+    credentialRef,
+    accountId: nextAccount.accountId,
+    expiresAt,
+    eligibleModels: [...eligibleModels],
+    planProvisioned: true,
+  };
+}
+
+export async function cancelOpenCodeAuth(_id: string, sessionId: string): Promise<void> {
+  state.pendingAuthSessions.delete(sessionId);
+}
+
+export async function logoutOpenCodeAuth(id: string, planId: string): Promise<void> {
+  const provider = state.openCodeProviders.find(item => item.id === id);
+  if (!provider) throw new Error(`OpenCode provider not found: ${id}`);
+  state.openCodeAccounts = state.openCodeAccounts.filter(
+    account => !(account.providerId === provider.providerId && account.planId === planId),
+  );
+}
+
+export async function getOpenCodeModels(id: string, planId: string, _refresh: boolean): Promise<OpenCodeModelsResponse> {
+  const provider = state.openCodeProviders.find(item => item.id === id);
+  if (!provider) throw new Error(`OpenCode provider not found: ${id}`);
+  return {
+    providerId: provider.providerId,
+    planId: planId || undefined,
+    models: provider.models.map(model => model.id),
+  };
+}
+
+export async function listOpenCodeAccounts(): Promise<OpenCodeAccountStatus[]> {
+  return state.openCodeAccounts.map(cloneOpenCodeAccount);
 }
 
 export async function recordingState(): Promise<RecordingState> {

@@ -62,6 +62,154 @@ export const listSecrets = () => withBridge(p => p.listSecrets(), () => call<Sec
 export const saveSecret = (name: string, value: string) => withBridge(p => p.saveSecret(name, value), () => call<void>("SaveSecret", name, value));
 export const deleteSecret = (name: string) => withBridge(p => p.deleteSecret(name), () => call<void>("DeleteSecret", name));
 
+export interface NativePluginMatch {
+  hosts?: readonly string[];
+  methods?: readonly string[];
+  pathPrefix?: string;
+}
+
+export interface NativePlugin {
+  id: string;
+  name: string;
+  version: string;
+  path: string;
+  entry: string;
+  api: string;
+  enabled: boolean;
+  priority: number;
+  failureMode: string;
+  isolation: string;
+  permissions?: readonly string[] | null;
+  activation?: readonly string[] | null;
+  digest: string;
+  match?: NativePluginMatch;
+}
+
+export interface OpenCodeAuthMethod {
+  index: number;
+  type: string;
+  label: string;
+}
+
+export interface OpenCodeModelSummary {
+  id: string;
+  name: string;
+  contextWindow: number;
+  maxOutputTokens: number;
+  reasoning: boolean;
+  toolCall: boolean;
+}
+
+export interface OpenCodeProvider {
+  id: string;
+  packageName: string;
+  version: string;
+  source: string;
+  trusted: boolean;
+  enabled: boolean;
+  providerId: string;
+  displayName: string;
+  baseUrl: string;
+  models: readonly OpenCodeModelSummary[];
+  authMethods: readonly OpenCodeAuthMethod[];
+  hasUsage: boolean;
+  hasModelFilter: boolean;
+  installedAt: string;
+  trustedAt: string;
+}
+
+export interface OpenCodeAccountStatus {
+  planId: string;
+  providerId: string;
+  credentialRef: string;
+  signedIn: boolean;
+  accountId?: string;
+  expiresAt?: string;
+  expired: boolean;
+  eligibleModels: readonly string[];
+}
+
+export interface OpenCodeInstallRequest {
+  source: string;
+  trust: boolean;
+  enable?: boolean;
+  options?: Record<string, unknown>;
+}
+
+export interface OpenCodeAuthStartRequest {
+  planId?: string;
+  methodIndex: number;
+}
+
+export interface OpenCodeAuthStartResponse {
+  sessionId: string;
+  providerId: string;
+  planId?: string;
+  url: string;
+  instructions?: string;
+  method: string;
+}
+
+export interface OpenCodeAuthCompleteRequest {
+  sessionId: string;
+  planId?: string;
+  input?: string;
+}
+
+export interface OpenCodeAuthCompleteResponse {
+  providerId: string;
+  planId?: string;
+  credentialRef: string;
+  accountId?: string;
+  expiresAt?: string;
+  eligibleModels: readonly string[];
+  planProvisioned: boolean;
+}
+
+export interface OpenCodeModelsResponse {
+  providerId: string;
+  planId?: string;
+  models: readonly string[];
+}
+
+export type OpenCodeAvailabilityStatus = "available" | "unavailable" | "error";
+
+export interface PluginsSnapshot {
+  nativeAvailable: boolean;
+  nativeError?: string;
+  nativePlugins: readonly NativePlugin[] | null;
+  openCodeAvailable: boolean;
+  openCodeStatus: OpenCodeAvailabilityStatus;
+  openCodeError?: string;
+  openCodeProviders: readonly OpenCodeProvider[] | null;
+  accountsAvailable: boolean;
+  accountsError?: string;
+  openCodeAccounts: readonly OpenCodeAccountStatus[] | null;
+}
+
+export const listPluginsSnapshot = () =>
+  withBridge(p => p.listPluginsSnapshot(), () => call<PluginsSnapshot>("ListPluginsSnapshot"));
+export const getOpenCodeProvider = (id: string) =>
+  withBridge(p => p.getOpenCodeProvider(id), () => call<OpenCodeProvider>("GetOpenCodeProvider", id));
+export const installOpenCodeProvider = (req: OpenCodeInstallRequest) =>
+  withBridge(p => p.installOpenCodeProvider(req), () => call<OpenCodeProvider>("InstallOpenCodeProvider", req));
+export const setOpenCodeProviderEnabled = (id: string, enabled: boolean) =>
+  withBridge(p => p.setOpenCodeProviderEnabled(id, enabled), () => call<void>("SetOpenCodeProviderEnabled", id, enabled));
+export const uninstallOpenCodeProvider = (id: string) =>
+  withBridge(p => p.uninstallOpenCodeProvider(id), () => call<void>("UninstallOpenCodeProvider", id));
+export const startOpenCodeAuth = (id: string, req: OpenCodeAuthStartRequest) =>
+  withBridge(p => p.startOpenCodeAuth(id, req), () => call<OpenCodeAuthStartResponse>("StartOpenCodeAuth", id, req));
+export const completeOpenCodeAuth = (id: string, req: OpenCodeAuthCompleteRequest) =>
+  withBridge(p => p.completeOpenCodeAuth(id, req), () => call<OpenCodeAuthCompleteResponse>("CompleteOpenCodeAuth", id, req));
+export const cancelOpenCodeAuth = (id: string, sessionId: string) =>
+  withBridge(p => p.cancelOpenCodeAuth(id, sessionId), () => call<void>("CancelOpenCodeAuth", id, sessionId));
+export const logoutOpenCodeAuth = (id: string, planId: string) =>
+  withBridge(p => p.logoutOpenCodeAuth(id, planId), () => call<void>("LogoutOpenCodeAuth", id, planId));
+export const getOpenCodeModels = (id: string, planId: string, refresh: boolean) =>
+  withBridge(p => p.getOpenCodeModels(id, planId, refresh), () => call<OpenCodeModelsResponse>("GetOpenCodeModels", id, planId, refresh));
+export const listOpenCodeAccounts = () =>
+  withBridge(p => p.listOpenCodeAccounts(), () => call<OpenCodeAccountStatus[] | null>("ListOpenCodeAccounts"));
+
 export interface RecordingState { recording: boolean; id: string }
 export function parseRecording(raw: string): RecordingState {
   const value = JSON.parse(raw);

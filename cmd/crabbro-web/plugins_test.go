@@ -1,0 +1,315 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lidessen/crabbro/pkg/client"
+)
+
+func newTestBridge(timeout time.Duration, fn http.HandlerFunc) *Bridge {
+	return &Bridge{
+		ctx: context.Background(),
+		client: client.New(client.Options{
+			BaseURL:   "http://crabbrod.test",
+			Timeout:   timeout,
+			Transport: bridgeTransport(fn),
+		}),
+	}
+}
+
+func TestListPluginsSnapshotUnified(t *testing.T) {
+	b := newTestBridge(2*time.Second, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.EscapedPath() {
+		case "/v1/plugins":
+			fmt.Fprint(w, `{"plugins":[{"id":"header-tag","name":"Header Tag","version":"1.2.0","path":"/plugins/header-tag","entry":"index.js","api":"1.0","enabled":true,"priority":10,"failureMode":"fail-open","isolation":"worker","permissions":["headers.write"],"activation":["request"],"digest":"sha256:abc"}]}`)
+		case "/v1/opencode-providers":
+			fmt.Fprint(w, `{"providers":[{"id":"oc-acme","packageName":"@acme/opencode-provider","version":"0.4.1","source":"@acme/opencode-provider@0.4.1","trusted":true,"enabled":true,"providerId":"acme","displayName":"Acme Cloud","baseUrl":"https://api.acme.test","models":null,"authMethods":null,"hasUsage":true,"hasModelFilter":true,"installedAt":"2026-12-20T09:00:00Z","trustedAt":"2026-12-20T09:00:00Z"}]}`)
+		case "/v1/opencode-providers/accounts":
+			fmt.Fprint(w, `{"accounts":[{"planId":"acme-work","providerId":"acme","credentialRef":"opencode-acme-work","signedIn":true,"accountId":"acct_123","expiresAt":"2027-01-20T00:00:00Z","expired":false,"eligibleModels":null}]}`)
+		default:
+			http.NotFound(w, req)
+		}
+	})
+
+	snap, err := b.ListPluginsSnapshot()
+	if err != nil {
+		t.Fatalf("ListPluginsSnapshot error: %v", err)
+	}
+	if !snap.NativeAvailable || len(snap.NativePlugins) != 1 || snap.NativePlugins[0].ID != "header-tag" {
+		t.Fatalf("unexpected native plugins: %+v", snap)
+	}
+	if !snap.OpenCodeAvailable || snap.OpenCodeStatus != openCodeStatusAvailable || len(snap.OpenCodeProviders) != 1 {
+		t.Fatalf("unexpected opencode providers: %+v", snap)
+	}
+	oc := snap.OpenCodeProviders[0]
+	if oc.Models == nil || oc.AuthMethods == nil {
+		t.Fatalf("expected non-nil normalized slices on provider: %+v", oc)
+	}
+	if !snap.AccountsAvailable || len(snap.OpenCodeAccounts) != 1 || snap.OpenCodeAccounts[0].EligibleModels == nil {
+		t.Fatalf("unexpected opencode accounts: %+v", snap)
+	}
+}
+
+func TestListPluginsSnapshotOpenCodeUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{name: "not found", status: http.StatusNotFound},
+		{name: "service unavailable", status: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newTestBridge(2*time.Second, func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.EscapedPath() {
+				case "/v1/plugins":
+					fmt.Fprint(w, `{"plugins":[{"id":"native-1","name":"Native One","version":"0.1.0","path":"builtin:native-1","enabled":true}]}`)
+				case "/v1/opencode-providers", "/v1/opencode-providers/accounts":
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, `{"error":{"code":"internal","message":"opencode providers are not configured"}}`)
+				default:
+					http.NotFound(w, req)
+				}
+			})
+
+			snap, err := b.ListPluginsSnapshot()
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !snap.NativeAvailable || len(snap.NativePlugins) != 1 {
+				t.Fatalf("native plugins must stay available: %+v", snap)
+			}
+			if snap.OpenCodeAvailable || snap.OpenCodeStatus != openCodeStatusUnavail || snap.OpenCodeError == "" {
+				t.Fatalf("expected unavailable status with message: %+v", snap)
+			}
+			if snap.AccountsAvailable || snap.AccountsError != "" {
+				t.Fatalf("expected silent accounts unavailability: %+v", snap)
+			}
+		})
+	}
+}
+
+func TestListPluginsSnapshotPartialErrors(t *testing.T) {
+	b := newTestBridge(2*time.Second, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.EscapedPath() {
+		case "/v1/plugins":
+			http.Error(w, "boom", http.StatusInternalServerError)
+		case "/v1/opencode-providers":
+			http.Error(w, "boom", http.StatusInternalServerError)
+		case "/v1/opencode-providers/accounts":
+			http.Error(w, "boom", http.StatusInternalServerError)
+		}
+	})
+
+	snap, err := b.ListPluginsSnapshot()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if snap.NativeAvailable || snap.NativeError == "" {
+		t.Fatalf("expected native error: %+v", snap)
+	}
+	if snap.OpenCodeAvailable || snap.OpenCodeStatus != openCodeStatusError || snap.OpenCodeError == "" {
+		t.Fatalf("expected opencode error status: %+v", snap)
+	}
+	if snap.AccountsAvailable || snap.AccountsError == "" {
+		t.Fatalf("expected accounts error: %+v", snap)
+	}
+}
+
+func TestOpenCodeInstallTrustAndLifecycle(t *testing.T) {
+	var seen []string
+	var installBody OpenCodeInstallRequest
+	b := newTestBridge(2*time.Second, func(w http.ResponseWriter, req *http.Request) {
+		seen = append(seen, req.Method+" "+req.URL.EscapedPath())
+		switch {
+		case req.Method == http.MethodPost && req.URL.EscapedPath() == "/v1/opencode-providers":
+			raw, _ := io.ReadAll(req.Body)
+			_ = json.Unmarshal(raw, &installBody)
+			fmt.Fprint(w, `{"id":"@scope/pkg","packageName":"@scope/pkg","version":"1.0.0","source":"@scope/pkg","trusted":true,"enabled":false,"providerId":"scope","displayName":"Scope","baseUrl":"https://api.scope.test","models":[],"authMethods":[]}`)
+		case req.Method == http.MethodGet && req.URL.EscapedPath() == "/v1/opencode-providers/@scope%2Fpkg":
+			fmt.Fprint(w, `{"id":"@scope/pkg","providerId":"scope","trusted":true,"enabled":false}`)
+		case req.Method == http.MethodPost && req.URL.EscapedPath() == "/v1/opencode-providers/@scope%2Fpkg/enable":
+			fmt.Fprint(w, `{"id":"@scope/pkg","enabled":true}`)
+		case req.Method == http.MethodPost && req.URL.EscapedPath() == "/v1/opencode-providers/@scope%2Fpkg/disable":
+			fmt.Fprint(w, `{"id":"@scope/pkg","enabled":false}`)
+		case req.Method == http.MethodDelete && req.URL.EscapedPath() == "/v1/opencode-providers/@scope%2Fpkg":
+			fmt.Fprint(w, `{"removed":"@scope/pkg"}`)
+		default:
+			t.Errorf("unexpected request: %s %s", req.Method, req.URL.EscapedPath())
+			http.NotFound(w, req)
+		}
+	})
+
+	if _, err := b.InstallOpenCodeProvider(OpenCodeInstallRequest{Source: "@scope/pkg", Trust: false}); err == nil {
+		t.Fatal("expected trust=false install to fail")
+	}
+	if _, err := b.InstallOpenCodeProvider(OpenCodeInstallRequest{Source: "   ", Trust: true}); err == nil {
+		t.Fatal("expected empty source install to fail")
+	}
+	if len(seen) != 0 {
+		t.Fatalf("client-side validation should reject before HTTP call, got %v", seen)
+	}
+
+	enableFalse := false
+	provider, err := b.InstallOpenCodeProvider(OpenCodeInstallRequest{Source: " @scope/pkg ", Trust: true, Enable: &enableFalse})
+	if err != nil {
+		t.Fatalf("install failed: %v", err)
+	}
+	if !installBody.Trust || installBody.Source != "@scope/pkg" || installBody.Enable == nil || *installBody.Enable {
+		t.Fatalf("unexpected install payload: %+v", installBody)
+	}
+	if provider.ID != "@scope/pkg" || provider.Models == nil || provider.AuthMethods == nil {
+		t.Fatalf("unexpected provider: %+v", provider)
+	}
+
+	if _, err := b.GetOpenCodeProvider("@scope/pkg"); err != nil {
+		t.Fatalf("get failed: %v", err)
+	}
+	if err := b.SetOpenCodeProviderEnabled("@scope/pkg", true); err != nil {
+		t.Fatalf("enable failed: %v", err)
+	}
+	if err := b.SetOpenCodeProviderEnabled("@scope/pkg", false); err != nil {
+		t.Fatalf("disable failed: %v", err)
+	}
+	if err := b.UninstallOpenCodeProvider("@scope/pkg"); err != nil {
+		t.Fatalf("uninstall failed: %v", err)
+	}
+	want := []string{
+		"POST /v1/opencode-providers",
+		"GET /v1/opencode-providers/@scope%2Fpkg",
+		"POST /v1/opencode-providers/@scope%2Fpkg/enable",
+		"POST /v1/opencode-providers/@scope%2Fpkg/disable",
+		"DELETE /v1/opencode-providers/@scope%2Fpkg",
+	}
+	if strings.Join(seen, ",") != strings.Join(want, ",") {
+		t.Fatalf("routes mismatch:\n got: %v\nwant: %v", seen, want)
+	}
+}
+
+func TestOpenCodeAuthModelsAndAccounts(t *testing.T) {
+	var seen []string
+	var startReq OpenCodeAuthStartRequest
+	var completeReq OpenCodeAuthCompleteRequest
+	var cancelReq struct {
+		SessionID string `json:"sessionId"`
+	}
+	var logoutReq struct {
+		PlanID string `json:"planId"`
+	}
+
+	b := newTestBridge(40*time.Millisecond, func(w http.ResponseWriter, req *http.Request) {
+		seen = append(seen, req.Method+" "+req.URL.RequestURI())
+		switch req.URL.EscapedPath() {
+		case "/v1/opencode-providers/oc-1/auth/start":
+			_ = json.NewDecoder(req.Body).Decode(&startReq)
+			fmt.Fprint(w, `{"sessionId":"sess-1","providerId":"acme","planId":"acme-pro","url":"https://auth.acme.test/login","instructions":"Complete sign-in in your browser.","method":"auto"}`)
+		case "/v1/opencode-providers/oc-1/auth/complete":
+			_ = json.NewDecoder(req.Body).Decode(&completeReq)
+			// Sleep longer than client.Timeout (40ms) to verify DoWithoutTimeout.
+			time.Sleep(120 * time.Millisecond)
+			fmt.Fprint(w, `{"providerId":"acme","planId":"acme-pro","credentialRef":"oc-acme-pro","accountId":"acct_9","expiresAt":"2027-02-01T00:00:00Z","eligibleModels":["acme-large"],"planProvisioned":true}`)
+		case "/v1/opencode-providers/oc-1/auth/cancel":
+			_ = json.NewDecoder(req.Body).Decode(&cancelReq)
+			fmt.Fprint(w, `{"cancelled":true}`)
+		case "/v1/opencode-providers/oc-1/auth/logout":
+			_ = json.NewDecoder(req.Body).Decode(&logoutReq)
+			fmt.Fprint(w, `{"loggedOut":true,"planId":"acme-pro"}`)
+		case "/v1/opencode-providers/oc-1/models":
+			fmt.Fprint(w, `{"providerId":"acme","planId":"acme-pro","models":["acme-large","acme-fast"]}`)
+		case "/v1/opencode-providers/accounts":
+			fmt.Fprint(w, `{"accounts":[{"planId":"acme-pro","providerId":"acme","credentialRef":"oc-acme-pro","signedIn":true,"accountId":"acct_9","expired":false,"eligibleModels":["acme-large"]}]}`)
+		default:
+			t.Errorf("unexpected request: %s %s", req.Method, req.URL.RequestURI())
+			http.NotFound(w, req)
+		}
+	})
+
+	startResp, err := b.StartOpenCodeAuth("oc-1", OpenCodeAuthStartRequest{PlanID: "acme-pro", MethodIndex: 0})
+	if err != nil {
+		t.Fatalf("StartOpenCodeAuth failed: %v", err)
+	}
+	if startReq.PlanID != "acme-pro" || startResp.SessionID != "sess-1" || startResp.Method != "auto" {
+		t.Fatalf("unexpected start response/request: %+v / %+v", startReq, startResp)
+	}
+
+	completeResp, err := b.CompleteOpenCodeAuth("oc-1", OpenCodeAuthCompleteRequest{SessionID: "sess-1", PlanID: "acme-pro"})
+	if err != nil {
+		t.Fatalf("CompleteOpenCodeAuth should not hit default client timeout: %v", err)
+	}
+	if completeReq.SessionID != "sess-1" || completeResp.CredentialRef != "oc-acme-pro" || !completeResp.PlanProvisioned {
+		t.Fatalf("unexpected complete response/request: %+v / %+v", completeReq, completeResp)
+	}
+
+	if err := b.CancelOpenCodeAuth("oc-1", "sess-1"); err != nil {
+		t.Fatalf("CancelOpenCodeAuth failed: %v", err)
+	}
+	if cancelReq.SessionID != "sess-1" {
+		t.Fatalf("unexpected cancel request: %+v", cancelReq)
+	}
+
+	if err := b.LogoutOpenCodeAuth("oc-1", "acme-pro"); err != nil {
+		t.Fatalf("LogoutOpenCodeAuth failed: %v", err)
+	}
+	if logoutReq.PlanID != "acme-pro" {
+		t.Fatalf("unexpected logout request: %+v", logoutReq)
+	}
+
+	models, err := b.GetOpenCodeModels("oc-1", "acme-pro", true)
+	if err != nil {
+		t.Fatalf("GetOpenCodeModels failed: %v", err)
+	}
+	if len(models.Models) != 2 {
+		t.Fatalf("unexpected models: %+v", models)
+	}
+	if seen[len(seen)-1] != "GET /v1/opencode-providers/oc-1/models?plan=acme-pro&refresh=true" {
+		t.Fatalf("unexpected models query URL: %s", seen[len(seen)-1])
+	}
+
+	accounts, err := b.ListOpenCodeAccounts()
+	if err != nil {
+		t.Fatalf("ListOpenCodeAccounts failed: %v", err)
+	}
+	if len(accounts) != 1 || accounts[0].CredentialRef != "oc-acme-pro" {
+		t.Fatalf("unexpected accounts: %+v", accounts)
+	}
+}
+
+func TestOpenCodeCancelAbortsInFlightComplete(t *testing.T) {
+	started := make(chan struct{})
+	b := newTestBridge(50*time.Millisecond, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.EscapedPath() {
+		case "/v1/opencode-providers/oc-1/auth/complete":
+			close(started)
+			<-req.Context().Done()
+			http.Error(w, "cancelled", http.StatusRequestTimeout)
+		case "/v1/opencode-providers/oc-1/auth/cancel":
+			fmt.Fprint(w, `{"cancelled":true}`)
+		default:
+			http.NotFound(w, req)
+		}
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.CompleteOpenCodeAuth("oc-1", OpenCodeAuthCompleteRequest{SessionID: "sess-abort"})
+		done <- err
+	}()
+	<-started
+	if err := b.CancelOpenCodeAuth("oc-1", "sess-abort"); err != nil {
+		t.Fatalf("CancelOpenCodeAuth error: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected aborted CompleteOpenCodeAuth to return error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight CompleteOpenCodeAuth did not abort after cancel")
+	}
+}

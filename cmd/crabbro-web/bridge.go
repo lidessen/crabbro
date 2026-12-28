@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gatewayview"
@@ -16,6 +17,8 @@ type Bridge struct {
 	udsPath            string
 	launchCapture      func(targetURL, proxyURL string) (CaptureBrowserResult, error)
 	secretPlansTimeout time.Duration
+	authMu             sync.Mutex
+	authCancels        map[string]context.CancelFunc
 }
 type SnapshotPayload struct {
 	RulesAvailable bool                      `json:"rulesAvailable"`

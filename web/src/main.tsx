@@ -7,9 +7,10 @@ import { createMeowtailTheme } from "meowtail/web";
 import { App } from "./App";
 import { theme } from "./data";
 import { refreshSnapshot } from "./snapshot-store";
-import { activeView, syncView } from "./navigation";
+import { activeView, settingsSection, syncView } from "./navigation";
 import { pollGateway } from "./gateway-store";
 import { refreshSettings } from "./blocks/settings-view";
+import { refreshPlugins } from "./blocks/plugins-view";
 import "./styles.css";
 import "./overview-surface.css";
 import { handleSearchKeyDown, isReferenceMode, refreshRecording } from "./blocks/requests-view";
@@ -31,7 +32,10 @@ const runtime = createRuntime({
 function loadDestination() {
   syncView(window.location.hash);
   if (activeView.value === "gateway") pollGateway();
-  if (activeView.value === "settings") void refreshSettings();
+  if (activeView.value === "settings") {
+    if (settingsSection.value === "plugins") void refreshPlugins();
+    else void refreshSettings();
+  }
   void refreshRecording();
   if (activeView.value !== "requests" || !isReferenceMode()) void refreshSnapshot();
 }

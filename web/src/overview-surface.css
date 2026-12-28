@@ -258,8 +258,8 @@
     box-shadow: none;
   }
 
-  /* Settings flat credential rows and quiet inline actions: calm tint, zero lifted shadow. */
-  & :where(.ops-settings-row) {
+  /* Settings flat credential/plugin rows and quiet inline actions: calm tint, zero lifted shadow. */
+  & :where(.ops-settings-row, .ops-plugins-row) {
     --control-hover: var(--row-hover);
     --control-press: var(--row-press);
     --control-shadow: none;
@@ -267,7 +267,7 @@
     box-shadow: none;
   }
 
-  & :where(.ops-settings-row.is-selected) {
+  & :where(.ops-settings-row.is-selected, .ops-plugins-row.is-selected) {
     --control-hover: var(--accent-hover);
     --control-press: var(--accent-press);
     --control-shadow: none;
@@ -275,8 +275,26 @@
     --soft: var(--selected-row-soft);
     background-color: var(--accent-soft);
     box-shadow: none;
-    & .ops-settings-name { color: var(--selected-ink); }
-    & .ops-settings-row-ico { color: var(--selected-icon); }
+    & .ops-settings-name,
+    & .ops-plugins-row-name { color: var(--selected-ink); }
+    & .ops-settings-row-ico,
+    & .ops-plugins-row-ico { color: var(--selected-icon); }
+  }
+
+  & :where(.ops-settings-tab) {
+    --control-hover: var(--row-hover);
+    --control-press: var(--row-press);
+    --control-shadow: none;
+    background-color: transparent;
+    box-shadow: none;
+    text-decoration: none;
+  }
+
+  & :where(.ops-settings-tab[aria-current="page"]) {
+    --control-hover: var(--tab-hover);
+    --control-press: var(--tab-press);
+    background-color: var(--tab-fill);
+    color: var(--tab-ink);
   }
 
   & :where(.ops-settings-add-btn, .ops-settings-back) {

@@ -2,19 +2,29 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createRuntime } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
 import {
+  cancelOpenCodeAuth,
+  completeOpenCodeAuth,
   deleteSecret,
   gatewayAction,
   getGateway,
+  getOpenCodeModels,
   getRequest,
+  installOpenCodeProvider,
+  listOpenCodeAccounts,
+  listPluginsSnapshot,
   listSecrets,
   loadSnapshot,
+  logoutOpenCodeAuth,
   recordingState,
   replayRequest,
   resetQuota,
   saveSecret,
+  setOpenCodeProviderEnabled,
   setRuleEnabled,
+  startOpenCodeAuth,
   startRecording,
   stopRecording,
+  uninstallOpenCodeProvider,
 } from "../src/bridge";
 import { DaemonView } from "../src/blocks/daemon-view";
 import { GatewayView } from "../src/blocks/gateway-view";
@@ -356,6 +366,54 @@ describe("DEV ?reference preview bridge completeness across all workspaces", () 
     expect(await stopRecording("preview-rec-01")).toEqual({ recording: false, id: "" });
     expect(await startRecording()).toEqual({ recording: true, id: "preview-rec-01" });
 
+    expect(mygoCalls).toEqual([]);
+  });
+
+  test("serves native and OpenCode-compatible plugins in preview with trust enforcement and zero MyGo RPC calls", async () => {
+    installPreviewEnv("?reference", true);
+    const mygoCalls = installMyGoSpy();
+
+    const snap = await listPluginsSnapshot();
+    expect(snap.nativeAvailable).toBe(true);
+    expect(snap.openCodeAvailable).toBe(true);
+    expect(snap.openCodeStatus).toBe("available");
+    expect((snap.nativePlugins ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((snap.openCodeProviders ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((snap.openCodeAccounts ?? []).length).toBeGreaterThanOrEqual(2);
+
+    await expect(installOpenCodeProvider({ source: "@acme/preview", trust: false })).rejects.toThrow(/trust/i);
+
+    const installed = await installOpenCodeProvider({ source: "@acme/preview", trust: true, enable: true });
+    expect(installed.trusted).toBe(true);
+    expect(installed.enabled).toBe(true);
+
+    await setOpenCodeProviderEnabled(installed.id, false);
+    const afterDisable = await listPluginsSnapshot();
+    expect(afterDisable.openCodeProviders?.find(p => p.id === installed.id)?.enabled).toBe(false);
+
+    const started = await startOpenCodeAuth(installed.id, { methodIndex: 1, planId: "acme-preview" });
+    expect(started.method).toBe("code");
+    const completed = await completeOpenCodeAuth(installed.id, {
+      sessionId: started.sessionId,
+      planId: "acme-preview",
+      input: "code-123",
+    });
+    expect(completed.credentialRef).toBe("opencode-acme-preview");
+
+    const cancelStart = await startOpenCodeAuth(installed.id, { methodIndex: 0 });
+    await cancelOpenCodeAuth(installed.id, cancelStart.sessionId);
+
+    const models = await getOpenCodeModels(installed.id, "acme-preview", true);
+    expect(models.models.length).toBeGreaterThan(0);
+
+    const accounts = await listOpenCodeAccounts();
+    expect(accounts?.some(a => a.planId === "acme-preview")).toBe(true);
+
+    await logoutOpenCodeAuth(installed.id, "acme-preview");
+    await uninstallOpenCodeProvider(installed.id);
+
+    const afterUninstall = await listPluginsSnapshot();
+    expect(afterUninstall.openCodeProviders?.some(p => p.id === installed.id)).toBe(false);
     expect(mygoCalls).toEqual([]);
   });
 });

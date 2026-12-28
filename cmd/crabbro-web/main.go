@@ -25,7 +25,7 @@ func main() {
 	tcp := flag.String("tcp-addr", api.DefaultTCPAddr, "control API TCP fallback")
 	token := flag.String("api-token", "", "bearer token for TCP fallback")
 	generate := flag.String("generate-ts", "", "write TypeScript bindings and exit")
-	openView := flag.String("open-view", "", "open a workbench view, such as gateway/plans, offload, or settings")
+	openView := flag.String("open-view", "", "open a workbench view, such as gateway/plans, offload, settings, or settings/plugins")
 	flag.Parse()
 	if *uds == "~" || strings.HasPrefix(*uds, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -56,7 +56,7 @@ func main() {
 	url := "/"
 	if view := strings.TrimPrefix(*openView, "#"); view != "" {
 		switch view {
-		case "gateway", "gateway/overview", "gateway/plans", "gateway/routes", "gateway/usage", "gateway/credentials", "offload", "settings":
+		case "gateway", "gateway/overview", "gateway/plans", "gateway/routes", "gateway/usage", "gateway/credentials", "offload", "settings", "settings/plugins":
 			url += "#" + view
 		default:
 			log.Fatal("Unknown workbench view")
