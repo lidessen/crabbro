@@ -23,32 +23,36 @@ type OAuthCredential struct {
 }
 
 // SecretRefForPlan returns a deterministic secret.Store reference for one
-// (provider, plan) login. The result always matches secret.ValidRef.
+// (provider, plan) login. It always includes a short SHA-256 suffix over the
+// NUL-delimited pair so hyphenated names like ("a-b","c") and ("a","b-c") can
+// never collide. The result always matches secret.ValidRef.
 func SecretRefForPlan(providerID, planID string) string {
+	const maxRefLen = 64
 	provider := sanitizeRefPart(providerID)
 	plan := sanitizeRefPart(planID)
-	ref := "opencode-" + provider + "-" + plan
-	const maxRefLen = 64
-	if len(ref) > maxRefLen {
-		sum := sha256.Sum256([]byte(providerID + "\x00" + planID))
-		suffix := hex.EncodeToString(sum[:4])
-		keep := maxRefLen - len(suffix) - 1
-		if keep < 1 {
-			keep = 1
-		}
-		ref = strings.TrimRight(ref[:keep], "-.") + "-" + suffix
-		if len(ref) > maxRefLen {
-			ref = ref[:maxRefLen]
-		}
+	sum := sha256.Sum256([]byte(providerID + "\x00" + planID))
+	suffix := hex.EncodeToString(sum[:4]) // 8 hex chars
+	maxBase := maxRefLen - len(suffix) - 1
+	base := "opencode-" + provider + "-" + plan
+	if len(base) > maxBase {
+		base = base[:maxBase]
+	}
+	base = strings.TrimRight(base, "-.")
+	if base == "" {
+		base = "opencode"
 	}
 	// Remove any accidental ".." so the ref always passes secret.ValidRef.
-	for strings.Contains(ref, "..") {
-		ref = strings.ReplaceAll(ref, "..", "-")
+	for strings.Contains(base, "..") {
+		base = strings.ReplaceAll(base, "..", "-")
 	}
-	if ref == "" || ref[0] == '-' {
-		ref = "opencode-" + strings.TrimLeft(ref, "-.")
+	if base == "" || base[0] == '-' || base[0] == '.' {
+		base = "opencode-" + strings.TrimLeft(base, "-.")
+		if len(base) > maxBase {
+			base = base[:maxBase]
+		}
+		base = strings.TrimRight(base, "-.")
 	}
-	return ref
+	return base + "-" + suffix
 }
 
 func sanitizeRefPart(s string) string {

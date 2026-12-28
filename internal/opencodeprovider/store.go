@@ -39,15 +39,20 @@ type eligibilityEntry struct {
 }
 
 type eligibilityCall struct {
-	done chan struct{}
-	list []string
-	err  error
+	done    chan struct{}
+	gen     uint64
+	provGen uint64
+	list    []string
+	err     error
 }
 
 type loginSessionInfo struct {
 	PackageID  string
 	ProviderID string
 	StartedAt  time.Time
+	host       *bunHost
+	timer      *time.Timer
+	completing bool
 }
 
 // Manager installs explicitly trusted OpenCode v1 provider packages, brokers
@@ -64,14 +69,20 @@ type Manager struct {
 	host           *bunHost
 	handles        map[accountKey]string
 	handleKeys     map[string]accountKey
+	credOwners     map[string]accountOwner
 	closed         bool
 
-	loginMu       sync.Mutex
-	loginSessions map[string]loginSessionInfo
+	pkgMuLock sync.Mutex
+	pkgLocks  map[string]*sync.Mutex
 
-	eligMu    sync.Mutex
-	elig      map[string]eligibilityEntry
-	eligCalls map[string]*eligibilityCall
+	loginMu       sync.Mutex
+	loginSessions map[string]*loginSessionInfo
+
+	eligMu      sync.Mutex
+	elig        map[string]eligibilityEntry
+	eligGen     map[string]uint64
+	providerGen map[string]uint64
+	eligCalls   map[string]*eligibilityCall
 }
 
 // NewManager opens or creates a trusted OpenCode provider directory.
@@ -92,8 +103,12 @@ func NewManager(dir string, secrets *secret.Store, opts ...Option) (*Manager, er
 		ensureBun:     defaultEnsureBun,
 		handles:       make(map[accountKey]string),
 		handleKeys:    make(map[string]accountKey),
-		loginSessions: make(map[string]loginSessionInfo),
+		credOwners:    make(map[string]accountOwner),
+		pkgLocks:      make(map[string]*sync.Mutex),
+		loginSessions: make(map[string]*loginSessionInfo),
 		elig:          make(map[string]eligibilityEntry),
+		eligGen:       make(map[string]uint64),
+		providerGen:   make(map[string]uint64),
 		eligCalls:     make(map[string]*eligibilityCall),
 	}
 	for _, opt := range opts {
@@ -108,7 +123,19 @@ func NewManager(dir string, secrets *secret.Store, opts ...Option) (*Manager, er
 	return m, nil
 }
 
-// Close stops the isolated host and unregisters all provider modules.
+func (m *Manager) pkgLock(id string) *sync.Mutex {
+	m.pkgMuLock.Lock()
+	defer m.pkgMuLock.Unlock()
+	mu, ok := m.pkgLocks[id]
+	if !ok {
+		mu = &sync.Mutex{}
+		m.pkgLocks[id] = mu
+	}
+	return mu
+}
+
+// Close stops the isolated host, kills any active ephemeral login subprocesses,
+// and unregisters all provider modules.
 func (m *Manager) Close() error {
 	if m == nil {
 		return nil
@@ -126,7 +153,25 @@ func (m *Manager) Close() error {
 	}
 	m.handles = make(map[accountKey]string)
 	m.handleKeys = make(map[string]accountKey)
+	m.credOwners = make(map[string]accountOwner)
 	m.mu.Unlock()
+
+	m.loginMu.Lock()
+	var loginHosts []*bunHost
+	for id, info := range m.loginSessions {
+		if info.timer != nil {
+			info.timer.Stop()
+		}
+		if info.host != nil {
+			loginHosts = append(loginHosts, info.host)
+		}
+		delete(m.loginSessions, id)
+	}
+	m.loginMu.Unlock()
+	for _, lh := range loginHosts {
+		_ = lh.killNow()
+	}
+
 	_ = m.host.Close()
 	if reg != nil {
 		for _, id := range ids {
@@ -263,13 +308,16 @@ func (m *Manager) resolveRecord(pkgOrProviderID string) (TrustedPackageRecord, b
 
 // Install installs and inspects a trusted provider package from a local
 // directory, local .tgz tarball, or npm package specifier.
+// Installs for the same package ID are serialized, staged into a unique
+// immutable revision directory, and committed by atomically swapping
+// trusted.json before deleting the previous revision directory.
 func (m *Manager) Install(ctx context.Context, req InstallRequest) (TrustedPackageRecord, error) {
 	if !req.Trust {
-		return TrustedPackageRecord{}, errors.New("opencode provider package requires explicit trust")
+		return TrustedPackageRecord{}, ErrTrustRequired
 	}
 	source := strings.TrimSpace(req.Source)
 	if source == "" {
-		return TrustedPackageRecord{}, errors.New("opencode provider source is required")
+		return TrustedPackageRecord{}, fmt.Errorf("%w: opencode provider source is required", ErrInvalidInput)
 	}
 	if m.host == nil {
 		return TrustedPackageRecord{}, errors.New("opencode provider manager is closed")
@@ -300,44 +348,40 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (TrustedPacka
 		return TrustedPackageRecord{}, err
 	}
 	id := packageIDFor(manifest.Name, source)
-	dest := filepath.Join(m.packagesRoot(), id)
+
+	pkgMu := m.pkgLock(id)
+	pkgMu.Lock()
+	defer pkgMu.Unlock()
+
+	revTok, err := randomToken()
+	if err != nil {
+		return TrustedPackageRecord{}, fmt.Errorf("generate opencode provider revision id")
+	}
+	dest := filepath.Join(m.packagesRoot(), id+"-rev-"+revTok[:12])
 	if rel, err := filepath.Rel(m.packagesRoot(), dest); err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return TrustedPackageRecord{}, errors.New("invalid package id")
-	}
-	backup := filepath.Join(workDir, "previous")
-	hadPrevious := false
-	if _, err := os.Lstat(dest); err == nil {
-		if err := os.Rename(dest, backup); err != nil {
-			return TrustedPackageRecord{}, fmt.Errorf("replace opencode provider package")
-		}
-		hadPrevious = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return TrustedPackageRecord{}, fmt.Errorf("replace opencode provider package")
-	}
-	restorePrevious := func() {
-		_ = os.RemoveAll(dest)
-		if hadPrevious {
-			_ = os.Rename(backup, dest)
-		}
+		return TrustedPackageRecord{}, fmt.Errorf("%w: invalid package id", ErrInvalidInput)
 	}
 	if err := os.Rename(pkgRoot, dest); err != nil {
-		restorePrevious()
-		return TrustedPackageRecord{}, fmt.Errorf("install opencode provider package")
+		return TrustedPackageRecord{}, fmt.Errorf("stage opencode provider package")
 	}
+	cleanupDest := true
+	defer func() {
+		if cleanupDest {
+			_ = os.RemoveAll(dest)
+		}
+	}()
+
 	entryPath := filepath.Join(dest, filepath.FromSlash(entry))
 	options := cloneMap(req.Options)
 	inspect, err := m.host.InspectPackage(ctx, entryPath, options)
 	if err != nil {
-		restorePrevious()
 		return TrustedPackageRecord{}, err
 	}
 	if strings.TrimSpace(inspect.BaseURL) == "" {
-		restorePrevious()
 		return TrustedPackageRecord{}, errors.New("opencode provider package did not declare a baseURL")
 	}
 	u, err := url.Parse(inspect.BaseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		restorePrevious()
 		return TrustedPackageRecord{}, errors.New("opencode provider package declared an invalid baseURL")
 	}
 	enabled := true
@@ -368,20 +412,20 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (TrustedPacka
 		rec.DisplayName = rec.ProviderID
 	}
 	if err := provider.ValidatePluginProvider(specForRecord(rec)); err != nil {
-		restorePrevious()
 		return TrustedPackageRecord{}, fmt.Errorf("opencode provider metadata invalid: %w", err)
 	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		restorePrevious()
 		return TrustedPackageRecord{}, errors.New("opencode provider manager is closed")
 	}
 	previousState := append([]TrustedPackageRecord(nil), m.state.Packages...)
 	var obsoletePath string
+	var oldProviderID string
 	replaced := false
 	for i := range m.state.Packages {
 		if m.state.Packages[i].ID == id {
+			oldProviderID = m.state.Packages[i].ProviderID
 			if m.state.Packages[i].Path != "" && m.state.Packages[i].Path != dest {
 				obsoletePath = m.state.Packages[i].Path
 			}
@@ -396,20 +440,30 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (TrustedPacka
 	if err := m.saveLocked(); err != nil {
 		m.state.Packages = previousState
 		m.mu.Unlock()
-		restorePrevious()
 		return TrustedPackageRecord{}, err
 	}
+	cleanupDest = false
 	m.mu.Unlock()
-	if obsoletePath != "" {
+
+	// Delete the previous immutable revision dir ONLY after trusted.json is committed.
+	if obsoletePath != "" && m.isInsidePackagesRoot(obsoletePath) {
 		_ = os.RemoveAll(obsoletePath)
 	}
 	m.forgetPolicyHandles(ctx, func(k accountKey) bool { return k.PackageID == id })
 	m.invalidateEligibilityForPackage(rec.ProviderID)
+	if oldProviderID != "" && oldProviderID != rec.ProviderID {
+		m.invalidateEligibilityForPackage(oldProviderID)
+	}
 	if err := m.syncBound(); err != nil {
 		return rec.clone(), err
 	}
 	m.notifyProviderSync()
 	return rec.clone(), nil
+}
+
+func (m *Manager) isInsidePackagesRoot(path string) bool {
+	rel, err := filepath.Rel(m.packagesRoot(), path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func (m *Manager) preparePackage(ctx context.Context, source, workDir, pkgRoot string) (packageManifest, error) {
@@ -972,11 +1026,11 @@ func (m *Manager) SetEnabled(id string, enabled bool) error {
 	}
 	if idx < 0 {
 		m.mu.Unlock()
-		return fmt.Errorf("opencode provider package %q is not installed", id)
+		return fmt.Errorf("%w: %q", ErrNotFound, id)
 	}
 	if enabled && !m.state.Packages[idx].Trusted {
 		m.mu.Unlock()
-		return errors.New("cannot enable an untrusted opencode provider package")
+		return ErrTrustRequired
 	}
 	m.state.Packages[idx].Enabled = enabled
 	if err := m.saveLocked(); err != nil {
@@ -996,6 +1050,10 @@ func (m *Manager) Uninstall(id string) error {
 	if m == nil {
 		return errors.New("opencode provider manager is nil")
 	}
+	pkgMu := m.pkgLock(id)
+	pkgMu.Lock()
+	defer pkgMu.Unlock()
+
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -1010,7 +1068,7 @@ func (m *Manager) Uninstall(id string) error {
 	}
 	if idx < 0 {
 		m.mu.Unlock()
-		return fmt.Errorf("opencode provider package %q is not installed", id)
+		return fmt.Errorf("%w: %q", ErrNotFound, id)
 	}
 	rec := m.state.Packages[idx]
 	m.state.Packages = append(m.state.Packages[:idx], m.state.Packages[idx+1:]...)
@@ -1023,7 +1081,7 @@ func (m *Manager) Uninstall(id string) error {
 	defer cancel()
 	m.forgetPolicyHandles(ctx, func(k accountKey) bool { return k.PackageID == id || k.ProviderID == rec.ProviderID })
 	m.invalidateEligibilityForPackage(rec.ProviderID)
-	if rec.Path != "" {
+	if rec.Path != "" && m.isInsidePackagesRoot(rec.Path) {
 		_ = os.RemoveAll(rec.Path)
 	}
 	m.mu.Lock()
@@ -1039,22 +1097,27 @@ func (m *Manager) Uninstall(id string) error {
 	return nil
 }
 
-// StartLogin begins an OAuth/API authorization flow for a trusted package.
+// StartLogin begins an OAuth/API authorization flow for a trusted package in a
+// dedicated ephemeral Bun login subprocess so CancelLogin, timeout, or
+// completion kills the subprocess immediately and closes any loopback HTTP
+// listener at the OS level.
 func (m *Manager) StartLogin(ctx context.Context, pkgOrProviderID string, methodIndex int) (LoginStartResult, error) {
 	rec, ok := m.resolveRecord(pkgOrProviderID)
 	if !ok {
-		return LoginStartResult{}, errors.New("opencode provider package is not installed")
+		return LoginStartResult{}, ErrNotFound
 	}
 	if !rec.Trusted {
-		return LoginStartResult{}, errors.New("opencode provider package is not trusted")
+		return LoginStartResult{}, ErrTrustRequired
 	}
-	resp, err := m.host.AuthStart(ctx, hostAuthStartRequest{
+	loginHost := newBunHost(m.ensureBun, nil, nil)
+	resp, err := loginHost.AuthStart(ctx, hostAuthStartRequest{
 		PackageID:   rec.ID,
 		EntryPath:   rec.EntryPath(),
 		Options:     rec.Options,
 		MethodIndex: methodIndex,
 	})
 	if err != nil {
+		_ = loginHost.killNow()
 		return LoginStartResult{}, err
 	}
 	providerID := resp.ProviderID
@@ -1062,15 +1125,29 @@ func (m *Manager) StartLogin(ctx context.Context, pkgOrProviderID string, method
 		providerID = rec.ProviderID
 	}
 	m.pruneLoginSessions()
-	m.loginMu.Lock()
-	m.loginSessions[resp.SessionID] = loginSessionInfo{
+	info := &loginSessionInfo{
 		PackageID:  rec.ID,
 		ProviderID: providerID,
 		StartedAt:  time.Now(),
+		host:       loginHost,
 	}
+	sessionID := resp.SessionID
+	info.timer = time.AfterFunc(loginSessionInfoTTL, func() {
+		m.loginMu.Lock()
+		cur := m.loginSessions[sessionID]
+		if cur == info {
+			delete(m.loginSessions, sessionID)
+		}
+		m.loginMu.Unlock()
+		if cur == info {
+			_ = info.host.killNow()
+		}
+	})
+	m.loginMu.Lock()
+	m.loginSessions[sessionID] = info
 	m.loginMu.Unlock()
 	return LoginStartResult{
-		SessionID:    resp.SessionID,
+		SessionID:    sessionID,
 		URL:          resp.URL,
 		Instructions: resp.Instructions,
 		Method:       resp.Method,
@@ -1081,73 +1158,95 @@ func (m *Manager) StartLogin(ctx context.Context, pkgOrProviderID string, method
 
 func (m *Manager) pruneLoginSessions() {
 	cutoff := time.Now().Add(-loginSessionInfoTTL)
+	var expired []*loginSessionInfo
 	m.loginMu.Lock()
 	for id, info := range m.loginSessions {
-		if info.StartedAt.Before(cutoff) {
+		if !info.completing && info.StartedAt.Before(cutoff) {
 			delete(m.loginSessions, id)
+			expired = append(expired, info)
 		}
 	}
 	m.loginMu.Unlock()
+	for _, info := range expired {
+		if info.timer != nil {
+			info.timer.Stop()
+		}
+		if info.host != nil {
+			_ = info.host.killNow()
+		}
+	}
 }
 
-func (m *Manager) takeLoginSession(sessionID string) (loginSessionInfo, bool) {
+func (m *Manager) lookupLoginSessionForComplete(sessionID string) (*loginSessionInfo, bool) {
 	m.loginMu.Lock()
 	defer m.loginMu.Unlock()
 	info, ok := m.loginSessions[sessionID]
-	if ok {
-		delete(m.loginSessions, sessionID)
+	if !ok || info.completing {
+		return nil, false
 	}
-	return info, ok
+	info.completing = true
+	return info, true
+}
+
+func (m *Manager) removeLoginSession(sessionID string, match *loginSessionInfo) *loginSessionInfo {
+	m.loginMu.Lock()
+	defer m.loginMu.Unlock()
+	info, ok := m.loginSessions[sessionID]
+	if !ok {
+		return nil
+	}
+	if match != nil && info != match {
+		return nil
+	}
+	delete(m.loginSessions, sessionID)
+	if info.timer != nil {
+		info.timer.Stop()
+	}
+	return info
 }
 
 // CompleteLogin finishes an authorization flow, stores the returned credential
-// only in internal/secret, and returns the non-secret account summary plus
-// account-eligible models when the provider supports model filtering.
+// only in internal/secret (serialized with any concurrent refresh write), kills
+// the ephemeral Bun login subprocess, and returns the non-secret account
+// summary plus account-eligible models when the provider supports filtering.
 func (m *Manager) CompleteLogin(ctx context.Context, sessionID, providerID, planID, input string) (LoginCompleteResult, error) {
 	if strings.TrimSpace(sessionID) == "" {
-		return LoginCompleteResult{}, errors.New("login session is required")
+		return LoginCompleteResult{}, fmt.Errorf("%w: login session is required", ErrInvalidInput)
 	}
 	if strings.TrimSpace(planID) == "" {
-		return LoginCompleteResult{}, errors.New("plan id is required")
+		return LoginCompleteResult{}, fmt.Errorf("%w: plan id is required", ErrInvalidInput)
 	}
-	info, hadSession := m.takeLoginSession(sessionID)
+	info, ok := m.lookupLoginSessionForComplete(sessionID)
+	if !ok {
+		return LoginCompleteResult{}, ErrSessionNotFound
+	}
 	defer func() {
-		if !hadSession {
-			m.loginMu.Lock()
-			delete(m.loginSessions, sessionID)
-			m.loginMu.Unlock()
+		m.removeLoginSession(sessionID, info)
+		if info.host != nil {
+			_ = info.host.killNow()
 		}
 	}()
-	var rec TrustedPackageRecord
-	var ok bool
-	if hadSession {
-		rec, ok = m.Get(info.PackageID)
-		if !ok {
-			return LoginCompleteResult{}, errors.New("opencode provider package is not installed")
-		}
-		if providerID == "" {
-			providerID = info.ProviderID
-		} else if info.ProviderID != "" && providerID != info.ProviderID {
-			return LoginCompleteResult{}, errors.New("provider id does not match login session")
-		}
-	} else {
-		rec, ok = m.resolveRecord(providerID)
-		if !ok {
-			return LoginCompleteResult{}, errors.New("opencode provider package is not installed")
-		}
+	rec, ok := m.Get(info.PackageID)
+	if !ok {
+		return LoginCompleteResult{}, ErrNotFound
+	}
+	if providerID == "" {
+		providerID = info.ProviderID
+	} else if info.ProviderID != "" && providerID != info.ProviderID {
+		return LoginCompleteResult{}, fmt.Errorf("%w: provider id does not match login session", ErrInvalidInput)
 	}
 	if providerID == "" {
 		providerID = rec.ProviderID
 	}
 	if providerID != rec.ProviderID {
-		return LoginCompleteResult{}, errors.New("provider id does not match installed package")
+		return LoginCompleteResult{}, fmt.Errorf("%w: provider id does not match installed package", ErrInvalidInput)
 	}
-	resp, err := m.host.AuthComplete(ctx, sessionID, input)
+	resp, err := info.host.AuthComplete(ctx, sessionID, input)
 	if err != nil {
 		return LoginCompleteResult{}, err
 	}
 	if !resp.OK || resp.Result.Type != "success" {
-		return LoginCompleteResult{}, errors.New("authorization failed")
+		return LoginCompleteResult{}, ErrAuthFailed
 	}
 	credType := "oauth"
 	if resp.Result.Key != "" && resp.Result.Access == "" && resp.Result.Refresh == "" {
@@ -1169,22 +1268,40 @@ func (m *Manager) CompleteLogin(ctx context.Context, sessionID, providerID, plan
 	}
 	encoded, err := MarshalOAuthCredential(credential)
 	if err != nil {
-		return LoginCompleteResult{}, errors.New("authorization returned no usable credential")
+		return LoginCompleteResult{}, fmt.Errorf("%w: authorization returned no usable credential", ErrAuthFailed)
 	}
 	if m.Secrets == nil {
 		return LoginCompleteResult{}, errors.New("secret store is unavailable")
 	}
 	credRef := SecretRefForPlan(providerID, planID)
+
+	// Serialize credential replacement with in-flight refresh writes for credRef.
+	// Revoke any old handle inside the lock before writing the new credential so
+	// an older handle's /internal/auth/set can never overwrite the new login.
+	credMu := m.host.credLock(credRef)
+	credMu.Lock()
+	detachedHandles := m.detachPolicyHandlesLocal(func(k accountKey) bool {
+		return k.CredentialRef == credRef
+	})
 	if err := m.Secrets.Set(credRef, encoded); err != nil {
+		credMu.Unlock()
 		return LoginCompleteResult{}, errors.New("store credential failed")
 	}
-	m.forgetAccountHandle(ctx, accountKey{
-		PackageID:     rec.ID,
-		ProviderID:    providerID,
-		PlanID:        planID,
-		CredentialRef: credRef,
-	})
 	m.invalidateEligibility(providerID, credRef)
+	credMu.Unlock()
+
+	for _, handle := range detachedHandles {
+		if ctx.Err() == nil {
+			_ = m.host.InvalidateAccount(ctx, handle)
+		}
+	}
+
+	// Kill the ephemeral login subprocess before returning.
+	m.removeLoginSession(sessionID, info)
+	if info.host != nil {
+		_ = info.host.killNow()
+	}
+
 	summary, _ := SafeSummary(encoded)
 	result := LoginCompleteResult{
 		CredentialRef:  credRef,
@@ -1202,34 +1319,37 @@ func (m *Manager) CompleteLogin(ctx context.Context, sessionID, providerID, plan
 	return result, nil
 }
 
-// CancelLogin cancels an in-progress authorization flow.
+// CancelLogin immediately kills the ephemeral Bun login subprocess for
+// sessionID, closing any loopback HTTP listener at the OS level.
 func (m *Manager) CancelLogin(ctx context.Context, sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
-		return errors.New("login session is required")
+		return fmt.Errorf("%w: login session is required", ErrInvalidInput)
 	}
-	m.takeLoginSession(sessionID)
-	return m.host.AuthCancel(ctx, sessionID)
+	info := m.removeLoginSession(sessionID, nil)
+	if info == nil {
+		return ErrSessionNotFound
+	}
+	if info.host != nil {
+		_ = info.host.killNow()
+	}
+	return nil
 }
 
 // Logout deletes a plan credential and invalidates all account-scoped caches
-// and host plugin instances.
+// and host plugin instances, serialized against in-flight credential refreshes.
 func (m *Manager) Logout(ctx context.Context, providerID, planID, credRef string) error {
 	if strings.TrimSpace(credRef) == "" {
 		if strings.TrimSpace(providerID) == "" || strings.TrimSpace(planID) == "" {
-			return errors.New("credential reference is required")
+			return fmt.Errorf("%w: credential reference is required", ErrInvalidInput)
 		}
 		credRef = SecretRefForPlan(providerID, planID)
 	}
 	if err := secret.ValidRef(credRef); err != nil {
-		return errors.New("invalid credential reference")
+		return fmt.Errorf("%w: invalid credential reference", ErrInvalidInput)
 	}
-	if m.Secrets != nil {
-		if err := m.Secrets.Delete(credRef); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return errors.New("delete credential failed")
-		}
-	}
-	m.invalidateEligibility(providerID, credRef)
-	m.forgetPolicyHandles(ctx, func(k accountKey) bool {
+	credMu := m.host.credLock(credRef)
+	credMu.Lock()
+	detachedHandles := m.detachPolicyHandlesLocal(func(k accountKey) bool {
 		if k.CredentialRef != credRef {
 			return false
 		}
@@ -1241,6 +1361,20 @@ func (m *Manager) Logout(ctx context.Context, providerID, planID, credRef string
 		}
 		return true
 	})
+	if m.Secrets != nil {
+		if err := m.Secrets.Delete(credRef); err != nil && !errors.Is(err, os.ErrNotExist) {
+			credMu.Unlock()
+			return errors.New("delete credential failed")
+		}
+	}
+	m.invalidateEligibility(providerID, credRef)
+	credMu.Unlock()
+
+	for _, handle := range detachedHandles {
+		if ctx.Err() == nil {
+			_ = m.host.InvalidateAccount(ctx, handle)
+		}
+	}
 	return nil
 }
 
@@ -1249,22 +1383,22 @@ func (m *Manager) Logout(ctx context.Context, providerID, planID, credRef string
 func (m *Manager) EligibleModelsForAccount(ctx context.Context, pkgOrProviderID, planID, credRef string, forceRefresh bool) ([]string, error) {
 	rec, ok := m.resolveRecord(pkgOrProviderID)
 	if !ok {
-		return nil, errors.New("opencode provider package is not installed")
+		return nil, ErrNotFound
 	}
 	if !rec.Trusted {
-		return nil, errors.New("opencode provider package is not trusted")
+		return nil, ErrTrustRequired
 	}
 	if !rec.HasModelFilter {
 		return nil, nil
 	}
 	if strings.TrimSpace(credRef) == "" {
 		if strings.TrimSpace(planID) == "" {
-			return nil, errors.New("plan id is required")
+			return nil, fmt.Errorf("%w: plan id is required", ErrInvalidInput)
 		}
 		credRef = SecretRefForPlan(rec.ProviderID, planID)
 	}
 	if err := secret.ValidRef(credRef); err != nil {
-		return nil, errors.New("invalid credential reference")
+		return nil, fmt.Errorf("%w: invalid credential reference", ErrInvalidInput)
 	}
 	return m.eligibleModelsFor(ctx, rec, planID, credRef, forceRefresh)
 }
@@ -1275,6 +1409,8 @@ func (m *Manager) eligibleModelsFor(ctx context.Context, rec TrustedPackageRecor
 	}
 	key := eligibilityKey(rec.ProviderID, credRef)
 	m.eligMu.Lock()
+	curGen := m.eligGen[key]
+	curProvGen := m.providerGen[rec.ProviderID]
 	if !force {
 		if entry, ok := m.elig[key]; ok && time.Since(entry.fetchedAt) < modelCacheTTL {
 			list := append([]string(nil), entry.list...)
@@ -1282,7 +1418,7 @@ func (m *Manager) eligibleModelsFor(ctx context.Context, rec TrustedPackageRecor
 			return list, nil
 		}
 	}
-	if call, ok := m.eligCalls[key]; ok {
+	if call, ok := m.eligCalls[key]; ok && call.gen == curGen && call.provGen == curProvGen {
 		m.eligMu.Unlock()
 		select {
 		case <-call.done:
@@ -1294,7 +1430,11 @@ func (m *Manager) eligibleModelsFor(ctx context.Context, rec TrustedPackageRecor
 			return nil, ctx.Err()
 		}
 	}
-	call := &eligibilityCall{done: make(chan struct{})}
+	call := &eligibilityCall{
+		done:    make(chan struct{}),
+		gen:     curGen,
+		provGen: curProvGen,
+	}
 	m.eligCalls[key] = call
 	m.eligMu.Unlock()
 
@@ -1303,13 +1443,17 @@ func (m *Manager) eligibleModelsFor(ctx context.Context, rec TrustedPackageRecor
 	m.eligMu.Lock()
 	call.list = append([]string(nil), list...)
 	call.err = err
-	if err == nil {
+	// Only populate cache when neither the (provider, credRef) nor package
+	// generation has advanced since this probe began.
+	if err == nil && m.eligGen[key] == call.gen && m.providerGen[rec.ProviderID] == call.provGen {
 		m.elig[key] = eligibilityEntry{
 			list:      append([]string(nil), list...),
 			fetchedAt: time.Now(),
 		}
 	}
-	delete(m.eligCalls, key)
+	if cur, ok := m.eligCalls[key]; ok && cur == call {
+		delete(m.eligCalls, key)
+	}
 	close(call.done)
 	m.eligMu.Unlock()
 	if err != nil {
@@ -1372,12 +1516,22 @@ func (m *Manager) invalidateEligibility(providerID, credRef string) {
 	}
 	m.eligMu.Lock()
 	defer m.eligMu.Unlock()
+	if providerID != "" && credRef != "" {
+		key := eligibilityKey(providerID, credRef)
+		m.eligGen[key]++
+		delete(m.elig, key)
+		return
+	}
+	if providerID != "" && credRef == "" {
+		m.providerGen[providerID]++
+	}
 	for key := range m.elig {
 		p, c, ok := strings.Cut(key, "\x00")
 		if !ok {
 			continue
 		}
 		if (providerID == "" || p == providerID) && (credRef == "" || c == credRef) {
+			m.eligGen[key]++
 			delete(m.elig, key)
 		}
 	}
@@ -1397,10 +1551,19 @@ func (m *Manager) accountHandle(pkgID, providerID, planID, credRef string) (stri
 		PlanID:        planID,
 		CredentialRef: credRef,
 	}
+	owner := accountOwner{
+		PackageID:  pkgID,
+		ProviderID: providerID,
+		PlanID:     planID,
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return "", errors.New("opencode provider manager is closed")
+	}
+	if existingOwner, ok := m.credOwners[credRef]; ok && existingOwner != owner {
+		m.mu.Unlock()
+		return "", fmt.Errorf("%w: credential is already bound to another account", ErrConflict)
 	}
 	if handle, ok := m.handles[key]; ok {
 		m.mu.Unlock()
@@ -1416,52 +1579,71 @@ func (m *Manager) accountHandle(pkgID, providerID, planID, credRef string) (stri
 		m.mu.Unlock()
 		return "", errors.New("opencode provider manager is closed")
 	}
+	if existingOwner, ok := m.credOwners[credRef]; ok && existingOwner != owner {
+		m.mu.Unlock()
+		return "", fmt.Errorf("%w: credential is already bound to another account", ErrConflict)
+	}
 	if existing, ok := m.handles[key]; ok {
 		m.mu.Unlock()
 		return existing, nil
 	}
-	m.handles[key] = handle
-	m.handleKeys[handle] = key
-	m.mu.Unlock()
-	m.host.bindAccount(handle, accountBinding{
+	if err := m.host.bindAccount(handle, accountBinding{
 		PackageID:     pkgID,
 		ProviderID:    providerID,
 		PlanID:        planID,
 		CredentialRef: credRef,
-	})
+	}); err != nil {
+		m.mu.Unlock()
+		return "", err
+	}
+	m.handles[key] = handle
+	m.handleKeys[handle] = key
+	m.credOwners[credRef] = owner
+	m.mu.Unlock()
 	return handle, nil
 }
 
-func (m *Manager) forgetAccountHandle(ctx context.Context, key accountKey) {
-	m.mu.Lock()
-	handle, ok := m.handles[key]
-	if ok {
-		delete(m.handles, key)
-		delete(m.handleKeys, handle)
-	}
-	m.mu.Unlock()
-	if !ok {
-		return
-	}
-	m.host.unbindAccount(handle)
-	if ctx.Err() == nil {
-		_ = m.host.InvalidateAccount(ctx, handle)
-	}
-}
-
-func (m *Manager) forgetPolicyHandles(ctx context.Context, match func(accountKey) bool) {
+func (m *Manager) detachPolicyHandlesLocal(match func(accountKey) bool) []string {
 	m.mu.Lock()
 	var handles []string
+	var affectedCreds []string
 	for key, handle := range m.handles {
 		if match(key) {
 			delete(m.handles, key)
 			delete(m.handleKeys, handle)
+			m.host.unbindAccount(handle)
 			handles = append(handles, handle)
+			affectedCreds = append(affectedCreds, key.CredentialRef)
+		}
+	}
+	for _, credRef := range affectedCreds {
+		stillUsed := false
+		for k := range m.handles {
+			if k.CredentialRef == credRef {
+				stillUsed = true
+				break
+			}
+		}
+		if !stillUsed {
+			delete(m.credOwners, credRef)
 		}
 	}
 	m.mu.Unlock()
+	return handles
+}
+
+func (m *Manager) forgetAccountHandle(ctx context.Context, key accountKey) {
+	handles := m.detachPolicyHandlesLocal(func(k accountKey) bool { return k == key })
 	for _, handle := range handles {
-		m.host.unbindAccount(handle)
+		if ctx.Err() == nil {
+			_ = m.host.InvalidateAccount(ctx, handle)
+		}
+	}
+}
+
+func (m *Manager) forgetPolicyHandles(ctx context.Context, match func(accountKey) bool) {
+	handles := m.detachPolicyHandlesLocal(match)
+	for _, handle := range handles {
 		if ctx.Err() == nil {
 			_ = m.host.InvalidateAccount(ctx, handle)
 		}

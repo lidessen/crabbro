@@ -23,6 +23,14 @@ type opencodeModule struct {
 	spec    provider.ProviderSpec
 }
 
+var (
+	_ provider.Module                   = (*opencodeModule)(nil)
+	_ provider.TransportProvider        = (*opencodeModule)(nil)
+	_ provider.ManagedAuthProvider      = (*opencodeModule)(nil)
+	_ provider.ModelEligibilityProvider = (*opencodeModule)(nil)
+	_ provider.QuotaProber              = (*opencodeModule)(nil)
+)
+
 func newOpencodeModule(m *Manager, rec TrustedPackageRecord) *opencodeModule {
 	return &opencodeModule{
 		manager: m,

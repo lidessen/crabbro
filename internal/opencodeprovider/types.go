@@ -5,9 +5,20 @@ package opencodeprovider
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"time"
+)
+
+// Sentinel errors returned by Manager for structured control-API mapping.
+var (
+	ErrTrustRequired   = errors.New("opencode provider package requires explicit trust")
+	ErrNotFound        = errors.New("opencode provider package is not installed")
+	ErrSessionNotFound = errors.New("opencode authentication session not found")
+	ErrInvalidInput    = errors.New("invalid opencode request")
+	ErrConflict        = errors.New("opencode credential conflict")
+	ErrAuthFailed      = errors.New("authorization failed")
 )
 
 const (

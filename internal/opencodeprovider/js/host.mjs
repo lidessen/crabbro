@@ -611,13 +611,44 @@ async function handleFetch(req) {
     if (loader && typeof loader.fetch === "function") {
       upstream = await loader.fetch(targetURL, init);
     } else {
+      const hasAPIKey = Boolean(loader && typeof loader.apiKey === "string" && loader.apiKey.trim() !== "");
+      const hasHeaders = Boolean(
+        loader &&
+          loader.headers &&
+          typeof loader.headers === "object" &&
+          Object.values(loader.headers).some((v) => typeof v === "string" && v.trim() !== ""),
+      );
+      let isVirtualLocal = false;
+      try {
+        const parsedTarget = new URL(targetURL);
+        isVirtualLocal = parsedTarget.hostname.toLowerCase().endsWith(".local");
+      } catch {
+        isVirtualLocal = true;
+      }
+      if (isVirtualLocal || (!hasAPIKey && !hasHeaders)) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "OAUTH_NOT_SIGNED_IN",
+              message: "OpenCode provider is not signed in",
+            },
+          }),
+          {
+            status: 401,
+            headers: {
+              "content-type": "application/json",
+              "x-should-retry": "false",
+            },
+          },
+        );
+      }
       const headers = new Headers(forwardHeaders);
       if (loader && loader.headers && typeof loader.headers === "object") {
         for (const [k, v] of Object.entries(loader.headers)) {
           if (typeof v === "string") headers.set(k, v);
         }
       }
-      if (loader && typeof loader.apiKey === "string" && loader.apiKey && !headers.has("authorization")) {
+      if (hasAPIKey && !headers.has("authorization")) {
         headers.set("authorization", `Bearer ${loader.apiKey}`);
       }
       upstream = await fetch(targetURL, { ...init, headers });

@@ -33,6 +33,7 @@ import (
 	"github.com/lidessen/crabbro/internal/history"
 	"github.com/lidessen/crabbro/internal/inspect"
 	"github.com/lidessen/crabbro/internal/mitm"
+	"github.com/lidessen/crabbro/internal/opencodeprovider"
 	"github.com/lidessen/crabbro/internal/plugin"
 	"github.com/lidessen/crabbro/internal/proxy"
 	"github.com/lidessen/crabbro/internal/ring"
@@ -221,6 +222,22 @@ func run() error {
 		if err := pluginMgr.BindProviderRegistry(providerRegistry, gwCtrl.reloadGateway); err != nil {
 			log.Printf("plugin providers: %v", err)
 		}
+	}
+	opencodeMgr, err := opencodeprovider.NewManager(filepath.Join(homeDir, "opencode-providers"), secretStore)
+	if err != nil {
+		log.Printf("opencode providers: %v", err)
+	} else {
+		defer opencodeMgr.Close()
+		if err := opencodeMgr.BindProviderRegistry(providerRegistry, gwCtrl.reloadGateway); err != nil {
+			log.Printf("opencode providers: %v", err)
+		}
+		apiSrv.OpenCode = newOpenCodeServiceAdapter(
+			opencodeMgr,
+			secretStore,
+			gwCtrl.options.RootDir,
+			providerRegistry,
+			gwCtrl.reloadGateway,
+		)
 	}
 	apiSrv.StartGateway = gwCtrl.Start
 	apiSrv.StopGateway = gwCtrl.Stop

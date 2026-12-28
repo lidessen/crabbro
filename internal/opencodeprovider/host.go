@@ -34,11 +34,25 @@ const (
 	hostStopTimeout    = 3 * time.Second
 )
 
+type accountOwner struct {
+	PackageID  string
+	ProviderID string
+	PlanID     string
+}
+
 type accountBinding struct {
 	PackageID     string
 	ProviderID    string
 	PlanID        string
 	CredentialRef string
+}
+
+func (b accountBinding) owner() accountOwner {
+	return accountOwner{
+		PackageID:  b.PackageID,
+		ProviderID: b.ProviderID,
+		PlanID:     b.PlanID,
+	}
 }
 
 type bunHost struct {
@@ -62,9 +76,14 @@ type bunHost struct {
 	client           *http.Client
 	transport        *http.Transport
 	closed           bool
+	killFast         bool
 
-	bindMu   sync.Mutex
-	bindings map[string]accountBinding
+	bindMu     sync.Mutex
+	bindings   map[string]accountBinding
+	credOwners map[string]accountOwner
+
+	credMuLock sync.Mutex
+	credLocks  map[string]*sync.Mutex
 }
 
 func newBunHost(ensure BunEnsurer, secrets *secret.Store, onAuthPersist func(providerID, credRef string)) *bunHost {
@@ -73,7 +92,20 @@ func newBunHost(ensure BunEnsurer, secrets *secret.Store, onAuthPersist func(pro
 		secrets:       secrets,
 		onAuthPersist: onAuthPersist,
 		bindings:      make(map[string]accountBinding),
+		credOwners:    make(map[string]accountOwner),
+		credLocks:     make(map[string]*sync.Mutex),
 	}
+}
+
+func (h *bunHost) credLock(credRef string) *sync.Mutex {
+	h.credMuLock.Lock()
+	defer h.credMuLock.Unlock()
+	mu, ok := h.credLocks[credRef]
+	if !ok {
+		mu = &sync.Mutex{}
+		h.credLocks[credRef] = mu
+	}
+	return mu
 }
 
 func randomToken() (string, error) {
@@ -84,13 +116,21 @@ func randomToken() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-func (h *bunHost) bindAccount(handle string, binding accountBinding) {
+func (h *bunHost) bindAccount(handle string, binding accountBinding) error {
 	if handle == "" {
-		return
+		return nil
 	}
 	h.bindMu.Lock()
+	defer h.bindMu.Unlock()
+	owner := binding.owner()
+	if existing, ok := h.credOwners[binding.CredentialRef]; ok && existing != owner {
+		return fmt.Errorf("%w: credential is already bound to another account", ErrConflict)
+	}
 	h.bindings[handle] = binding
-	h.bindMu.Unlock()
+	if binding.CredentialRef != "" {
+		h.credOwners[binding.CredentialRef] = owner
+	}
+	return nil
 }
 
 func (h *bunHost) unbindAccount(handle string) {
@@ -98,7 +138,20 @@ func (h *bunHost) unbindAccount(handle string) {
 		return
 	}
 	h.bindMu.Lock()
+	binding, ok := h.bindings[handle]
 	delete(h.bindings, handle)
+	if ok && binding.CredentialRef != "" {
+		stillUsed := false
+		for _, b := range h.bindings {
+			if b.CredentialRef == binding.CredentialRef {
+				stillUsed = true
+				break
+			}
+		}
+		if !stillUsed {
+			delete(h.credOwners, binding.CredentialRef)
+		}
+	}
 	h.bindMu.Unlock()
 }
 
@@ -107,6 +160,24 @@ func (h *bunHost) lookupBinding(handle string) (accountBinding, bool) {
 	defer h.bindMu.Unlock()
 	b, ok := h.bindings[handle]
 	return b, ok
+}
+
+// killNow immediately terminates the Bun subprocess with SIGKILL so any
+// loopback listeners owned by an ephemeral login flow close at the OS level
+// before returning.
+func (h *bunHost) killNow() error {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.killFast = true
+	if h.closed {
+		return nil
+	}
+	h.closed = true
+	h.stopLocked()
+	return nil
 }
 
 // Close stops the Bun host and removes all private runtime state.
@@ -269,7 +340,12 @@ func (h *bunHost) startLocked(ctx context.Context) error {
 		MaxIdleConnsPerHost:    32,
 		MaxResponseHeaderBytes: 1 << 20,
 	}
-	client := &http.Client{Transport: transport}
+	client := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 
 	h.cmd = cmd
 	h.stdin = stdin
@@ -492,12 +568,20 @@ func (h *bunHost) stopLocked() {
 	}
 	if h.cmd != nil {
 		if proc := h.cmd.Process; proc != nil && h.procAliveLocked() {
-			_ = proc.Signal(syscall.SIGTERM)
+			if h.killFast {
+				_ = proc.Kill()
+			} else {
+				_ = proc.Signal(syscall.SIGTERM)
+			}
 		}
 		if h.waitCh != nil {
+			timeout := hostStopTimeout
+			if h.killFast {
+				timeout = time.Second
+			}
 			select {
 			case <-h.waitCh:
-			case <-time.After(hostStopTimeout):
+			case <-time.After(timeout):
 				if proc := h.cmd.Process; proc != nil {
 					_ = proc.Kill()
 				}
@@ -914,13 +998,25 @@ func (h *bunHost) handleAuthSet(w http.ResponseWriter, r *http.Request) {
 		writeCallbackJSON(w, http.StatusInternalServerError, hostErrorResponse{Error: "secret store unavailable"})
 		return
 	}
-	if err := h.secrets.Set(binding.CredentialRef, encoded); err != nil {
+	// Serialize secret writes with logout/replacement for this credentialRef
+	// and re-verify inside the lock that the calling handle is still active.
+	credMu := h.credLock(binding.CredentialRef)
+	credMu.Lock()
+	current, stillActive := h.lookupBinding(req.AccountHandle)
+	if !stillActive || current != binding {
+		credMu.Unlock()
+		writeCallbackJSON(w, http.StatusConflict, hostErrorResponse{Error: "account handle is no longer active"})
+		return
+	}
+	if err := h.secrets.Set(current.CredentialRef, encoded); err != nil {
+		credMu.Unlock()
 		writeCallbackJSON(w, http.StatusInternalServerError, hostErrorResponse{Error: "credential write failed"})
 		return
 	}
 	if h.onAuthPersist != nil {
-		h.onAuthPersist(binding.ProviderID, binding.CredentialRef)
+		h.onAuthPersist(current.ProviderID, current.CredentialRef)
 	}
+	credMu.Unlock()
 	writeCallbackJSON(w, http.StatusOK, authSetResponse{OK: true})
 }
 
