@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lidessen/crabbro/pkg/api"
 	"github.com/lidessen/crabbro/pkg/client"
 )
 
@@ -119,6 +120,150 @@ func TestListPluginsSnapshotPartialErrors(t *testing.T) {
 	}
 	if snap.AccountsAvailable || snap.AccountsError == "" {
 		t.Fatalf("expected accounts error: %+v", snap)
+	}
+}
+
+func TestOpenCodeDTOAliasesMatchCanonicalAPITypes(t *testing.T) {
+	// Compile-time checks verifying bridge DTOs are exact aliases of pkg/api.
+	var (
+		_ = func(v api.OpenCodeAuthMethodJSON) OpenCodeAuthMethod { return v }
+		_ = func(v api.OpenCodeModelSummaryJSON) OpenCodeModelSummary { return v }
+		_ = func(v api.OpenCodeProviderJSON) OpenCodeProvider { return v }
+		_ = func(v api.OpenCodeAccountStatusJSON) OpenCodeAccountStatus { return v }
+		_ = func(v api.OpenCodeInstallRequest) OpenCodeInstallRequest { return v }
+		_ = func(v api.OpenCodeAuthStartRequest) OpenCodeAuthStartRequest { return v }
+		_ = func(v api.OpenCodeAuthStartResponse) OpenCodeAuthStartResponse { return v }
+		_ = func(v api.OpenCodeAuthCompleteRequest) OpenCodeAuthCompleteRequest { return v }
+		_ = func(v api.OpenCodeAuthCompleteResponse) OpenCodeAuthCompleteResponse { return v }
+		_ = func(v api.OpenCodeModelsResponse) OpenCodeModelsResponse { return v }
+	)
+
+	provider := OpenCodeProvider{
+		ID:          "oc-acme",
+		PackageName: "@acme/opencode-provider",
+		Version:     "0.4.1",
+		Source:      "@acme/opencode-provider@0.4.1",
+		Trusted:     true,
+		Enabled:     true,
+		ProviderID:  "acme",
+		DisplayName: "Acme Cloud",
+		BaseURL:     "https://api.acme.test",
+		Models:      []OpenCodeModelSummary{{ID: "m1", Name: "M1", ContextWindow: 128000, MaxOutputTokens: 8192, Reasoning: true, ToolCall: true}},
+		AuthMethods: []OpenCodeAuthMethod{{Index: 0, Type: "oauth", Label: "Browser OAuth"}},
+		HasUsage:    true,
+		InstalledAt: "2026-12-20T09:00:00Z",
+		TrustedAt:   "2026-12-20T09:00:00Z",
+	}
+	raw, err := json.Marshal(provider)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	var roundTrip api.OpenCodeProviderJSON
+	if err := json.Unmarshal(raw, &roundTrip); err != nil {
+		t.Fatalf("unmarshal into pkg/api type failed: %v", err)
+	}
+	if roundTrip.ID != provider.ID || roundTrip.BaseURL != provider.BaseURL || len(roundTrip.Models) != 1 || len(roundTrip.AuthMethods) != 1 {
+		t.Fatalf("round-trip mismatch: %+v", roundTrip)
+	}
+}
+
+func TestListPluginsSnapshotUnifiedItemsPassthrough(t *testing.T) {
+	b := newTestBridge(2*time.Second, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.EscapedPath() {
+		case "/v1/plugins":
+			fmt.Fprint(w, `{
+				"items": [
+					{
+						"key": "native:header-tag",
+						"id": "header-tag",
+						"name": "Header Tag",
+						"subtitle": "API 1.0",
+						"version": "1.2.0",
+						"enabled": true,
+						"interface": "native",
+						"interfaceLabel": "Crabbro native",
+						"source": {"kind": "local", "label": "Local path", "raw": "/plugins/header-tag"},
+						"trust": {"status": "isolated", "label": "Isolated (worker)", "detail": "Failure mode: fail-open", "explicitTrustRequired": false, "trusted": true},
+						"access": {"summary": "1 declared permission", "permissions": null, "accountAccess": "None declared", "requestContentAccess": "Headers only", "networkAccess": "No outbound network"},
+						"native": {"id": "header-tag", "name": "Header Tag", "version": "1.2.0", "path": "/plugins/header-tag", "api": "1.0", "enabled": true}
+					},
+					{
+						"key": "opencode:oc-acme",
+						"id": "oc-acme",
+						"name": "Acme Cloud",
+						"subtitle": "acme",
+						"version": "0.4.1",
+						"enabled": true,
+						"interface": "opencode",
+						"interfaceLabel": "OpenCode compatible",
+						"source": {"kind": "npm", "label": "npm package", "raw": "@acme/opencode-provider@0.4.1"},
+						"trust": {"status": "trusted", "label": "Trusted", "detail": "Explicitly trusted", "explicitTrustRequired": true, "trusted": true, "trustedAt": "2026-12-20T09:00:00Z"},
+						"access": {"summary": "Credentials, requests & network", "permissions": ["credentials", "requests", "network:outbound"], "accountAccess": "Credentials scoped to bound plan", "requestContentAccess": "Prompts, tool calls, and responses", "networkAccess": "Direct outbound network from Bun host"},
+						"opencode": {"id": "oc-acme", "providerId": "acme", "displayName": "Acme Cloud", "version": "0.4.1", "source": "@acme/opencode-provider@0.4.1", "trusted": true, "enabled": true, "models": null, "authMethods": null}
+					}
+				]
+			}`)
+		case "/v1/opencode-providers":
+			fmt.Fprint(w, `{"providers":[{"id":"oc-acme","providerId":"acme","displayName":"Acme Cloud","version":"0.4.1","source":"@acme/opencode-provider@0.4.1","trusted":true,"enabled":true,"models":[],"authMethods":[]}]}`)
+		case "/v1/opencode-providers/accounts":
+			fmt.Fprint(w, `{"accounts":[]}`)
+		default:
+			http.NotFound(w, req)
+		}
+	})
+
+	snap, err := b.ListPluginsSnapshot()
+	if err != nil {
+		t.Fatalf("ListPluginsSnapshot error: %v", err)
+	}
+	if !snap.NativeAvailable || len(snap.NativePlugins) != 1 || snap.NativePlugins[0].ID != "header-tag" {
+		t.Fatalf("expected backfilled native plugins from unified items: %+v", snap)
+	}
+	if len(snap.UnifiedItems) != 2 {
+		t.Fatalf("expected 2 unified items, got %d", len(snap.UnifiedItems))
+	}
+	if snap.UnifiedItems[0].InterfaceLabel != "Crabbro native" || snap.UnifiedItems[0].Access.Permissions == nil {
+		t.Fatalf("unexpected native unified item: %+v", snap.UnifiedItems[0])
+	}
+	ocItem := snap.UnifiedItems[1]
+	if ocItem.InterfaceLabel != "OpenCode compatible" || ocItem.Source.Label != "npm package" || !ocItem.Trust.ExplicitTrustRequired {
+		t.Fatalf("unexpected opencode unified item: %+v", ocItem)
+	}
+	if ocItem.OpenCode == nil || ocItem.OpenCode.Models == nil || ocItem.OpenCode.AuthMethods == nil {
+		t.Fatalf("expected normalized nested opencode slices: %+v", ocItem.OpenCode)
+	}
+}
+
+func TestListPluginsSnapshotLegacyFallbackOmitsUnifiedItems(t *testing.T) {
+	b := newTestBridge(2*time.Second, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.EscapedPath() {
+		case "/v1/plugins":
+			fmt.Fprint(w, `{"plugins":[{"id":"legacy-native","name":"Legacy Native","version":"0.1.0","path":"builtin:legacy-native","enabled":true}]}`)
+		case "/v1/opencode-providers":
+			fmt.Fprint(w, `{"providers":[{"id":"oc-legacy","providerId":"legacy","displayName":"Legacy OC","version":"1.0.0","source":"@legacy/oc","trusted":true,"enabled":true,"models":[],"authMethods":[]}]}`)
+		case "/v1/opencode-providers/accounts":
+			fmt.Fprint(w, `{"accounts":[]}`)
+		default:
+			http.NotFound(w, req)
+		}
+	})
+
+	snap, err := b.ListPluginsSnapshot()
+	if err != nil {
+		t.Fatalf("ListPluginsSnapshot error: %v", err)
+	}
+	if snap.UnifiedItems != nil {
+		t.Fatalf("expected nil UnifiedItems for legacy daemon response, got %+v", snap.UnifiedItems)
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	if strings.Contains(string(raw), `"unifiedItems"`) {
+		t.Fatalf("expected unifiedItems omitted in JSON when absent: %s", raw)
+	}
+	if len(snap.NativePlugins) != 1 || len(snap.OpenCodeProviders) != 1 {
+		t.Fatalf("expected legacy native + opencode slices populated: %+v", snap)
 	}
 }
 

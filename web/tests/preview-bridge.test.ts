@@ -369,7 +369,7 @@ describe("DEV ?reference preview bridge completeness across all workspaces", () 
     expect(mygoCalls).toEqual([]);
   });
 
-  test("serves native and OpenCode-compatible plugins in preview with trust enforcement and zero MyGo RPC calls", async () => {
+  test("serves native and OpenCode compatible plugins in preview with unifiedItems, trust enforcement, and zero MyGo RPC calls", async () => {
     installPreviewEnv("?reference", true);
     const mygoCalls = installMyGoSpy();
 
@@ -380,6 +380,24 @@ describe("DEV ?reference preview bridge completeness across all workspaces", () 
     expect((snap.nativePlugins ?? []).length).toBeGreaterThanOrEqual(2);
     expect((snap.openCodeProviders ?? []).length).toBeGreaterThanOrEqual(2);
     expect((snap.openCodeAccounts ?? []).length).toBeGreaterThanOrEqual(2);
+
+    const unified = snap.unifiedItems ?? [];
+    expect(unified.length).toBe((snap.nativePlugins ?? []).length + (snap.openCodeProviders ?? []).length);
+    const nativeItem = unified.find(item => item.interface === "native");
+    const openCodeItem = unified.find(item => item.interface === "opencode");
+    expect(nativeItem?.interfaceLabel).toBe("Crabbro native");
+    expect(nativeItem?.source.label).toBeTruthy();
+    expect(nativeItem?.trust.label).toBeTruthy();
+    expect(nativeItem?.access.accountAccess).toBeTruthy();
+    expect(nativeItem?.access.requestContentAccess).toBeTruthy();
+    expect(nativeItem?.access.networkAccess).toBeTruthy();
+    expect(openCodeItem?.interfaceLabel).toBe("OpenCode compatible");
+    expect(openCodeItem?.source.label).toBeTruthy();
+    expect(openCodeItem?.trust.explicitTrustRequired).toBe(true);
+    expect(openCodeItem?.access.accountAccess).toContain("bound plan");
+    expect(openCodeItem?.access.requestContentAccess).toContain("prompts, tool calls, and responses");
+    expect(openCodeItem?.access.networkAccess).toContain("Bun host");
+    expect(openCodeItem?.access.permissions.length).toBeGreaterThanOrEqual(3);
 
     await expect(installOpenCodeProvider({ source: "@acme/preview", trust: false })).rejects.toThrow(/trust/i);
 

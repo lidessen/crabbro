@@ -24,100 +24,72 @@ const (
 	maxOpenCodeResponseBytes = 8 << 20
 )
 
-// Bridge-local DTOs matching the daemon's /v1/opencode-providers HTTP contract
-// from commit 19a08e76 without importing or duplicating pkg/api/opencode.go.
+// Canonical DTO aliases backed by pkg/api/opencode.go so daemon, CLI, and
+// desktop share one wire contract without duplicating structs.
 
-type OpenCodeAuthMethod struct {
-	Index int    `json:"index"`
-	Type  string `json:"type"`
+type OpenCodeAuthMethod = api.OpenCodeAuthMethodJSON
+type OpenCodeModelSummary = api.OpenCodeModelSummaryJSON
+type OpenCodeProvider = api.OpenCodeProviderJSON
+type OpenCodeAccountStatus = api.OpenCodeAccountStatusJSON
+type OpenCodeInstallRequest = api.OpenCodeInstallRequest
+type OpenCodeAuthStartRequest = api.OpenCodeAuthStartRequest
+type OpenCodeAuthStartResponse = api.OpenCodeAuthStartResponse
+type OpenCodeAuthCompleteRequest = api.OpenCodeAuthCompleteRequest
+type OpenCodeAuthCompleteResponse = api.OpenCodeAuthCompleteResponse
+type OpenCodeModelsResponse = api.OpenCodeModelsResponse
+
+// UnifiedPluginSourceDTO decodes the optional unified source descriptor
+// returned by GET /v1/plugins items[].source.
+type UnifiedPluginSourceDTO struct {
+	Kind  string `json:"kind"`
 	Label string `json:"label"`
+	Raw   string `json:"raw"`
 }
 
-type OpenCodeModelSummary struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	ContextWindow   int    `json:"contextWindow"`
-	MaxOutputTokens int    `json:"maxOutputTokens"`
-	Reasoning       bool   `json:"reasoning"`
-	ToolCall        bool   `json:"toolCall"`
+// UnifiedPluginTrustDTO decodes the optional unified trust descriptor
+// returned by GET /v1/plugins items[].trust.
+type UnifiedPluginTrustDTO struct {
+	Status                string `json:"status"`
+	Label                 string `json:"label"`
+	Detail                string `json:"detail"`
+	ExplicitTrustRequired bool   `json:"explicitTrustRequired"`
+	Trusted               bool   `json:"trusted"`
+	TrustedAt             string `json:"trustedAt,omitempty"`
 }
 
-type OpenCodeProvider struct {
+// UnifiedPluginAccessDTO decodes the optional unified access descriptor
+// returned by GET /v1/plugins items[].access.
+type UnifiedPluginAccessDTO struct {
+	Summary              string   `json:"summary"`
+	Permissions          []string `json:"permissions"`
+	AccountAccess        string   `json:"accountAccess"`
+	RequestContentAccess string   `json:"requestContentAccess"`
+	NetworkAccess        string   `json:"networkAccess"`
+}
+
+// UnifiedPluginItemDTO decodes one entry from GET /v1/plugins items[] when
+// talking to a daemon with unified plugin reporting enabled.
+type UnifiedPluginItemDTO struct {
+	Key            string                 `json:"key"`
 	ID             string                 `json:"id"`
-	PackageName    string                 `json:"packageName"`
+	Name           string                 `json:"name"`
+	Subtitle       string                 `json:"subtitle"`
 	Version        string                 `json:"version"`
-	Source         string                 `json:"source"`
-	Trusted        bool                   `json:"trusted"`
 	Enabled        bool                   `json:"enabled"`
-	ProviderID     string                 `json:"providerId"`
-	DisplayName    string                 `json:"displayName"`
-	BaseURL        string                 `json:"baseUrl"`
-	Models         []OpenCodeModelSummary `json:"models"`
-	AuthMethods    []OpenCodeAuthMethod   `json:"authMethods"`
-	HasUsage       bool                   `json:"hasUsage"`
-	HasModelFilter bool                   `json:"hasModelFilter"`
-	InstalledAt    string                 `json:"installedAt"`
-	TrustedAt      string                 `json:"trustedAt"`
-}
-
-type OpenCodeAccountStatus struct {
-	PlanID         string   `json:"planId"`
-	ProviderID     string   `json:"providerId"`
-	CredentialRef  string   `json:"credentialRef"`
-	SignedIn       bool     `json:"signedIn"`
-	AccountID      string   `json:"accountId,omitempty"`
-	ExpiresAt      string   `json:"expiresAt,omitempty"`
-	Expired        bool     `json:"expired"`
-	EligibleModels []string `json:"eligibleModels"`
-}
-
-type OpenCodeInstallRequest struct {
-	Source  string         `json:"source"`
-	Trust   bool           `json:"trust"`
-	Enable  *bool          `json:"enable,omitempty"`
-	Options map[string]any `json:"options,omitempty"`
-}
-
-type OpenCodeAuthStartRequest struct {
-	PlanID      string `json:"planId,omitempty"`
-	MethodIndex int    `json:"methodIndex"`
-}
-
-type OpenCodeAuthStartResponse struct {
-	SessionID    string `json:"sessionId"`
-	ProviderID   string `json:"providerId"`
-	PlanID       string `json:"planId,omitempty"`
-	URL          string `json:"url"`
-	Instructions string `json:"instructions,omitempty"`
-	Method       string `json:"method"`
-}
-
-type OpenCodeAuthCompleteRequest struct {
-	SessionID string `json:"sessionId"`
-	PlanID    string `json:"planId,omitempty"`
-	Input     string `json:"input,omitempty"`
-}
-
-type OpenCodeAuthCompleteResponse struct {
-	ProviderID      string   `json:"providerId"`
-	PlanID          string   `json:"planId,omitempty"`
-	CredentialRef   string   `json:"credentialRef"`
-	AccountID       string   `json:"accountId,omitempty"`
-	ExpiresAt       string   `json:"expiresAt,omitempty"`
-	EligibleModels  []string `json:"eligibleModels"`
-	PlanProvisioned bool     `json:"planProvisioned"`
-}
-
-type OpenCodeModelsResponse struct {
-	ProviderID string   `json:"providerId"`
-	PlanID     string   `json:"planId,omitempty"`
-	Models     []string `json:"models"`
+	Interface      string                 `json:"interface"`
+	InterfaceLabel string                 `json:"interfaceLabel"`
+	Source         UnifiedPluginSourceDTO `json:"source"`
+	Trust          UnifiedPluginTrustDTO  `json:"trust"`
+	Access         UnifiedPluginAccessDTO `json:"access"`
+	Native         *api.Plugin            `json:"native,omitempty"`
+	OpenCode       *OpenCodeProvider      `json:"opencode,omitempty"`
 }
 
 type PluginsPayload struct {
 	NativeAvailable   bool                    `json:"nativeAvailable"`
 	NativeError       string                  `json:"nativeError,omitempty"`
 	NativePlugins     []api.Plugin            `json:"nativePlugins"`
+	UnifiedItems      []UnifiedPluginItemDTO  `json:"unifiedItems,omitempty"`
 	OpenCodeAvailable bool                    `json:"openCodeAvailable"`
 	OpenCodeStatus    string                  `json:"openCodeStatus"`
 	OpenCodeError     string                  `json:"openCodeError,omitempty"`
@@ -178,6 +150,17 @@ func normalizeOpenCodeAccount(a OpenCodeAccountStatus) OpenCodeAccountStatus {
 		a.EligibleModels = []string{}
 	}
 	return a
+}
+
+func normalizeUnifiedPluginItem(item UnifiedPluginItemDTO) UnifiedPluginItemDTO {
+	if item.Access.Permissions == nil {
+		item.Access.Permissions = []string{}
+	}
+	if item.OpenCode != nil {
+		oc := normalizeOpenCodeProvider(*item.OpenCode)
+		item.OpenCode = &oc
+	}
+	return item
 }
 
 func (b *Bridge) baseContext() context.Context {
@@ -264,14 +247,31 @@ func (b *Bridge) ListPluginsSnapshot() (PluginsPayload, error) {
 
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		plugins, err := b.client.ListPlugins(ctx)
-		if err != nil {
+		var out struct {
+			Plugins []api.Plugin           `json:"plugins"`
+			Items   []UnifiedPluginItemDTO `json:"items"`
+		}
+		if err := b.doOpenCodeJSON(ctx, http.MethodGet, "/v1/plugins", nil, &out, false); err != nil {
 			p.NativeError = "Could not load native plugins."
 			return
 		}
 		p.NativeAvailable = true
-		if plugins != nil {
-			p.NativePlugins = plugins
+		if out.Plugins != nil {
+			p.NativePlugins = out.Plugins
+		}
+		if out.Items != nil {
+			items := make([]UnifiedPluginItemDTO, len(out.Items))
+			for i, item := range out.Items {
+				items[i] = normalizeUnifiedPluginItem(item)
+			}
+			p.UnifiedItems = items
+			if out.Plugins == nil {
+				for _, item := range items {
+					if item.Native != nil {
+						p.NativePlugins = append(p.NativePlugins, *item.Native)
+					}
+				}
+			}
 		}
 	})
 	wg.Go(func() {
@@ -285,7 +285,7 @@ func (b *Bridge) ListPluginsSnapshot() (PluginsPayload, error) {
 				return
 			}
 			p.OpenCodeStatus = openCodeStatusError
-			p.OpenCodeError = "Could not load OpenCode-compatible plugins."
+			p.OpenCodeError = "Could not load OpenCode compatible plugins."
 			return
 		}
 		p.OpenCodeAvailable = true
@@ -336,7 +336,7 @@ func (b *Bridge) InstallOpenCodeProvider(req OpenCodeInstallRequest) (OpenCodePr
 		return OpenCodeProvider{}, errors.New("opencode provider source is required")
 	}
 	if !req.Trust {
-		return OpenCodeProvider{}, errors.New("installing an OpenCode-compatible plugin requires explicit trust confirmation")
+		return OpenCodeProvider{}, errors.New("installing an OpenCode compatible plugin requires explicit trust confirmation")
 	}
 	var out OpenCodeProvider
 	if err := b.doOpenCodeJSON(b.baseContext(), http.MethodPost, openCodeProvidersPath, req, &out, false); err != nil {
@@ -419,9 +419,7 @@ func (b *Bridge) CancelOpenCodeAuth(id, sessionID string) error {
 		return errors.New("sessionId is required")
 	}
 	b.triggerAuthCancel(sessionID)
-	payload := struct {
-		SessionID string `json:"sessionId"`
-	}{SessionID: sessionID}
+	payload := api.OpenCodeAuthCancelRequest{SessionID: sessionID}
 	return b.doOpenCodeJSON(b.baseContext(), http.MethodPost, path+"/auth/cancel", payload, nil, false)
 }
 
@@ -430,9 +428,7 @@ func (b *Bridge) LogoutOpenCodeAuth(id, planID string) error {
 	if err != nil {
 		return err
 	}
-	payload := struct {
-		PlanID string `json:"planId"`
-	}{PlanID: strings.TrimSpace(planID)}
+	payload := api.OpenCodeAuthLogoutRequest{PlanID: strings.TrimSpace(planID)}
 	return b.doOpenCodeJSON(b.baseContext(), http.MethodPost, path+"/auth/logout", payload, nil, false)
 }
 

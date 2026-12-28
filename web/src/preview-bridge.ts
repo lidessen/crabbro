@@ -13,6 +13,7 @@ import type {
   RequestDetail,
   RecordingState,
   SecretSummary,
+  UnifiedPluginRecord,
 } from "./bridge";
 import type { OffloadRule, Rule, Snapshot } from "./data";
 import type {
@@ -1377,13 +1378,135 @@ function cloneOpenCodeAccount(account: OpenCodeAccountStatus): OpenCodeAccountSt
   };
 }
 
+function previewClassifySource(rawInput: string): { kind: string; label: string; raw: string } {
+  const raw = rawInput.trim();
+  if (!raw) return { kind: "unknown", label: "Unspecified", raw: "" };
+  const lower = raw.toLowerCase();
+  if (lower === "builtin" || lower === "built-in" || lower.startsWith("builtin:") || lower.startsWith("builtin://")) {
+    return { kind: "builtin", label: "Built-in", raw };
+  }
+  if (lower.startsWith("github:") || lower.startsWith("git+https://github.com/") || /^https?:\/\/github\.com\//i.test(raw)) {
+    return { kind: "github", label: "GitHub", raw };
+  }
+  if (/^(?:https?|git\+https?):\/\//i.test(raw)) {
+    return { kind: "url", label: "URL", raw };
+  }
+  if (
+    lower.startsWith("file:") ||
+    raw.startsWith("/") ||
+    raw.startsWith("./") ||
+    raw.startsWith("../") ||
+    raw.startsWith("~/") ||
+    /^[a-zA-Z]:[\\/]/.test(raw)
+  ) {
+    return { kind: "local", label: "Local path", raw };
+  }
+  return { kind: "npm", label: "npm package", raw };
+}
+
+function buildPreviewUnifiedItems(
+  nativePlugins: readonly NativePlugin[],
+  openCodeProviders: readonly OpenCodeProvider[],
+): UnifiedPluginRecord[] {
+  const items: UnifiedPluginRecord[] = [];
+  for (const plugin of nativePlugins) {
+    const permissions = plugin.permissions ? [...plugin.permissions].filter(Boolean) : [];
+    const hasSecrets = permissions.includes("secrets:read");
+    const hasHistory = permissions.includes("history:read");
+    const hasPrivateNet = permissions.includes("net:private");
+    const hasNet = hasPrivateNet || permissions.includes("net");
+    const isolation = plugin.isolation?.trim() ?? "";
+    items.push({
+      key: `native:${plugin.id}`,
+      id: plugin.id,
+      name: plugin.name || plugin.id,
+      subtitle: plugin.api ? `API ${plugin.api}` : plugin.id,
+      version: plugin.version || "Unspecified",
+      enabled: Boolean(plugin.enabled),
+      interface: "native",
+      interfaceLabel: "Crabbro native",
+      source: previewClassifySource(plugin.path || ""),
+      trust: {
+        status: isolation ? "isolated" : "undeclared",
+        label: isolation ? `Isolated (${isolation})` : "Not declared",
+        detail: plugin.failureMode
+          ? `Failure mode: ${plugin.failureMode}`
+          : isolation
+            ? "Isolation declared in plugin manifest"
+            : "No isolation policy declared in manifest",
+        explicitTrustRequired: false,
+        trusted: Boolean(isolation),
+      },
+      access: {
+        summary: permissions.length === 0
+          ? "No declared permissions"
+          : permissions.length === 1
+            ? permissions[0]
+            : `${permissions.length} declared permissions`,
+        permissions,
+        accountAccess: hasSecrets
+          ? "Declared secrets:read permission (can read configured secrets)."
+          : "No account or secret access declared in manifest.",
+        requestContentAccess: hasHistory
+          ? "Declared history:read permission (can read captured history)."
+          : permissions.length > 0
+            ? `Scoped to declared permissions: ${permissions.join(", ")}.`
+            : "No request or response content permissions declared.",
+        networkAccess: hasPrivateNet
+          ? "Declared net and net:private permissions (public and private outbound network)."
+          : hasNet
+            ? "Declared net permission (public outbound network; private/loopback blocked)."
+            : "No outbound network permission declared in manifest.",
+      },
+      native: cloneNativePlugin(plugin),
+    });
+  }
+  for (const provider of openCodeProviders) {
+    items.push({
+      key: `opencode:${provider.id}`,
+      id: provider.id,
+      name: provider.displayName || provider.packageName || provider.id,
+      subtitle: provider.providerId || provider.packageName || provider.id,
+      version: provider.version || "Unspecified",
+      enabled: Boolean(provider.enabled),
+      interface: "opencode",
+      interfaceLabel: "OpenCode compatible",
+      source: previewClassifySource(provider.source || provider.packageName || ""),
+      trust: {
+        status: provider.trusted ? "trusted" : "untrusted",
+        label: provider.trusted ? "Trusted" : "Not trusted",
+        detail: provider.trusted
+          ? provider.trustedAt
+            ? `Trusted ${provider.trustedAt}`
+            : "Explicitly trusted"
+          : "Explicit trust required before running",
+        explicitTrustRequired: true,
+        trusted: Boolean(provider.trusted),
+        trustedAt: provider.trustedAt || undefined,
+      },
+      access: {
+        summary: "Credentials, request/response content & outbound network",
+        permissions: ["credentials", "requests", "network:outbound"],
+        accountAccess: "Can access and use credentials scoped to the bound plan.",
+        requestContentAccess: "Sees prompts, tool calls, and responses routed to the bound plan.",
+        networkAccess: "Direct outbound network access from the dedicated trusted Bun host.",
+      },
+      opencode: cloneOpenCodeProvider(provider),
+    });
+  }
+  return items.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+}
+
 export async function listPluginsSnapshot(): Promise<PluginsSnapshot> {
+  const nativePlugins = state.nativePlugins.map(cloneNativePlugin);
+  const openCodeProviders = state.openCodeProviders.map(cloneOpenCodeProvider);
   return {
     nativeAvailable: true,
-    nativePlugins: state.nativePlugins.map(cloneNativePlugin),
+    nativePlugins,
+    unifiedItems: buildPreviewUnifiedItems(nativePlugins, openCodeProviders),
     openCodeAvailable: true,
     openCodeStatus: "available",
-    openCodeProviders: state.openCodeProviders.map(cloneOpenCodeProvider),
+    openCodeProviders,
     accountsAvailable: true,
     openCodeAccounts: state.openCodeAccounts.map(cloneOpenCodeAccount),
   };
@@ -1399,7 +1522,7 @@ export async function installOpenCodeProvider(req: OpenCodeInstallRequest): Prom
   const source = req.source.trim();
   if (!source) throw new Error("OpenCode provider source is required.");
   if (!req.trust) {
-    throw new Error("Installing an OpenCode-compatible plugin requires explicit trust confirmation.");
+    throw new Error("Installing an OpenCode compatible plugin requires explicit trust confirmation.");
   }
   const cleanName = source.replace(/^github:/i, "").replace(/[@/\\:]+/g, "-").replace(/^-+|-+$/g, "") || "custom-provider";
   const now = new Date().toISOString();

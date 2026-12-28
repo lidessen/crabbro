@@ -1,7 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { createRuntime, type VNode } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
-import type { NativePlugin, OpenCodeAccountStatus, OpenCodeProvider, PluginsSnapshot } from "../src/bridge";
+import type {
+  NativePlugin,
+  OpenCodeAccountStatus,
+  OpenCodeProvider,
+  PluginsSnapshot,
+  UnifiedPluginRecord,
+} from "../src/bridge";
 import { activeView, parseView, settingsSection, syncView } from "../src/navigation";
 import {
   buildUnifiedPlugins,
@@ -171,9 +177,11 @@ test("navigation routes #settings/plugins without breaking #gateway/credentials"
   expect(settingsSection.value).toBe("credentials");
 });
 
-test("shows native and OpenCode-compatible plugins as peers with filtering and separate dimensions", async () => {
+test("shows native and OpenCode compatible plugins as peers with filtering and separate dimensions", async () => {
   const unified = buildUnifiedPlugins([nativeSample], [openCodeSample]);
   expect(unified).toHaveLength(2);
+  expect(unified.find(i => i.key === "native:header-guard")?.interfaceLabel).toBe("Crabbro native");
+  expect(unified.find(i => i.key === "opencode:oc-acme")?.interfaceLabel).toBe("OpenCode compatible");
   expect(filterUnifiedPlugins(unified, "all", "")).toHaveLength(2);
   expect(filterUnifiedPlugins(unified, "native", "").map(i => i.key)).toEqual(["native:header-guard"]);
   expect(filterUnifiedPlugins(unified, "opencode", "").map(i => i.key)).toEqual(["opencode:oc-acme"]);
@@ -194,10 +202,21 @@ test("shows native and OpenCode-compatible plugins as peers with filtering and s
   const html = render();
   expect(html).toContain("Header Guard");
   expect(html).toContain("Acme Cloud");
-  expect(html).toContain("Crabbro Native");
-  expect(html).toContain("OpenCode-compatible");
-  expect(html).toContain("Built-in");
-  expect(html).toContain("npm package");
+  expect(html).toContain("Crabbro native");
+  expect(html).toContain("OpenCode compatible");
+  expect(html).not.toContain("Crabbro Native");
+  expect(html).not.toContain("OpenCode-compatible");
+  expect(html).toContain("Source: Built-in");
+  expect(html).toContain("Source: npm package");
+  expect(html).toContain("Trust: Trusted");
+  expect(html).toContain("Access: Credentials, request/response content &amp; outbound network");
+  expect(html).toContain('aria-label="Interface"');
+  expect(html).toContain('aria-label="Source"');
+  expect(html).toContain('aria-label="Trust"');
+  expect(html).toContain('aria-label="Permissions and access"');
+  expect(html).toContain("Account access");
+  expect(html).toContain("Request content access");
+  expect(html).toContain("Outbound network");
   expect(html).toContain("opencode-acme-work");
   expect(html).toContain("Usage reporting: Yes");
   expect(html).toContain("Model filter: No");
@@ -210,6 +229,114 @@ test("shows native and OpenCode-compatible plugins as peers with filtering and s
   setPluginsSearch("acme");
   expect(render()).toContain("1 of 2");
   expect(render()).not.toContain('data-plugin-key="native:header-guard"');
+});
+
+test("prefers backend unifiedItems source, trust, and access fields over local fallback inference", async () => {
+  const backendItems: UnifiedPluginRecord[] = [
+    {
+      key: "opencode:oc-acme",
+      id: "oc-acme",
+      name: "Acme Cloud",
+      subtitle: "acme",
+      version: "0.4.2",
+      enabled: true,
+      interface: "opencode",
+      interfaceLabel: "OpenCode compatible",
+      source: { kind: "github", label: "GitHub release", raw: "github:acme/opencode-provider" },
+      trust: {
+        status: "review-required",
+        label: "Pending review",
+        detail: "Pinned digest does not match prior approval.",
+        explicitTrustRequired: true,
+        trusted: false,
+      },
+      access: {
+        summary: "Scoped credential & egress",
+        permissions: ["plan:creds", "egress:https"],
+        accountAccess: "Read-only token scoped to acme-work plan.",
+        requestContentAccess: "Only model payloads routed to acme-work.",
+        networkAccess: "Restricted to api.acme.test via Bun host.",
+      },
+      opencode: { ...openCodeSample, trusted: true },
+    },
+    {
+      key: "native:unisolated",
+      id: "unisolated",
+      name: "Unisolated Helper",
+      subtitle: "API 1.0",
+      version: "0.1.0",
+      enabled: true,
+      interface: "native",
+      interfaceLabel: "Crabbro native",
+      source: { kind: "local", label: "Local path", raw: "/tmp/helper" },
+      trust: {
+        status: "untrusted",
+        label: "Unverified local",
+        detail: "No isolation policy declared in manifest.",
+        explicitTrustRequired: true,
+        trusted: false,
+      },
+      access: {
+        summary: "Secrets & private network",
+        permissions: ["secrets:read", "net:private"],
+        accountAccess: "Can read configured secrets via secrets:read.",
+        requestContentAccess: "No request body permission declared.",
+        networkAccess: "Public and private outbound network via net:private.",
+      },
+    },
+  ];
+
+  const snap: PluginsSnapshot = {
+    nativeAvailable: true,
+    nativePlugins: [],
+    unifiedItems: backendItems,
+    openCodeAvailable: true,
+    openCodeStatus: "available",
+    openCodeProviders: [openCodeSample],
+    accountsAvailable: true,
+    openCodeAccounts: [],
+  };
+  mockBridge(async () => snap);
+  await refreshPlugins("opencode:oc-acme");
+
+  const ocHtml = render();
+  expect(ocHtml).toContain("OpenCode compatible");
+  expect(ocHtml).toContain("GitHub release");
+  expect(ocHtml).toContain("Pending review");
+  expect(ocHtml).toContain("Pinned digest does not match prior approval.");
+  expect(ocHtml).toContain("Read-only token scoped to acme-work plan.");
+  expect(ocHtml).toContain("Only model payloads routed to acme-work.");
+  expect(ocHtml).toContain("Restricted to api.acme.test via Bun host.");
+  expect(ocHtml).toContain("plan:creds");
+  expect(ocHtml).toContain("egress:https");
+
+  // Switch to the native plugin and confirm trust is NOT inferred as trusted from "Crabbro native".
+  await findNode(vnode => vnode.type === "button" && vnode.props?.["data-plugin-key"] === "native:unisolated")
+    .props?.onClick?.({ preventDefault() {} });
+  const nativeHtml = render();
+  expect(nativeHtml).toContain("Crabbro native");
+  expect(nativeHtml).toContain("Unverified local");
+  expect(nativeHtml).toContain("Can read configured secrets via secrets:read.");
+  expect(nativeHtml).toContain("Public and private outbound network via net:private.");
+});
+
+test("legacy fallback builds structured native access from manifest permissions without trusting from interface", () => {
+  const bareNative: NativePlugin = {
+    ...nativeSample,
+    id: "bare-net",
+    name: "Bare Net",
+    isolation: "",
+    failureMode: "",
+    permissions: ["net", "secrets:read", "history:read"],
+  };
+  const items = buildUnifiedPlugins([bareNative], []);
+  expect(items).toHaveLength(1);
+  expect(items[0].interfaceLabel).toBe("Crabbro native");
+  expect(items[0].trustInfo.trusted).toBe(false);
+  expect(items[0].trustInfo.label).toBe("Not declared");
+  expect(items[0].accessInfo.accountAccess).toContain("secrets:read");
+  expect(items[0].accessInfo.requestContentAccess).toContain("history:read");
+  expect(items[0].accessInfo.networkAccess).toContain("net permission");
 });
 
 test("degrades gracefully when OpenCode endpoints are unavailable on the daemon", async () => {
@@ -256,9 +383,12 @@ test("enforces risk disclosure and trust checkbox before installing an OpenCode 
   click("Install");
   const installHtml = render();
   expect(installHtml).toContain('data-risk-disclosure="install"');
-  expect(installHtml).toContain("Account credentials:");
-  expect(installHtml).toContain("Requests:");
+  expect(installHtml).toContain("Account &amp; credentials:");
+  expect(installHtml).toContain("scoped to the bound plan");
+  expect(installHtml).toContain("Request &amp; response content:");
+  expect(installHtml).toContain("prompts, tool calls, and responses routed to the bound plan");
   expect(installHtml).toContain("Outbound network:");
+  expect(installHtml).toContain("dedicated trusted Bun host");
   expect(isDisabled(findButton("Install & trust"))).toBe(true);
 
   findInput("source").props?.onInput?.({ target: { value: "@acme/opencode-provider@0.4.2" } });
@@ -268,7 +398,7 @@ test("enforces risk disclosure and trust checkbox before installing an OpenCode 
   findInput("trustConfirm").props?.onChange?.({ target: { checked: true } });
   expect(isDisabled(findButton("Install & trust"))).toBe(false);
 
-  const form = findNode(vnode => vnode.type === "form" && vnode.props?.["aria-label"] === "Install OpenCode-compatible plugin");
+  const form = findNode(vnode => vnode.type === "form" && vnode.props?.["aria-label"] === "Install OpenCode compatible plugin");
   await form.props?.onSubmit?.({ preventDefault() {} });
 
   const installCall = calls.find(c => c.method === "Bridge.InstallOpenCodeProvider");
@@ -319,14 +449,26 @@ test("requires pre-authorization risk disclosure before starting OAuth code flow
   });
   await refreshPlugins();
 
-  // Start authorization disclosure for "Paste code" method
+  // Start authorization disclosure for "Paste code" method (existing acme-work account -> re-authorization)
   click("Paste code");
   expect(calls.some(c => c.method === "Bridge.StartOpenCodeAuth")).toBe(false);
   const disclosureHtml = render();
   expect(disclosureHtml).toContain('data-risk-disclosure="auth"');
-  expect(disclosureHtml).toContain("Account credentials:");
+  expect(disclosureHtml).toContain('data-auth-kind="reauth"');
+  expect(disclosureHtml).toContain("before re-authorizing");
+  expect(disclosureHtml).toContain("Account &amp; credentials:");
+  expect(disclosureHtml).toContain("Request &amp; response content:");
   expect(disclosureHtml).toContain("Outbound network:");
+  expect(disclosureHtml).toContain("dedicated trusted Bun host");
   expect(isDisabled(findButton("Start authorization"))).toBe(true);
+
+  // Entering a new plan ID switches copy to first-time authorization disclosure.
+  findInput("authPlanId").props?.onInput?.({ target: { value: "acme-personal" } });
+  const firstPlanHtml = render();
+  expect(firstPlanHtml).toContain('data-auth-kind="first"');
+  expect(firstPlanHtml).toContain("before first authorization");
+  findInput("authPlanId").props?.onInput?.({ target: { value: "acme-work" } });
+  expect(render()).toContain('data-auth-kind="reauth"');
 
   findInput("authRiskConfirm").props?.onChange?.({ target: { checked: true } });
   expect(isDisabled(findButton("Start authorization"))).toBe(false);
@@ -385,6 +527,8 @@ test("supports auto browser callback flow and cancels active authorization sessi
   await refreshPlugins();
 
   click("Browser OAuth");
+  expect(render()).toContain('data-auth-kind="first"');
+  expect(render()).toContain("before first authorization");
   findInput("authRiskConfirm").props?.onChange?.({ target: { checked: true } });
   await click("Start authorization");
 
@@ -476,6 +620,8 @@ test("cancels orphaned session and skips complete when leaving Plugins during /a
   await refreshPlugins("opencode:oc-acme");
 
   click("Browser OAuth");
+  expect(render()).toContain('data-auth-kind="first"');
+  expect(render()).toContain("before first authorization");
   findInput("authRiskConfirm").props?.onChange?.({ target: { checked: true } });
   const startTask = click("Start authorization");
 
@@ -657,7 +803,7 @@ test("editing install source invalidates prior trust confirmation until re-confi
   expect(checkedVal).toBe(false);
 
   // Attempting to submit without re-confirming must NOT call Bridge.InstallOpenCodeProvider.
-  const form = findNode(vnode => vnode.type === "form" && vnode.props?.["aria-label"] === "Install OpenCode-compatible plugin");
+  const form = findNode(vnode => vnode.type === "form" && vnode.props?.["aria-label"] === "Install OpenCode compatible plugin");
   await form.props?.onSubmit?.({ preventDefault() {} });
   expect(calls.some(c => c.method === "Bridge.InstallOpenCodeProvider")).toBe(false);
 

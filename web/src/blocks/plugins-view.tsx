@@ -15,6 +15,7 @@ import {
   type OpenCodeAuthCompleteResponse,
   type OpenCodeProvider,
   type PluginsSnapshot,
+  type UnifiedPluginRecord,
 } from "../bridge";
 import { activeView, settingsSection } from "../navigation";
 import { Icon } from "./workbench-icons";
@@ -29,33 +30,48 @@ export interface PluginSourceInfo {
   readonly label: string;
 }
 
+export interface PluginTrustInfo {
+  readonly status: string;
+  readonly label: string;
+  readonly detail: string;
+  readonly explicitTrustRequired: boolean;
+  readonly trusted: boolean;
+  readonly trustedAt?: string;
+}
+
+export interface PluginAccessInfo {
+  readonly summary: string;
+  readonly permissions: readonly string[];
+  readonly accountAccess: string;
+  readonly requestContentAccess: string;
+  readonly networkAccess: string;
+}
+
 export type UnifiedPluginItem =
   | {
       readonly key: string;
       readonly interfaceKind: "native";
-      readonly interfaceLabel: "Crabbro Native";
+      readonly interfaceLabel: "Crabbro native";
       readonly displayName: string;
       readonly subtitle: string;
       readonly version: string;
       readonly sourceInfo: PluginSourceInfo;
+      readonly trustInfo: PluginTrustInfo;
+      readonly accessInfo: PluginAccessInfo;
       readonly enabled: boolean;
-      readonly trustLabel: string;
-      readonly trustDetail: string;
-      readonly accessLabel: string;
       readonly raw: NativePlugin;
     }
   | {
       readonly key: string;
       readonly interfaceKind: "opencode";
-      readonly interfaceLabel: "OpenCode-compatible";
+      readonly interfaceLabel: "OpenCode compatible";
       readonly displayName: string;
       readonly subtitle: string;
       readonly version: string;
       readonly sourceInfo: PluginSourceInfo;
+      readonly trustInfo: PluginTrustInfo;
+      readonly accessInfo: PluginAccessInfo;
       readonly enabled: boolean;
-      readonly trustLabel: string;
-      readonly trustDetail: string;
-      readonly accessLabel: string;
       readonly raw: OpenCodeProvider;
     };
 
@@ -173,26 +189,197 @@ function nativeAccessSummary(plugin: NativePlugin): string {
   return `${perms.length} declared permissions`;
 }
 
+function normalizeSourceKind(rawKind: string | undefined): PluginSourceKind {
+  switch ((rawKind ?? "").trim().toLowerCase()) {
+    case "builtin":
+    case "built-in":
+      return "builtin";
+    case "local":
+      return "local";
+    case "github":
+      return "github";
+    case "url":
+      return "url";
+    case "npm":
+      return "npm";
+    default:
+      return "unknown";
+  }
+}
+
+function nativeAccessInfo(plugin: NativePlugin): PluginAccessInfo {
+  const permissions = plugin.permissions?.filter(Boolean) ?? [];
+  const hasSecrets = permissions.includes("secrets:read");
+  const hasHistory = permissions.includes("history:read");
+  const hasPrivateNet = permissions.includes("net:private");
+  const hasNet = hasPrivateNet || permissions.includes("net");
+  return {
+    summary: nativeAccessSummary(plugin),
+    permissions,
+    accountAccess: hasSecrets
+      ? "Declared secrets:read permission (can read configured secrets)."
+      : "No account or secret access declared in manifest.",
+    requestContentAccess: hasHistory
+      ? "Declared history:read permission (can read captured history)."
+      : permissions.length > 0
+        ? `Scoped to declared permissions: ${permissions.join(", ")}.`
+        : "No request or response content permissions declared.",
+    networkAccess: hasPrivateNet
+      ? "Declared net and net:private permissions (public and private outbound network)."
+      : hasNet
+        ? "Declared net permission (public outbound network; private/loopback blocked)."
+        : "No outbound network permission declared in manifest.",
+  };
+}
+
+function openCodeAccessInfo(): PluginAccessInfo {
+  return {
+    summary: "Credentials, request/response content & outbound network",
+    permissions: ["credentials", "requests", "network:outbound"],
+    accountAccess: "Can access and use credentials scoped to the bound plan.",
+    requestContentAccess: "Sees prompts, tool calls, and responses routed to the bound plan.",
+    networkAccess: "Direct outbound network access from the dedicated trusted Bun host.",
+  };
+}
+
+function minimalNativeFallback(record: UnifiedPluginRecord): NativePlugin {
+  return {
+    id: record.id,
+    name: record.name,
+    version: record.version,
+    path: record.source?.raw ?? "",
+    entry: "",
+    api: "",
+    enabled: Boolean(record.enabled),
+    priority: 0,
+    failureMode: "",
+    isolation: "",
+    permissions: record.access?.permissions ? [...record.access.permissions] : [],
+    activation: [],
+    digest: "",
+  };
+}
+
+function minimalOpenCodeFallback(record: UnifiedPluginRecord): OpenCodeProvider {
+  return {
+    id: record.id,
+    packageName: record.source?.raw || record.id,
+    version: record.version,
+    source: record.source?.raw ?? "",
+    trusted: Boolean(record.trust?.trusted),
+    enabled: Boolean(record.enabled),
+    providerId: record.subtitle || record.id,
+    displayName: record.name || record.id,
+    baseUrl: "",
+    models: [],
+    authMethods: [],
+    hasUsage: false,
+    hasModelFilter: false,
+    installedAt: "",
+    trustedAt: record.trust?.trustedAt ?? "",
+  };
+}
+
+function buildItemFromUnifiedRecord(
+  record: UnifiedPluginRecord,
+  nativeById: ReadonlyMap<string, NativePlugin>,
+  openCodeById: ReadonlyMap<string, OpenCodeProvider>,
+): UnifiedPluginItem {
+  const sourceInfo: PluginSourceInfo = {
+    raw: record.source?.raw ?? "",
+    kind: normalizeSourceKind(record.source?.kind),
+    label: record.source?.label?.trim() || "Unspecified",
+  };
+  const trustInfo: PluginTrustInfo = {
+    status: record.trust?.status ?? "",
+    label: record.trust?.label?.trim() || (record.trust?.explicitTrustRequired ? "Explicit trust required" : "Not declared"),
+    detail: record.trust?.detail?.trim() || "",
+    explicitTrustRequired: Boolean(record.trust?.explicitTrustRequired),
+    trusted: Boolean(record.trust?.trusted),
+    trustedAt: record.trust?.trustedAt || undefined,
+  };
+  const perms = (record.access?.permissions ?? []).filter(Boolean);
+  const accessInfo: PluginAccessInfo = {
+    summary: record.access?.summary?.trim() || (perms.length > 0 ? perms.join(", ") : "No declared permissions"),
+    permissions: perms,
+    accountAccess: record.access?.accountAccess?.trim() || "Not reported",
+    requestContentAccess: record.access?.requestContentAccess?.trim() || "Not reported",
+    networkAccess: record.access?.networkAccess?.trim() || "Not reported",
+  };
+  const displayName = record.name?.trim() || record.id;
+  const version = record.version || "Unspecified";
+
+  if (record.interface === "opencode") {
+    const raw = record.opencode ?? openCodeById.get(record.id) ?? minimalOpenCodeFallback(record);
+    return {
+      key: record.key || `opencode:${record.id}`,
+      interfaceKind: "opencode",
+      interfaceLabel: "OpenCode compatible",
+      displayName,
+      subtitle: record.subtitle || raw.providerId || raw.packageName || record.id,
+      version,
+      sourceInfo,
+      trustInfo,
+      accessInfo,
+      enabled: Boolean(record.enabled),
+      raw,
+    };
+  }
+  const raw = record.native ?? nativeById.get(record.id) ?? minimalNativeFallback(record);
+  return {
+    key: record.key || `native:${record.id}`,
+    interfaceKind: "native",
+    interfaceLabel: "Crabbro native",
+    displayName,
+    subtitle: record.subtitle || (raw.api ? `API ${raw.api}` : record.id),
+    version,
+    sourceInfo,
+    trustInfo,
+    accessInfo,
+    enabled: Boolean(record.enabled),
+    raw,
+  };
+}
+
 export function buildUnifiedPlugins(
   nativePlugins: readonly NativePlugin[] | null | undefined,
   openCodeProviders: readonly OpenCodeProvider[] | null | undefined,
+  unifiedRecords?: readonly UnifiedPluginRecord[] | null,
 ): UnifiedPluginItem[] {
+  if (unifiedRecords && unifiedRecords.length > 0) {
+    const nativeById = new Map((nativePlugins ?? []).map(p => [p.id, p]));
+    const openCodeById = new Map((openCodeProviders ?? []).map(p => [p.id, p]));
+    return unifiedRecords
+      .map(record => buildItemFromUnifiedRecord(record, nativeById, openCodeById))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName) || a.key.localeCompare(b.key));
+  }
+
   const items: UnifiedPluginItem[] = [];
   for (const plugin of nativePlugins ?? []) {
     const sourceInfo = classifyPluginSource(plugin.path ?? "");
     const displayName = plugin.name?.trim() || plugin.id;
+    const isolation = plugin.isolation?.trim() ?? "";
     items.push({
       key: `native:${plugin.id}`,
       interfaceKind: "native",
-      interfaceLabel: "Crabbro Native",
+      interfaceLabel: "Crabbro native",
       displayName,
       subtitle: plugin.api ? `API ${plugin.api}` : plugin.id,
       version: plugin.version || "Unspecified",
       sourceInfo,
+      trustInfo: {
+        status: isolation ? "isolated" : "undeclared",
+        label: isolation ? `Isolated (${isolation})` : "Not declared",
+        detail: plugin.failureMode
+          ? `Failure mode: ${plugin.failureMode}`
+          : isolation
+            ? "Isolation declared in plugin manifest"
+            : "No isolation policy declared in manifest",
+        explicitTrustRequired: false,
+        trusted: Boolean(isolation),
+      },
+      accessInfo: nativeAccessInfo(plugin),
       enabled: Boolean(plugin.enabled),
-      trustLabel: plugin.isolation ? `Isolated (${plugin.isolation})` : "Native manifest",
-      trustDetail: plugin.failureMode ? `Failure mode: ${plugin.failureMode}` : "Manifest-governed runtime",
-      accessLabel: nativeAccessSummary(plugin),
       raw: plugin,
     });
   }
@@ -202,17 +389,23 @@ export function buildUnifiedPlugins(
     items.push({
       key: `opencode:${provider.id}`,
       interfaceKind: "opencode",
-      interfaceLabel: "OpenCode-compatible",
+      interfaceLabel: "OpenCode compatible",
       displayName,
       subtitle: provider.providerId || provider.packageName || provider.id,
       version: provider.version || "Unspecified",
       sourceInfo,
+      trustInfo: {
+        status: provider.trusted ? "trusted" : "untrusted",
+        label: provider.trusted ? "Trusted" : "Not trusted",
+        detail: provider.trusted
+          ? provider.trustedAt ? `Trusted ${formatDate(provider.trustedAt)}` : "Explicitly trusted"
+          : "Explicit trust required before running",
+        explicitTrustRequired: true,
+        trusted: Boolean(provider.trusted),
+        trustedAt: provider.trustedAt || undefined,
+      },
+      accessInfo: openCodeAccessInfo(),
       enabled: Boolean(provider.enabled),
-      trustLabel: provider.trusted ? "Trusted" : "Not trusted",
-      trustDetail: provider.trusted
-        ? provider.trustedAt ? `Trusted ${formatDate(provider.trustedAt)}` : "Explicitly trusted"
-        : "Explicit trust required before running",
-      accessLabel: "Credentials, requests & network",
       raw: provider,
     });
   }
@@ -228,9 +421,10 @@ export function filterUnifiedPlugins(
   return items.filter(item => {
     if (interfaceFilter !== "all" && item.interfaceKind !== interfaceFilter) return false;
     if (!needle) return true;
+    const base = `${item.displayName} ${item.version} ${item.interfaceLabel} ${item.sourceInfo.label} ${item.trustInfo.label} ${item.accessInfo.summary}`;
     const haystack = item.interfaceKind === "native"
-      ? `${item.displayName} ${item.raw.id} ${item.raw.path} ${item.raw.api} ${item.version} ${item.interfaceLabel} ${item.sourceInfo.label}`
-      : `${item.displayName} ${item.raw.id} ${item.raw.providerId} ${item.raw.packageName} ${item.raw.source} ${item.version} ${item.interfaceLabel} ${item.sourceInfo.label}`;
+      ? `${base} ${item.raw.id} ${item.raw.path} ${item.raw.api}`
+      : `${base} ${item.raw.id} ${item.raw.providerId} ${item.raw.packageName} ${item.raw.source}`;
     return haystack.toLowerCase().includes(needle);
   });
 }
@@ -266,7 +460,11 @@ let refreshRevision = 0;
 let authFlowGeneration = 0;
 
 const unifiedItems = derived(() =>
-  buildUnifiedPlugins(snapshotSignal.value.nativePlugins, snapshotSignal.value.openCodeProviders),
+  buildUnifiedPlugins(
+    snapshotSignal.value.nativePlugins,
+    snapshotSignal.value.openCodeProviders,
+    snapshotSignal.value.unifiedItems,
+  ),
 );
 
 const selectedItem = derived(() => {
@@ -401,6 +599,7 @@ async function fetchPlugins(preferredKey?: string) {
       nativeAvailable: Boolean(next.nativeAvailable),
       nativeError: next.nativeError,
       nativePlugins: next.nativePlugins ?? [],
+      unifiedItems: next.unifiedItems ?? undefined,
       openCodeAvailable: Boolean(next.openCodeAvailable),
       openCodeStatus: next.openCodeStatus ?? "unavailable",
       openCodeError: next.openCodeError,
@@ -411,7 +610,11 @@ async function fetchPlugins(preferredKey?: string) {
     };
     loadedSignal.value = true;
 
-    const all = buildUnifiedPlugins(snapshotSignal.value.nativePlugins, snapshotSignal.value.openCodeProviders);
+    const all = buildUnifiedPlugins(
+      snapshotSignal.value.nativePlugins,
+      snapshotSignal.value.openCodeProviders,
+      snapshotSignal.value.unifiedItems,
+    );
     if (preferredKey && all.some(item => item.key === preferredKey)) {
       selectedKeySignal.value = preferredKey;
     } else if (!selectedKeySignal.value || !all.some(item => item.key === selectedKeySignal.value)) {
@@ -553,7 +756,7 @@ async function submitInstall() {
     };
   } catch (err) {
     feedbackSignal.value = {
-      message: errorMessage(err, "Could not install OpenCode-compatible plugin."),
+      message: errorMessage(err, "Could not install OpenCode compatible plugin."),
       error: true,
       inline: true,
     };
@@ -837,31 +1040,46 @@ async function refreshLiveModels(provider: OpenCodeProvider, planId: string) {
   }
 }
 
-function RiskDisclosureNotice({ context, scope }: { context: "install" | "auth"; scope: "install" | "auth" }) {
+function RiskDisclosureNotice({
+  context,
+  scope,
+  isFirstAuth = true,
+}: {
+  context: "install" | "auth";
+  scope: "install" | "auth";
+  isFirstAuth?: boolean;
+}) {
+  const title = context === "install"
+    ? "Security & access notice before installing"
+    : isFirstAuth
+      ? "Security & access notice before first authorization"
+      : "Security & access notice before re-authorizing";
+  const lead = context === "install"
+    ? "OpenCode compatible plugins execute in a dedicated trusted Bun host outside Crabbro's native manifest sandbox. Trusting and installing this plugin grants it:"
+    : isFirstAuth
+      ? "Authorizing this OpenCode compatible plugin for the first time binds your provider account to a dedicated trusted Bun host, granting it:"
+      : "Re-authorizing refreshes credentials for this bound plan on the dedicated trusted Bun host. This OpenCode compatible plugin continues to have:";
   return (
-    <div class="ops-plugins-risk" role="note" data-risk-disclosure={scope}>
+    <div
+      class="ops-plugins-risk"
+      role="note"
+      data-risk-disclosure={scope}
+      data-auth-kind={context === "auth" ? (isFirstAuth ? "first" : "reauth") : undefined}
+    >
       <div class="ops-plugins-risk-head">
         <Icon name="shield" />
-        <strong>
-          {context === "install"
-            ? "Security & access notice before installing"
-            : "Security & access notice before authorizing"}
-        </strong>
+        <strong>{title}</strong>
       </div>
-      <p class="ops-plugins-risk-lead">
-        {context === "install"
-          ? "OpenCode-compatible plugins execute outside Crabbro's native manifest sandbox. Trusting and installing this plugin grants it:"
-          : "Authorizing an account connects your provider session to this OpenCode-compatible plugin, which can:"}
-      </p>
+      <p class="ops-plugins-risk-lead">{lead}</p>
       <ul class="ops-plugins-risk-list">
         <li>
-          <strong>Account credentials:</strong> see and use linked account credentials for this provider.
+          <strong>Account &amp; credentials:</strong> can access and use credentials scoped to the bound plan.
         </li>
         <li>
-          <strong>Requests:</strong> inspect and route requests sent through this provider.
+          <strong>Request &amp; response content:</strong> sees prompts, tool calls, and responses routed to the bound plan.
         </li>
         <li>
-          <strong>Outbound network:</strong> make outbound network calls to external endpoints.
+          <strong>Outbound network:</strong> direct outbound network capability from the dedicated trusted Bun host.
         </li>
       </ul>
     </div>
@@ -889,7 +1107,7 @@ function InstallOpenCodePane() {
           <Icon name="globe" />
         </div>
         <div class="ops-settings-detail-ident">
-          <h2 class="ops-settings-detail-title ops-plugins-title-sans">Install OpenCode-compatible plugin</h2>
+          <h2 class="ops-settings-detail-title ops-plugins-title-sans">Install OpenCode compatible plugin</h2>
           <p class="ops-settings-detail-meta">
             Add an OpenCode v1 provider package by npm spec, local path, or GitHub URL.
           </p>
@@ -899,7 +1117,7 @@ function InstallOpenCodePane() {
       <dl class="ops-plugins-dimensions" aria-label="Install plugin classification">
         <div>
           <dt>Interface</dt>
-          <dd><DimensionPill kind="opencode" label="OpenCode-compatible" /></dd>
+          <dd><DimensionPill kind="opencode" label="OpenCode compatible" /></dd>
         </div>
         <div>
           <dt>Source</dt>
@@ -911,13 +1129,17 @@ function InstallOpenCodePane() {
             confirmed ? <DimensionPill kind="trusted" label="Confirmed" /> : <DimensionPill kind="untrusted" label="Confirmation required" />
           )}</dd>
         </div>
+        <div>
+          <dt>Access</dt>
+          <dd>Account credentials, request/response content &amp; outbound network</dd>
+        </div>
       </dl>
 
       <RiskDisclosureNotice context="install" scope="install" />
 
       <form
         class="ops-settings-form ops-plugins-install-form"
-        aria-label="Install OpenCode-compatible plugin"
+        aria-label="Install OpenCode compatible plugin"
         onSubmit={(event: SubmitEvent) => {
           event.preventDefault();
           return submitInstall();
@@ -942,7 +1164,7 @@ function InstallOpenCodePane() {
             required
           />
           <span class="ops-settings-field-hint">
-            Source indicates where the package comes from and is separate from its OpenCode-compatible interface.
+            Source indicates where the package comes from and is separate from its OpenCode compatible interface.
           </span>
         </label>
 
@@ -970,7 +1192,7 @@ function InstallOpenCodePane() {
             }}
           />
           <span>
-            I trust this plugin source and understand it can access account credentials, inspect/route requests, and make outbound network calls.
+            I trust this plugin source and understand it can access credentials scoped to the bound plan, see prompts/tool calls/responses routed to the plan, and make direct outbound network calls from the dedicated trusted Bun host.
           </span>
         </label>
 
@@ -1005,7 +1227,7 @@ function InstallOpenCodePane() {
 
 function NativePluginInspector({ item }: { item: Extract<UnifiedPluginItem, { interfaceKind: "native" }> }) {
   const plugin = item.raw;
-  const permissions = plugin.permissions?.filter(Boolean) ?? [];
+  const permissions = item.accessInfo.permissions;
   const activation = plugin.activation?.filter(Boolean) ?? [];
   const match = plugin.match;
   const hasMatch = Boolean(match && ((match.hosts?.length ?? 0) > 0 || (match.methods?.length ?? 0) > 0 || match.pathPrefix));
@@ -1024,32 +1246,26 @@ function NativePluginInspector({ item }: { item: Extract<UnifiedPluginItem, { in
         <div class="ops-settings-detail-ident">
           <h2 class="ops-settings-detail-title ops-plugins-title-sans">{item.displayName}</h2>
           <div class="ops-plugins-head-pills">
-            <DimensionPill kind="native" label="Crabbro Native" />
+            <DimensionPill kind="native" label="Crabbro native" />
             <DimensionPill kind="source" label={item.sourceInfo.label} />
+            <DimensionPill kind={item.trustInfo.trusted ? "trusted" : "untrusted"} label={item.trustInfo.label} />
             <DimensionPill kind={item.enabled ? "enabled" : "disabled"} label={item.enabled ? "Enabled" : "Disabled"} />
           </div>
         </div>
       </header>
 
-      <section class="ops-settings-section ops-plugins-section" aria-label="Interface and source">
+      <section class="ops-settings-section ops-plugins-section" aria-label="Interface">
         <div class="ops-settings-section-head">
-          <h3 class="ops-settings-section-title">Interface &amp; source</h3>
+          <h3 class="ops-settings-section-title">Interface</h3>
         </div>
         <dl class="ops-daemon-facts">
           <div class="ops-daemon-row">
             <dt class="ops-daemon-label">Interface</dt>
-            <dd class="ops-daemon-value">Crabbro Native{plugin.api ? ` · ${plugin.api}` : ""}</dd>
+            <dd class="ops-daemon-value">Crabbro native{plugin.api ? ` · ${plugin.api}` : ""}</dd>
           </div>
           <div class="ops-daemon-row">
             <dt class="ops-daemon-label">Plugin ID</dt>
             <dd class="ops-daemon-value"><code class="ops-daemon-code">{plugin.id}</code></dd>
-          </div>
-          <div class="ops-daemon-row">
-            <dt class="ops-daemon-label">Source</dt>
-            <dd class="ops-daemon-value">
-              <span>{item.sourceInfo.label}</span>
-              {item.sourceInfo.raw && <code class="ops-daemon-code">{item.sourceInfo.raw}</code>}
-            </dd>
           </div>
           <div class="ops-daemon-row">
             <dt class="ops-daemon-label">Version</dt>
@@ -1072,11 +1288,43 @@ function NativePluginInspector({ item }: { item: Extract<UnifiedPluginItem, { in
         </dl>
       </section>
 
-      <section class="ops-settings-section ops-plugins-section" aria-label="Trust, permissions, and access">
+      <section class="ops-settings-section ops-plugins-section" aria-label="Source">
         <div class="ops-settings-section-head">
-          <h3 class="ops-settings-section-title">Trust, permissions &amp; access</h3>
+          <h3 class="ops-settings-section-title">Source</h3>
         </div>
         <dl class="ops-daemon-facts">
+          <div class="ops-daemon-row">
+            <dt class="ops-daemon-label">Source kind</dt>
+            <dd class="ops-daemon-value">{item.sourceInfo.label}</dd>
+          </div>
+          <div class="ops-daemon-row">
+            <dt class="ops-daemon-label">Origin</dt>
+            <dd class="ops-daemon-value">
+              {item.sourceInfo.raw
+                ? <code class="ops-daemon-code">{item.sourceInfo.raw}</code>
+                : <span class="ops-daemon-muted">Unspecified</span>}
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="ops-settings-section ops-plugins-section" aria-label="Trust">
+        <div class="ops-settings-section-head">
+          <h3 class="ops-settings-section-title">Trust</h3>
+        </div>
+        <dl class="ops-daemon-facts">
+          <div class="ops-daemon-row">
+            <dt class="ops-daemon-label">Trust status</dt>
+            <dd class="ops-daemon-value">
+              <DimensionPill kind={item.trustInfo.trusted ? "trusted" : "untrusted"} label={item.trustInfo.label} />
+            </dd>
+          </div>
+          {item.trustInfo.detail && (
+            <div class="ops-daemon-row">
+              <dt class="ops-daemon-label">Detail</dt>
+              <dd class="ops-daemon-value">{item.trustInfo.detail}</dd>
+            </div>
+          )}
           <div class="ops-daemon-row">
             <dt class="ops-daemon-label">Isolation</dt>
             <dd class="ops-daemon-value">{plugin.isolation || "Not reported"}</dd>
@@ -1088,6 +1336,26 @@ function NativePluginInspector({ item }: { item: Extract<UnifiedPluginItem, { in
           <div class="ops-daemon-row">
             <dt class="ops-daemon-label">Priority</dt>
             <dd class="ops-daemon-value"><code class="ops-daemon-code">{String(plugin.priority)}</code></dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="ops-settings-section ops-plugins-section" aria-label="Permissions and access">
+        <div class="ops-settings-section-head">
+          <h3 class="ops-settings-section-title">Permissions &amp; access</h3>
+        </div>
+        <dl class="ops-daemon-facts">
+          <div class="ops-daemon-row">
+            <dt class="ops-daemon-label">Account access</dt>
+            <dd class="ops-daemon-value">{item.accessInfo.accountAccess}</dd>
+          </div>
+          <div class="ops-daemon-row">
+            <dt class="ops-daemon-label">Request content access</dt>
+            <dd class="ops-daemon-value">{item.accessInfo.requestContentAccess}</dd>
+          </div>
+          <div class="ops-daemon-row">
+            <dt class="ops-daemon-label">Outbound network</dt>
+            <dd class="ops-daemon-value">{item.accessInfo.networkAccess}</dd>
           </div>
           <div class="ops-daemon-row">
             <dt class="ops-daemon-label">Permissions</dt>
@@ -1134,7 +1402,14 @@ function NativePluginInspector({ item }: { item: Extract<UnifiedPluginItem, { in
   );
 }
 
-function OpenCodeAuthSection({ provider, accounts }: { provider: OpenCodeProvider; accounts: readonly OpenCodeAccountStatus[] }) {
+function OpenCodeAuthSection({
+  item,
+  accounts,
+}: {
+  item: Extract<UnifiedPluginItem, { interfaceKind: "opencode" }>;
+  accounts: readonly OpenCodeAccountStatus[];
+}) {
+  const provider = item.raw;
   const methods = provider.authMethods ?? [];
   return (
     <section class="ops-settings-section ops-plugins-section" aria-label="Accounts and authorization">
@@ -1244,15 +1519,20 @@ function OpenCodeAuthSection({ provider, accounts }: { provider: OpenCodeProvide
 
             if (active?.stage === "disclosure") {
               const selectedMethod = methods.find(method => method.index === active.methodIndex) ?? methods[0];
+              const trimmedPlan = active.planId.trim();
+              const hasExistingCredential = trimmedPlan
+                ? accounts.some(account => account.planId === trimmedPlan && (account.signedIn || Boolean(account.credentialRef)))
+                : accounts.some(account => account.signedIn || Boolean(account.credentialRef));
+              const isFirstAuth = !hasExistingCredential;
               return (
                 <div class="ops-plugins-auth-panel" role="region" aria-label="Authorization risk disclosure">
                   <p class="ops-plugins-auth-summary">
                     Method: <strong>{selectedMethod?.label || `Method #${active.methodIndex}`}</strong>
-                    {" · "}Interface: <strong>OpenCode-compatible</strong>
-                    {" · "}Source: <strong>{classifyPluginSource(provider.source || provider.packageName).label}</strong>
-                    {" · "}Trust: <strong>{provider.trusted ? "Trusted" : "Not trusted"}</strong>
+                    {" · "}Interface: <strong>{item.interfaceLabel}</strong>
+                    {" · "}Source: <strong>{item.sourceInfo.label}</strong>
+                    {" · "}Trust: <strong>{item.trustInfo.label}</strong>
                   </p>
-                  <RiskDisclosureNotice context="auth" scope="auth" />
+                  <RiskDisclosureNotice context="auth" scope="auth" isFirstAuth={isFirstAuth} />
                   <label class="ops-settings-field">
                     <span class="ops-settings-field-label">Plan ID (optional)</span>
                     <input
@@ -1285,7 +1565,7 @@ function OpenCodeAuthSection({ provider, accounts }: { provider: OpenCodeProvide
                       }}
                     />
                     <span>
-                      I understand authorizing grants this plugin access to account credentials, requests, and outbound network calls.
+                      I understand authorizing grants this plugin access to credentials scoped to the bound plan, request and response content routed to the plan, and direct outbound network calls from the dedicated trusted Bun host.
                     </span>
                   </label>
                   {mapSignal(feedbackSignal, fb =>
@@ -1501,6 +1781,7 @@ function OpenCodePluginInspector({ item }: { item: Extract<UnifiedPluginItem, { 
   const provider = item.raw;
   const accounts = accountsForProvider(provider.providerId);
   const defaultPlanId = accounts[0]?.planId ?? "";
+  const permissions = item.accessInfo.permissions;
 
   return (
     <div class="ops-settings-inspector">
@@ -1516,22 +1797,22 @@ function OpenCodePluginInspector({ item }: { item: Extract<UnifiedPluginItem, { 
         <div class="ops-settings-detail-ident">
           <h2 class="ops-settings-detail-title ops-plugins-title-sans">{item.displayName}</h2>
           <div class="ops-plugins-head-pills">
-            <DimensionPill kind="opencode" label="OpenCode-compatible" />
+            <DimensionPill kind="opencode" label="OpenCode compatible" />
             <DimensionPill kind="source" label={item.sourceInfo.label} />
-            <DimensionPill kind={provider.trusted ? "trusted" : "untrusted"} label={provider.trusted ? "Trusted" : "Not trusted"} />
-            <DimensionPill kind={provider.enabled ? "enabled" : "disabled"} label={provider.enabled ? "Enabled" : "Disabled"} />
+            <DimensionPill kind={item.trustInfo.trusted ? "trusted" : "untrusted"} label={item.trustInfo.label} />
+            <DimensionPill kind={item.enabled ? "enabled" : "disabled"} label={item.enabled ? "Enabled" : "Disabled"} />
           </div>
         </div>
       </header>
 
-      <section class="ops-settings-section ops-plugins-section" aria-label="Interface and source">
+      <section class="ops-settings-section ops-plugins-section" aria-label="Interface">
         <div class="ops-settings-section-head">
-          <h3 class="ops-settings-section-title">Interface &amp; source</h3>
+          <h3 class="ops-settings-section-title">Interface</h3>
         </div>
         <dl class="ops-daemon-facts">
           <div class="ops-daemon-row">
             <dt class="ops-daemon-label">Interface</dt>
-            <dd class="ops-daemon-value">OpenCode-compatible</dd>
+            <dd class="ops-daemon-value">OpenCode compatible</dd>
           </div>
           <div class="ops-daemon-row">
             <dt class="ops-daemon-label">Provider ID</dt>
@@ -1544,13 +1825,6 @@ function OpenCodePluginInspector({ item }: { item: Extract<UnifiedPluginItem, { 
           <div class="ops-daemon-row">
             <dt class="ops-daemon-label">Version</dt>
             <dd class="ops-daemon-value"><code class="ops-daemon-code">{item.version}</code></dd>
-          </div>
-          <div class="ops-daemon-row">
-            <dt class="ops-daemon-label">Source</dt>
-            <dd class="ops-daemon-value">
-              <span>{item.sourceInfo.label}</span>
-              {item.sourceInfo.raw && <code class="ops-daemon-code">{item.sourceInfo.raw}</code>}
-            </dd>
           </div>
           {provider.baseUrl && (
             <div class="ops-daemon-row">
@@ -1565,24 +1839,82 @@ function OpenCodePluginInspector({ item }: { item: Extract<UnifiedPluginItem, { 
         </dl>
       </section>
 
-      <section class="ops-settings-section ops-plugins-section" aria-label="Trust, capabilities, and access">
+      <section class="ops-settings-section ops-plugins-section" aria-label="Source">
         <div class="ops-settings-section-head">
-          <h3 class="ops-settings-section-title">Trust, capabilities &amp; access</h3>
+          <h3 class="ops-settings-section-title">Source</h3>
+        </div>
+        <dl class="ops-daemon-facts">
+          <div class="ops-daemon-row">
+            <dt class="ops-daemon-label">Source kind</dt>
+            <dd class="ops-daemon-value">{item.sourceInfo.label}</dd>
+          </div>
+          <div class="ops-daemon-row">
+            <dt class="ops-daemon-label">Origin</dt>
+            <dd class="ops-daemon-value">
+              {item.sourceInfo.raw
+                ? <code class="ops-daemon-code">{item.sourceInfo.raw}</code>
+                : <span class="ops-daemon-muted">Unspecified</span>}
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="ops-settings-section ops-plugins-section" aria-label="Trust">
+        <div class="ops-settings-section-head">
+          <h3 class="ops-settings-section-title">Trust</h3>
         </div>
         <dl class="ops-daemon-facts">
           <div class="ops-daemon-row">
             <dt class="ops-daemon-label">Trust status</dt>
             <dd class="ops-daemon-value">
-              <DimensionPill kind={provider.trusted ? "trusted" : "untrusted"} label={provider.trusted ? "Trusted" : "Not trusted"} />
+              <DimensionPill kind={item.trustInfo.trusted ? "trusted" : "untrusted"} label={item.trustInfo.label} />
             </dd>
+          </div>
+          {item.trustInfo.detail && (
+            <div class="ops-daemon-row">
+              <dt class="ops-daemon-label">Detail</dt>
+              <dd class="ops-daemon-value">{item.trustInfo.detail}</dd>
+            </div>
+          )}
+          <div class="ops-daemon-row">
+            <dt class="ops-daemon-label">Explicit trust required</dt>
+            <dd class="ops-daemon-value">{item.trustInfo.explicitTrustRequired ? "Yes" : "No"}</dd>
           </div>
           <div class="ops-daemon-row">
             <dt class="ops-daemon-label">Trusted at</dt>
-            <dd class="ops-daemon-value">{provider.trustedAt ? formatDate(provider.trustedAt, true) : "Not recorded"}</dd>
+            <dd class="ops-daemon-value">{item.trustInfo.trustedAt ? formatDate(item.trustInfo.trustedAt, true) : "Not recorded"}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="ops-settings-section ops-plugins-section" aria-label="Permissions and access">
+        <div class="ops-settings-section-head">
+          <h3 class="ops-settings-section-title">Permissions &amp; access</h3>
+        </div>
+        <dl class="ops-daemon-facts">
+          <div class="ops-daemon-row">
+            <dt class="ops-daemon-label">Account access</dt>
+            <dd class="ops-daemon-value">{item.accessInfo.accountAccess}</dd>
           </div>
           <div class="ops-daemon-row">
-            <dt class="ops-daemon-label">Access granted</dt>
-            <dd class="ops-daemon-value">Account credentials, requests, and outbound network</dd>
+            <dt class="ops-daemon-label">Request content access</dt>
+            <dd class="ops-daemon-value">{item.accessInfo.requestContentAccess}</dd>
+          </div>
+          <div class="ops-daemon-row">
+            <dt class="ops-daemon-label">Outbound network</dt>
+            <dd class="ops-daemon-value">{item.accessInfo.networkAccess}</dd>
+          </div>
+          <div class="ops-daemon-row">
+            <dt class="ops-daemon-label">Permissions</dt>
+            <dd class="ops-daemon-value">
+              {permissions.length > 0 ? (
+                <div class="ops-plugins-tags">
+                  {permissions.map(perm => <code class="ops-plugins-tag" key={perm}>{perm}</code>)}
+                </div>
+              ) : (
+                <span class="ops-daemon-muted">None declared</span>
+              )}
+            </dd>
           </div>
           <div class="ops-daemon-row">
             <dt class="ops-daemon-label">Capabilities</dt>
@@ -1658,7 +1990,7 @@ function OpenCodePluginInspector({ item }: { item: Extract<UnifiedPluginItem, { 
 
       {mapSignal(snapshotSignal, snap => (
         <OpenCodeAuthSection
-          provider={provider}
+          item={item}
           accounts={(snap.openCodeAccounts ?? []).filter(account => account.providerId === provider.providerId)}
         />
       ))}
@@ -1670,7 +2002,7 @@ function OpenCodePluginInspector({ item }: { item: Extract<UnifiedPluginItem, { 
               <div class="ops-settings-confirm" role="region" aria-label={`Confirm uninstall ${mode.name}`}>
                 <p class="ops-settings-confirm-title">Uninstall “{mode.name}”?</p>
                 <p class="ops-settings-confirm-note">
-                  This removes the OpenCode-compatible provider package from crabbrod.
+                  This removes the OpenCode compatible provider package from crabbrod.
                 </p>
                 <div class="ops-settings-form-actions">
                   <button
@@ -1770,7 +2102,7 @@ export function PluginsView() {
                   class="ops-settings-text-btn ops-settings-add-btn"
                   disabled={derived(() => busySignal.value || !available)}
                   aria-pressed={derived(() => (paneModeSignal.value.kind === "install" ? "true" : "false"))}
-                  title={available ? "Install OpenCode-compatible plugin" : "OpenCode compatibility is unavailable on this daemon"}
+                  title={available ? "Install OpenCode compatible plugin" : "OpenCode compatibility is unavailable on this daemon"}
                   onClick={() => {
                     if (paneModeSignal.value.kind === "install") {
                       resetInstallForm();
@@ -1793,7 +2125,7 @@ export function PluginsView() {
                 <Callout className="ops-plugins-notice">
                   <CalloutTitle>OpenCode compatibility unavailable</CalloutTitle>
                   <CalloutBody>
-                    {snap.openCodeError || "This daemon does not expose OpenCode-compatible plugins."}
+                    {snap.openCodeError || "This daemon does not expose OpenCode compatible plugins."}
                     {" "}Crabbro native plugins remain available.
                   </CalloutBody>
                 </Callout>
@@ -1815,8 +2147,8 @@ export function PluginsView() {
             <div class="ops-rules-filters ops-plugins-filters" role="group" aria-label="Plugin interface filter">
               {([
                 ["all", "All"],
-                ["native", "Crabbro Native"],
-                ["opencode", "OpenCode-compatible"],
+                ["native", "Crabbro native"],
+                ["opencode", "OpenCode compatible"],
               ] as const).map(([value, label]) => (
                 <button
                   type="button"
@@ -1935,9 +2267,12 @@ export function PluginsView() {
                         </span>
                         <span class="ops-plugins-row-dims">
                           <DimensionPill kind={item.interfaceKind} label={item.interfaceLabel} />
-                          <span class="ops-plugins-row-meta">{item.sourceInfo.label}</span>
+                          <span class="ops-plugins-row-meta" data-dim="source">Source: {item.sourceInfo.label}</span>
                           <span class="ops-plugins-row-sep" aria-hidden="true">·</span>
-                          <span class="ops-plugins-row-meta">{item.trustLabel}</span>
+                          <span class="ops-plugins-row-meta" data-dim="trust">Trust: {item.trustInfo.label}</span>
+                        </span>
+                        <span class="ops-plugins-row-dims">
+                          <span class="ops-plugins-row-meta" data-dim="access">Access: {item.accessInfo.summary}</span>
                         </span>
                       </button>
                     </li>

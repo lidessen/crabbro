@@ -174,10 +174,52 @@ export interface OpenCodeModelsResponse {
 
 export type OpenCodeAvailabilityStatus = "available" | "unavailable" | "error";
 
+export type PluginInterfaceKind = "native" | "opencode";
+
+export interface UnifiedPluginSource {
+  kind: string;
+  label: string;
+  raw: string;
+}
+
+export interface UnifiedPluginTrust {
+  status: string;
+  label: string;
+  detail: string;
+  explicitTrustRequired: boolean;
+  trusted: boolean;
+  trustedAt?: string;
+}
+
+export interface UnifiedPluginAccess {
+  summary: string;
+  permissions: readonly string[];
+  accountAccess: string;
+  requestContentAccess: string;
+  networkAccess: string;
+}
+
+export interface UnifiedPluginRecord {
+  key: string;
+  id: string;
+  name: string;
+  subtitle: string;
+  version: string;
+  enabled: boolean;
+  interface: PluginInterfaceKind;
+  interfaceLabel: string;
+  source: UnifiedPluginSource;
+  trust: UnifiedPluginTrust;
+  access: UnifiedPluginAccess;
+  native?: NativePlugin;
+  opencode?: OpenCodeProvider;
+}
+
 export interface PluginsSnapshot {
   nativeAvailable: boolean;
   nativeError?: string;
   nativePlugins: readonly NativePlugin[] | null;
+  unifiedItems?: readonly UnifiedPluginRecord[] | null;
   openCodeAvailable: boolean;
   openCodeStatus: OpenCodeAvailabilityStatus;
   openCodeError?: string;
