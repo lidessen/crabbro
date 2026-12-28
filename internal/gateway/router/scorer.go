@@ -566,7 +566,8 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 	}
 
 	// Stage 3: Hard-constraint filtering (with soft-window last-resort fallback).
-	evaluated := r.evaluateCandidates(ctx, snap, rt, sig, demandTier, warm, hasWarm, now)
+	eligMemo := make(map[eligibilityKey]eligibilityResult)
+	evaluated := r.evaluateCandidates(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, eligMemo)
 	eligible := make([]Candidate, 0, len(evaluated))
 	for _, c := range evaluated {
 		if c.Eligible {
@@ -575,7 +576,7 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 	}
 	if len(eligible) == 0 {
 		// Last-resort graceful fallback: allow targets blocked only by "soft" windows.
-		evaluated = r.evaluateCandidatesWithSoftFallback(ctx, snap, rt, sig, demandTier, warm, hasWarm, now)
+		evaluated = r.evaluateCandidatesWithSoftFallback(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, eligMemo)
 		for _, c := range evaluated {
 			if c.Eligible {
 				eligible = append(eligible, c)
@@ -851,12 +852,26 @@ func (r *Router) estimateWarmGravity(rt *config.Route, snap *config.Snapshot, wa
 	return 0
 }
 
-func (r *Router) evaluateCandidates(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time) []Candidate {
-	return r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, false)
+type eligibilityKey struct {
+	providerID    string
+	planID        string
+	credentialRef string
 }
 
-func (r *Router) evaluateCandidatesWithSoftFallback(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time) []Candidate {
-	return r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, true)
+type eligibilityResult struct {
+	allowed map[string]bool
+	known   bool
+	err     error
+}
+
+const modelEligibilityTimeout = 2 * time.Second
+
+func (r *Router) evaluateCandidates(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, eligMemo map[eligibilityKey]eligibilityResult) []Candidate {
+	return r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, false, eligMemo)
+}
+
+func (r *Router) evaluateCandidatesWithSoftFallback(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, eligMemo map[eligibilityKey]eligibilityResult) []Candidate {
+	return r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, true, eligMemo)
 }
 
 // contextWindowSelectionError reports a pure contextWindow rejection when at
@@ -884,7 +899,7 @@ func contextWindowSelectionError(routeID string, evaluated []Candidate) *Context
 	}
 }
 
-func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, allowSoftExhausted bool) []Candidate {
+func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, allowSoftExhausted bool, eligMemo map[eligibilityKey]eligibilityResult) []Candidate {
 	weights := effectiveWeights(rt.Policy)
 	out := make([]Candidate, 0, len(rt.Targets))
 
@@ -913,34 +928,6 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 			continue
 		}
 		cand.ModelSpec = ms
-
-		if r.Providers != nil {
-			target := provider.TargetContext{
-				ProviderID:    plan.Provider,
-				PlanID:        plan.ID,
-				CredentialRef: plan.CredentialRef(),
-				Model:         tgt.Model,
-			}
-			if len(plan.Endpoints) > 0 {
-				target.Endpoints = make(map[string]string, len(plan.Endpoints))
-				for proto, ep := range plan.Endpoints {
-					if ep != nil {
-						target.Endpoints[proto] = ep.BaseURL
-					}
-				}
-			}
-			if mod, ok := r.Providers.Resolve(target); ok {
-				if mep, ok := mod.(provider.ModelEligibilityProvider); ok {
-					allowed, known, err := mep.EligibleModels(ctx, target)
-					if err == nil && known && allowed != nil && !allowed[tgt.Model] {
-						cand.RejectReason = "model not eligible for account"
-						cand.rejectKind = rejectKindOther
-						out = append(out, cand)
-						continue
-					}
-				}
-			}
-		}
 
 		epProto, ep, rej := chooseEndpoint(rt, plan, tgt, ms, sig.Protocol)
 		if rej != "" {
@@ -1118,6 +1105,52 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 			cand.contextWindowLimit = ms.ContextWindow
 			out = append(out, cand)
 			continue
+		}
+
+		if r.Providers != nil {
+			key := eligibilityKey{
+				providerID:    plan.Provider,
+				planID:        plan.ID,
+				credentialRef: ref,
+			}
+			res, cached := eligMemo[key]
+			if !cached {
+				target := provider.TargetContext{
+					ProviderID:    plan.Provider,
+					PlanID:        plan.ID,
+					CredentialRef: ref,
+					Model:         tgt.Model,
+				}
+				if len(plan.Endpoints) > 0 {
+					target.Endpoints = make(map[string]string, len(plan.Endpoints))
+					for proto, ep := range plan.Endpoints {
+						if ep != nil {
+							target.Endpoints[proto] = ep.BaseURL
+						}
+					}
+				}
+				if mod, ok := r.Providers.Resolve(target); ok {
+					if mep, ok := mod.(provider.ModelEligibilityProvider); ok {
+						parentCtx := ctx
+						if parentCtx == nil {
+							parentCtx = context.Background()
+						}
+						tctx, cancel := context.WithTimeout(parentCtx, modelEligibilityTimeout)
+						allowed, known, err := mep.EligibleModels(tctx, target)
+						cancel()
+						res = eligibilityResult{allowed: allowed, known: known, err: err}
+					}
+				}
+				if eligMemo != nil {
+					eligMemo[key] = res
+				}
+			}
+			if res.err == nil && res.known && res.allowed != nil && !res.allowed[tgt.Model] {
+				cand.RejectReason = "model not eligible for account"
+				cand.rejectKind = rejectKindOther
+				out = append(out, cand)
+				continue
+			}
 		}
 
 		if planQuota != nil && !planQuota.Stale && (r.Health == nil || r.Health.Snapshot(plan.ID, now).Healthy) {

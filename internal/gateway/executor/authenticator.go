@@ -142,6 +142,7 @@ func (a *managedTransportAuthenticator) Load(_ context.Context) error {
 	}
 	seen := make(map[string]struct{})
 	add := func(v string) {
+		v = strings.TrimSpace(v)
 		if v == "" {
 			return
 		}
@@ -176,19 +177,24 @@ func (a *managedTransportAuthenticator) HandleUnauthorized(context.Context, *htt
 func (a *managedTransportAuthenticator) ScrubValues() []string { return a.values }
 
 func (a *managedTransportAuthenticator) ProcessResponse(resp *http.Response, _ bool) error {
+	if resp == nil {
+		return nil
+	}
 	var authHeader string
 	if a.candidate.Endpoint != nil {
 		authHeader = a.candidate.Endpoint.AuthHeader
 	}
 	resp.Header = scrub.ScrubHeaders(resp.Header, a.values, authHeader)
-	resp.Body = struct {
-		io.Reader
-		io.Closer
-	}{newScrubReader(resp.Body, a.values), resp.Body}
+	if resp.Body != nil {
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{newScrubReader(resp.Body, a.values), resp.Body}
+	}
 	return nil
 }
 
-func (a *managedTransportAuthenticator) DecisionAllowed() bool { return true }
+func (a *managedTransportAuthenticator) DecisionAllowed() bool { return false }
 
 type pluginAuthenticator struct {
 	executor  *Executor

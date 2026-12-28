@@ -258,7 +258,7 @@ func TestManagedTransportAuthenticatorPriorityAndLifecycle(t *testing.T) {
 		managesAuth: true,
 		pluginAuth:  rpc,
 		extract: func(raw string) []string {
-			return []string{"at-super-secret-123", "rt-super-secret-456", "at-super-secret-123", ""}
+			return []string{"  at-super-secret-123  ", "rt-super-secret-456", "at-super-secret-123", "   ", ""}
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -288,8 +288,8 @@ func TestManagedTransportAuthenticatorPriorityAndLifecycle(t *testing.T) {
 	if _, ok := a.(*managedTransportAuthenticator); !ok {
 		t.Fatalf("got %T, want *managedTransportAuthenticator", a)
 	}
-	if !a.DecisionAllowed() {
-		t.Fatal("managedTransportAuthenticator must allow decisions")
+	if a.DecisionAllowed() {
+		t.Fatal("managedTransportAuthenticator must disallow decisions until ExecuteDecision supports TransportProvider")
 	}
 	if err := a.Load(context.Background()); err != nil {
 		t.Fatalf("Load failed: %v", err)
@@ -306,6 +306,17 @@ func TestManagedTransportAuthenticatorPriorityAndLifecycle(t *testing.T) {
 		if gotVals[i] != wantVals[i] {
 			t.Fatalf("ScrubValues[%d] = %q, want %q", i, gotVals[i], wantVals[i])
 		}
+	}
+	// Nil response and nil Body must not panic in ProcessResponse.
+	if err := a.ProcessResponse(nil, false); err != nil {
+		t.Fatalf("ProcessResponse(nil) = %v", err)
+	}
+	nilBodyResp := &http.Response{Header: http.Header{"X-Leak": []string{"at-super-secret-123"}}}
+	if err := a.ProcessResponse(nilBodyResp, false); err != nil {
+		t.Fatalf("ProcessResponse(nil body) = %v", err)
+	}
+	if strings.Contains(nilBodyResp.Header.Get("X-Leak"), "at-super-secret-123") {
+		t.Fatalf("expected header scrubbed even with nil Body, got %q", nilBodyResp.Header.Get("X-Leak"))
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "https://managed.example/v1/chat/completions", nil)
@@ -655,7 +666,7 @@ func TestTransportProviderFailoverAndNonRetryable(t *testing.T) {
 				return &http.Response{
 					StatusCode: http.StatusTooManyRequests,
 					Header:     http.Header{"Retry-After": []string{"30"}, "Content-Type": []string{"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"slow down tok-failover-a-secret"}}`)),
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"slow down tok-failover-a-secret rt-failover-a-secret"}}`)),
 					Request:    req,
 				}
 			},
@@ -722,8 +733,8 @@ func TestTransportProviderFailoverAndNonRetryable(t *testing.T) {
 			planAResponse: func(req *http.Request) *http.Response {
 				return &http.Response{
 					StatusCode: http.StatusPreconditionFailed,
-					Header:     http.Header{"Content-Type": []string{"application/json"}, "X-Leak": []string{"tok-failover-a-secret"}},
-					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"precondition failed tok-failover-a-secret"}}`)),
+					Header:     http.Header{"Content-Type": []string{"application/json"}, "X-Leak": []string{"tok-failover-a-secret rt-failover-a-secret"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"precondition failed tok-failover-a-secret rt-failover-a-secret"}}`)),
 					Request:    req,
 				}
 			},
@@ -842,11 +853,13 @@ func TestTransportProviderFailoverAndNonRetryable(t *testing.T) {
 					t.Fatalf("expected plan-a key+model cooling honoring Retry-After=30s, got cool=%v until=%v", cool, until)
 				}
 			}
-			if strings.Contains(w.bodyString(), "tok-failover-a-secret") || strings.Contains(w.Header().Get("X-Leak"), "tok-failover-a-secret") {
-				t.Fatalf("secret leaked in client response: headers=%v body=%q", w.Header(), w.bodyString())
-			}
-			if strings.Contains(sink.allText(), "tok-failover-a-secret") {
-				t.Fatalf("secret leaked in capture sink: %s", sink.allText())
+			for _, tok := range []string{"tok-failover-a-secret", "rt-failover-a-secret"} {
+				if strings.Contains(w.bodyString(), tok) || strings.Contains(w.Header().Get("X-Leak"), tok) {
+					t.Fatalf("secret %q leaked in client response: headers=%v body=%q", tok, w.Header(), w.bodyString())
+				}
+				if strings.Contains(sink.allText(), tok) {
+					t.Fatalf("secret %q leaked in capture sink: %s", tok, sink.allText())
+				}
 			}
 		})
 	}
@@ -984,5 +997,389 @@ func TestTransportProviderSecretScrubbing(t *testing.T) {
 	}
 	if !strings.Contains(respBody, "[REDACTED]") {
 		t.Fatalf("expected [REDACTED] marker in scrubbed response body, got %q", respBody)
+	}
+}
+
+func TestManagedAuthFailClosedWithoutUsableTransport(t *testing.T) {
+	cases := []struct {
+		name      string
+		transport func(provider.TargetContext) (http.RoundTripper, bool)
+	}{
+		{"nil transport with ok=true", func(provider.TargetContext) (http.RoundTripper, bool) { return nil, true }},
+		{"ok=false", func(provider.TargetContext) (http.RoundTripper, bool) {
+			return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				t.Error("ok=false transport must not be called")
+				return nil, errors.New("should not call")
+			}), false
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var fallbackHits atomic.Int32
+			defaultUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fallbackHits.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer defaultUp.Close()
+
+			reg := provider.NewEmptyRegistry()
+			if err := reg.RegisterPluginModule("plug-fc", fakeManagedTransportModule{
+				SpecModule: provider.SpecModule{ProviderSpec: provider.ProviderSpec{
+					ID:                "fc-p",
+					DisplayName:       "FailClosed Provider",
+					PluginAuthMethods: []provider.AuthMethodSpec{{Kind: "oauth"}},
+				}},
+				managesAuth: true,
+				transport:   tc.transport,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var planBHits atomic.Int32
+			if err := reg.RegisterPluginModule("plug-ok", fakeManagedTransportModule{
+				SpecModule: provider.SpecModule{ProviderSpec: provider.ProviderSpec{
+					ID:                "ok-p",
+					DisplayName:       "OK Provider",
+					PluginAuthMethods: []provider.AuthMethodSpec{{Kind: "oauth"}},
+				}},
+				managesAuth: true,
+				transport: func(provider.TargetContext) (http.RoundTripper, bool) {
+					return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						planBHits.Add(1)
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(`{"id":"ok","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)),
+							Request:    req,
+						}, nil
+					}), true
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			plans := map[string]*config.Plan{
+				"plan-a": {
+					ID:         "plan-a",
+					Provider:   "fc-p",
+					Credential: "cred-a",
+					Endpoints:  map[string]*config.EndpointSpec{config.ProtocolOpenAIChat: {BaseURL: defaultUp.URL}},
+					Models:     map[string]*config.ModelSpec{"m": {Tier: config.TierStrong, ContextWindow: 128000}},
+				},
+				"plan-b": {
+					ID:         "plan-b",
+					Provider:   "ok-p",
+					Credential: "cred-b",
+					Endpoints:  map[string]*config.EndpointSpec{config.ProtocolOpenAIChat: {BaseURL: "https://b.invalid"}},
+					Models:     map[string]*config.ModelSpec{"m": {Tier: config.TierStrong, ContextWindow: 128000}},
+				},
+			}
+			route := &config.Route{
+				ID:     "chat",
+				Family: config.FamilyGenerative,
+				Match:  config.RouteMatch{Protocols: []string{config.ProtocolOpenAIChat}, Models: []string{"m-fc"}},
+				Policy: config.RoutePolicy{Preset: config.PresetStrictFailover, MaxAttempts: 2},
+				Targets: []config.Target{
+					{Plan: "plan-a", Model: "m", Priority: 1},
+					{Plan: "plan-b", Model: "m", Priority: 2},
+				},
+			}
+			exec, snap, _, _ := newManagedExecutorFixture(t, reg, plans, route, map[string]string{
+				"cred-a": `{"access_token":"tok-a-secret","refresh_token":"rt-a-secret"}`,
+				"cred-b": `{"access_token":"tok-b-secret","refresh_token":"rt-b-secret"}`,
+			})
+
+			body := `{"model":"m-fc","messages":[{"role":"user","content":"hi"}]}`
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			exec.ServeHTTP(w, req, snap, codec.IngressInfo{
+				Protocol:       config.ProtocolOpenAIChat,
+				Family:         config.FamilyGenerative,
+				Action:         "chat_completions",
+				RequestedModel: "m-fc",
+			}, []byte(body))
+
+			if fallbackHits.Load() != 0 {
+				t.Fatalf("managed-auth plan fell back to default TransportPool unauthenticated (%d hits)", fallbackHits.Load())
+			}
+			if w.Code != http.StatusOK || planBHits.Load() != 1 {
+				t.Fatalf("expected failover to plan-b: status=%d planBHits=%d body=%s", w.Code, planBHits.Load(), w.Body.String())
+			}
+		})
+	}
+}
+
+func TestManagedAuthMissingCredentialFailsOver(t *testing.T) {
+	reg := provider.NewEmptyRegistry()
+	var planBHits atomic.Int32
+	if err := reg.RegisterPluginModule("plug-mc", fakeManagedTransportModule{
+		SpecModule: provider.SpecModule{ProviderSpec: provider.ProviderSpec{
+			ID:                "mc-p",
+			DisplayName:       "MissingCred Provider",
+			PluginAuthMethods: []provider.AuthMethodSpec{{Kind: "oauth"}},
+		}},
+		managesAuth: true,
+		transport: func(target provider.TargetContext) (http.RoundTripper, bool) {
+			return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if target.PlanID == "plan-b" {
+					planBHits.Add(1)
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"id":"ok","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)),
+						Request:    req,
+					}, nil
+				}
+				t.Error("plan-a with empty credential must not hit transport")
+				return nil, errors.New("unexpected")
+			}), true
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	plans := map[string]*config.Plan{
+		"plan-a": {
+			ID:         "plan-a",
+			Provider:   "mc-p",
+			Credential: "cred-empty",
+			Endpoints:  map[string]*config.EndpointSpec{config.ProtocolOpenAIChat: {BaseURL: "https://a.invalid"}},
+			Models:     map[string]*config.ModelSpec{"m": {Tier: config.TierStrong, ContextWindow: 128000}},
+		},
+		"plan-b": {
+			ID:         "plan-b",
+			Provider:   "mc-p",
+			Credential: "cred-b",
+			Endpoints:  map[string]*config.EndpointSpec{config.ProtocolOpenAIChat: {BaseURL: "https://b.invalid"}},
+			Models:     map[string]*config.ModelSpec{"m": {Tier: config.TierStrong, ContextWindow: 128000}},
+		},
+	}
+	route := &config.Route{
+		ID:     "chat",
+		Family: config.FamilyGenerative,
+		Match:  config.RouteMatch{Protocols: []string{config.ProtocolOpenAIChat}, Models: []string{"m-mc"}},
+		Policy: config.RoutePolicy{Preset: config.PresetStrictFailover, MaxAttempts: 2},
+		Targets: []config.Target{
+			{Plan: "plan-a", Model: "m", Priority: 1},
+			{Plan: "plan-b", Model: "m", Priority: 2},
+		},
+	}
+	secDir := t.TempDir()
+	sec := secret.New(secDir)
+	if err := os.WriteFile(filepath.Join(secDir, "cred-empty"), []byte("   "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := sec.Set("cred-b", `{"access_token":"tok-b-secret"}`); err != nil {
+		t.Fatal(err)
+	}
+	rtr := router.New(sec, router.NewSessionCacheStore(16), router.NewHealthStore(), nil)
+	rtr.Providers = reg
+	exec := New(rtr, sec, nil, nil)
+	exec.Providers = reg
+	snap := &config.Snapshot{Generation: 1, Plans: plans, AllPlans: plans, Routes: []*config.Route{route}, AllRoutes: []*config.Route{route}}
+
+	body := `{"model":"m-mc","messages":[{"role":"user","content":"hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	exec.ServeHTTP(w, req, snap, codec.IngressInfo{
+		Protocol:       config.ProtocolOpenAIChat,
+		Family:         config.FamilyGenerative,
+		Action:         "chat_completions",
+		RequestedModel: "m-mc",
+	}, []byte(body))
+
+	if w.Code != http.StatusOK || planBHits.Load() != 1 {
+		t.Fatalf("expected failover to plan-b when managed-auth credential is empty: status=%d planBHits=%d body=%s", w.Code, planBHits.Load(), w.Body.String())
+	}
+}
+
+func TestManagedAuthPreservesAnthropicVersionHeaders(t *testing.T) {
+	var seenHeader http.Header
+	reg := provider.NewEmptyRegistry()
+	if err := reg.RegisterPluginModule("plug-av", fakeManagedTransportModule{
+		SpecModule: provider.SpecModule{ProviderSpec: provider.ProviderSpec{
+			ID:                "av-p",
+			DisplayName:       "AnthropicVersion Provider",
+			PluginAuthMethods: []provider.AuthMethodSpec{{Kind: "oauth"}},
+		}},
+		managesAuth: true,
+		transport: func(provider.TargetContext) (http.RoundTripper, bool) {
+			return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				seenHeader = req.Header.Clone()
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(anthropicOK)),
+					Request:    req,
+				}, nil
+			}), true
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	plans := map[string]*config.Plan{
+		"p1": {
+			ID:         "p1",
+			Provider:   "av-p",
+			Credential: "cred-av",
+			Endpoints: map[string]*config.EndpointSpec{
+				config.ProtocolAnthropic: {
+					BaseURL:    "https://av.invalid",
+					APIVersion: "2024-05-01",
+					Headers:    map[string]string{"X-Vendor-Flag": "enabled", "Authorization": "Bearer static-must-strip"},
+				},
+			},
+			Models: map[string]*config.ModelSpec{"claude-x": {Tier: config.TierStrong, ContextWindow: 200000}},
+		},
+	}
+	route := &config.Route{
+		ID:      "coding",
+		Family:  config.FamilyGenerative,
+		Match:   config.RouteMatch{Protocols: []string{config.ProtocolAnthropic}, Models: []string{"claude-x"}},
+		Policy:  config.RoutePolicy{Preset: config.PresetStrictFailover, MaxAttempts: 1},
+		Targets: []config.Target{{Plan: "p1", Model: "claude-x", Priority: 1}},
+	}
+	exec, snap, _, _ := newManagedExecutorFixture(t, reg, plans, route, map[string]string{
+		"cred-av": `{"access_token":"tok-av-secret"}`,
+	})
+
+	body := `{"model":"claude-x","max_tokens":32,"messages":[{"role":"user","content":"hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", "client-key-must-strip")
+	w := httptest.NewRecorder()
+	exec.ServeHTTP(w, req, snap, codec.IngressInfo{
+		Protocol:       config.ProtocolAnthropic,
+		Family:         config.FamilyGenerative,
+		Action:         "messages",
+		RequestedModel: "claude-x",
+	}, []byte(body))
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if seenHeader.Get("anthropic-version") != "2024-05-01" {
+		t.Fatalf("anthropic-version = %q, want 2024-05-01", seenHeader.Get("anthropic-version"))
+	}
+	if seenHeader.Get("X-Vendor-Flag") != "enabled" {
+		t.Fatalf("X-Vendor-Flag = %q, want enabled", seenHeader.Get("X-Vendor-Flag"))
+	}
+	for _, h := range []string{"Authorization", "X-Api-Key"} {
+		if got := seenHeader.Get(h); got != "" {
+			t.Fatalf("auth header %s leaked: %q", h, got)
+		}
+	}
+}
+
+func TestTransportProviderDoesNotOverrideSIWC(t *testing.T) {
+	var customCalled atomic.Bool
+	reg := provider.NewEmptyRegistry()
+	if err := reg.RegisterPluginModule("plug-siwc", fakeManagedTransportModule{
+		SpecModule: provider.SpecModule{ProviderSpec: provider.ProviderSpec{
+			ID:                "openai-siwc",
+			DisplayName:       "SIWC Override Attempt",
+			PluginAuthMethods: []provider.AuthMethodSpec{{Kind: "oauth"}},
+		}},
+		managesAuth: true,
+		transport: func(provider.TargetContext) (http.RoundTripper, bool) {
+			customCalled.Store(true)
+			return roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("must not be called for SIWC")
+			}), true
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sec := secret.New(t.TempDir())
+	e := New(nil, sec, nil, nil)
+	e.Providers = reg
+	cand := router.Candidate{
+		Plan: &config.Plan{
+			ID:       "siwc-plan",
+			Provider: "openai-siwc",
+			SIWC:     &config.SIWCSpec{SessionRef: "session", HostIDRef: "host"},
+		},
+		CredentialRef: "session",
+		Endpoint:      &config.EndpointSpec{BaseURL: "https://api.openai.com/v1"},
+		EndpointProto: config.ProtocolOpenAIResponses,
+	}
+	var attempts []shared.GatewayAttempt
+	accounted := 0
+	a := &candidateAttempt{
+		r:                 httptest.NewRequest(http.MethodPost, "/v1/responses", nil),
+		w:                 httptest.NewRecorder(),
+		cand:              cand,
+		attempts:          &attempts,
+		accountedAttempts: &accounted,
+	}
+	_ = e.prepareUpstreamRequest(a)
+	if customCalled.Load() {
+		t.Fatal("TransportProvider must not be invoked for SIWC plans")
+	}
+}
+
+func TestTransportProviderTTFTTimeoutPropagates(t *testing.T) {
+	ctxCanceled := make(chan struct{})
+	reg := provider.NewEmptyRegistry()
+	if err := reg.RegisterPluginModule("plug-ttft", fakeManagedTransportModule{
+		SpecModule: provider.SpecModule{ProviderSpec: provider.ProviderSpec{
+			ID:                "ttft-p",
+			DisplayName:       "TTFT Provider",
+			PluginAuthMethods: []provider.AuthMethodSpec{{Kind: "oauth"}},
+		}},
+		managesAuth: true,
+		transport: func(provider.TargetContext) (http.RoundTripper, bool) {
+			return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				<-req.Context().Done()
+				close(ctxCanceled)
+				return nil, req.Context().Err()
+			}), true
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	plans := map[string]*config.Plan{
+		"p1": {
+			ID:         "p1",
+			Provider:   "ttft-p",
+			Credential: "cred-ttft",
+			Timeout:    config.TimeoutSpec{TTFT: "80ms"},
+			Endpoints:  map[string]*config.EndpointSpec{config.ProtocolOpenAIChat: {BaseURL: "https://ttft.invalid"}},
+			Models:     map[string]*config.ModelSpec{"m": {Tier: config.TierStrong, ContextWindow: 128000}},
+		},
+	}
+	route := &config.Route{
+		ID:      "chat",
+		Family:  config.FamilyGenerative,
+		Match:   config.RouteMatch{Protocols: []string{config.ProtocolOpenAIChat}, Models: []string{"m-ttft"}},
+		Policy:  config.RoutePolicy{Preset: config.PresetStrictFailover, MaxAttempts: 1},
+		Targets: []config.Target{{Plan: "p1", Model: "m", Priority: 1}},
+	}
+	exec, snap, _, _ := newManagedExecutorFixture(t, reg, plans, route, map[string]string{
+		"cred-ttft": `{"access_token":"tok-ttft-secret"}`,
+	})
+
+	body := `{"model":"m-ttft","messages":[{"role":"user","content":"hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	exec.ServeHTTP(w, req, snap, codec.IngressInfo{
+		Protocol:       config.ProtocolOpenAIChat,
+		Family:         config.FamilyGenerative,
+		Action:         "chat_completions",
+		RequestedModel: "m-ttft",
+	}, []byte(body))
+
+	select {
+	case <-ctxCanceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("TTFT timeout did not cancel custom RoundTripper req.Context()")
+	}
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", w.Code)
 	}
 }

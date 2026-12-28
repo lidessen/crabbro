@@ -3,7 +3,9 @@ package router
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
@@ -93,11 +95,20 @@ func newEligibilityFixture(t *testing.T, fn func(context.Context, provider.Targe
 }
 
 func TestModelEligibilityFiltersPlansPerAccount(t *testing.T) {
-	rtr, snap := newEligibilityFixture(t, func(_ context.Context, target provider.TargetContext) (map[string]bool, bool, error) {
+	rtr, snap := newEligibilityFixture(t, func(ctx context.Context, target provider.TargetContext) (map[string]bool, bool, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Errorf("expected EligibleModels ctx to have a deadline")
+		}
 		switch target.PlanID {
 		case "plan-free":
+			if target.CredentialRef != "cred-free" {
+				t.Errorf("plan-free CredentialRef = %q, want cred-free", target.CredentialRef)
+			}
 			return map[string]bool{"gemini-auto": true}, true, nil
 		case "plan-ultra":
+			if target.CredentialRef != "cred-ultra" {
+				t.Errorf("plan-ultra CredentialRef = %q, want cred-ultra", target.CredentialRef)
+			}
 			return map[string]bool{"gemini-auto": true, "gemini-neon": true}, true, nil
 		default:
 			return nil, false, nil
@@ -189,5 +200,65 @@ func TestModelEligibilityOnlyIneligibleIsNotRateLimit(t *testing.T) {
 	var rlErr *RateLimitError
 	if errors.As(err, &rlErr) {
 		t.Fatalf("expected non-RateLimitError, got %v", rlErr)
+	}
+}
+
+func TestModelEligibilitySkipsRejectedAndMemoizes(t *testing.T) {
+	var freeCalls, ultraCalls atomic.Int32
+	rtr, snap := newEligibilityFixture(t, func(_ context.Context, target provider.TargetContext) (map[string]bool, bool, error) {
+		switch target.PlanID {
+		case "plan-free":
+			freeCalls.Add(1)
+			return map[string]bool{"gemini-auto": true, "gemini-neon": true}, true, nil
+		case "plan-ultra":
+			ultraCalls.Add(1)
+			return map[string]bool{"gemini-auto": true, "gemini-neon": true}, true, nil
+		default:
+			return nil, false, nil
+		}
+	})
+
+	// Cool plan-free so it is rejected locally before EligibleModels is called.
+	rtr.Health.EnterKeyCooldownWithReason("plan-free", "cred-free", "auth error", 10*time.Minute, time.Now().UTC())
+
+	// Add a second target on plan-ultra to verify memoization across multiple models in one Select.
+	snap.Routes[0].Targets = append(snap.Routes[0].Targets, config.Target{Plan: "plan-ultra", Model: "gemini-auto", Priority: 3})
+
+	sel, err := rtr.Select(context.Background(), snap, Signals{
+		Protocol:       config.ProtocolGemini,
+		Family:         config.FamilyGenerative,
+		RequestedModel: "gemini-neon",
+	})
+	if err != nil {
+		t.Fatalf("Select failed: %v", err)
+	}
+	if len(sel.Candidates) != 2 || sel.Candidates[0].Plan.ID != "plan-ultra" {
+		t.Fatalf("expected 2 plan-ultra candidates, got %d", len(sel.Candidates))
+	}
+	if freeCalls.Load() != 0 {
+		t.Fatalf("expected EligibleModels skipped for cooling plan-free, got %d calls", freeCalls.Load())
+	}
+	if ultraCalls.Load() != 1 {
+		t.Fatalf("expected EligibleModels memoized to 1 call for plan-ultra, got %d calls", ultraCalls.Load())
+	}
+}
+
+func TestModelEligibilityTimeoutFailsOpen(t *testing.T) {
+	rtr, snap := newEligibilityFixture(t, func(ctx context.Context, _ provider.TargetContext) (map[string]bool, bool, error) {
+		<-ctx.Done()
+		return map[string]bool{"gemini-auto": true}, true, ctx.Err()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	sel, err := rtr.Select(ctx, snap, Signals{
+		Protocol:       config.ProtocolGemini,
+		Family:         config.FamilyGenerative,
+		RequestedModel: "gemini-neon",
+	})
+	if err != nil {
+		t.Fatalf("Select failed on timeout: %v", err)
+	}
+	if len(sel.Candidates) != 2 {
+		t.Fatalf("expected fail-open with 2 candidates, got %d", len(sel.Candidates))
 	}
 }

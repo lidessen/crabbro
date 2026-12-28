@@ -70,7 +70,7 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 		status := http.StatusBadGateway
 		msg := "credential unavailable"
 		retryable := true
-		if !auth.DecisionAllowed() {
+		if _, isSIWC := auth.(*siwcAuthenticator); isSIWC {
 			status = http.StatusUnauthorized
 			msg = secret.ScrubText(err.Error(), scrubVals...)
 			retryable = false
@@ -140,13 +140,26 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 		}
 	}
 
+	isSIWC := cand.Plan != nil && cand.Plan.SIWC != nil
 	var tr http.RoundTripper
-	if hasMod {
+	if hasMod && !isSIWC {
 		if tp, ok := mod.(provider.TransportProvider); ok {
 			if customRT, ok := tp.TransportFor(targetCtx); ok && customRT != nil {
 				tr = customRT
 			}
 		}
+	}
+	if managedAuth && !isSIWC && tr == nil {
+		msg := "managed transport unavailable"
+		*attempts = append(*attempts, shared.GatewayAttempt{
+			Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,
+			Model:        cand.Target.Model,
+			Protocol:     cand.EndpointProto,
+			Status:       http.StatusBadGateway,
+			ErrorKind:    ErrKindUpstreamUnavailable,
+			ErrorMessage: msg,
+		})
+		return &attemptOutcome{status: http.StatusBadGateway, retryable: true, errMsg: msg}
 	}
 	if tr == nil {
 		tr, err = e.Transports.ForProxy(cand.Plan.ProxyURL)
@@ -179,15 +192,7 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	}
 	upReq.Header.Del("Accept-Encoding")
 	upReq.Header.Set("Content-Type", "application/json")
-	if !managedAuth {
-		codec.InjectUpstreamAuth(upReq.Header, cand.Endpoint, cand.EndpointProto, "")
-	} else {
-		var authHeader string
-		if cand.Endpoint != nil {
-			authHeader = cand.Endpoint.AuthHeader
-		}
-		upReq.Header = scrub.StripAuthHeaders(upReq.Header, authHeader)
-	}
+	codec.InjectUpstreamAuth(upReq.Header, cand.Endpoint, cand.EndpointProto, "")
 	if upReq.Header.Get("User-Agent") == "" {
 		upReq.Header.Set("User-Agent", "crabbro-gateway/1.0")
 	}
