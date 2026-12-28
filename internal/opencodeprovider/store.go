@@ -1278,7 +1278,10 @@ func (m *Manager) CompleteLogin(ctx context.Context, sessionID, providerID, plan
 	// Serialize credential replacement with in-flight refresh writes for credRef.
 	// Revoke any old handle inside the lock before writing the new credential so
 	// an older handle's /internal/auth/set can never overwrite the new login.
-	credMu := m.host.credLock(credRef)
+	host, credMu, err := m.credLockFor(credRef)
+	if err != nil {
+		return LoginCompleteResult{}, err
+	}
 	credMu.Lock()
 	detachedHandles := m.detachPolicyHandlesLocal(func(k accountKey) bool {
 		return k.CredentialRef == credRef
@@ -1292,7 +1295,7 @@ func (m *Manager) CompleteLogin(ctx context.Context, sessionID, providerID, plan
 
 	for _, handle := range detachedHandles {
 		if ctx.Err() == nil {
-			_ = m.host.InvalidateAccount(ctx, handle)
+			_ = host.InvalidateAccount(ctx, handle)
 		}
 	}
 
@@ -1347,7 +1350,10 @@ func (m *Manager) Logout(ctx context.Context, providerID, planID, credRef string
 	if err := secret.ValidRef(credRef); err != nil {
 		return fmt.Errorf("%w: invalid credential reference", ErrInvalidInput)
 	}
-	credMu := m.host.credLock(credRef)
+	host, credMu, err := m.credLockFor(credRef)
+	if err != nil {
+		return err
+	}
 	credMu.Lock()
 	detachedHandles := m.detachPolicyHandlesLocal(func(k accountKey) bool {
 		if k.CredentialRef != credRef {
@@ -1372,10 +1378,24 @@ func (m *Manager) Logout(ctx context.Context, providerID, planID, credRef string
 
 	for _, handle := range detachedHandles {
 		if ctx.Err() == nil {
-			_ = m.host.InvalidateAccount(ctx, handle)
+			_ = host.InvalidateAccount(ctx, handle)
 		}
 	}
 	return nil
+}
+
+func (m *Manager) credLockFor(credRef string) (*bunHost, *sync.Mutex, error) {
+	if m == nil {
+		return nil, nil, errors.New("opencode provider manager is closed")
+	}
+	m.mu.Lock()
+	closed := m.closed
+	host := m.host
+	m.mu.Unlock()
+	if closed || host == nil {
+		return nil, nil, errors.New("opencode provider manager is closed")
+	}
+	return host, host.credLock(credRef), nil
 }
 
 // EligibleModelsForAccount returns account-eligible model ids for one plan

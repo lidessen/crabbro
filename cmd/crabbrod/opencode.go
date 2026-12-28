@@ -217,12 +217,26 @@ func (a *openCodeServiceAdapter) Logout(ctx context.Context, idOrProvider string
 	}
 	credRef := ""
 	planExists := false
-	if p, ok := a.readPlanSummary(planID); ok && (p.Provider == "" || p.Provider == providerID) {
+	if p, ok := a.readPlanSummary(planID); ok {
+		if p.Provider != providerID {
+			return &api.OpenCodePublicError{
+				Status:  http.StatusConflict,
+				Message: "plan does not belong to this opencode provider",
+				Err:     opencodeprovider.ErrConflict,
+			}
+		}
 		planExists = true
 		credRef = strings.TrimSpace(p.Credential)
 	}
 	if credRef == "" {
 		credRef = opencodeprovider.SecretRefForPlan(providerID, planID)
+	}
+	if !strings.HasPrefix(credRef, "opencode-") {
+		return &api.OpenCodePublicError{
+			Status:  http.StatusBadRequest,
+			Message: "refusing to delete non-opencode credential reference",
+			Err:     api.ErrOpenCodeInvalidInput,
+		}
 	}
 	if err := a.mgr.Logout(ctx, providerID, planID, credRef); err != nil {
 		return mapOpenCodeError(err)
@@ -250,7 +264,14 @@ func (a *openCodeServiceAdapter) EligibleModels(ctx context.Context, idOrProvide
 		}, nil
 	}
 	credRef := ""
-	if p, ok := a.readPlanSummary(planID); ok && (p.Provider == "" || p.Provider == rec.ProviderID) {
+	if p, ok := a.readPlanSummary(planID); ok {
+		if p.Provider != rec.ProviderID {
+			return wire.OpenCodeModelsResponse{}, &api.OpenCodePublicError{
+				Status:  http.StatusConflict,
+				Message: "plan does not belong to this opencode provider",
+				Err:     opencodeprovider.ErrConflict,
+			}
+		}
 		credRef = strings.TrimSpace(p.Credential)
 	}
 	if credRef == "" {

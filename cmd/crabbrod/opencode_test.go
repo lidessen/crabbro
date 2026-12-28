@@ -96,3 +96,66 @@ func TestOpenCodeServiceAdapterProvisionAndErrorMapping(t *testing.T) {
 		t.Fatalf("reloads = %d, want 1", reloads)
 	}
 }
+
+func TestOpenCodeServiceAdapterLogoutRejectsForeignPlanSecrets(t *testing.T) {
+	root := t.TempDir()
+	secrets := secret.New(filepath.Join(root, "secrets"))
+	gwRoot := filepath.Join(root, "gateway")
+	plansDir := filepath.Join(gwRoot, "plans")
+	if err := os.MkdirAll(plansDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reg := provider.NewRegistry()
+	mgr, err := opencodeprovider.NewManager(filepath.Join(root, "opencode-providers"), secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	reloads := 0
+	adapter := newOpenCodeServiceAdapter(mgr, secrets, gwRoot, reg, func() { reloads++ })
+
+	apiKeyRef := "openai-api-key"
+	if err := secrets.Set(apiKeyRef, "sk-must-not-be-deleted"); err != nil {
+		t.Fatal(err)
+	}
+	otherOpencodeRef := opencodeprovider.SecretRefForPlan("other-provider", "plan-mismatch")
+	if err := secrets.Set(otherOpencodeRef, `{"type":"oauth","access":"tok","refresh":"ref"}`); err != nil {
+		t.Fatal(err)
+	}
+
+	writePlan := func(id, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(plansDir, id+".yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Plan with empty provider must be refused.
+	writePlan("plan-empty-prov", "version: 1\nid: plan-empty-prov\ncredential: "+apiKeyRef+"\nmodels:\n  - m1\n")
+	if err := adapter.Logout(context.Background(), "gemini-app", "plan-empty-prov"); err == nil {
+		t.Fatal("expected Logout to refuse plan with empty provider")
+	}
+
+	// 2. Plan belonging to a different provider must be refused.
+	writePlan("plan-mismatch", "version: 1\nid: plan-mismatch\nprovider: other-provider\ncredential: "+otherOpencodeRef+"\nmodels:\n  - m1\n")
+	if err := adapter.Logout(context.Background(), "gemini-app", "plan-mismatch"); err == nil {
+		t.Fatal("expected Logout to refuse plan belonging to a different provider")
+	}
+
+	// 3. Plan matching providerID but referencing a non-opencode secret must be refused.
+	writePlan("plan-foreign-ref", "version: 1\nid: plan-foreign-ref\nprovider: gemini-app\ncredential: "+apiKeyRef+"\nmodels:\n  - m1\n")
+	if err := adapter.Logout(context.Background(), "gemini-app", "plan-foreign-ref"); !errors.Is(err, api.ErrOpenCodeInvalidInput) {
+		t.Fatalf("Logout(non-opencode ref) err = %v, want ErrOpenCodeInvalidInput", err)
+	}
+
+	if !secrets.Has(apiKeyRef) {
+		t.Fatal("Logout deleted unrelated API key secret")
+	}
+	if !secrets.Has(otherOpencodeRef) {
+		t.Fatal("Logout deleted another provider's opencode secret")
+	}
+	if reloads != 0 {
+		t.Fatalf("reloads = %d, want 0", reloads)
+	}
+}

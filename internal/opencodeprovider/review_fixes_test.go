@@ -838,3 +838,18 @@ export default async function FollowupPlugin(_input, options = {}) {
 		t.Fatalf("422 request hit upstream %d times, want 1", got)
 	}
 }
+
+func TestLogoutNilHostReturnsClosedError(t *testing.T) {
+	secrets := secret.New(t.TempDir())
+	m := &Manager{Secrets: secrets}
+	ref := SecretRefForPlan("prov", "plan-1")
+	if err := secrets.Set(ref, `{"type":"oauth","access":"tok","refresh":"ref"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Logout(context.Background(), "prov", "plan-1", ref); err == nil {
+		t.Fatal("expected Logout with nil host to return closed error")
+	}
+	if !secrets.Has(ref) {
+		t.Fatal("Logout with nil host deleted secret")
+	}
+}
