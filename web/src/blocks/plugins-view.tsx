@@ -72,6 +72,7 @@ type AuthFlowState =
       methodIndex: number;
       planId: string;
       riskConfirmed: boolean;
+      starting?: boolean;
     }
   | {
       stage: "pending";
@@ -83,6 +84,7 @@ type AuthFlowState =
       method: "auto" | "code";
       codeInput: string;
       waiting: boolean;
+      cancelling?: boolean;
     }
   | {
       stage: "completed";
@@ -255,12 +257,13 @@ const mobilePaneSignal = signal<"list" | "detail">("list");
 
 const installSourceSignal = signal("");
 const installEnableSignal = signal(true);
-const installTrustConfirmedSignal = signal(false);
+const installConfirmedSourceSignal = signal<string | null>(null);
 
 const authFlowSignal = signal<AuthFlowState | undefined>(undefined);
 const liveModelsSignal = signal<Record<string, LiveModelsState>>({});
 
 let refreshRevision = 0;
+let authFlowGeneration = 0;
 
 const unifiedItems = derived(() =>
   buildUnifiedPlugins(snapshotSignal.value.nativePlugins, snapshotSignal.value.openCodeProviders),
@@ -284,18 +287,23 @@ const countLabel = derived(() => {
 
 const installPreviewSource = derived(() => classifyPluginSource(installSourceSignal.value));
 
+const installTrustConfirmed = derived(() => {
+  const trimmed = installSourceSignal.value.trim();
+  return trimmed !== "" && installConfirmedSourceSignal.value === trimmed;
+});
+
 const installDisabled = derived(
   () =>
     busySignal.value ||
     !openCodeInstallAvailable.value ||
     installSourceSignal.value.trim() === "" ||
-    !installTrustConfirmedSignal.value,
+    !installTrustConfirmed.value,
 );
 
 function resetInstallForm() {
   installSourceSignal.value = "";
   installEnableSignal.value = true;
-  installTrustConfirmedSignal.value = false;
+  installConfirmedSourceSignal.value = null;
 }
 
 function scrubAuthInputs() {
@@ -305,11 +313,32 @@ function scrubAuthInputs() {
   }
 }
 
+function isAuthSessionGoneError(err: unknown): boolean {
+  const msg = errorMessage(err, "").toLowerCase();
+  return (
+    msg.includes("session not found") ||
+    msg.includes("already cancelled") ||
+    msg.includes("already canceled") ||
+    msg.includes("control api status 404")
+  );
+}
+
+function cancelOrphanedAuthSession(providerId: string, sessionId: string) {
+  void cancelOpenCodeAuth(providerId, sessionId).catch(() => {
+    // Best-effort cleanup when the user already left or superseded the flow.
+  });
+}
+
 export function clearPluginsTransientState() {
+  const currentFlow = authFlowSignal.value;
+  authFlowGeneration += 1;
   scrubAuthInputs();
   resetInstallForm();
   authFlowSignal.value = undefined;
   feedbackSignal.value = undefined;
+  if (currentFlow?.stage === "pending") {
+    cancelOrphanedAuthSession(currentFlow.providerId, currentFlow.sessionId);
+  }
   if (paneModeSignal.value.kind !== "inspect") paneModeSignal.value = { kind: "inspect" };
   if (mobilePaneSignal.value !== "list") mobilePaneSignal.value = "list";
 }
@@ -408,27 +437,87 @@ export async function refreshPlugins(preferredKey?: string) {
   }
 }
 
-function selectPlugin(key: string) {
+async function cancelPendingFlowForNavigation(): Promise<boolean> {
+  const current = authFlowSignal.value;
+  if (!current) return true;
+  if (current.stage !== "pending") {
+    authFlowGeneration += 1;
+    scrubAuthInputs();
+    authFlowSignal.value = undefined;
+    return true;
+  }
+  if (current.cancelling) return false;
+  const { providerId, sessionId } = current;
+  authFlowSignal.value = { ...current, cancelling: true };
+  feedbackSignal.value = { message: "Cancelling authorization…", error: false };
+  try {
+    await cancelOpenCodeAuth(providerId, sessionId);
+  } catch (err) {
+    if (!isAuthSessionGoneError(err)) {
+      const latest = authFlowSignal.value;
+      if (latest?.stage === "pending" && latest.sessionId === sessionId) {
+        authFlowSignal.value = { ...latest, cancelling: false };
+      }
+      feedbackSignal.value = {
+        message: errorMessage(err, "Could not cancel the active authorization session."),
+        error: true,
+        inline: true,
+      };
+      return false;
+    }
+  }
+  authFlowGeneration += 1;
+  scrubAuthInputs();
+  authFlowSignal.value = undefined;
+  feedbackSignal.value = { message: "Authorization cancelled.", error: false };
+  return true;
+}
+
+function selectPlugin(key: string): void | Promise<void> {
   const switching = selectedKeySignal.value !== key || paneModeSignal.value.kind === "install";
-  if (switching) {
+  if (switching && selectedKeySignal.value !== key) {
+    if (authFlowSignal.value?.stage === "pending") {
+      return cancelPendingFlowForNavigation().then(ok => {
+        if (!ok) return;
+        scrubAuthInputs();
+        paneModeSignal.value = { kind: "inspect" };
+        selectedKeySignal.value = key;
+        mobilePaneSignal.value = "detail";
+      });
+    }
+    authFlowGeneration += 1;
     scrubAuthInputs();
     paneModeSignal.value = { kind: "inspect" };
     authFlowSignal.value = undefined;
+    feedbackSignal.value = undefined;
+  } else if (switching) {
+    scrubAuthInputs();
+    paneModeSignal.value = { kind: "inspect" };
     feedbackSignal.value = undefined;
   }
   selectedKeySignal.value = key;
   mobilePaneSignal.value = "detail";
 }
 
-function openInstallPane() {
+function openInstallPane(): void | Promise<void> {
   if (!openCodeInstallAvailable.value) return;
-  scrubAuthInputs();
-  resetInstallForm();
-  authFlowSignal.value = undefined;
-  feedbackSignal.value = undefined;
-  paneModeSignal.value = { kind: "install" };
-  mobilePaneSignal.value = "detail";
-  focusLater(".ops-plugins-install-form input[name='source']");
+  const finish = () => {
+    scrubAuthInputs();
+    resetInstallForm();
+    authFlowSignal.value = undefined;
+    feedbackSignal.value = undefined;
+    paneModeSignal.value = { kind: "install" };
+    mobilePaneSignal.value = "detail";
+    focusLater(".ops-plugins-install-form input[name='source']");
+  };
+  if (authFlowSignal.value?.stage === "pending") {
+    return cancelPendingFlowForNavigation().then(ok => {
+      if (!ok) return;
+      finish();
+    });
+  }
+  authFlowGeneration += 1;
+  finish();
 }
 
 async function submitInstall() {
@@ -437,9 +526,10 @@ async function submitInstall() {
     feedbackSignal.value = { message: "Enter a plugin package, local path, or GitHub URL.", error: true, inline: true };
     return;
   }
-  if (!installTrustConfirmedSignal.value) {
+  if (installConfirmedSourceSignal.value !== source) {
+    installConfirmedSourceSignal.value = null;
     feedbackSignal.value = {
-      message: "Confirm the trust and access disclosure before installing this OpenCode-compatible plugin.",
+      message: "Confirm the trust and access disclosure for this exact plugin source before installing.",
       error: true,
       inline: true,
     };
@@ -501,7 +591,11 @@ async function confirmUninstall(id: string, name: string) {
   paneModeSignal.value = { kind: "inspect" };
   try {
     await uninstallOpenCodeProvider(id);
-    authFlowSignal.value = undefined;
+    if (authFlowSignal.value?.providerId === id) {
+      authFlowGeneration += 1;
+      scrubAuthInputs();
+      authFlowSignal.value = undefined;
+    }
     await fetchPlugins();
     feedbackSignal.value = { message: `Uninstalled ${name}.`, error: false };
     if (unifiedItems.value.length === 0) mobilePaneSignal.value = "list";
@@ -531,6 +625,7 @@ function beginAuthDisclosure(provider: OpenCodeProvider, methodIndex: number) {
 async function startAuthorizedFlow(provider: OpenCodeProvider) {
   const flow = authFlowSignal.value;
   if (!flow || flow.stage !== "disclosure" || flow.providerId !== provider.id) return;
+  if (flow.starting) return;
   if (!flow.riskConfirmed) {
     feedbackSignal.value = {
       message: "Confirm the credential, request, and network access notice before starting authorization.",
@@ -539,32 +634,42 @@ async function startAuthorizedFlow(provider: OpenCodeProvider) {
     };
     return;
   }
-  if (busySignal.value) return;
-  busySignal.value = true;
+  const gen = ++authFlowGeneration;
+  const planId = flow.planId.trim();
+  authFlowSignal.value = { ...flow, starting: true };
   feedbackSignal.value = undefined;
   try {
     const startResp = await startOpenCodeAuth(provider.id, {
       methodIndex: flow.methodIndex,
-      planId: flow.planId.trim() || undefined,
+      planId: planId || undefined,
     });
+    if (gen !== authFlowGeneration) {
+      cancelOrphanedAuthSession(provider.id, startResp.sessionId);
+      return;
+    }
     const method: "auto" | "code" = startResp.method === "code" ? "code" : "auto";
+    const resolvedPlanId = startResp.planId ?? planId;
     authFlowSignal.value = {
       stage: "pending",
       providerId: provider.id,
       sessionId: startResp.sessionId,
-      planId: startResp.planId ?? flow.planId.trim(),
+      planId: resolvedPlanId,
       url: startResp.url,
       instructions: startResp.instructions ?? "",
       method,
       codeInput: "",
       waiting: method === "auto",
+      cancelling: false,
     };
-    busySignal.value = false;
     if (method === "auto") {
-      void runCompleteAuth(provider, startResp.sessionId, startResp.planId ?? flow.planId.trim(), undefined);
+      void runCompleteAuth(provider, startResp.sessionId, resolvedPlanId, undefined, gen);
     }
   } catch (err) {
-    busySignal.value = false;
+    if (gen !== authFlowGeneration) return;
+    const latest = authFlowSignal.value;
+    if (latest?.stage === "disclosure" && latest.providerId === provider.id) {
+      authFlowSignal.value = { ...latest, starting: false };
+    }
     feedbackSignal.value = {
       message: errorMessage(err, "Could not start authorization."),
       error: true,
@@ -578,9 +683,19 @@ async function runCompleteAuth(
   sessionId: string,
   planId: string,
   input: string | undefined,
+  expectedGen = authFlowGeneration,
 ) {
   const current = authFlowSignal.value;
-  if (!current || current.stage !== "pending" || current.sessionId !== sessionId) return;
+  if (
+    expectedGen !== authFlowGeneration ||
+    !current ||
+    current.stage !== "pending" ||
+    current.providerId !== provider.id ||
+    current.sessionId !== sessionId ||
+    current.cancelling
+  ) {
+    return;
+  }
   if (current.method === "code" && !input?.trim()) {
     feedbackSignal.value = {
       message: "Paste the redirect URL or authorization code to complete sign-in.",
@@ -598,14 +713,33 @@ async function runCompleteAuth(
       input: input?.trim() || undefined,
     });
     const after = authFlowSignal.value;
-    if (!after || after.stage !== "pending" || after.sessionId !== sessionId) return;
+    if (
+      expectedGen !== authFlowGeneration ||
+      !after ||
+      after.stage !== "pending" ||
+      after.providerId !== provider.id ||
+      after.sessionId !== sessionId ||
+      after.cancelling
+    ) {
+      return;
+    }
+    authFlowGeneration += 1;
     scrubAuthInputs();
     authFlowSignal.value = { stage: "completed", providerId: provider.id, result };
     await fetchPlugins(`opencode:${provider.id}`);
     feedbackSignal.value = { message: "Account authorization completed.", error: false };
   } catch (err) {
     const after = authFlowSignal.value;
-    if (!after || after.stage !== "pending" || after.sessionId !== sessionId) return;
+    if (
+      expectedGen !== authFlowGeneration ||
+      !after ||
+      after.stage !== "pending" ||
+      after.providerId !== provider.id ||
+      after.sessionId !== sessionId ||
+      after.cancelling
+    ) {
+      return;
+    }
     authFlowSignal.value = { ...after, waiting: false };
     feedbackSignal.value = {
       message: errorMessage(err, "Authorization did not complete."),
@@ -617,19 +751,35 @@ async function runCompleteAuth(
 
 async function cancelActiveAuth(provider: OpenCodeProvider) {
   const current = authFlowSignal.value;
-  if (!current) return;
+  if (!current || current.providerId !== provider.id) return;
   if (current.stage === "pending") {
+    if (current.cancelling) return;
     const sessionId = current.sessionId;
+    authFlowSignal.value = { ...current, cancelling: true };
+    feedbackSignal.value = { message: "Cancelling authorization…", error: false };
+    try {
+      await cancelOpenCodeAuth(provider.id, sessionId);
+    } catch (err) {
+      if (!isAuthSessionGoneError(err)) {
+        const latest = authFlowSignal.value;
+        if (latest?.stage === "pending" && latest.sessionId === sessionId) {
+          authFlowSignal.value = { ...latest, cancelling: false };
+        }
+        feedbackSignal.value = {
+          message: errorMessage(err, "Could not cancel authorization."),
+          error: true,
+          inline: true,
+        };
+        return;
+      }
+    }
+    authFlowGeneration += 1;
     scrubAuthInputs();
     authFlowSignal.value = undefined;
     feedbackSignal.value = { message: "Authorization cancelled.", error: false };
-    try {
-      await cancelOpenCodeAuth(provider.id, sessionId);
-    } catch {
-      // Local state is already cleared; daemon cancellation may return if session expired.
-    }
     return;
   }
+  authFlowGeneration += 1;
   scrubAuthInputs();
   authFlowSignal.value = undefined;
   feedbackSignal.value = undefined;
@@ -757,7 +907,7 @@ function InstallOpenCodePane() {
         </div>
         <div>
           <dt>Trust</dt>
-          <dd>{mapSignal(installTrustConfirmedSignal, confirmed =>
+          <dd>{mapSignal(installTrustConfirmed, confirmed =>
             confirmed ? <DimensionPill kind="trusted" label="Confirmed" /> : <DimensionPill kind="untrusted" label="Confirmation required" />
           )}</dd>
         </div>
@@ -783,7 +933,11 @@ function InstallOpenCodePane() {
             placeholder="@opencode/provider-example, ./path/to/plugin, or github:org/repo"
             value={installSourceSignal}
             onInput={(event: Event) => {
-              installSourceSignal.value = (event.target as HTMLInputElement).value;
+              const value = (event.target as HTMLInputElement).value;
+              installSourceSignal.value = value;
+              if (installConfirmedSourceSignal.value !== value.trim()) {
+                installConfirmedSourceSignal.value = null;
+              }
             }}
             required
           />
@@ -808,9 +962,11 @@ function InstallOpenCodePane() {
           <input
             name="trustConfirm"
             type="checkbox"
-            checked={installTrustConfirmedSignal}
+            checked={installTrustConfirmed}
             onChange={(event: Event) => {
-              installTrustConfirmedSignal.value = (event.target as HTMLInputElement).checked;
+              const checked = (event.target as HTMLInputElement).checked;
+              const trimmed = installSourceSignal.value.trim();
+              installConfirmedSourceSignal.value = checked && trimmed !== "" ? trimmed : null;
             }}
           />
           <span>
@@ -1139,17 +1295,17 @@ function OpenCodeAuthSection({ provider, accounts }: { provider: OpenCodeProvide
                     <button
                       type="button"
                       class="ops-button"
-                      onClick={() => void cancelActiveAuth(provider)}
+                      onClick={() => cancelActiveAuth(provider)}
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
                       class="ops-button ops-button-primary"
-                      disabled={derived(() => busySignal.value || !active.riskConfirmed)}
+                      disabled={derived(() => busySignal.value || !active.riskConfirmed || Boolean(active.starting))}
                       onClick={() => startAuthorizedFlow(provider)}
                     >
-                      Start authorization
+                      {active.starting ? "Starting…" : "Start authorization"}
                     </button>
                   </div>
                 </div>
@@ -1212,14 +1368,15 @@ function OpenCodeAuthSection({ provider, accounts }: { provider: OpenCodeProvide
                         <button
                           type="button"
                           class="ops-button"
+                          disabled={Boolean(active.cancelling)}
                           onClick={() => cancelActiveAuth(provider)}
                         >
-                          Cancel authorization
+                          {active.cancelling ? "Cancelling…" : "Cancel authorization"}
                         </button>
                         <button
                           type="submit"
                           class="ops-button ops-button-primary"
-                          disabled={active.waiting}
+                          disabled={active.waiting || Boolean(active.cancelling)}
                         >
                           {active.waiting ? "Completing…" : "Complete authorization"}
                         </button>
@@ -1228,7 +1385,11 @@ function OpenCodeAuthSection({ provider, accounts }: { provider: OpenCodeProvide
                   ) : (
                     <>
                       <p class="ops-plugins-waiting" role="status">
-                        {active.waiting ? "Waiting for browser callback…" : "Browser authorization paused."}
+                        {active.cancelling
+                          ? "Cancelling authorization…"
+                          : active.waiting
+                            ? "Waiting for browser callback…"
+                            : "Browser authorization paused."}
                       </p>
                       {mapSignal(feedbackSignal, fb =>
                         fb?.inline && fb.error ? <p class="ops-settings-inline-error" role="alert">{fb.message}</p> : null,
@@ -1237,15 +1398,16 @@ function OpenCodeAuthSection({ provider, accounts }: { provider: OpenCodeProvide
                         <button
                           type="button"
                           class="ops-button"
+                          disabled={Boolean(active.cancelling)}
                           onClick={() => cancelActiveAuth(provider)}
                         >
-                          Cancel authorization
+                          {active.cancelling ? "Cancelling…" : "Cancel authorization"}
                         </button>
-                        {!active.waiting && (
+                        {!active.waiting && !active.cancelling && (
                           <button
                             type="button"
                             class="ops-button ops-button-primary"
-                            onClick={() => void runCompleteAuth(provider, active.sessionId, active.planId, undefined)}
+                            onClick={() => runCompleteAuth(provider, active.sessionId, active.planId, undefined)}
                           >
                             Retry waiting
                           </button>
@@ -1494,7 +1656,12 @@ function OpenCodePluginInspector({ item }: { item: Extract<UnifiedPluginItem, { 
         })}
       </section>
 
-      <OpenCodeAuthSection provider={provider} accounts={accounts} />
+      {mapSignal(snapshotSignal, snap => (
+        <OpenCodeAuthSection
+          provider={provider}
+          accounts={(snap.openCodeAccounts ?? []).filter(account => account.providerId === provider.providerId)}
+        />
+      ))}
 
       <section class="ops-settings-section ops-settings-actions-section" aria-label="Plugin actions">
         {mapSignal(paneModeSignal, mode => {
@@ -1609,7 +1776,7 @@ export function PluginsView() {
                       resetInstallForm();
                       paneModeSignal.value = { kind: "inspect" };
                     } else {
-                      openInstallPane();
+                      return openInstallPane();
                     }
                   }}
                 >
@@ -1783,23 +1950,24 @@ export function PluginsView() {
 
         <div class="ops-settings-detail-pane">
           {mapSignal(rightPaneKey, key => {
-            if (key === "install" && paneModeSignal.value.kind === "install") {
+            if (key === "install") {
               return <InstallOpenCodePane />;
             }
-            const item = selectedItem.value;
-            if (!item) {
-              return (
-                <div class="ops-settings-detail-empty">
-                  <span class="ops-settings-detail-empty-ico" aria-hidden="true">
-                    <Icon name="layers" />
-                  </span>
-                  <p>Select a plugin to inspect its interface, source, trust status, and access permissions.</p>
-                </div>
-              );
-            }
-            return item.interfaceKind === "native"
-              ? <NativePluginInspector item={item} />
-              : <OpenCodePluginInspector item={item} />;
+            return mapSignal(selectedItem, item => {
+              if (!item) {
+                return (
+                  <div class="ops-settings-detail-empty">
+                    <span class="ops-settings-detail-empty-ico" aria-hidden="true">
+                      <Icon name="layers" />
+                    </span>
+                    <p>Select a plugin to inspect its interface, source, trust status, and access permissions.</p>
+                  </div>
+                );
+              }
+              return item.interfaceKind === "native"
+                ? <NativePluginInspector item={item} />
+                : <OpenCodePluginInspector item={item} />;
+            });
           })}
         </div>
       </div>
