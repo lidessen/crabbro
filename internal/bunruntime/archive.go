@@ -103,7 +103,7 @@ func stageBinary(archivePath, dest, binaryName string) (string, error) {
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return "", fmt.Errorf("create Bun version directory %s: %w", destDir, err)
 	}
-	f, err := os.CreateTemp(destDir, ".crabbro-bun-stage-*.part")
+	f, err := os.CreateTemp(destDir, stageTempPattern)
 	if err != nil {
 		return "", fmt.Errorf("create Bun binary staging file in %s: %w", destDir, err)
 	}

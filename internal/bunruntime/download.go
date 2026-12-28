@@ -55,7 +55,7 @@ func (m *Manager) httpClient() *http.Client {
 }
 
 func (m *Manager) downloadArchive(ctx context.Context, root, archiveURL, expectedSHA string) (string, error) {
-	tmp, err := os.CreateTemp(root, ".crabbro-bun-download-*.part")
+	tmp, err := os.CreateTemp(root, downloadTempPattern)
 	if err != nil {
 		return "", fmt.Errorf("create Bun archive temp file: %w", err)
 	}

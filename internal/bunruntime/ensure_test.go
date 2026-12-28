@@ -29,14 +29,15 @@ func TestEnsureInstallIdempotentAndCleansStaleFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	staleFiles := []string{
-		filepath.Join(root, ".crabbro-bun-download-stale.part"),
-		filepath.Join(root, ".crabbro-bun-state-stale.tmp"),
-		filepath.Join(root, "versions", "old", ".crabbro-bun-stage-candidate.part"),
-		filepath.Join(root, "versions", "old", ".crabbro-bun-state-stale.tmp"),
+		filepath.Join(root, ".crabbro-bun-download-111111.part"),
+		filepath.Join(root, ".crabbro-bun-state-222222.tmp"),
+		filepath.Join(root, "versions", "old", ".crabbro-bun-stage-333333.part"),
+		filepath.Join(root, "versions", "old", ".crabbro-bun-state-444444.tmp"),
 	}
 	unrelatedFiles := []string{
 		filepath.Join(root, "foo.part"),
 		filepath.Join(root, "bar.tmp"),
+		filepath.Join(root, ".crabbro-bun-notes.tmp"),
 		filepath.Join(root, "versions", "old", "foo.part"),
 		filepath.Join(root, "versions", "old", "bar.tmp"),
 	}

@@ -277,7 +277,6 @@ func TestIsOwnedTempFile(t *testing.T) {
 		".crabbro-bun-download-123.part",
 		".crabbro-bun-state-456.tmp",
 		".crabbro-bun-stage-789.part",
-		"current.json.crabbro-tmp-abc",
 	} {
 		if !isOwnedTempFile(name) {
 			t.Errorf("isOwnedTempFile(%q) = false, want true", name)
@@ -287,7 +286,13 @@ func TestIsOwnedTempFile(t *testing.T) {
 		"foo.part",
 		"bar.tmp",
 		"state.json.tmp",
+		".crabbro-bun-notes.tmp",
 		".crabbro-bun-notes.txt",
+		".crabbro-bun-download-notes.part",
+		".crabbro-bun-download-.part",
+		".crabbro-bun-state-.tmp",
+		".crabbro-bun-stage-12a.part",
+		"current.json.crabbro-tmp-123",
 		".crabbro-bun-",
 		"current.json",
 		"bun",
@@ -305,15 +310,17 @@ func TestCleanupStaleOnlyRemovesCrabbroOwnedTemps(t *testing.T) {
 		t.Fatal(err)
 	}
 	owned := []string{
-		filepath.Join(root, ".crabbro-bun-download-a.part"),
-		filepath.Join(root, ".crabbro-bun-state-b.tmp"),
-		filepath.Join(root, "current.json.crabbro-tmp-c"),
-		filepath.Join(versionsDir, ".crabbro-bun-stage-d.part"),
-		filepath.Join(versionsDir, ".crabbro-bun-state-e.tmp"),
+		filepath.Join(root, ".crabbro-bun-download-123456.part"),
+		filepath.Join(root, ".crabbro-bun-state-234567.tmp"),
+		filepath.Join(versionsDir, ".crabbro-bun-stage-345678.part"),
+		filepath.Join(versionsDir, ".crabbro-bun-state-456789.tmp"),
 	}
 	unrelated := []string{
 		filepath.Join(root, "foo.part"),
 		filepath.Join(root, "bar.tmp"),
+		filepath.Join(root, ".crabbro-bun-notes.tmp"),
+		filepath.Join(root, ".crabbro-bun-download-notes.part"),
+		filepath.Join(root, ".crabbro-bun-state-notes.tmp"),
 		filepath.Join(root, "versions", "foo.part"),
 		filepath.Join(versionsDir, "foo.part"),
 		filepath.Join(versionsDir, "bar.tmp"),

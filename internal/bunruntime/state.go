@@ -11,6 +11,12 @@ import (
 
 const stateFileName = "current.json"
 
+const (
+	stateTempPattern    = ".crabbro-bun-state-*.tmp"
+	downloadTempPattern = ".crabbro-bun-download-*.part"
+	stageTempPattern    = ".crabbro-bun-stage-*.part"
+)
+
 func stateFile(root string) string {
 	return filepath.Join(root, stateFileName)
 }
@@ -37,7 +43,7 @@ func writeStateAtomic(path string, state State) error {
 	}
 	data = append(data, '\n')
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".crabbro-bun-state-*.tmp")
+	tmp, err := os.CreateTemp(dir, stateTempPattern)
 	if err != nil {
 		return fmt.Errorf("create temporary Bun runtime state: %w", err)
 	}
@@ -151,13 +157,30 @@ func cleanupStale(root string) error {
 	return firstErr
 }
 
-// isOwnedTempFile recognizes only Crabbro's uniquely prefixed temporary files.
+// isOwnedTempFile recognizes only the exact temp name formats created by
+// os.CreateTemp with this package's patterns.
 func isOwnedTempFile(name string) bool {
-	if strings.HasPrefix(name, "current.json.crabbro-tmp-") {
-		return true
+	return matchesTempPattern(name, downloadTempPattern) ||
+		matchesTempPattern(name, stageTempPattern) ||
+		matchesTempPattern(name, stateTempPattern)
+}
+
+func matchesTempPattern(name, pattern string) bool {
+	star := strings.LastIndexByte(pattern, '*')
+	if star < 0 {
+		return name == pattern
 	}
-	if !strings.HasPrefix(name, ".crabbro-bun-") {
+	prefix, suffix := pattern[:star], pattern[star+1:]
+	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
 		return false
 	}
-	return strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".tmp")
+	if len(name) <= len(prefix)+len(suffix) {
+		return false
+	}
+	for i := len(prefix); i < len(name)-len(suffix); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
