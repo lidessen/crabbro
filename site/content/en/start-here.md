@@ -33,6 +33,59 @@ go install github.com/lidessen/crabbro/cmd/crabbrod@latest
 
 For HTTPS interception, see [HTTPS and MITM](https-and-mitm.md). JSON is the default CLI output.
 
+## Plugins and providers
+
+Crabbro has two extension interfaces. **Native plugins** are packages with a
+`crabbro` manifest that run on Crabbro's Bun plugin host and can add proxy
+hooks, middleware, `uses` capabilities, tools, and provider declarations.
+**OpenCode-compatible provider packages** are explicitly trusted OpenCode v1
+provider/auth modules (such as `opencode-gemini-app`) that provide gateway
+transport, OAuth login, model discovery/filtering, and quota usage hooks.
+
+Neither requires system Node.js or npm. Crabbro manages a private,
+checksum-verified Bun runtime under `~/.crabbro/runtime/bun` (override with
+`CRABBRO_BUN_DIR` or `CRABBRO_BUN`), pinned to Bun `1.5.0`, with no automatic
+background updates. Both native plugins and OpenCode provider packages use this
+same managed runtime through `bunruntime.Ensure` and honor the same overrides.
+
+```sh
+# Native plugins (private runtime, lockfile required, no lifecycle scripts)
+crabbro plugin install ./my-plugin [--enable]
+crabbro plugin list
+crabbro plugin inspect my-plugin
+
+# OpenCode-compatible provider packages (explicit trust required)
+crabbro opencode install opencode-gemini-app --trust
+crabbro opencode list
+crabbro gateway auth login gemini-app --plan gemini-plan
+crabbro gateway auth status
+
+# Revoke access before uninstalling (uninstall does not delete stored credentials)
+crabbro gateway auth logout gemini-plan
+crabbro opencode uninstall gemini-app
+```
+
+Native plugins store state in `~/.crabbro/plugins/` (with private
+`bun-cache/` and `bun-home/`); OpenCode provider packages use
+`~/.crabbro/opencode-providers/` (`trusted.json`, immutable
+`packages/<id>-rev-<12-hex>/` revisions); credentials live in
+`~/.crabbro/secrets/` (`opencode-<provider>-<plan>-<8-hex-sha256>` for OpenCode
+accounts). The desktop UI exposes the same unified list and login/manage actions
+under **Settings -> Plugins**.
+
+Trust is explicit: an OpenCode provider package can own provider traffic and
+OAuth credentials, is passed only its own account-scoped credential and routed
+requests, and runs as an ordinary same-user Bun subprocess rather than an OS
+sandbox. Do not put other providers' API keys, gateway admin secrets, or
+unrelated environment secrets into plugin options/config/headers, and do not
+install packages you would not run yourself. Consumer Google/Gemini web/app
+providers such as `opencode-gemini-app` are unofficial third-party plugins:
+prompts and responses may appear in the account's Google/Gemini activity or chat
+history depending on account settings, and are subject to consumer Google terms,
+rate limits, enforcement, and account risk. See
+[plugins design](../../../docs/design/plugins.md) for full commands, storage,
+isolation limits, and tested/untested boundaries.
+
 ## Desktop app
 
 The desktop app provides Requests, Rules, Gateway, Offload, Daemon, and Settings pages. It can inspect captured traffic, edit rules, manage gateway settings, and control recording and MITM. `cmd/crabbro-web`

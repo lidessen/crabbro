@@ -1,186 +1,194 @@
-# Crabbro Plugin Design
+# Crabbro Plugins and Provider Packages
 
-Status: Implemented, with the deferrals below. Reviewed 2026-11-10: calls now run concurrently (one reader, replies matched by id), a crashed worker is replaced on the next call, installs validate the package id and permissions and scan the installed tree for native addons, and a package sees the instance's credentials only with `secrets:read`. `history:read` and `net` are declared but not implemented: the broker refuses both. Inspection scope is [inspect.md](./inspect.md) and is not built.
-Date: 2026-11-04
-Revised: plugins contribute middleware, hooks, and tools. Rules are YAML pathways, specified in [rules.md](./rules.md). The host runtime is unchanged: one lazy Node host, a worker per active plugin.
-Scope: JS plugins distributed as npm packages.
+Status: Implemented. Revised 2026-12-28 for the managed Bun runtime, the Bun
+plugin host, trusted OpenCode v1 provider packages, and explicit trust
+boundaries.
 
-`NETWORK_PIPELINE_DESIGN.md` decision 7 kept plugin installation, manifests, host capabilities, and command registration out of the network work. This document is that follow-on. Agents author rules as YAML ([rules.md](./rules.md)). Goja remains only for an optional `run` pipeline stage.
+Scope: Two distinct third-party extension interfaces:
 
-Workcells (`lidessen/workcells`, read from the attached main-branch docs) is the owner's other runtime. Crabbro borrows its names where they mean the same thing: `uses`, `with`, `if`, `env`, `instance`, Tools versus `uses`, explicit `middleware`, plugin instances, `config draft/validate/commit`, `preview`, per-file isolation, and a host that performs Decision calls. It does not borrow ScriptC, just-bash, durable Runs, or one OS process per plugin instance. The host here stays one Node process and a worker per active plugin.
+1. **Crabbro native plugins** - npm-shaped packages with a `crabbro` manifest
+   block that run on Crabbro's Bun plugin host and extend the proxy pipeline,
+   tools, and declared provider integrations.
+2. **OpenCode-compatible provider packages** - explicitly trusted packages that
+   implement the supported OpenCode v1 provider/auth interface and run in a
+   separate Bun subprocess to provide gateway transport, OAuth login, model
+   discovery/filtering, and quota usage hooks.
 
-## 1. Decision summary
+Rules remain YAML pipelines ([rules.md](./rules.md)). Goja remains only for an
+optional `run` pipeline stage. Built-in names under `crabbro.*` are reserved.
 
-1. Plugins are npm packages. The daemon does not execute them inside Goja.
-2. A plugin contributes three things: middleware in the proxy onion, hooks other pathways can attach to, and tools an agent calls from the CLI.
-3. Node is the plugin runtime. The daemon supervises **one** host process, not one process per plugin. The host starts lazily and exits when nothing is active.
-4. Each activated plugin runs in its own `worker_threads` worker. A timeout terminates that worker. Native code, or `isolation: process`, gets a child process. WASM is not the npm runtime.
-5. A pipeline stage is `uses: crabbro.<capability>`, `uses: <plugin>.<capability>`, or a fallback `run` script. Go checks `with` against the action schema. Plugin code never receives `http.Request` or a socket.
-6. Built-in names under `crabbro.*` are reserved. A plugin cannot replace `crabbro.mock-response`.
-7. Default permissions are none. `worker_threads` is not a security boundary. See section 10.
-8. Tools are `crabbro plugin invoke <plugin> <instance> <tool>`. Tools and `uses` are separate catalogs. They may share one function. They do not imply each other, and they do not add top-level `crabbro` verbs.
-9. Install, enable, and traces go through the daemon. The CLI is a client. Output is JSON. `--json` is accepted and is the default. `--pretty` is the human form.
+## 1. Choosing an interface
 
-## 2. What exists today
-
-`internal/rule.RuleEngine` builds a new Goja VM per evaluation (`evaluate` in `engine.go`). The VM has no filesystem, network, process, or environment. `console.log` is a no-op. `export default` is rewritten into a `var __rule__` assignment because Goja does not load ES modules or `node_modules`. Each call has a 500 ms timeout (`DefaultRuleTimeout`) and the exchange has a 2 s budget (`DefaultRuleBudget`). The serialized result is capped at 64 KiB. `ValidateOutput` rejects the whole result if any action is invalid.
-
-The proxy compiles enabled rules into one onion (`ruleMiddleware` in `internal/proxy`). Request actions run on the way in. Response actions (`setResponseHeader`, `removeResponseHeader`, `setResponseStatus`, `rewriteResponseBody`, `delay`, `throttle`) run on the way out. If the request-phase result matched and contained no response actions, the same script is called again with `ctx.response`. WebSocket data frames are offered only to rules that already matched the upgrade, as `ctx.frame`. Ping, pong, and close are not offered.
-
-Actions the daemon already knows how to apply:
-
-| Stage | Actions |
-|---|---|
-| Request | `tag`, `setRequestHeader`, `removeRequestHeader`, `rewriteURL`, `mockResponse`, `block`, `abort` |
-| Response | `setResponseHeader`, `removeResponseHeader`, `setResponseStatus`, `rewriteResponseBody`, `delay`, `throttle` |
-| WebSocket data frame | `replaceFrame`, `dropFrame` |
-
-Rules are an in-memory map (`RuleStore`). They are lost when the daemon exits. Captured exchanges are not: `internal/history` writes them to SQLite. The control API is `/v1` over an owner-only Unix socket, with a bearer token on TCP. The CLI defaults to JSON. `internal/session` records a trajectory (`request_captured`, `rule_created`, `verify`, `find`) for a later UI.
-
-A hot-path rule must not grow a Node dependency. A distributed plugin must not be squeezed into a runtime that cannot load one.
-
-## 3. Goals and non-goals
-
-### Goals
-
-- An operator or agent can install a plugin from npm and enable it without editing the daemon.
-- Idle plugins cost nothing in Node. Enabled-but-unmatched plugins do not keep a process or a worker alive.
-- Plugin authors write TypeScript against a types-only package and ship compiled JavaScript.
-- Hooks line up with the stages the proxy already has: request, response, WebSocket frame.
-- Anything a plugin returns is checked by the same validator as a rule, then applied by Go.
-- A runaway or crashed plugin does not take down `crabbrod`, and does not take down unrelated plugins.
-- Agents can list plugins, read their manifests, and call their commands from JSON.
-- A UI can show install, enable, and per-exchange plugin traces without a second control plane.
-
-### Non-goals for the first implementation
-
-- Running anonymous untrusted code as if it were a browser origin. Installing a package is an operator decision. The permission layer stops accidents and surprise install scripts. It does not contain a hostile native addon. See section 10.
-- Replacing the YAML pathway with a plugin. One-off rewrites are built-in pipeline stages. `run` is the escape hatch, not the format.
-- Loading plugins from the network on each request.
-- A plugin store inside crabbro. npm is the index.
-- Plugin-owned MITM policy. A plugin match must not decrypt a host. That stays `NetworkPolicy`.
-- Editing history or deleting captures in the first permission set.
-- Compiling npm packages to WASM so they can run inside the Go process.
-
-## 4. What other systems actually do
-
-These are the arrangements that matter for a local proxy whose plugins are npm packages. The column "isolation" is what a faulty or hostile plugin can do to its neighbors, not the marketing claim.
-
-| System | Where code runs | Idle cost | How a bad plugin is stopped | Isolation that is real | What it gives up |
-|---|---|---|---|---|---|
-| VS Code extension host | One Node process (sometimes a few: local, remote, web). Extensions are modules in that process. Lazy activation on events. JSON-RPC to the workbench. | An enabled extension that has not activated costs a manifest. The host process exists once extensions are needed. | Host crash restarts the **whole host**. Every extension in it reloads. A stuck extension can freeze all of them. | API surface and a separate process from the UI. Extensions in one host share a heap and can `require` Node. | Per-extension kill. |
-| JetBrains | In-process JVM. Classloader per plugin. Declarative extension points in `plugin.xml`. | Loaded plugins sit in the IDE process. | A bad plugin can crash or deadlock the IDE. Dynamic unload exists and is partial. | Classloader, not an OS process. | Crash isolation. |
-| Chrome extensions, MV3 | A service worker per extension, event-driven, killed when idle. Separate from the page. `declarativeNetRequest` for network rules. | Idle extension has no running worker. | The worker is terminated. Other extensions stay up. | Process-per-extension in Chromium, plus a permission manifest. No arbitrary Node. | Persistent background state. Blocking `webRequest` is mostly gone. |
-| Figma plugins | A sandboxed JS realm per plugin. `postMessage` RPC to the document. The document API is the capability set. | A closed plugin is not running. | The realm can be torn down without closing the file. | The plugin never holds the document objects. Network exists in the iframe unless the product restricts it. | npm, Node, and a general filesystem. |
-| Obsidian | JS evaluated in the app process. Full Node and vault access. | Loaded plugins are part of the app. | A throw or tight loop can break the app. | Community trust. Almost none technically. | Safety. |
-| Deno | One process. Permissions are capabilities (`--allow-net`, `--allow-read`). A worker can be created with a **subset** of those permissions. | The process you started. | Kill the worker or the process. | The permission check is in the runtime, for Deno APIs. It is not a VM boundary against native code. | npm semantics are an emulation layer, not the reason Deno exists. |
-| Zed extensions | WASM components (Wasmtime, WIT) in the editor process. | An unused extension is bytes on disk. Instantiation is cheap relative to Node. | A trap fails that instance. The editor stays up. Memory can be capped per instance. | Strong for code that only uses the host ABI. | No npm. Authors compile to WASM. |
-| Envoy proxy-wasm | WASM VM inside the proxy process. SDK in Rust, Go, AssemblyScript, C++. One ABI for request and response headers and buffered bodies. | Configured filters occupy a VM. | A trap can fail the stream (fail-open or fail-closed). Some runtime bugs have still crashed Envoy. | Good for pure WASM. Not perfect against runtime bugs. | Not JavaScript npm. Body streaming and host calls are an explicit ABI. |
-| mitmproxy addons | Python in the mitmproxy process. Hooks: `request`, `response`, `websocket_message`. | Imported addons live in the process. | An exception is logged. A blocking call blocks the proxy. | None. This is the "local user script" model. | Isolation. It is the closest product analogue to crabbro rules, with a much larger language surface. |
-| Whistle | npm plugins loaded into the Whistle Node process. | In-process. | A bad plugin can crash Whistle. | None beyond Node modules. | Isolation. |
-| Charles, Proxyman | In-app tools and JavaScript **scripts** for rewrite, map-local, and breakpoints. Not a general npm host. | Scripts are part of the app session. | A script error fails that script. | The script API is smaller than Node. | Distribution as packages. |
-| Caddy | Go modules **compiled into** the binary (`xcaddy`). | No extra process. | A bad plugin is a bad build. | Trust is at build time. | `npm install` without a rebuild. |
-| Vite, Rollup | JS hooks in the bundler process (`resolveId`, `load`, `transform`). | In-process. | A plugin can hang the build. | None. Authors are trusted. | A security story. The hook *shape* (pure functions, narrow context) is still the right API idea. |
-| Grafana backend plugins | Hashicorp `go-plugin`: one OS process per plugin, gRPC over a local socket, version handshake, supervisor restarts the plugin. | One process per installed backend plugin, even when idle. | RPC deadline plus process kill. Grafana stays up. Other plugins stay up. | Address space and kill are real. The plugin runs as the same OS user, so it can still read the disk. | Memory: a full process per plugin, which is the cost this revision is trying not to pay for ordinary JS. |
-
-What is worth copying, and what is not:
-
-- **Copy from VS Code:** one host, activation events, lazy load, a versioned RPC, restart the host only when the host itself is dead.
-- **Copy from Chrome MV3:** an idle plugin is not a running worker. Wake it on an event. Do not keep N runtimes warm.
-- **Copy from Grafana `go-plugin`:** the daemon supervises the host (handshake, heartbeat, restart). Use a **separate process** only when the plugin can crash native code.
-- **Copy from Envoy and Zed:** the plugin returns a patch through a narrow ABI. A failure fails that stream, not the proxy. Do not copy WASM as the v1 implementation.
-- **Copy from Vite and mitmproxy:** hooks are small and synchronous from the proxy's point of view. Crabbro already has this for rules.
-- **Do not copy Caddy's compile-in model.** It rejects the npm requirement.
-- **Do not copy Obsidian or Whistle's in-process trust** for the Go daemon. A plugin must not share an address space with `crabbrod`. The proxy has to keep forwarding if Node dies.
-
-## 5. Runtime
-
-### Recommendation
-
-Three tiers. Almost every plugin is tier 1.
-
-| Tier | When | What runs it |
+| Question | Crabbro native plugin | OpenCode-compatible provider package |
 |---|---|---|
-| Rules | YAML `pipeline`, compiled in Go. `run` is the optional Goja fallback. | The daemon. Goja only when a stage is `run`. |
-| Plugins, default | npm package, pure JS, no `native` grant. | A worker inside the single Node host. |
-| Plugins, opted in | Manifest sets `"isolation": "process"`, or the install granted `native`. | A child process of the host, supervised like a Grafana plugin. One plugin, one process. |
+| What does it extend? | Proxy hooks, middleware, `uses` capabilities, tools, and declared gateway provider specs | Gateway provider connectivity: base URL, models, auth/OAuth loader, request transport, optional model filter and usage hook |
+| Manifest shape | `package.json` with a `crabbro` block (`api`, `entry`, permissions, isolation, activation, match, optional provider declarations) | OpenCode v1 provider module (factory with `auth`, `config`, `provider` hooks as implemented by the supported subset) |
+| How is it managed? | `crabbro plugin ...` and `GET /v1/plugins` | `crabbro opencode ...`, `crabbro gateway auth ...`, and `/v1/opencode-providers` |
+| Runtime and isolation | One lazy Bun host; each active plugin runs in a worker with the sandbox preload, or a child process when `isolation: process` or `native` is set | One isolated Bun subprocess per provider host; requests are forwarded through the plugin's fetch loader and account-scoped credential callbacks |
+| Trust model | Operator installs a package; manifest permissions are brokered by the daemon. Installing a package is a trust decision | Install requires explicit `--trust` / `trust: true`; the package may own OAuth access and provider traffic, so trust is explicit and non-default |
+| Installation source | Local package directory with a lockfile (`bun.lock`, `bun.lockb`, or `package-lock.json`) | Local directory, local `.tgz` tarball, or npm package specifier |
+| Storage | `~/.crabbro/plugins/` | OpenCode provider store (`trusted.json`, `packages/`) and shared `~/.crabbro/secrets/` |
+| Lifecycle scripts | Never run | Never run (`--ignore-scripts`) |
 
-The host is a small program shipped with crabbro (`cmd/crabbro-plugin-host`). `crabbrod` speaks to it over one Unix socket, mode `0600`. The daemon does not start the host at boot. It starts the host on the first activation event. If every worker has been idle and the host has been idle for a grace period, the daemon stops the host. Steady state with no matching traffic is zero Node processes.
+Use a **native plugin** when Crabbro itself needs a hook, middleware, pipeline
+capability, tool, or a provider spec declared from Crabbro's manifest format.
+Use an **OpenCode-compatible provider package** when integrating a provider that
+already ships an OpenCode v1 provider/auth module (for example
+`opencode-gemini-app`) and the goal is gateway transport and account login.
 
-Workers:
+The built-in gateway provider `opencode-go` (API key) is unrelated to
+OpenCode-compatible provider packages. It is compiled into Crabbro and does not
+use the OpenCode provider store.
 
-- Created on that plugin's first activation, not at enable time.
-- Destroyed with `worker.terminate()` after an idle timeout (proposal: 30 s with no hook and no command).
-- Given V8 `resourceLimits` (proposal: 64 MB old-generation heap, overridable in the install record).
-- Do not share a JS heap. They do not share plugin config objects. The host keeps the config and passes a copy in each call.
+Neither interface is a kernel, VM, or container security boundary. Both execute
+third-party JavaScript under the operator's OS user. See section 9.
 
-This is cheaper than one Node process per plugin once two or more plugins are active, and it is as cheap when they are idle, because neither design should keep a runtime for an idle plugin. The earlier per-process recommendation paid a full Node startup and a full RSS **per active plugin**, plus one socket and one supervisor each. The host pays one Node startup for the whole set, and a worker isolate per plugin that is actually in a hook. A worker isolate is still real memory (its own V8 heap). It is not free. It is smaller and faster to start than a process, and one heartbeat covers all of them.
+## 2. Private managed Bun runtime
 
-Bun is not the v1 host. The package format does not name the runtime, so a later host can be swapped. Goja stays rules-only. Teaching Goja to load npm would fail on `import`, top-level await, and dependencies.
+Crabbro provisions its own private, checksum-verified Bun runtime
+(`internal/bunruntime`). Both native plugin installation/execution and
+OpenCode-compatible provider installation/host execution resolve Bun through
+`bunruntime.Ensure`; neither requires Node.js, npm, or a system Bun on `PATH`.
 
-WASM stays a documented non-goal for v1. proxy-wasm and Zed are what to copy if crabbro ever wants a filter that must not be able to call Node at all. That filter would be a second kind of package, not an npm compatibility layer. Componentizing npm to WASM is not a migration path authors will accept.
+- **Pinned version:** `1.5.0` (`bunruntime.PinnedVersion`).
+- **Download source:** `https://github.com/oven-sh/bun/releases/download/bun-v<version>/<archive>`.
+  Pinned archives are verified against embedded SHA-256 digests; a mismatched
+  custom SHA-256 is refused for the pinned release. Any non-pinned version
+  requires an explicit SHA-256.
+- **Platforms:** macOS arm64/amd64, Linux arm64/amd64 (glibc and musl; x64 uses
+  the baseline build), and Windows amd64/arm64.
+- **Default directory:** `~/.crabbro/runtime/bun`.
+- **Directory override:** `CRABBRO_BUN_DIR` (absolute path resolution; used
+  when the manager has no explicit `Dir`).
+- **Executable override:** `CRABBRO_BUN`. When set, it is validated directly as
+  an executable file and is never silently replaced or fallen back from on
+  failure. A whitespace-only value is an error.
+- **State file:** `current.json` (mode `0600`), recording the active
+  installation (`version`, `target`, `sha256`, `path`, `verified_at`), the
+  previous verified installation for rollback, `last_error`, and `updated_at`.
+- **Binary layout:** `~/.crabbro/runtime/bun/versions/<version>/<target>/<first-16-hex-chars-of-sha256>/bun`
+  (`bun.exe` on Windows).
+- **Staging:** Download/stage/state temp files are prefixed with
+  `.crabbro-bun-` and cleaned on the next locked operation.
+- **Lifecycle:** A new candidate is downloaded, verified, extracted, and
+  trial-run before it becomes active. The manager keeps the previously verified
+  install for rollback; rollback re-runs the trial before switching back. If an
+  install fails while a working installation exists, the working binary stays
+  active.
+- **No automatic background updates:** Crabbro does not self-update the Bun
+  runtime in the background. Updates and rollbacks are explicit manager
+  operations (`Update`, `Rollback`), not a daemon timer. The runtime is
+  provisioned on demand when a plugin install or host start needs it.
 
-### Activation
+**Shared runtime for both interfaces:** `internal/opencodeprovider`'s
+`defaultEnsureBun` delegates directly to `bunruntime.Ensure`, so OpenCode
+provider installs and hosts use the same managed checksum-verified runtime and
+honor the same `CRABBRO_BUN` and `CRABBRO_BUN_DIR` overrides as native plugins.
+The offline verification described in section 10 runs both native and OpenCode
+flows with a private Bun and without Node/npm on `PATH`.
 
-The manifest lists activation events. The daemon evaluates them in Go, before any Node code runs.
+## 3. Storage layout
 
-| Event | Fires when |
-|---|---|
-| `onRequest` | A request passes the plugin's static `match` (method, host pattern, path prefix). This is the default if the manifest omits `activation`. |
-| `onCommand` | `crabbro plugin invoke`, `plugin tools`, or `plugin inspect` names this package. |
-| `onStartup` | The daemon is up and the plugin is enabled. Opt-in. `plugin inspect` warns. Idle cost stops being zero. |
+Each subsystem owns a separate directory and state file.
 
-`onRequest` uses the same host matcher as MITM (`internal/mitm` patterns). A plugin for `api.example.com` does not wake on other hosts. Enablement without a matching request does not start Node.
+### 3.1 Private Bun runtime
 
-### Timeouts and runaway plugins
+```text
+~/.crabbro/runtime/bun/                 # or $CRABBRO_BUN_DIR
+  current.json                          # mode 0600; current/previous/lastError state
+  versions/
+    <version>/<target>/<sha256-16>/
+      bun                               # bun.exe on Windows
+```
 
-The daemon owns the deadline, same idea as Goja's interrupt, different mechanism.
+### 3.2 Crabbro native plugins
 
-1. The daemon's RPC wait is the hook budget. Proposal: 500 ms by default, the same `DefaultRuleTimeout`, overridable per plugin up to the exchange's `DefaultRuleBudget` (2 s). A frame hook uses the same budget per frame.
-2. On deadline, the daemon tells the host to terminate **that worker** and applies the plugin's failure mode (`fail-open` skips it, `fail-closed` returns 403). Other workers and the Go proxy keep going.
-3. `worker.terminate()` is asynchronous and does not stop a thread stuck inside native code. If the worker has not exited within 1 s, the host marks the plugin poisoned and refuses new calls until the worker is actually gone. The in-flight exchange has already moved on at step 2.
-4. The host heartbeats every 2 s. Three missed beats and the daemon kills the **host** process and starts a new one on the next activation. That is the VS Code restart, used only when the supervisor itself is dead, not when one plugin is slow.
-5. A plugin that exceeds its heap limit crashes its worker (V8 abort of that isolate). The host reports it. The daemon does not restart the host.
-6. In-flight exchanges keep the plugin snapshot they started with. A restart does not retarget them.
+```text
+~/.crabbro/plugins/                     # plugin.Manager.Dir
+  installed.json                        # mode 0600; packages, instances, provider specs
+  packages/
+    <package-id>/                       # installed package tree
+  data/
+    <package-id>/                       # only accessible with the fs:data permission
+  bun-cache/                            # private Bun install cache during plugin installs
+  bun-home/                             # private HOME during plugin installs
+  runtime/                              # extracted host JS (host.mjs, worker.mjs, ...)
+```
 
-### Memory
+The native host RPC socket is not stored under `~/.crabbro/plugins/`. It lives
+in a private mode-`0700` temporary directory created per host process and is
+removed when the host stops.
 
-- Per worker: `resourceLimits.maxOldGenerationSizeMb` (default 64). This caps the V8 heap. It does not cap native allocations, buffers held by the host, or memory the plugin causes the daemon to spend (history reads are already limited).
-- Per host: the daemon samples RSS. Proposal: soft cap 512 MB for the whole host. Over the cap, the daemon restarts the host and records `plugin_host_restarted`. This is a backstop, not a fair scheduler.
-- A plugin that declares `isolation: process` has its own RSS. The host cap does not include it. The daemon applies a separate cap (proposal: 256 MB) and kills that process if it exceeds it.
+Native plugin instance credentials are **references**, not secret values.
+Resolved values live in the shared secret store:
 
-### RPC
+```text
+~/.crabbro/secrets/                     # mode 0700 directory, mode 0600 files
+  <credential-ref>
+```
 
-One socket, `host.sock` inside a private (`0700`) temporary directory the daemon creates for each host process. The daemon passes the host a random token in its environment, and the host accepts a connection only after a `hello` frame that carries it; a connection that does not is closed and never receives replies. Frames are length-prefixed JSON (`uint32` big-endian length, then one object). gRPC would match Grafana and cost a code generator for a protocol that only our host and our daemon speak. JSON matches the CLI and the rule action schema.
+`installed.json` stores package records, enabled state, isolation, declared
+permissions, provider declarations/runtime flags, and instances. Uninstalling a
+native plugin removes its package directory and instance records; it does not
+delete referenced files from `~/.crabbro/secrets/`.
 
-Daemon to host:
+### 3.3 OpenCode-compatible provider packages
 
-| `type` | Fields | Meaning |
-|---|---|---|
-| `hello` | `api`, `token` | Handshake. Host replies with its protocol version. Mismatch: daemon refuses the host. |
-| `activate` | `package`, `entry`, `config`, `permissions` | Start the worker if it is not running. |
-| `hook` | `id`, `package`, `hook`, `exchangeId`, `payload` | `onRequest`, `onResponse`, or `onWebSocketFrame`. |
-| `uses` | `id`, `instance`, `capability`, `with`, `payload` | A pipeline `uses` call. |
-| `tool` | `id`, `instance`, `tool`, `arguments` | `plugin invoke`. |
-| `deactivate` | `package` | `worker.terminate()` after the current call. |
-| `shutdown` | | Exit the host. |
+The daemon constructs the OpenCode provider manager at
+`~/.crabbro/opencode-providers` (`opencodeprovider.NewManager`).
 
-Host to daemon:
+```text
+~/.crabbro/opencode-providers/          # opencodeprovider.Manager.Dir
+  trusted.json                          # mode 0600; trusted package records + discovered metadata
+  packages/
+    <package-id>-rev-<12-hex>/          # immutable installed revision and production dependencies
+```
 
-| `type` | Fields | Meaning |
-|---|---|---|
-| `result` | `id`, `match`, `actions`, `error` | Reply to `hook`, `action`, or `command`. |
-| `broker` | `id`, `package`, `op`, `payload` | `history.list`, `history.get`, `net.fetch`, `fs.read`, `fs.write`, `secrets.get`. The daemon checks the permission and the limits, then replies. |
-| `log` | `package`, `level`, `message` | stderr for the operator. Not a trace. |
-| `heartbeat` | `rssBytes` | Liveness and the memory sample. |
+Each install is staged into a unique revision directory under `packages/` for
+the same package ID (installs for one ID are serialized), then committed by
+atomically replacing `trusted.json`; the previous revision directory is deleted
+only after the state file is committed. Staging directories are created under
+`packages/.stage-*` and removed afterward. Bun installs use ephemeral isolated
+directories (`npm-iso/{home,config,data,cache,tmp}` and
+`deps-iso/{home,config,data,cache,tmp}`) inside that staging directory, so no
+persistent user-level Bun/npm cache is shared with the operator's environment.
 
-`id` correlates replies. Hooks on different exchanges run concurrently. The host queues per worker so one plugin's hooks are ordered and two plugins are not blocked on each other. The daemon does not wait for plugin A before starting plugin B's hook.
+The OpenCode provider host creates a private temporary runtime directory
+(`cbop-*`, mode `0700`) containing:
 
-The host is the only Node process that loads plugin code. Workers cannot open the daemon socket. Broker calls go through the host, which stamps the package name. A worker that guesses another package's name still fails the permission check in the daemon, and the host drops broker frames whose package does not match the worker that sent them.
+```text
+<runtime-dir>/
+  host.mjs
+  host.sock                             # mode 0600; host RPC socket
+  callback.sock                         # mode 0600; credential callback socket
+  home/ config/ data/ cache/ tmp/       # isolated HOME / XDG / TMPDIR targets
+```
 
-## 6. Package shape
+If the temporary path is too long for the platform Unix-socket limit, the
+manager places a short link or temporary directory under the current working
+directory (`.o<hash>` symlink or `.o*` directory) and removes it when the host
+stops. No credential material is written by the Bun host process itself;
+credential persistence is brokered back to Go.
 
-A plugin is a normal npm package. The daemon reads the `crabbro` block as data. It does not execute `package.json`.
+OpenCode credentials are stored in the shared secret store:
+
+```text
+~/.crabbro/secrets/opencode-<provider>-<plan>-<8-hex-sha256>
+```
+
+References are lowercased/sanitized and always end with an 8-hex-character
+SHA-256 suffix over the NUL-delimited `(provider, plan)` pair, so hyphenated
+name pairs cannot collide; the total stays within the 64-character secret-ref
+limit (long names are truncated). Values are stored as JSON OAuth/API
+credential objects with mode `0600`. They are never returned in provider list,
+inspect, account, or error payloads.
+
+## 4. Native plugins
+
+### 4.1 Package manifest
+
+A native plugin is an npm-shaped package. The daemon reads the `crabbro` block
+from `package.json` as data and never executes `package.json`.
 
 ```json
 {
@@ -193,312 +201,461 @@ A plugin is a normal npm package. The daemon reads the `crabbro` block as data. 
     "entry": "./dist/index.js",
     "activation": ["onRequest"],
     "isolation": "worker",
-    "permissions": ["history:read"],
-    "configSchema": "./crabbro.config.schema.json"
+    "permissions": ["history:read"]
   }
 }
 ```
 
 | Field | Required | Meaning |
 |---|---|---|
-| `crabbro.api` | yes | Semver of the plugin API. The daemon loads it only when the major matches and the daemon's minor is at least the plugin's minor. |
-| `crabbro.entry` | yes | JavaScript file, relative to the package root, no `..`. |
-| `crabbro.activation` | no | `onRequest` (default), `onCommand`, `onStartup`. |
-| `crabbro.isolation` | no | `worker` (default) or `process`. |
-| `crabbro.permissions` | no | Declared capabilities. Default is empty. |
-| `crabbro.configSchema` | no | JSON Schema for the plugin's config object. |
+| `crabbro.api` | yes | Plugin API version. The major version must be `1`. |
+| `crabbro.entry` | yes | Relative path to the JavaScript entry; absolute paths and `..` are rejected. |
+| `crabbro.activation` | no | Activation events; defaults to `["onRequest"]`. |
+| `crabbro.isolation` | no | `worker` (default) or `process`. A `native` permission forces `process`. |
+| `crabbro.permissions` | no | Declared permissions; default is empty. |
+| `crabbro.match` | no | Static prefilter (`hosts`, `methods`, `pathPrefix`) evaluated in Go before a worker starts. |
+| `crabbro.providers` | no | Optional gateway provider declarations, including quota probe/reset/attempt/auth hook flags. |
 
-The entry module default-exports one object:
+Package IDs (from `crabbro.id` or `name`) must match an npm package-name shape,
+including optional `@scope/name`; path traversal and absolute IDs are rejected.
+The entry module default-exports an object with optional `hooks`, `uses`/`actions`,
+`tools`/`commands`, `middleware`, and `providers` collections. The worker
+catalogs and invokes these through the host RPC.
 
-```ts
-import type { Plugin } from "@crabbro/plugin";
+### 4.2 Installing and enabling
 
-const plugin: Plugin = {
-  match: { hosts: ["*.example.com"], methods: ["POST"] },
-  hooks: {
-    onRequest(ctx) { return { match: false }; },
-    onResponse(ctx) { return { match: true, actions: [] }; },
-    onWebSocketFrame(ctx) { return { match: false }; }
-  },
-  actions: {
-    redact: {
-      params: { type: "object", required: ["names"], properties: { names: { type: "array", items: { type: "string" } } } },
-      effect: "mutate",
-      handle(ctx, params) { return { match: true, actions: [] }; }
-    }
-  },
-  commands: {
-    explain: {
-      summary: "Explain the last match",
-      params: { type: "object", properties: { requestId: { type: "string" } } },
-      async run(ctx, params) { return { requestId: params.requestId, note: "..." }; }
-    }
-  }
-};
+`crabbro plugin install <path> [--enable]` (enable defaults to true):
 
-export default plugin;
-```
+1. Requires a directory containing `package.json` and a lockfile:
+   `bun.lock`, `bun.lockb`, or `package-lock.json`.
+2. Ensures the managed Bun runtime, copies the package into a staged directory
+   under `packages/.staging-*`, and runs Bun with `--ignore-scripts`
+   (`--frozen-lockfile` when a Bun lockfile is present).
+3. Runs with an isolated environment: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`,
+   private `HOME` (`plugins/bun-home`), private cache
+   (`BUN_INSTALL_CACHE_DIR=plugins/bun-cache`), and
+   `npm_config_ignore_scripts=true`. User lifecycle scripts for the package and
+   its dependencies never run.
+4. Refuses symlinks and scans the installed tree for native `.node` addons.
+   Native addons are rejected unless the manifest declares the `native`
+   permission, which forces `isolation: process`.
+5. Atomically swaps the staged tree into `packages/<id>`, moving any existing
+   tree to a temporary backup. Failed installs and failed state saves restore
+   the previous tree. A later manager load reconciles interrupted staging and
+   backup directories.
+6. Registers or unregisters provider modules and records the package in
+   `installed.json`.
 
-`@crabbro/plugin` is a types-only package published from this repository when implementation starts. It contains the hook context, the action union, and the config types. It does not contain the daemon. Authors compile with `tsc`. The daemon loads the emitted `.js` and never runs the compiler.
+### 4.3 Permissions
 
-`crabbro.plugin.json` is allowed and overrides the `package.json` block when both exist. The daemon rejects a package whose entry is missing, whose `api` it does not speak, or whose schema is not valid JSON Schema draft 2020-12. Rejection happens before a worker is started.
+| Permission | Behavior |
+|---|---|
+| `fs:data` | Broker-mediated read/write under `~/.crabbro/plugins/data/<package-id>/`; paths are confined to that directory. |
+| `secrets:read` | The instance's credential references are resolved and passed as `ctx.secrets`; values are scrubbed from returned actions/outputs. Without this grant the worker receives no credential values. |
+| `native` | Allows `.node` addons and forces `isolation: process`. |
+| `net`, `net:private` | Declared, but the daemon broker currently refuses `net.fetch`. |
+| `history:read` | Declared, but the daemon broker currently refuses `history.list` and `history.get`. |
 
-## 7. API surface
+The broker also supports `decision.ask` (scrubbing request-supplied endpoint,
+key, authorization, headers, and model fields before the Go decision route) and
+`quota.fetch` for declared quota probes. Broker calls are checked against the
+package name stamped by the host; a worker cannot gain another package's
+credential by claiming its name.
 
-Hooks are optional. Each receives a JSON view and returns `{ match, actions }`, the same shape `ValidateOutput` already enforces. The view is a copy.
-
-| Hook | When | View |
-|---|---|---|
-| `onRequest` | After the exchange is built, before upstream. Outer plugin to inner plugin by priority. | `ctx.request` as rules see it, plus `ctx.original` |
-| `onResponse` | On the unwind, after inner plugins. | `ctx.request` and `ctx.response` (`status`, `headers`, `body`, `bodyTruncated`) |
-| `onWebSocketFrame` | A text or binary frame, and only if this plugin's `onRequest` matched the upgrade. | `ctx.frame` (`direction`, `opcode`, `payload`, `fin`) |
-
-`match` on the plugin object is the static prefilter the daemon evaluates in Go. If it does not match, the daemon does not send the hook and does not activate the plugin. The hook may still return `match: false`.
-
-Returned built-in actions are applied by the existing onion. `delay` and `throttle` keep their current caps. Body previews keep the 64 KiB capture cap. A `rewriteResponseBody` that needs more than `MaxTransformBody` (256 KiB) fails that plugin result the same way it fails a rule.
-
-### History
-
-With `history:read`, `ctx.history.list` and `ctx.history.get` call the daemon over the broker and return the same shapes as `GET /v1/requests`. Default limit 50, hard max 200. Bodies are stored previews. `history:write` is not in the first permission set.
-
-### Actions a rule can call
-
-Public names follow workcells. A builtin is `crabbro.<capability>`. A plugin capability is `<plugin>.<capability>`, from the `path` segments on a `uses` entry (`["headers"]` on plugin `redact` is `redact.headers`). A rule does not pass `package` and `action` as a fake action type. Each action declares `effect: "mutate"` or `effect: "observe"`. Only `observe` is legal inside `parallel`. See [rules.md](./rules.md). The handler returns built-in mutations or outputs. In v1 those mutations are built-ins, not another plugin `uses`.
-
-The stage is:
-
-```yaml
-- id: redact
-  uses: redact.headers
-  instance: local
-  with:
-    names: ["authorization"]
-```
-
-`instance` defaults to `local`. The install record pins the package digest. The handler returns built-in mutations or outputs. In v1 a handler's returned mutations are built-ins, not another plugin `uses`. That forbids plugin-to-plugin chains until there is a cycle rule.
-
-### Tools, uses, and middleware
-
-These are three catalogs, as in workcells. They may share one function. They do not imply each other.
-
-| Catalog | Invoked by | Creates a proxied exchange? |
-|---|---|---|
-| `tools` | `crabbro plugin invoke <plugin> <instance> <tool>` | No |
-| `uses` | A pipeline stage `uses: <plugin>.<capability>` | Only as part of the request already in flight |
-| `middleware` | A stage's `middleware:` list, or `context.assemble`-style explicit selection | No, until a stage selects it |
-
-Registering a plugin does not insert it into the onion. The host checks the named instance's permissions on every reference. A stage that selects middleware:
-
-```yaml
-- id: policy
-  uses: crabbro.pass
-  middleware:
-    - { plugin: redact, instance: local, name: strip-auth }
-```
-
-Always-on middleware from an earlier draft is dropped. Install must not change traffic the author did not name.
-
-### Instances and credentials
-
-`crabbro plugin instance add/configure/list/enable/disable/remove`. One package, many named instances (`local`, `primary`), each with its own non-secret config and credential refs. The host injects credentials at call time. They are not accepted in `vars`, `env`, `with`, or instance config files. `crabbro plugin invoke` calls a Tool and does not create a rule run.
-
-Plain `plugin list` and `--help` read manifests and do not start workers. Tool discovery (`plugin tools`, `plugin inspect`) does run trusted plugin code. Instances activate on demand and are reused. A call does not spawn a process.
-
-### Install
-
-`crabbro plugin install ./pkg` requires a complete `package-lock.json`. The installer runs `npm ci --ignore-scripts` and does not run lifecycle scripts or the repo's build script. Unlike workcells, it does not compile with ScriptC. The result is the JS entry the Node host loads into a worker. Help text and manifest listing still do not start that worker.
-
-### Decision
-
-Workcells' Decision plugin is the model for crabbro's existing Jev and OpenAI calls. The plugin exposes `decision.ask` as a Tool and as a `uses`. The host performs HTTP, holds the credential ref, and returns a validated `choice` or `noul`. The pipeline cannot set the endpoint, headers, or API key. A sink file (mode `0600`, not a symlink) binds instance, package digest, principal, endpoint, and model. Crabbro keeps both Jev and an OpenAI-compatible endpoint. It does not adopt workcells' lock to `api.commandcode.ai` or Keyref. Diagnostics (`decisionDiagnostic`) carry a fixed category, `requestMayHaveBeenSent`, and optional status and duration. They never carry the credential, request headers, or upstream body. One System One or chat call per plugin call. A timeout does not prove the provider did not charge, and the host does not retry automatically.
-
-### Commands
-
-Tools are not hooks. Their return value is JSON. They do not change proxy state inside the worker. A tool that wants a rule returns YAML, and the agent runs `crabbro rules commit`.
-
-### Config
-
-Non-secret config belongs to a named instance: `crabbro plugin instance configure <plugin> <instance> --config <file>`. The host validates it against the package schema and passes a copy as `ctx.config` on each call. Credentials are refs in that file, resolved by the host at call time from `~/.crabbro/secrets/` (mode `0600`). They are not fields the rule can set, and they are not written to traces, events, or history. A plugin reads a resolved value only when the instance was granted `secrets:read`. The name is recorded on the trace. The value is not.
-
-## 8. Plugins and rules
-
-| | Rule | Plugin |
-|---|---|---|
-| Who writes it | The agent, often from `rules from` | A package author |
-| Where it lives | In-memory `RuleStore` | `~/.crabbro/plugins` |
-| Runtime | Goja, per evaluation, inside `crabbrod` | Worker in the Node host, or a private process if it opted into one |
-| What it can do | Built-in `uses`, plugin `uses`, and a fallback `run` | Tools, `uses`, and middleware a stage names |
-| Failure | `failureMode` on the rule | `failureMode` on the install record, default `fail-open` |
-
-A plugin must not insert rules by itself. `plugin inspect` may include a `ruleTemplate` string. The agent creates the rule. The rule list stays the auditable contract.
-
-Ordering: plugins are middleware outside rules. Plugin `onRequest` sees the original request. Rules then see patches from plugin actions. Response hooks unwind rules first, then plugins. Priority is an integer on the install record, default 100, then package name.
-
-Enabling or disabling a plugin publishes a new snapshot. An in-flight exchange keeps the snapshot it started with. Deactivation terminates the worker after the current call. It does not stop the host if other plugins are active.
-
-## 9. Install, storage, CLI
-
-```text
-~/.crabbro/plugins/
-  installed.json              # package, resolved version, enabled, priority, failureMode, isolation, config, granted permissions
-  host.sock                   # the one RPC socket, mode 0600
-  packages/
-    @example/crabbro-redact/  # npm tree and its package-lock.json
-  data/
-    @example/crabbro-redact/  # only if fs:data was granted
-```
-
-There is not a socket per plugin. `installed.json` is the source of truth for enablement.
-
-Commands, JSON by default, `--pretty` for a short table:
+### 4.4 Native plugin commands
 
 ```text
 crabbro plugin install <path> [--enable]
-crabbro plugin upgrade <id>
-crabbro plugin uninstall <id>
 crabbro plugin list
-crabbro plugin inspect <id> --json
+crabbro plugin inspect <id>
 crabbro plugin tools <id>
-crabbro plugin instance add <plugin> <instance> --config <file>
-crabbro plugin instance configure <plugin> <instance> --config <file>
+crabbro plugin enable <id>
+crabbro plugin disable <id>
+crabbro plugin uninstall <id>
+crabbro plugin invoke <plugin> <instance> <tool> [--arguments <json>]
+crabbro plugin instance add <plugin> <instance> [--config <file>]
 crabbro plugin instance list <plugin>
 crabbro plugin instance enable <plugin> <instance>
 crabbro plugin instance disable <plugin> <instance>
 crabbro plugin instance remove <plugin> <instance>
-crabbro plugin invoke <plugin> <instance> <tool> --arguments <json> --json
-crabbro config status
-crabbro config draft <file>
-crabbro config validate <file> --json
-crabbro config commit <file>
-crabbro config discard <file>
-crabbro plugin host status
+crabbro plugin host
 ```
 
-`install` requires `package-lock.json` and runs `npm ci --ignore-scripts`. It does not run lifecycle scripts. It does not start a worker. `inspect` and `tools` do run trusted plugin code for discovery. `list` and `--help` do not. `invoke` calls a Tool and does not open a proxy exchange. `uninstall` stops that plugin's worker and drops the package. If it was the last worker, the host exits.
+- `list` and `host` do not start the host.
+- `inspect` and `tools` activate the plugin in order to query its catalogs.
+- `disable` terminates the plugin worker and removes its providers; `uninstall`
+  also deletes the package directory and instance records.
+- There is no CLI `upgrade` command and no automatic plugin update. Re-run
+  `plugin install <path>` with a new package tree to replace it; the staged
+  swap preserves the old tree on failure.
+- The native HTTP surface is `/v1/plugins`, `/v1/plugins/host`,
+  `/v1/plugins/{id}`, `/v1/plugins/{id}/{enable,disable}`, `/v1/plugins/{id}/tools`,
+  and `/v1/plugins/{id}/instances/...`. JSON is the default CLI output.
 
-`plugin list` rows include `{ package, version, enabled, state, api, isolation, permissions, hooks, actions, commands }`. `state` is `idle`, `running`, or `poisoned`. `plugin host status` is `{ running, pid, rssBytes, workers }`.
+## 5. OpenCode-compatible provider packages
 
-Registry and auth are the operator's npm config (`NPM_CONFIG_USERCONFIG`). The daemon does not copy that environment into the worker.
+### 5.1 Supported interface
 
-Control API:
+An OpenCode-compatible package is scanned for a factory function exporting the
+supported **OpenCode v1 provider/auth subset**, not the full upstream OpenCode
+plugin surface. The host loads the factory with a minimal `client` object
+(`auth.get`/`auth.set`, `app.log`) and the package's stored `options`, then
+reads:
+
+- `config(cfg)` to discover provider IDs, display names, base URL, and model
+  metadata (`limit.context`, `limit.output`, `reasoning`, `tool_call`,
+  `modalities`, `variants`);
+- `auth.methods` and `auth.authorize`/callback plus `auth.loader`
+  (`loader.fetch`, optional `loader.headers`/`apiKey`) for OAuth/API
+  authentication and upstream request transport;
+- optional `auth.usage`, `provider.models` model filtering, and `auth` hooks
+  for existing quota/reset/provider integration.
+
+The package must declare a provider ID and an `http`/`https` base URL. The
+inspected provider, model catalog, auth methods, and non-secret metadata are
+persisted in `trusted.json`; raw credentials are never persisted there.
+
+### 5.2 Installing and explicitly trusting
+
+```text
+crabbro opencode install <source> --trust [--enable=true] [--pretty]
+```
+
+- `<source>` may be a local directory, a local `.tgz` tarball, or an npm package
+  specifier. The npm path runs Bun `add --no-save --ignore-scripts` in an
+  isolated staging directory; local directories/tarballs are copied without
+  extracting path traversal, links, or duplicate unsafe archive members.
+- `--trust` is mandatory. Without it, both the CLI and the control API refuse
+  the install; an untrusted record is never persisted.
+- Installation stages the package, installs production dependencies with Bun
+  `--ignore-scripts`, inspects it in the isolated Bun host, validates the
+  provider metadata and base URL, and commits the staged tree as an immutable
+  revision directory `packages/<package-id>-rev-<12-hex>/`. Replacing an
+  existing package ID serializes installs, atomically swaps `trusted.json`, and
+  removes the previous revision only after the commit succeeds.
+- `--enable=false` (or `enable: false` in the API request) installs the package
+  disabled. Disabled packages are not registered with the gateway; untrusted
+  packages cannot be enabled.
+- Optional `options` can be supplied through the control API
+  (`POST /v1/opencode-providers` with `{"source","trust","enable","options"}`).
+  They are stored in `trusted.json` and passed to the provider factory. Do not
+  put credentials or unrelated secrets in `options`; treat them as public
+  per-provider configuration.
+
+### 5.3 OpenCode commands
+
+```text
+crabbro opencode install <source> --trust [--enable=true] [--pretty]
+crabbro opencode list [--pretty]
+crabbro opencode inspect <id> [--pretty]
+crabbro opencode enable <id>
+crabbro opencode disable <id>
+crabbro opencode uninstall <id>
+crabbro opencode models <provider-or-id> [--plan <plan-id>] [--refresh] [--pretty]
+crabbro opencode accounts [--pretty]
+```
+
+`<id>` resolves by package ID or provider ID where the store supports lookup
+(for example `inspect`, `models`, and auth targets accept either the package ID
+or provider ID; targets are matched case-insensitively against ID, provider ID,
+and package name). `list` and `inspect` return non-secret metadata only. `models`
+reports account-eligible models when the package implements a model filter and a
+`--plan` credential exists; `--refresh` bypasses the per-account cache.
+`accounts` reports credential presence and safe account metadata for gateway
+plans whose provider matches an installed OpenCode provider, never tokens.
+
+The control API exposes:
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/v1/plugins` | List |
-| `POST` | `/v1/plugins` | Add (`{ "package", "version", "path", "enable" }`) |
-| `GET` | `/v1/plugins/{id}` | Manifest, state, last error |
-| `POST` | `/v1/plugins/{id}/enable` | Enable |
-| `POST` | `/v1/plugins/{id}/disable` | Disable and terminate the worker |
-| `DELETE` | `/v1/plugins/{id}` | Remove |
-| `PUT` | `/v1/plugins/{id}/config` | Replace config after schema check |
-| `POST` | `/v1/plugins/{id}/instances/{instance}/tools/{name}` | Invoke a Tool (activates `onCommand`) |
-| `GET` | `/v1/plugins/host` | Host process status |
+| `GET`, `POST` | `/v1/opencode-providers` | List installed provider packages or install with explicit `trust: true` |
+| `GET` | `/v1/opencode-providers/accounts` | List signed-in account statuses |
+| `GET`, `DELETE` | `/v1/opencode-providers/{id}` | Inspect or uninstall a package |
+| `POST` | `/v1/opencode-providers/{id}/enable` | Enable a trusted package |
+| `POST` | `/v1/opencode-providers/{id}/disable` | Disable and unregister its provider |
+| `GET` | `/v1/opencode-providers/{id}/models?plan=&refresh=` | Account-eligible model catalog |
+| `POST` | `/v1/opencode-providers/{id}/auth/start` | Start an OAuth/API login session |
+| `POST` | `/v1/opencode-providers/{id}/auth/complete` | Complete a login session |
+| `POST` | `/v1/opencode-providers/{id}/auth/cancel` | Cancel a login session |
+| `POST` | `/v1/opencode-providers/{id}/auth/logout` | Delete a plan credential |
 
-Errors use the existing envelope (`error.code`, `error.message`, `error.details`).
+If the daemon has no OpenCode provider service configured, these routes return
+HTTP `503` (`opencode providers are not configured`); clients treat `404` and
+`503` as unavailable, while rendering other failures as errors. Successful
+providers are registered in the gateway provider registry under the
+`opencode:<package-id>` owner.
 
-## 10. Permissions, and what a worker does not isolate
+### 5.4 Login, inspection, and revocation
 
-Declared permissions:
+OAuth login is integrated into the existing gateway-auth CLI and desktop UI:
 
-| Permission | Allows |
-|---|---|
-| `net` | `ctx.net.fetch(url)` through the daemon. Redirects are not followed unless listed. Private addresses need `net:private` as well. |
-| `fs:data` | Read and write `~/.crabbro/plugins/data/<package>/` only, through the broker. |
-| `history:read` | Bounded list and get. |
-| `secrets:read` | Resolve named secrets. The name is recorded on the trace. The value is not. |
-| `scripts` | Not a grant. The installer never runs npm lifecycle scripts or the package build script, matching workcells. |
-| `native` | `*.node` files. Forces `isolation: process`. Default off. |
+```text
+crabbro gateway auth login <provider-or-plan> [--method oauth] [--plan <plan-id>] [--no-browser] [--pretty]
+crabbro gateway auth status [--pretty]
+crabbro gateway auth logout <plan-id>
+```
 
-`worker_threads` gives each plugin its own V8 isolate, its own JS heap, and a `terminate()` that does not kill the host. A tight loop in one worker does not freeze the host's event loop or another worker. `resourceLimits` can abort that isolate when the heap grows. Those are the operational properties this design depends on.
+- When the target matches an installed trusted OpenCode provider (by package ID,
+  provider ID, or package name), `gateway auth login` runs that provider's OAuth
+  flow instead of the Go-managed API-key login. Supplying `--method api-key` is
+  rejected for OpenCode providers; omit `--method` or pass `--method oauth`.
+- Without `--no-browser`, the CLI prints/opens the authorization URL and
+  supports browser callback flows; `--no-browser` selects a code/paste-URL flow
+  and prompts for the redirected URL or authorization code. Each login session
+  runs in a dedicated ephemeral Bun subprocess; a failed or canceled completion,
+  explicit cancel, or context cancellation/timeout kills that subprocess and
+  closes any loopback callback listener at the OS level.
+- `--plan` names the gateway plan/credential slot for the login (a generated
+  plan ID is used when omitted by the service). Credentials are stored in
+  `~/.crabbro/secrets/opencode-<provider>-<plan>-<8-hex-sha256>`. On successful
+  completion the daemon provisions (or updates) the gateway plan
+  `~/.crabbro/gateway/plans/<plan-id>.yaml` with the provider ID, credential
+  reference, and eligible/discovered models, then reloads the gateway and
+  records `planProvisioned` in the completion response.
+- `crabbro gateway auth status` combines gateway plan status with signed-in
+  OpenCode accounts. `crabbro opencode accounts` lists OpenCode accounts
+  directly from those gateway plans and the secret store's non-secret account
+  summary.
+- **Revoking credentials:** `crabbro gateway auth logout <plan-id>` finds the
+  matching OpenCode account by plan ID, deletes its credential file from
+  `~/.crabbro/secrets/`, invalidates eligibility caches, unbinds/invalidates the
+  host account handles, and reloads the gateway. `crabbro opencode uninstall <id>`
+  removes the package and unregisters its provider but **does not delete stored
+  credential files** (or its gateway plan); run `gateway auth logout <plan-id>`
+  first to revoke access, or remove the corresponding file under
+  `~/.crabbro/secrets/`. The same caution applies to native plugin `uninstall`:
+  instance credential references in the shared secret store are not
+  automatically deleted.
+- **Desktop UI:** the unified **Settings -> Plugins** page (also reachable with
+  `--open-view settings/plugins`) lists native and OpenCode-compatible entries
+  with an interface filter. It supports installing OpenCode-compatible sources
+  after confirming the trust/access disclosure, inspecting metadata, enabling or
+  disabling, uninstalling, starting/completing/canceling OAuth login, logging
+  out an account, refreshing live models, and viewing account status.
 
-`worker_threads` does **not** do the following. Node's own documentation treats threads as a concurrency tool, not a sandbox.
+## 6. Trust boundary and data handed to plugins
 
-- It does not hide Node built-ins. A worker can `import('node:fs')` and `import('node:net')` unless the host's loader refuses those specifiers. The permission model in Node (`--permission`) is process-wide, so it cannot grant `net` to one worker and deny it to another.
-- It does not stop a plugin from reading another plugin's files on disk. The process uid is the operator. `~/.crabbro/plugins/packages` is readable. The broker is what stops the *API* from doing it. A worker that is allowed to evaluate arbitrary JS and can reach `fs` does not need the API.
-- It does not cap native memory, and `terminate()` does not unwind a stuck native call.
-- A bug in a native addon loaded in any worker can corrupt the host. That is why `native` forces a separate process.
-- SharedArrayBuffer is opt-in and should not be enabled. Do not pass `transferList` of host secrets.
+### 6.1 OpenCode-compatible packages
 
-So the enforcement plan is:
+An explicitly trusted OpenCode provider package is a full Bun subprocess and is
+expected to own its provider's network/auth behavior. Crabbro passes:
 
-1. The worker is started with a custom module loader that is an **allowlist** of Node built-ins: `assert`, `buffer`, `crypto`, `events`, `path`, `process`, `querystring`, `stream`, `string_decoder`, `timers`, `url`, `util`, `zlib`. Everything else (`fs`, `net`, `http*`, `https`, `tls`, `dgram`, `dns`, `os`, `child_process`, `vm`, `worker_threads`, `module`, and any built-in a later Node adds) is refused. The host's own files are trusted by exact URL, not by file name. The preload also removes `fetch`, `WebSocket`, `process.binding`, `process.dlopen`, `process.getBuiltinModule`, `process.kill` and `process.abort`.
-2. `fetch` is not on the global object. `ctx.net.fetch` is a function the shim sends as a broker frame.
-3. The daemon checks the permission again. The host check is not the only check.
-4. This stops accidents and most unmodified packages that expect full Node. A package written to escape a loader can still try: this is a reduction of the surface, not a sandbox, and `isolation: process` does not change that (it is the same uid). A package that holds credentials and runs arbitrary code can send them anywhere the host can reach. Install only code you would run. It does not stop a package written to escape a loader (prototype tricks against a buggy shim, a bug in Node). Treat it the way VS Code treats the extension host: trusted-enough code the operator installed, in a process that is not the proxy.
-5. `isolation: process` is the escape hatch when that is not enough. That process is still the same OS user. It is not a container. It does mean a crash and a `kill` stay inside that plugin.
+- the package's non-secret `options` and discovered provider configuration;
+- for gateway traffic routed to that provider: the target URL, HTTP method,
+  request headers (with `authorization`, `proxy-authorization`, `host`,
+  `content-length`, `connection`, `transfer-encoding`, and `x-crabbro-*` removed
+  before handing off), and request body;
+- the account-scoped OAuth/API credential it manages, retrieved only through an
+  authenticated private callback using an opaque account handle bound to that
+  package, provider, plan, and credential reference;
+- calls for login start/complete, model filtering, and usage probing, so those
+  hooks can call the provider's endpoints.
 
-`crabbro.api` is semver. One major at a time, starting at `1`. Exact version pins in `installed.json`. Upgrades are an explicit `plugin upgrade`, not a floating range on daemon start.
+Crabbro does **not** pass:
 
-Traces use the existing `RuleTrace` shape with `phase` of `request`, `response`, `frame`, or `command`, and `ruleId` of `plugin:<package>`. Events (`plugin_invoked`) do not control forwarding.
+- other providers' credentials or other plan credentials;
+- the gateway control/API bearer token or daemon admin secrets;
+- the operator's general environment variables (the host environment is
+  rebuilt with only `PATH`, isolated `HOME`/`XDG_*`, `TMPDIR`, `TERM=dumb`, and
+  HTTP proxy variables; secrets are never placed in argv or `process.env`);
+- raw credentials in HTTP control responses, provider records, account
+  summaries, or logs. Host process stdout/stderr logging is suppressed, error
+  messages are scrubbed against credential values and token-like patterns, and
+  gateway responses/labels pass through scrubbing.
 
-## 11. Agents
+However, this is **not** an OS sandbox. The subprocess runs as the same OS user
+with a full Bun runtime: a malicious package can still read files accessible to
+that user, make arbitrary network requests, and retain or exfiltrate anything
+it receives. Crabbro's scoping and scrubbing prevent accidental propagation of
+unrelated secrets through its own channels; they do not contain hostile code.
+Never put unrelated credentials, API keys, gateway admin tokens, or environment
+secrets into plugin `options`, config, headers, or the operator environment
+expecting Crabbro to hide them from a trusted plugin. Install only code you
+would run yourself, and review the package source before passing `--trust`.
 
-1. `crabbro plugin --help` for the stable verbs.
-2. `crabbro plugin list` for what is installed, whether it is idle or running, and which hooks, tools, and `uses` it exposes. This does not start a worker.
-3. `crabbro plugin inspect <id> --json` for the config schema, permissions, isolation, activation events, and rule template.
-4. `crabbro rules commit` with a `uses` stage, then `crabbro verify replay <id>`.
-5. `crabbro plugin invoke <plugin> <instance> <tool>` for work that is not a proxy mutation.
-6. `crabbro plugin host status` to see whether Node is running at all.
+### 6.2 Native plugins
 
-`plugin list` does not start a worker. `plugin inspect` and `plugin tools` do, because discovery runs trusted plugin code. Help text is the `summary` plus the JSON Schema, served by the daemon so the CLI and a UI cannot drift.
+The native host passes the instance's non-secret config and payload/request data
+on each call. Instance credential values are included only when the package
+declared `secrets:read`; the daemon scrubs those values from returned actions
+and outputs whether or not they were handed over. `fs:data` is confined to the
+plugin data directory; the broker currently rejects `history:*` and `net.fetch`.
+Install commands run with a minimal scrubbed environment and isolated
+HOME/cache, disable lifecycle scripts, reject symlinks, and reject native addons
+unless explicitly granted.
 
-## 12. Future UI
+This is a JavaScript sandbox and process-supervision boundary, not a kernel or
+VM security boundary. The Bun host and plugin workers run as the same OS user as
+Crabbro; a sufficiently crafted plugin or native addon may still affect or read
+what that user can access. See section 9 for the concrete mechanisms and limits.
 
-Activity kinds on the trajectory `internal/session` already stores:
+## 7. Consumer Google/Gemini activity and account risk
 
-| Kind | When |
-|---|---|
-| `plugin_added` | Package installed |
-| `plugin_enabled` / `plugin_disabled` | Snapshot publish |
-| `plugin_removed` | Uninstall |
-| `plugin_activated` / `plugin_deactivated` | Worker started or idle-terminated |
-| `plugin_invoked` | A hook or action ran. Package, phase, request id, duration, error |
-| `plugin_host_restarted` | The host process was killed and will be started again on the next activation |
+Packages such as `opencode-gemini-app` use a consumer Google/Gemini web/app
+session through an unofficial third-party provider plugin. Before trusting or
+using one:
 
-`GET /v1/requests/{id}` already returns `ruleTrace`. Plugin rows use that struct. A plugins screen is `GET /v1/plugins` plus `GET /v1/plugins/host`. The UI does not run npm and does not embed Node.
+- **Activity and history:** Prompts, context, and responses sent through a
+  consumer Google/Gemini session may be stored in the user's Google/Gemini
+  activity or chat history, depending on the account's Google settings. Treat
+  that traffic as visible to the consumer account's history/activity controls.
+- **Terms, rate limits, and enforcement:** Consumer Google accounts are subject
+  to Google's consumer terms, quota/rate limits, abuse detection, and account
+  enforcement. Automated/plugin traffic can trigger limits or account actions;
+  Crabbro makes no guarantee of compatibility, longevity, or ToS compliance.
+- **Unofficial dependency:** The package is third-party code, not maintained or
+  endorsed by Crabbro or Google. Provider endpoints, auth flows, or model names
+  may change or break without notice.
+- Review the package and decide whether its risk is acceptable for the data you
+  will send. Do not route sensitive prompts through a consumer web/app OAuth
+  provider if you are not comfortable with that account's activity retention and
+  terms.
 
-## 13. Testing for authors
+## 8. Gateway integration summary
 
-- `@crabbro/plugin/testing` exports `runHook(plugin, fixture, phase)`. It feeds fixture JSON (the same shape as `~/.crabbro/fixtures/<name>.json`) into the hook in-process. It does not start the daemon. Authors run it under `node --test`.
-- `crabbro plugin install ./my-plugin` loads a checkout that already has `package-lock.json`. CI uses that with `testdata/plugins/echo`, a package that returns a `tag`, so tests do not need a registry.
-- A daemon test installs that path, sends one request through the proxy, and asserts the trace contains `plugin:<name>` and the tag. Same shape as `TestAgentLoopRecordInspectRuleVerify`.
-- A second test installs two path plugins, makes the first one loop, and asserts the second still returns its tag and the daemon is still up. That is the regression this runtime exists to pass.
-- Manifest failures do not spawn Node.
-- The host has a table test for the frame protocol. A timeout test asserts `worker.terminate()` and a `fail-open` trace, and asserts the host pid did not change.
+Enabled trusted OpenCode packages register provider modules with:
 
-A response hook runs once per exchange on the unwind. A frame hook runs once per data frame.
+- provider ID, display name, base URL, model defaults/capabilities, and auth
+  method list derived from the package's inspected config;
+- a transport that streams requests through the package's loader fetch, with
+  the gateway not injecting its own auth header because the plugin owns
+  provider auth headers;
+- optional account-eligible model filtering and quota usage probes;
+- credential scrubbing derived from the stored OAuth/API credential values.
 
-## 14. Phased plan
+On login completion the daemon provisions or updates the gateway plan YAML for
+the chosen plan ID (`provider`, `credential` reference, `models`) through the
+normal draft/validate/commit lifecycle and reloads the gateway. `opencode`
+commands that change packages or auth also notify the provider registry so the
+gateway snapshot stays in sync.
 
-Each phase leaves `go test ./...` green and does not change Goja rule behavior.
+Native plugins keep their own provider declaration path through
+`crabbro.providers` and the existing `/v1/plugins` lifecycle.
 
-1. **Host and local load.** One host process, one worker per activated path plugin, `onRequest` and `onResponse` returning built-in actions. Activation on match. Idle workers exit. `plugin list`, `plugin inspect`, `plugin host status`. No npm.
-2. **npm install.** `plugin install` with `npm ci --ignore-scripts`, exact pin, instances, upgrade, uninstall.
-3. **Rule dispatch and faults.** Pipeline `uses`. Frame hook. Worker timeout and poison. Host heartbeat and restart. Traces and activity kinds. The two-plugin timeout test from section 13.
-4. **Broker.** `history:read`, `secrets:read`, `net`, `fs:data`, instance config, `plugin invoke`. `native` and `isolation: process` as a child process.
-5. **Author kit.** Publish `@crabbro/plugin` and the testing helper.
+## 9. Isolation, resource limits, and what is not a security boundary
 
-The host, install, instances, `uses`, and the decision sink are in the tree. Still deferred: plugin `emits` chains, `crabbro.pass`, plugin-to-plugin `uses`, `history:read` until a store is attached on the broker, and the traffic-inspection scope in [inspect.md](./inspect.md). `net.fetch` stays denied until a caller has `net`. `onStartup` does not keep the host warm.
+### 9.1 Native plugin host
 
-## 15. Decisions
+- The daemon supervises one lazy Bun host process; it starts on first use and
+  exits after its idle grace period (30 s default; idle workers are also dropped
+  after 30 s).
+- Each active plugin runs in its own Bun `Worker` by default, or in a child
+  process when `isolation: process` or `native` is used. The host speaks
+  length-prefixed JSON frames over a private Unix socket in a mode-`0700`
+  temporary directory, authenticated with a random token on the `hello` frame.
+- A sandbox preload is installed before the plugin entry loads. On Bun 1.5 it
+  combines first-registered loader hooks, static import scanning/rewriting of
+  dynamic `import()`/`require()`, a module-specifier allowlist (no Node
+  `fs`/`net`/`http`/`tls`/`child_process`/`worker_threads`/`vm` etc.), realm
+  lockdown, removal of `Bun`/`Worker`/`fetch`/`WebSocket`/`eval`/`Function`
+  constructors and global access, and locked process methods. Broker calls are
+  additionally rechecked in Go against the package's declared permissions.
+- Per-plugin heap/Memory accounting defaults to `64 MB` (`HeapMB`, overridable
+  by manager configuration), checked on a 25 ms timer; exceeding it terminates
+  that worker/process. The host is also restarted when its RSS exceeds a
+  512 MB backstop or heartbeats are missed. Hook/call deadlines default to
+  500 ms and terminate an overrunning worker (`fail-open` skips it;
+  `fail-closed` returns an error/403 per the plugin call path).
+- These limits stop runaway loops, crashes, and memory blow-ups and keep
+  unrelated plugins and the Go proxy alive. They are **not** a kernel/VM
+  security boundary: the host and workers share the operator's OS user and
+  filesystem permissions, and a deliberately crafted escape or native addon is
+  not contained by this design.
 
-| Decision | Recommendation | Trade-off against the previous per-process design |
-|---|---|---|
-| Who runs plugin code? | Goja for rules. One Node host for plugins. A worker per activated plugin. | Per-process isolates crashes and `kill` better, and Node's `--permission` flag could apply per plugin because it is process-wide. It costs a Node RSS and a startup per **active** plugin, and N supervisors. Idle cost can be zero either way if activation is lazy. The waste the earlier draft actually had was keeping a process per **enabled** plugin. |
-| When does a plugin get its own process? | Only if it sets `isolation: process` or is granted `native`. | Those plugins pay the cost the default path avoids. They can crash without taking the host down. |
-| WASM? | Not for npm plugins. Revisit only for a separate untrusted ABI. | WASM (Zed, Envoy) isolates better than workers and can run inside `crabbrod`. It does not run npm. |
-| Bun? | Not in v1. Package format stays runtime-neutral. | Bun starts faster. Authors and `npm install` already assume Node. |
-| Shared isolate for all plugins, VS Code style? | No. Workers are the default, even though VS Code shares one isolate. | A shared isolate is less memory and simpler RPC. One tight loop or one heap blow-up stalls every plugin, which is the failure VS Code accepts and a proxy should not. |
-| Idle plugins | No worker and, after a grace period, no host. Activation events in the manifest. `onStartup` is opt-in. | Matches Chrome MV3 and VS Code activation. The first matched request pays host startup once. |
-| Timeouts | Daemon deadline, then `worker.terminate()`. Restart the host only if the heartbeat dies. | Per-process used kill as the only tool. Terminate is weaker against native code, which is why native code is not allowed in a worker. |
-| Memory | 64 MB V8 heap per worker, 512 MB RSS backstop on the host. | `resourceLimits` does not cover native RAM. The host cap is a blunt restart. |
-| Permissions | Broker in the daemon, loader in the worker that does not expose Node I/O. Document that this is not a sandbox. | A dedicated process does not sandbox the disk either, unless the OS user changes. It does limit blast radius of a crash. |
-| May a plugin override `mockResponse`? | No. `crabbro.*` is reserved. A plugin `uses` path cannot shadow it. | The earlier `type: plugin` plus `package` and `action` shape is dropped. The stage is `uses`. |
-| May a plugin insert rules by itself? | No. It may ship a `ruleTemplate` the agent creates. | Unchanged. |
-| Plugin-to-plugin calls? | Not in v1. Handlers return built-in actions only. | Unchanged. Avoids cycles on one exchange. |
-| Where do CLI commands appear? | `crabbro plugin invoke <plugin> <instance> <tool>`. | Tools are a catalog, not a top-level verb and not the same entry as `uses`. |
-| npm lifecycle scripts | Never run. No `scripts` grant turns them on. | Workcells' installer rule. A hostile `postinstall` must not run because the operator installed a package. |
-| Native addons | Refuse unless granted, and then `isolation: process`. | Stronger than the previous draft, which left native code inside the same kind of process as ordinary plugins. |
-| History writes | Not in the first permission set. | Unchanged. |
-| Secrets | Named files under `~/.crabbro/secrets`, mode `0600`, redacted in traces. | Unchanged. |
-| API version gate | Major must match. Daemon minor must be at least the plugin's minor. | Unchanged. |
+### 9.2 OpenCode provider host
+
+- The provider manager starts a separate Bun subprocess only when provider
+  inspection/auth/models/usage/transport needs it, with isolated temporary
+  `HOME`, XDG directories, cache, and TMPDIR, and no inherited secrets in the
+  environment. Each OAuth login session uses its own ephemeral Bun subprocess
+  that is killed on completion, cancellation, or the 10-minute session TTL.
+- Host and callback Unix sockets are mode `0600`, live in a private temporary
+  directory, and require per-process random bearer tokens. Credential reads and
+  writes go through the Go callback broker bound to an opaque account handle;
+  credentials are not passed in argv, environment, or written by the host
+  script.
+- This bounds accidental environment leakage and keeps credentials out of API
+  payloads and error strings, but the provider process is still a normal
+  same-user Bun process. It can make arbitrary outbound requests and access
+  files readable by the OS user. There is no container, seccomp, user-namespace,
+  or filesystem jail around it.
+
+### 9.3 Sandbox and runtime caveats
+
+- Native plugin sandboxing reduces the available Node/Bun surface and blocks
+  known escape patterns, but Node/Bun worker threads and same-process realms are
+  not OS process boundaries. `isolation: process` changes crash/kill containment
+  and still runs as the same user.
+- OpenCode-compatible packages are trusted extension code: the explicit
+  `--trust` gate is the primary control, not runtime containment.
+- Neither interface auto-updates plugins or the Bun runtime. Reinstall/review
+  explicitly. Do not rely on a plugin continuing to work against future Bun or
+  provider API changes.
+
+## 10. Tested boundaries and honest limitations
+
+### What has been verified in this repository
+
+- **Go unit/integration tests, including race-detector runs for affected
+  packages** cover manifest validation, lockfile requirements, `--ignore-scripts`
+  installs, symlink/native-addon rejection, atomic staged swaps and rollback
+  reconciliation, provider declarations, CLI flags/error envelopes, and
+  control-API behavior.
+- **No-Node/no-npm PATH execution with a private Bun** is exercised by tests
+  that remove `node`, `npm`, and `bun` from `PATH` and point `CRABBRO_BUN` at a
+  real Bun binary (`isolateBunEnv`, `TestHostRunsWithoutNodeOrNpmInPath`) for
+  both `worker` and `process` isolation.
+- **Native plugin host sandbox tests** cover known import/global escape
+  attempts, prototype-tampering resistance, timeout termination, memory-limit
+  termination, concurrent calls, crash replacement, and missing
+  Node/npm/`PATH` behavior.
+- **OpenCode provider tests** cover explicit-trust rejection, local
+  directory/tarball/npm installs, unsafe tarball member rejection, credential
+  reference validation and scrubbing, OAuth auto/code/cancel/logout flows,
+  multi-plan credential isolation, model filtering and quota errors, streaming
+  transport and cancellation, host restart, CLI flag parsing, and gateway-auth
+  integration.
+- **Offline container acceptance check** (opt-in, not wired into `go test` or
+  CI) for the pinned `opencode-gemini-app@0.1.33` tarball: a host-side read-only
+  audit verifies size/hash/SRI/count/member safety and absence of scripts or
+  native addons; then a `docker run --network none` container with read-only
+  root, dropped capabilities, `no-new-privileges`, an ephemeral HOME/state, no
+  non-loopback interfaces, and a private Bun (no system Node/npm reachable on
+  `PATH`) exercises install with `--trust`, list/inspect discovery, provider
+  and gateway registration, and OAuth start/complete/cancel mechanics without a
+  live login.
+
+### What is not guaranteed or tested
+
+- **No automatic background updates** for the Bun runtime or plugins. An
+  upgraded runtime/plugin is an explicit action.
+- **No strong isolation or untrusted-code sandbox** for OpenCode-compatible
+  packages (same-user Bun subprocess) or for native plugins against a hostile
+  package targeting the JS host; native addons/process isolation remain same
+  user.
+- **No full OpenCode ecosystem compatibility.** Only the supported OpenCode v1
+  provider/auth interface subset is implemented; arbitrary OpenCode plugins that
+  use other hooks, UI integration, or upstream-internal APIs are not supported.
+- **No live consumer Google/Gemini account guarantee.** The offline check does
+  not perform a live OAuth login or live Gemini request; it verifies mechanics,
+  registration, and discovery only. It does not guarantee account longevity,
+  ToS compliance, rate-limit behavior, model availability, or continued
+  compatibility with Google's consumer endpoints.
+- **No blanket audit of third-party packages.** Only the pinned tarball used by
+  the offline check was audited. Any other package must be reviewed by the
+  operator before `--trust`.
+
+## 11. Lifecycle and observability
+
+- Installing, enabling, disabling, and uninstalling through the daemon updates
+  the provider registry and notifies gateway config reload. In-flight exchanges
+  keep their starting snapshot.
+- Native plugin traces use the rule trace shape with `ruleId` of
+  `plugin:<package>` and phases `request`, `response`, `frame`, or `command`.
+- Credential values are scrubbed from returned native plugin actions/outputs,
+  OpenCode host errors and quota labels, and all control-API DTOs. Provider
+  records, account summaries, and model catalogs expose references and metadata
+  only.
+- There is no automatic credential deletion on uninstall; use
+  `gateway auth logout <plan-id>` (OpenCode) or delete the relevant file in
+  `~/.crabbro/secrets/` to revoke stored access.

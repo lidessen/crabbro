@@ -45,6 +45,15 @@ configure the connection. `--generate-ts` writes TypeScript bindings and exits.
 | `InspectPlugin` | `GET /v1/plugins/{id}` |
 | `PluginTools` | `GET /v1/plugins/{id}/tools` |
 | `InvokePlugin` | `POST /v1/plugins/{id}/instances/{instance}/tools/{tool}` |
+| `PluginHost` | `GET /v1/plugins/host` |
+| `AddPluginInstance`, `ListPluginInstances`, `SetPluginInstanceEnabled`, `RemovePluginInstance` | `POST/GET /v1/plugins/{id}/instances`, `POST /v1/plugins/{id}/instances/{instance}/{enable,disable}`, `DELETE /v1/plugins/{id}/instances/{instance}` |
+| `ListOpenCodeProviders` | `GET /v1/opencode-providers` |
+| `InstallOpenCodeProvider` | `POST /v1/opencode-providers` (`source`, `trust`, `enable`, optional `options`) |
+| `GetOpenCodeProvider`, `UninstallOpenCodeProvider` | `GET` / `DELETE /v1/opencode-providers/{id}` |
+| `SetOpenCodeProviderEnabled` | `POST /v1/opencode-providers/{id}/{enable,disable}` |
+| `GetOpenCodeModels` | `GET /v1/opencode-providers/{id}/models?plan=&refresh=` |
+| `StartOpenCodeAuth`, `CompleteOpenCodeAuth`, `CancelOpenCodeAuth`, `LogoutOpenCodeAuth` | `POST /v1/opencode-providers/{id}/auth/{start,complete,cancel,logout}` |
+| `ListOpenCodeAccounts` | `GET /v1/opencode-providers/accounts` |
 | `ListSessions` | `GET /v1/sessions` |
 | `CurrentSession` | `GET /v1/sessions/current` |
 | `StartRecording` | `POST /v1/sessions` |
@@ -56,6 +65,8 @@ configure the connection. `--generate-ts` writes TypeScript bindings and exits.
 | `EnsureDaemon` | starts `crabbrod` when `/v1/status` does not answer |
 
 `Do` is the escape hatch the CLI uses for routes that do not have a method yet. `EnsureDaemon` starts the daemon with default flags only. `crabbro daemon start` is still how you choose the proxy address and MITM.
+
+The desktop **Settings -> Plugins** page uses these endpoints to show one unified list of native plugins and OpenCode-compatible provider packages (filterable by interface), with explicit trust confirmation on OpenCode install, inspect/enable/disable/uninstall, OAuth login start/complete/cancel/logout, account status, and live model refresh. OpenCode routes return `503` when the daemon's OpenCode provider service is not configured and `404` when the route is absent; the UI reports either as unavailable rather than as a fatal error. Native plugin records and OpenCode provider summaries are separate response shapes, and no raw credential material appears in any response. See [plugins.md](./plugins.md) for storage layout, trust boundaries, and commands.
 
 `ListRequests` includes `hiddenCount` (how many exchanges the current scope removed) and `scopeActive`. Pass `RequestQuery.All` to keep hidden rows. `GetRequest` with `Include.Body` fills `body` and `responseBody` when the daemon still has the bytes.
 

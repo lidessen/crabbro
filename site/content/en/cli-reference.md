@@ -20,7 +20,19 @@ JSON is the default output. Global options before the command include `--uds-pat
 | `crabbro gateway offload status [--pretty]` / `setup-claude` / `enable [rule-id]` / `disable [rule-id]` | Inspect and manage offload setup and rules. |
 | `crabbro config status` / `config draft` / `config validate` / `config commit` / `config discard` | Stage and atomically commit configuration. |
 | `crabbro secrets list` / `secrets set` / `secrets delete` | Manage stored credentials. |
+| `crabbro plugin install\|list\|inspect\|tools\|enable\|disable\|uninstall\|invoke\|instance\|host` | Manage Crabbro native plugins on the Bun host. `install <path> [--enable]` requires `bun.lock`, `bun.lockb`, or `package-lock.json`; plugins use the private managed Bun runtime. |
+| `crabbro opencode install <source> --trust` / `list` / `inspect` / `enable` / `disable` / `uninstall` / `models` / `accounts` | Manage explicitly trusted OpenCode-compatible provider packages. `--trust` is required; sources may be a directory, `.tgz` tarball, or npm specifier. |
+| `crabbro gateway auth login\|status\|logout` | Authenticate gateway plans or installed trusted OpenCode providers (`--method oauth`, `--plan`, `--no-browser`); `logout <plan-id>` deletes the stored credential. |
 | `crabbro status` / `crabbro doctor` | Check daemon status and setup. |
 | `crabbro listen` / `crabbro history status` / `crabbro history prune` | Follow events and manage stored history. |
+
+Plugins and OpenCode provider packages do not require system Node.js or npm.
+Both use the private managed Bun runtime under `~/.crabbro/runtime/bun` by
+default (overrides: `CRABBRO_BUN`, `CRABBRO_BUN_DIR`), which does not
+auto-update in the background. Native plugins, OpenCode provider packages, and
+credentials have separate stores under `~/.crabbro/plugins`,
+`~/.crabbro/opencode-providers`, and `~/.crabbro/secrets`. See
+[plugins](../../../docs/design/plugins.md) for storage, trust boundaries,
+login/revocation, and consumer Google/Gemini activity warnings.
 
 See [rules](../../../docs/design/rules.md) and [gateway](../../../docs/design/gateway.md) for detailed configuration.

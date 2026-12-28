@@ -14,7 +14,7 @@ The loop the CLI is built for:
 
 ## Install
 
-Requires Go 1.27.3 or newer and Bun for the default macOS desktop host. From a checkout, one command builds the binaries and installs them:
+Requires Go 1.27.3 or newer, plus Bun to build the default macOS desktop host. Plugins do not require system Node.js, npm, or system Bun: Crabbro uses its own private Bun runtime. From a checkout, one command builds the binaries and installs them:
 
 ```sh
 ./scripts/install.sh
@@ -310,6 +310,9 @@ reads the token file itself.
 | `history prune` | Delete expired or overflow rows |
 | `mitm status\|enable\|disable\|cert\|install-ca\|uninstall-ca\|setup-claude` | MITM and CA |
 | `mitm allow\|deny list\|add\|remove` | Domain patterns |
+| `plugin install\|list\|inspect\|tools\|enable\|disable\|uninstall\|invoke\|instance\|host` | Manage Crabbro native plugins on the Bun host |
+| `opencode install <source> --trust\|list\|inspect\|enable\|disable\|uninstall\|models\|accounts` | Manage explicitly trusted OpenCode-compatible provider packages |
+| `gateway auth providers\|login\|status\|logout` | Gateway and trusted OpenCode provider authentication |
 
 `requests list` filters: `--since` (request id, RFC3339, or a duration like `5m`),
 `--limit`, `--method`, `--host`, `--path`, `--status`, `--query`, `--tag`, `--session`.
@@ -330,7 +333,7 @@ stage (`runtime: goja`) inside the YAML. The schema is
 `schemas/rule.v1.json`. The full format, including `if`, `select`, and
 observe-only `parallel`, is [docs/design/rules.md](docs/design/rules.md).
 
-Plugins are npm packages loaded by one Node host, with a worker per active plugin. `crabbro plugin install ./pkg` requires `package-lock.json` and runs `npm ci --ignore-scripts`. A pipeline stage calls `uses: <plugin>.<capability>`. See [docs/design/plugins.md](docs/design/plugins.md).
+Crabbro has two distinct extension interfaces. **Native plugins** are npm-shaped packages with a `crabbro` manifest block; they run on Crabbro's Bun plugin host and can add proxy hooks, middleware, `uses` capabilities, tools, and provider declarations. **OpenCode-compatible provider packages** are explicitly trusted packages that implement the supported OpenCode v1 provider/auth interface (for example `opencode-gemini-app`) and provide gateway transport, OAuth login, model discovery/filtering, and quota usage hooks. See [docs/design/plugins.md](docs/design/plugins.md) for the full model, trust boundaries, and storage layout.
 
 Stages run in a fresh Goja VM only when a stage is a literal `run` — the
 escape hatch inside an otherwise declarative pipeline. A `run` script has no
@@ -433,6 +436,119 @@ crabbro rules migrate ./old-rule.js --id old-rule
 
 `POST /v1/rules` body: `{"name","priority","script","failureMode"}`.
 
+## Plugins and providers
+
+### Runtime and storage
+
+Plugins and OpenCode provider packages run on Bun without requiring system
+Node.js or npm. Both native plugins and OpenCode-compatible provider packages
+use Crabbro's private, checksum-verified Bun runtime through `bunruntime.Ensure`
+(`internal/bunruntime`, pinned `1.5.0`):
+
+- Default root: `~/.crabbro/runtime/bun`; override with `CRABBRO_BUN_DIR`.
+- Executable override: `CRABBRO_BUN` (validated directly, no silent fallback).
+- State: `current.json` (mode `0600`); binaries under
+  `versions/<version>/<target>/<sha256-prefix>/bun`.
+- The runtime has no automatic background updates; updates and rollbacks are
+  explicit trial-verified operations.
+
+OpenCode provider installation and host execution use the same managed runtime
+and honor the same `CRABBRO_BUN` and `CRABBRO_BUN_DIR` overrides.
+
+Storage is independent per subsystem:
+
+| Subsystem | Directories and state |
+|---|---|
+| Private Bun runtime | `~/.crabbro/runtime/bun/` (`current.json`, `versions/...`) |
+| Native plugins | `~/.crabbro/plugins/` (`installed.json` mode `0600`, `packages/<id>/`, `data/<id>/`, `bun-cache/`, `bun-home/`, `runtime/`) |
+| OpenCode-compatible providers | `~/.crabbro/opencode-providers/` (`trusted.json` mode `0600`, `packages/<id>-rev-<12-hex>/`); install staging uses ephemeral isolated Bun home/cache dirs; the host uses a private temporary runtime directory |
+| Shared credentials | `~/.crabbro/secrets/<ref>` (directory `0700`, files `0600`); OpenCode refs use `opencode-<provider>-<plan>-<8-hex-sha256>` |
+
+Native plugin install requires a package directory with `bun.lock`,
+`bun.lockb`, or `package-lock.json` and runs Bun with `--ignore-scripts` in a
+staged atomic swap. Lifecycle scripts never run; symlinks and native `.node`
+addons are rejected (addons require the `native` permission, which forces
+`isolation: process`). Native commands:
+
+```sh
+crabbro plugin install <path> [--enable]
+crabbro plugin list | inspect <id> | tools <id> | host
+crabbro plugin enable <id> | disable <id> | uninstall <id>
+crabbro plugin instance add <plugin> <instance> [--config <file>]
+crabbro plugin instance list|enable|disable|remove ...
+crabbro plugin invoke <plugin> <instance> <tool> [--arguments <json>]
+```
+
+OpenCode-compatible provider packages must be explicitly trusted:
+
+```sh
+crabbro opencode install <source> --trust [--enable=true]
+crabbro opencode list | inspect <id> | models <provider-or-id> [--plan <plan-id>] [--refresh] | accounts
+crabbro opencode enable <id> | disable <id> | uninstall <id>
+crabbro gateway auth login <provider-or-plan> [--method oauth] [--plan <plan-id>] [--no-browser]
+crabbro gateway auth status
+crabbro gateway auth logout <plan-id>
+```
+
+Installation accepts a local directory, local `.tgz` tarball, or npm package
+specifier, runs Bun with `--ignore-scripts` in an isolated staging tree, and
+requires `--trust` because the package owns provider traffic and OAuth
+credentials. Signing in uses `gateway auth login` (or the desktop
+**Settings -> Plugins** page); on completion the daemon stores the credential
+under `~/.crabbro/secrets/opencode-<provider>-<plan>-<8-hex-sha256>` and
+provisions/updates the gateway plan for that `--plan` ID with the provider's
+models. `gateway auth logout <plan-id>` deletes the stored credential,
+invalidates caches/host handles, and reloads the gateway; `opencode uninstall`
+and native `plugin uninstall` do not delete files from `~/.crabbro/secrets/` or
+the gateway plan, so log out or remove the credential separately before
+removing a package.
+
+### Trust boundaries and warnings
+
+An explicitly trusted OpenCode provider package receives its non-secret
+`options`, the gateway requests routed to that provider (target URL, method,
+headers after stripping `authorization`, `proxy-authorization`, `x-crabbro-*`,
+and request body), and its account-scoped OAuth/API credential through an
+authenticated private callback bound to an opaque account handle. It does not
+receive other providers' credentials, gateway admin tokens, or the operator's
+general environment variables; the host environment is rebuilt with isolated
+HOME/XDG directories and proxy variables, and errors/responses are scrubbed for
+credential values. **Do not** put other providers' API keys, gateway admin
+secrets, or unrelated environment secrets into plugin options, config, headers,
+or the host environment. Crabbro's scoping and scrubbing are not OS sandboxing:
+OpenCode packages run as a full Bun subprocess under the same OS user and can
+read files and make network requests available to that user. Trust only code
+you would run yourself.
+
+Native plugins run in a Bun worker with a sandbox preload (module allowlist,
+realm lockdown, no `Bun`/`fetch`/`WebSocket`/`eval`/`Function`), per-plugin
+memory limits (64 MB default, 25 ms monitor), a 512 MB host RSS backstop, and
+500 ms call deadlines; `history:*` and `net.fetch` remain refused by the broker.
+This is operational containment, not a kernel/VM security boundary.
+
+**Consumer Google/Gemini providers (`opencode-gemini-app`):** prompts and
+responses sent through a consumer Google/Gemini web/app OAuth session may be
+logged in the user's Google/Gemini activity or chat history depending on
+account settings, and are subject to consumer Google terms, rate limits, abuse
+enforcement, and account risk. The package is unofficial third-party code and
+may change or break. Do not route sensitive data through it unless you accept
+that risk.
+
+### Verified boundaries
+
+Repository tests cover unit/integration behavior (including race-detector runs
+for affected packages), Node/npm-free PATH execution with a private Bun, native
+sandbox escape/timeout/memory-limit tests, OpenCode explicit-trust/tarball
+safety/OAuth/transport/logout flows, and CLI/gateway-auth behavior. An opt-in
+offline container check audits the pinned `opencode-gemini-app@0.1.33` tarball
+and exercises install/trust/discovery/gateway registration/OAuth mechanics in a
+`--network none` container without a live login. Not verified or guaranteed:
+automatic background updates (none exist), strong untrusted-code isolation,
+full OpenCode ecosystem compatibility (only the supported OpenCode v1
+provider/auth subset is implemented), live consumer Google account longevity or
+ToS compliance, or blanket audits of third-party packages. See
+[docs/design/plugins.md](docs/design/plugins.md) for details.
+
 ## Control API
 
 `crabbrod` serves `/v1` on the Unix socket and on localhost TCP.
@@ -520,7 +636,9 @@ The native window has these pages:
   quota state, routes, and usage.
 - **Offload** — inspect offload rules, including read-only plan-managed entries, and manage the
   Claude Code proxy integration.
-- **Settings** — manage stored credentials used by the proxy and gateway.
+- **Settings** — manage stored credentials used by the proxy and gateway, and the unified
+  **Plugins** page for native plugins and trusted OpenCode-compatible provider packages (install,
+  trust confirmation, inspect, enable/disable, uninstall, OAuth login/logout, accounts).
 - **Trajectory** — the timeline tail, newest first; a step's request id opens it in Requests.
 - **Daemon** — status, the recording session, history, MITM, and the scope.
 
@@ -579,9 +697,11 @@ go run ./examples/ui-client
 | `internal/claudecfg` | Explicit Claude Code proxy install, update, and uninstall helpers |
 | `internal/mitm` | CA and client-facing TLS |
 | `internal/rule` | YAML pipelines, Goja `run` stages, rule files |
-| `internal/plugin` | Node plugin host |
+| `internal/bunruntime` | Private checksum-verified Bun runtime manager |
+| `internal/plugin` | Bun native plugin host and store |
+| `internal/opencodeprovider` | Trusted OpenCode v1 provider store, isolated Bun host, gateway modules |
 | `sdk/plugin` | TypeScript types for plugin authors |
-| `cmd/crabbro-plugin-host` | Node host entry |
+| `cmd/crabbro-plugin-host` | Bun plugin host entry |
 | `internal/decision` | Jev and OpenAI-compatible decision calls |
 | `internal/api` | `/v1` control API |
 | `internal/session` | Recording sessions and trajectory |
@@ -591,4 +711,4 @@ go run ./examples/ui-client
 | `docs/design/inspect.md` | Traffic sources, session scope, durable allow/deny |
 | `internal/inspect` | Attribution, scope matching, Linux process lookup |
 | `schemas/rule.v1.json` | Proposed JSON Schema for that format |
-| `docs/design/plugins.md` | Node plugin host: one process, a worker per active plugin |
+| `docs/design/plugins.md` | Native plugins, managed Bun runtime, trusted OpenCode provider packages, trust boundaries |

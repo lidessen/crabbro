@@ -37,7 +37,7 @@ Cross-references: [NETWORK_PIPELINE_DESIGN.md](./NETWORK_PIPELINE_DESIGN.md), [r
 
 ### Non-goals
 
-- OAuth login flows, cookie/browser session scraping, or client-fingerprint spoofing for consumer web subscriptions (Claude Pro/Max, ChatGPT Plus/Codex OAuth, Copilot) inside the core daemon.
+- OAuth login flows, cookie/browser session scraping, or client-fingerprint spoofing for consumer web subscriptions (Claude Pro/Max, ChatGPT Plus/Codex OAuth, Copilot) inside the core daemon. Consumer web/app integrations are only available through explicitly trusted OpenCode-compatible provider packages, which run in a separate Bun subprocess under the operator's trust decision; see [plugins.md](./plugins.md).
 - Automated rewriting of third-party CLI configuration files or macOS keychain entries.
 - Non-text media modalities (`/v1/audio/*`, `/v1/images/*`, `/v1/embeddings`, Realtime WebSocket API) in v1.
 - Evaluating YAML forward-proxy rules (`crabbro.rewrite-response-body`, Goja `run`) over gateway SSE streams.
@@ -47,7 +47,7 @@ Cross-references: [NETWORK_PIPELINE_DESIGN.md](./NETWORK_PIPELINE_DESIGN.md), [r
 
 ## 3. Prerequisite core refactoring in Crabbro
 
-Today `crabbrod` couples capture stores (`RingBuffer`, `BodyCache`, `EventHub`, `Sessions`, `History`) to `internal/proxy`, stores secrets inside `internal/plugin`, and hardcodes direct HTTP calls for `jev` and `openai` in `internal/decision`. Refactoring those four boundaries makes `ForwardProxy` and `Gateway` clean peers over one shared platform:
+At the start of this refactor, `crabbrod` coupled capture stores (`RingBuffer`, `BodyCache`, `EventHub`, `Sessions`, `History`) to `internal/proxy`, stored secrets inside `internal/plugin`, and hardcoded direct HTTP calls for `jev` and `openai` in `internal/decision`. Refactoring those four boundaries makes `ForwardProxy` and `Gateway` clean peers over one shared platform:
 
 ```text
                 ┌──────────────────────────────────────────┐
@@ -79,11 +79,11 @@ Today `crabbrod` couples capture stores (`RingBuffer`, `BodyCache`, `EventHub`, 
 
 ### 3.1 `internal/secret` (extracted from `internal/plugin`)
 
-Currently `internal/plugin/store.go` (line 228) and `internal/plugin/host.go` (lines 183–200) read credential files directly from `~/.crabbro/plugins/secrets/<ref>`, while `scrubAction` and `scrubMap` live inside `internal/plugin/host.go`.
+At the start of this refactor, `internal/plugin` read credential files directly from `~/.crabbro/plugins/secrets/<ref>`, while `scrubAction` and `scrubMap` lived inside `internal/plugin/host.go`.
 
 Extraction plan:
 - Move secret storage to `internal/secret.Store` rooted exclusively at `~/.crabbro/secrets/` (files mode `0600`, symlinks and path traversal rejected, valid ref pattern `^[a-z0-9][a-z0-9._-]{0,63}$`).
-- Update `internal/plugin` to depend directly on `*secret.Store`, dropping its old `~/.crabbro/plugins/secrets/` directory and local scrubbing helpers.
+- Update `internal/plugin` to depend directly on `*secret.Store`, dropping its old `~/.crabbro/plugins/secrets/` directory and local scrubbing helpers (now done: the plugin manager shares `~/.crabbro/secrets/`).
 - Provide `secret.Scrubber` helpers used by both `internal/plugin` and `internal/gateway`:
   - `ScrubHeaders(http.Header)` — strips `Authorization`, `x-api-key`, `x-goog-api-key`, `Proxy-Authorization`, and any configured `endpoint.authHeader`.
   - `ScrubURL(rawURL string) string` — strips sensitive query parameters (`key`, `api_key`, `access_token`), specifically preventing Gemini `?key=AIza...` parameters from entering `URL`, `OriginalURL`, `EffectiveURL`, logs, or `history.db`.
@@ -156,7 +156,7 @@ Unification plan:
 | Package | Owns | Must NOT own |
 |---|---|---|
 | `internal/secret` | `~/.crabbro/secrets/` `0600` file store, URL/header/text scrubbing | HTTP listeners, YAML config parsing |
-| `internal/gateway` | Listener (`:23881`), profile/path routing (`/p/{profile}/...`), `ExchangeSink` recording, lifecycle (`Start`/`Stop`) | Forward-proxy CONNECT/MITM, Goja/Node plugin evaluation |
+| `internal/gateway` | Listener (`:23881`), profile/path routing (`/p/{profile}/...`), `ExchangeSink` recording, lifecycle (`Start`/`Stop`) | Forward-proxy CONNECT/MITM, Goja rule / Bun native plugin evaluation, trusted OpenCode provider transport |
 | `internal/gateway/config` | Plan & route YAML loading, Draft 2020-12 schema validation, cross-file checks, `draft/validate/commit/discard`, immutable `Snapshot` | Live cooldowns, token counters, HTTP transport |
 | `internal/gateway/ir` | Canonical `GenRequest`, `GenResponse`, `StreamEvent`, `TokenUsage`, `DecisionRequest`, `DecisionResponse`, `DecisionIR -> GenIR` adapter | Wire JSON serialization or vendor HTTP headers |
 | `internal/gateway/codec` | 6 wire codecs (`openai-chat`, `openai-responses`, `anthropic`, `gemini`, `typesafe-jev`, `openai-decisions`): Fast Path `"model"` patcher + `UsageTap`, and Bridge Path `Decode`/`Encode`/stream state machines | Retry loops, plan selection, SQLite writes |
@@ -792,6 +792,7 @@ JSON output by default; `--pretty` for operator tables:
 - `crabbro secrets set <name>` (reads from stdin or `--from-env VAR`, never a plain CLI value flag in `ps`), `secrets list`, `secrets delete <name>`.
 - `crabbro gateway status`, `crabbro gateway plans`, `crabbro gateway routes`, `crabbro gateway usage [--window 5h|24h|7d]`, `crabbro gateway quotas refresh`, `crabbro gateway quotas reset <plan> [--scope <scope>] [--dry-run]`, `crabbro gateway cooldown-clear <plan>`, `crabbro gateway preview --protocol anthropic --model coding-main --tokens 42000`.
 - `crabbro config draft|validate|commit|discard --gateway-plan <id>` / `--gateway-route <id>`.
+- Trusted OpenCode-compatible providers integrate through the gateway provider registry: `crabbro opencode install <source> --trust`, `crabbro opencode list|inspect|enable|disable|uninstall|models|accounts`, and `crabbro gateway auth login|status|logout` for OAuth accounts. See [plugins.md](./plugins.md).
 - `crabbrod` startup flags: `--gateway-addr` (default `127.0.0.1:23881`, `"off"` disables), `--gateway-token`, `--gateway-capture` (`preview | metadata-only | off`, default `preview`), `--gateway-max-request-body` (default `32MiB`), `--gateway-usage-retention` (default `90d`).
 
 ### 9.3 Desktop UI (`cmd/crabbro-web`)
