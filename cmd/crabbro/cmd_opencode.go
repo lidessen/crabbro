@@ -13,6 +13,28 @@ import (
 	"github.com/lidessen/crabbro/pkg/api"
 )
 
+const (
+	openCodeAccessAccount = "Bound plan OAuth credentials in Crabbro secret store (1 plan = 1 account; no access to other plans or external configs)"
+	openCodeAccessRequest = "Full prompts, tool calls, and responses for requests routed to plans using this provider"
+	openCodeAccessNetwork = "Direct outbound network access from its dedicated trusted Bun subprocess (OAuth, usage, and upstream model requests)"
+)
+
+// writeOpenCodeAccessDisclosure prints the pre-install / pre-authorization
+// access disclosure for OpenCode compatible plugins.
+func writeOpenCodeAccessDisclosure(out io.Writer, heading string) error {
+	if _, err := fmt.Fprintln(out, heading); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "  Accounts/Credentials: %s\n", openCodeAccessAccount); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "  Request content: %s\n", openCodeAccessRequest); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(out, "  Network: %s\n", openCodeAccessNetwork)
+	return err
+}
+
 const openCodeUsage = `usage: crabbro opencode <install|list|inspect|enable|disable|uninstall|models|accounts>
 
 Commands:
@@ -81,17 +103,24 @@ func openCodeInstall(cfg *clientConfig, args []string, out io.Writer) error {
 	if helped, err := parseOpenCodeFlags(fs, usage, args, out); helped || err != nil {
 		return err
 	}
-	if fs.NArg() == 0 {
-		return errors.New(usage)
-	}
-	if !*trust {
-		return errors.New("refusing to install an OpenCode provider without --trust: provider packages run third-party OpenCode plugin code and may request OAuth access to your accounts; rerun with --trust only if you trust this source")
-	}
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
 		return errors.New(usage)
 	}
+	source := strings.TrimSpace(fs.Arg(0))
+	heading := fmt.Sprintf("Access disclosure before installing OpenCode compatible plugin %q:", source)
+	if !*trust {
+		_ = writeOpenCodeAccessDisclosure(out, heading)
+		return errors.New("refusing to install an OpenCode provider without --trust: provider packages run third-party OpenCode plugin code and may request OAuth access to your accounts; rerun with --trust only if you trust this source")
+	}
+	if *pretty {
+		if err := writeOpenCodeAccessDisclosure(out, heading); err != nil {
+			return err
+		}
+	} else {
+		_ = writeOpenCodeAccessDisclosure(os.Stderr, heading)
+	}
 	provider, err := cfg.apiClient().InstallOpenCodeProvider(context.Background(), api.OpenCodeInstallRequest{
-		Source: strings.TrimSpace(fs.Arg(0)),
+		Source: source,
 		Trust:  *trust,
 		Enable: enable,
 	})

@@ -3,10 +3,12 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/internal/shared"
+	wire "github.com/lidessen/crabbro/pkg/api"
 )
 
 func (s *Server) handlePluginHost(w http.ResponseWriter, r *http.Request) {
@@ -17,14 +19,72 @@ func (s *Server) handlePluginHost(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.Plugins.Status())
 }
 
+func (s *Server) handleUnifiedPlugins(w http.ResponseWriter, r *http.Request) {
+	filter, err := wire.NormalizeInterfaceFilter(r.URL.Query().Get("interface"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, err.Error())
+		return
+	}
+	nativeAvailable := s.Plugins != nil
+	openCodeAvailable := s.OpenCode != nil
+	openCodeStatus := "unavailable"
+	if openCodeAvailable {
+		openCodeStatus = "available"
+	}
+	nativePlugins := []wire.Plugin{}
+	if nativeAvailable {
+		if listed := s.Plugins.List(); listed != nil {
+			nativePlugins = listed
+		}
+	}
+	resp := wire.UnifiedPluginsResponse{
+		Plugins:           []wire.Plugin{},
+		Items:             []wire.UnifiedPluginJSON{},
+		InterfaceFilter:   filter,
+		NativeAvailable:   nativeAvailable,
+		OpenCodeAvailable: openCodeAvailable,
+		OpenCodeStatus:    openCodeStatus,
+	}
+	if filter != wire.PluginInterfaceOpenCode {
+		resp.Plugins = nativePlugins
+	}
+	items := make([]wire.UnifiedPluginJSON, 0, len(nativePlugins))
+	if filter != wire.PluginInterfaceOpenCode && nativeAvailable {
+		for _, p := range nativePlugins {
+			items = append(items, wire.BuildNativeUnifiedPlugin(p))
+		}
+	}
+	if filter != wire.PluginInterfaceNative && openCodeAvailable {
+		for _, p := range s.OpenCode.List() {
+			items = append(items, wire.BuildOpenCodeUnifiedPlugin(normalizeOpenCodeProvider(p)))
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Name != items[j].Name {
+			return items[i].Name < items[j].Name
+		}
+		return items[i].Key < items[j].Key
+	})
+	if len(items) > 0 {
+		resp.Items = items
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		if s.Plugins == nil && s.OpenCode == nil {
+			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "plugins are not configured")
+			return
+		}
+		s.handleUnifiedPlugins(w, r)
+		return
+	}
 	if s.Plugins == nil {
 		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "plugins are not configured")
 		return
 	}
 	switch r.Method {
-	case http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{"plugins": s.Plugins.List()})
 	case http.MethodPost:
 		var body struct {
 			Path   string `json:"path"`

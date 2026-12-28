@@ -33,7 +33,7 @@ var gatewayAuthRequest = doRequest
 var gatewayAuthOpenBrowser = openGatewayAuthBrowser
 
 const gatewayAuthUsage = "usage: crabbro gateway auth <providers|login|status|logout>"
-const gatewayAuthLoginUsage = "login [provider-or-plan] [--method <oauth|api-key>] [--plan <plan-id>] [--stdin] [--no-browser] [--pretty]"
+const gatewayAuthLoginUsage = "login [provider-or-plan] [--method <oauth|api-key>] [--plan <plan-id>] [--stdin] [--no-browser] [--pretty] [--yes]"
 const gatewayAuthLoginFullUsage = "usage: crabbro gateway auth " + gatewayAuthLoginUsage
 const gatewayAuthSessionSaved = "Gateway authentication session saved."
 
@@ -56,13 +56,10 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		planID := fs.String("plan", "", "Plan ID for a provider")
 		stdin := fs.Bool("stdin", false, "Read API key from standard input")
 		pretty := fs.Bool("pretty", false, "Human-readable output")
+		yes := fs.Bool("yes", false, "Confirm access disclosure without prompting")
 		fs.SetOutput(io.Discard)
 		// The public syntax permits flags on either side of the plan ID.
-		loginArgs := args[1:]
-		if len(loginArgs) > 0 && len(loginArgs[0]) > 0 && loginArgs[0][0] != '-' {
-			loginArgs = append(append([]string{}, loginArgs[1:]...), loginArgs[0])
-		}
-		if err := fs.Parse(loginArgs); err != nil {
+		if err := fs.Parse(reorderFlags(fs, args[1:])); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				fmt.Println(gatewayAuthLoginFullUsage)
 				return nil
@@ -96,7 +93,7 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		if target := fs.Arg(0); target != "" {
-			if handled, err := gatewayAuthOpenCodeLogin(ctx, cfg, target, *planID, authKind, *noBrowser, *pretty, os.Stdin, os.Stdout); handled {
+			if handled, err := gatewayAuthOpenCodeLogin(ctx, cfg, target, *planID, authKind, *noBrowser, *pretty, os.Stdin, os.Stdout, *yes); handled {
 				return err
 			}
 		}
@@ -579,10 +576,24 @@ func openCodeServiceUnavailable(err error) bool {
 		errors.Is(err, net.ErrClosed)
 }
 
+// gatewayAuthInteractiveConfirmation reports whether stdin is safe to prompt
+// for a blocking confirmation. Tests and non-TTY pipes never prompt.
+func gatewayAuthInteractiveConfirmation(input io.Reader) bool {
+	if !gatewayAuthIsTerminal(input) {
+		return false
+	}
+	file, ok := input.(*os.File)
+	if !ok || file == nil {
+		return false
+	}
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
 // gatewayAuthOpenCodeLogin runs the OpenCode OAuth flow when target names an
 // installed trusted OpenCode provider. It returns handled=false when the target
 // should fall through to the existing gateway provider/plan login flow.
-func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, planID string, method provider.AuthKind, noBrowser, pretty bool, input io.Reader, out io.Writer) (bool, error) {
+func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, planID string, method provider.AuthKind, noBrowser, pretty bool, input io.Reader, out io.Writer, yes ...bool) (bool, error) {
 	if target == "" || !openCodeControlAPIConfigured(cfg) {
 		return false, nil
 	}
@@ -613,6 +624,60 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 	if providerKey == "" {
 		return true, errors.New("OpenCode provider has no id")
 	}
+	assumeYes := len(yes) > 0 && yes[0]
+	firstAuthorization := true
+	accountCtx, cancelAccounts := context.WithTimeout(ctx, 2*time.Second)
+	accounts, accountsErr := api.ListOpenCodeAccounts(accountCtx)
+	cancelAccounts()
+	if accountsErr == nil {
+		providerID := ocp.ProviderID
+		if providerID == "" {
+			providerID = providerKey
+		}
+		for _, acct := range accounts {
+			if !acct.SignedIn {
+				continue
+			}
+			if planID != "" {
+				if acct.PlanID == planID {
+					firstAuthorization = false
+					break
+				}
+				continue
+			}
+			if acct.ProviderID == "" || acct.ProviderID == providerID || acct.ProviderID == ocp.ID || acct.ProviderID == providerKey || acct.ProviderID == ocp.PackageName {
+				firstAuthorization = false
+				break
+			}
+		}
+	}
+	displayName := ocp.DisplayName
+	if displayName == "" {
+		displayName = ocp.ProviderID
+	}
+	if displayName == "" {
+		displayName = providerKey
+	}
+	planLabel := planID
+	if planLabel == "" {
+		planLabel = "(auto)"
+	}
+	if err := writeOpenCodeAccessDisclosure(out, fmt.Sprintf("Access disclosure before authorizing %s for plan %s:", displayName, planLabel)); err != nil {
+		return true, err
+	}
+	if firstAuthorization && !assumeYes && gatewayAuthInteractiveConfirmation(input) {
+		if _, err := fmt.Fprint(out, "Continue with authorization? [y/N] "); err != nil {
+			return true, err
+		}
+		line, readErr := readGatewayAuthLine(input, 16)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return true, errors.New("read authorization confirmation failed")
+		}
+		answer := strings.ToLower(strings.TrimSpace(string(line)))
+		if answer != "y" && answer != "yes" {
+			return true, errors.New("OpenCode authorization canceled before confirmation")
+		}
+	}
 	startResp, err := api.StartOpenCodeAuth(ctx, providerKey, wireapi.OpenCodeAuthStartRequest{
 		PlanID:      planID,
 		MethodIndex: selectOpenCodeAuthMethod(ocp.AuthMethods, noBrowser),
@@ -626,13 +691,6 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 			cancelOpenCodeAuth(api, providerKey, startResp.SessionID)
 		}
 	}()
-	displayName := ocp.DisplayName
-	if displayName == "" {
-		displayName = ocp.ProviderID
-	}
-	if displayName == "" {
-		displayName = providerKey
-	}
 	if startResp.URL != "" {
 		if _, err := fmt.Fprintf(out, "Open this URL to authorize %s:\n%s\n", displayName, startResp.URL); err != nil {
 			return true, err
