@@ -39,12 +39,15 @@ func TestEnsureIgnoresZipSlipEntries(t *testing.T) {
 	if string(content) != string(script) {
 		t.Fatal("extracted binary does not match the safe archive entry")
 	}
+	installDir := filepath.Dir(path)
 	possibleEscapes := []string{
 		filepath.Join(base, evilName),
 		filepath.Join(filepath.Dir(base), evilName),
 		filepath.Join(root, evilName),
 		filepath.Join(root, "versions", version, evilName),
 		filepath.Join(root, "versions", version, target.Target, evilName),
+		filepath.Join(installDir, evilName),
+		filepath.Join(filepath.Dir(installDir), evilName),
 		filepath.Join(root, "versions", evilName),
 	}
 	for _, candidate := range possibleEscapes {

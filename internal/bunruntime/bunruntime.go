@@ -96,7 +96,11 @@ func Ensure(ctx context.Context) (string, error) {
 
 // Ensure returns a runnable managed Bun path for this manager.
 func (m *Manager) Ensure(ctx context.Context) (string, error) {
-	if override, ok := bunOverride(); ok {
+	override, set, err := bunOverride()
+	if err != nil {
+		return "", err
+	}
+	if set {
 		return validateOverride(override)
 	}
 	spec, err := m.specFor(m.opts.Version, m.opts.SHA256, "")
@@ -155,9 +159,9 @@ func (m *Manager) ensureLocked(ctx context.Context, root string, spec candidateS
 	}
 	state.LastError = cause.Error()
 	state.UpdatedAt = time.Now().UTC()
-	// Availability is the priority here: the fallback binary is already known
-	// to be runnable even if persisting the diagnostic state fails.
-	_ = writeStateAtomic(statePath, state)
+	if saveErr := writeStateAtomic(statePath, state); saveErr != nil {
+		return "", errors.Join(cause, fmt.Errorf("persist Bun runtime fallback state: %w", saveErr))
+	}
 	return fallback.Path, nil
 }
 

@@ -22,10 +22,6 @@ func newVersionedServer(t *testing.T, target platformTarget, specs map[string]bo
 	return newArchiveServer(t, files), shas
 }
 
-func versionBinaryPath(root, version string, target platformTarget) string {
-	return filepath.Join(root, "versions", version, target.Target, target.BinaryName)
-}
-
 func TestUpdateTrialFailureKeepsPreviousActive(t *testing.T) {
 	requireUnixFake(t)
 	setupCleanEnv(t)
@@ -41,7 +37,7 @@ func TestUpdateTrialFailureKeepsPreviousActive(t *testing.T) {
 		t.Fatalf("initial Update(v1): %v", err)
 	}
 	v1Path := first.Current.Path
-	if v1Path != versionBinaryPath(root, v1, target) {
+	if v1Path != expectedInstallPath(root, v1, shas[v1], target) {
 		t.Fatalf("v1 path = %q", v1Path)
 	}
 
@@ -71,7 +67,7 @@ func TestUpdateTrialFailureKeepsPreviousActive(t *testing.T) {
 	if _, err := os.Stat(v1Path); err != nil {
 		t.Fatalf("previous active binary disappeared: %v", err)
 	}
-	v2Path := versionBinaryPath(root, v2, target)
+	v2Path := expectedInstallPath(root, v2, shas[v2], target)
 	if _, err := os.Stat(v2Path); !os.IsNotExist(err) {
 		t.Fatalf("failed candidate binary still exists: %v", err)
 	}
@@ -120,7 +116,7 @@ func TestEnsureUpgradeFailuresFallBackToPrevious(t *testing.T) {
 		if !strings.Contains(state.LastError, "simulated trial failure") {
 			t.Fatalf("LastError = %q, want trial failure", state.LastError)
 		}
-		if _, err := os.Stat(versionBinaryPath(root, v2, target)); !os.IsNotExist(err) {
+		if _, err := os.Stat(expectedInstallPath(root, v2, shas[v2], target)); !os.IsNotExist(err) {
 			t.Fatalf("failed v2 candidate was not removed: %v", err)
 		}
 	})
@@ -178,7 +174,7 @@ func TestEnsurePromotesPreviousWhenCurrentMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Update(v2): %v", err)
 	}
-	v1Path := versionBinaryPath(root, v1, target)
+	v1Path := expectedInstallPath(root, v1, shas[v1], target)
 	v2Path := state.Current.Path
 	if state.Previous == nil || state.Previous.Version != v1 {
 		t.Fatalf("Previous = %+v, want v1", state.Previous)

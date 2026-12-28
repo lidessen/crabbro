@@ -53,6 +53,15 @@ func archiveRequestPath(version, archive string) string {
 	return "/bun-v" + version + "/" + archive
 }
 
+func expectedInstallPath(root, version, sha string, target platformTarget) string {
+	return installPath(root, candidateSpec{
+		Version:    version,
+		Target:     target.Target,
+		SHA256:     sha,
+		BinaryName: target.BinaryName,
+	})
+}
+
 func fakeBunScript(version string, failEval bool) []byte {
 	eval := fmt.Sprintf("printf '%s\\n' '{\"version\":\"%s\"}'", "%s", version)
 	exitCode := 0
@@ -292,7 +301,7 @@ func countMatchingFiles(t *testing.T, root string, match func(path string, entry
 
 func findLeftoverTempFiles(t *testing.T, root string) []string {
 	t.Helper()
-	return countMatchingFiles(t, root, func(path string, entry os.DirEntry) bool {
-		return strings.HasSuffix(entry.Name(), ".part") || strings.HasSuffix(entry.Name(), ".tmp")
+	return countMatchingFiles(t, root, func(_ string, entry os.DirEntry) bool {
+		return isOwnedTempFile(entry.Name())
 	})
 }

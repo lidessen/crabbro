@@ -60,6 +60,7 @@ func TestEnsureInvalidCRABBROBunOverrideRejected(t *testing.T) {
 		{name: "missing", value: missing, substr: "does not exist"},
 		{name: "directory", value: dir, substr: "directory"},
 		{name: "non-executable", value: nonExec, substr: "not executable"},
+		{name: "whitespace", value: " \t  ", substr: "whitespace"},
 	}
 	if !requireUnixPerms() {
 		cases = cases[:2]
@@ -90,19 +91,30 @@ func TestInvalidOverrideNeverFallsBackToDownload(t *testing.T) {
 	srv := newArchiveServer(t, map[string][]byte{
 		archiveRequestPath(version, target.Archive): data,
 	})
-	root := filepath.Join(t.TempDir(), "managed")
-	t.Setenv("CRABBRO_BUN", filepath.Join(t.TempDir(), "does-not-exist"))
-	m := NewManager(Options{Dir: root, BaseURL: srv.URL, Version: version, SHA256: sha})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	path, err := m.Ensure(ctx)
-	if err == nil || path != "" {
-		t.Fatalf("Ensure with invalid override = %q, %v; want error", path, err)
+	cases := map[string]string{
+		"missing":    filepath.Join(t.TempDir(), "does-not-exist"),
+		"whitespace": " \t ",
 	}
-	if srv.TotalHits() != 0 {
-		t.Fatalf("invalid override triggered %d download requests, want 0", srv.TotalHits())
-	}
-	if _, statErr := os.Stat(root); !os.IsNotExist(statErr) {
-		t.Fatalf("invalid override created managed root: %v", statErr)
+	for name, override := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CRABBRO_BUN", override)
+			root := filepath.Join(t.TempDir(), "managed")
+			m := NewManager(Options{Dir: root, BaseURL: srv.URL, Version: version, SHA256: sha})
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			path, err := m.Ensure(ctx)
+			if err == nil || path != "" {
+				t.Fatalf("Ensure with invalid override = %q, %v; want error", path, err)
+			}
+			if name == "whitespace" && !strings.Contains(err.Error(), "whitespace") {
+				t.Fatalf("whitespace override error = %v", err)
+			}
+			if srv.TotalHits() != 0 {
+				t.Fatalf("invalid override triggered %d download requests, want 0", srv.TotalHits())
+			}
+			if _, statErr := os.Stat(root); !os.IsNotExist(statErr) {
+				t.Fatalf("invalid override created managed root: %v", statErr)
+			}
+		})
 	}
 }

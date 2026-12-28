@@ -31,6 +31,9 @@ func (m *Manager) installLocked(ctx context.Context, root string, state State, s
 		pruneEmptyDirs(destDir, versionsDir)
 		return state, fmt.Errorf("extract Bun %s: %w", spec.Version, err)
 	}
+	// The archive is no longer needed once the binary is staged; remove it
+	// before the trial run so failures cannot leave a large temp archive.
+	_ = os.Remove(archivePath)
 	partPending := true
 	defer func() {
 		if partPending {
@@ -100,12 +103,11 @@ func stageBinary(archivePath, dest, binaryName string) (string, error) {
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return "", fmt.Errorf("create Bun version directory %s: %w", destDir, err)
 	}
-	part := dest + ".part"
-	_ = os.Remove(part)
-	f, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+	f, err := os.CreateTemp(destDir, ".crabbro-bun-stage-*.part")
 	if err != nil {
-		return "", fmt.Errorf("create Bun binary staging file %s: %w", part, err)
+		return "", fmt.Errorf("create Bun binary staging file in %s: %w", destDir, err)
 	}
+	part := f.Name()
 	ok := false
 	defer func() {
 		if !ok {

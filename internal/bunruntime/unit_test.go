@@ -130,6 +130,43 @@ func TestValidateVersion(t *testing.T) {
 	}
 }
 
+func TestWindowsExecutableExtensionValidation(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"bun.exe", "bun.EXE", "bun.cmd", "bun.bat", "bun.com"} {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, []byte("binary"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := validateExecutablePathFor("windows", file, "CRABBRO_BUN", ""); err != nil {
+			t.Errorf("validateExecutablePathFor windows accepted extension %s with error: %v", name, err)
+		}
+	}
+	txt := filepath.Join(dir, "bun.txt")
+	if err := os.WriteFile(txt, []byte("text"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateExecutablePathFor("windows", txt, "CRABBRO_BUN", ".COM;.EXE;.BAT;.CMD"); err == nil ||
+		!strings.Contains(err.Error(), "not executable") {
+		t.Fatalf("validateExecutablePathFor windows accepted bun.txt: %v", err)
+	}
+	ps1 := filepath.Join(dir, "bun.ps1")
+	if err := os.WriteFile(ps1, []byte("script"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateExecutablePathFor("windows", ps1, "CRABBRO_BUN", ""); err == nil {
+		t.Fatal("validateExecutablePathFor windows accepted .ps1 without PATHEXT")
+	}
+	if err := validateExecutablePathFor("windows", ps1, "CRABBRO_BUN", ".COM;.EXE;.PS1"); err != nil {
+		t.Fatalf("validateExecutablePathFor windows rejected PATHEXT extension: %v", err)
+	}
+	if err := validateExecutablePathFor("windows", filepath.Join(dir, "missing.exe"), "CRABBRO_BUN", ""); err == nil {
+		t.Fatal("validateExecutablePathFor windows accepted missing file")
+	}
+	if err := validateExecutablePathFor("windows", dir, "CRABBRO_BUN", ""); err == nil {
+		t.Fatal("validateExecutablePathFor windows accepted directory")
+	}
+}
+
 func TestOverrideValidation(t *testing.T) {
 	requireUnixFake(t)
 	dir := t.TempDir()
@@ -235,15 +272,68 @@ func TestSafeZipEntryName(t *testing.T) {
 	}
 }
 
-func TestHasTempSuffix(t *testing.T) {
-	for _, name := range []string{"x.part", "x.tmp", "state.json.tmp"} {
-		if !hasTempSuffix(name) {
-			t.Errorf("hasTempSuffix(%q) = false, want true", name)
+func TestIsOwnedTempFile(t *testing.T) {
+	for _, name := range []string{
+		".crabbro-bun-download-123.part",
+		".crabbro-bun-state-456.tmp",
+		".crabbro-bun-stage-789.part",
+		"current.json.crabbro-tmp-abc",
+	} {
+		if !isOwnedTempFile(name) {
+			t.Errorf("isOwnedTempFile(%q) = false, want true", name)
 		}
 	}
-	for _, name := range []string{"part", "tmp", "x.parts", "bun"} {
-		if hasTempSuffix(name) {
-			t.Errorf("hasTempSuffix(%q) = true, want false", name)
+	for _, name := range []string{
+		"foo.part",
+		"bar.tmp",
+		"state.json.tmp",
+		".crabbro-bun-notes.txt",
+		".crabbro-bun-",
+		"current.json",
+		"bun",
+	} {
+		if isOwnedTempFile(name) {
+			t.Errorf("isOwnedTempFile(%q) = true, want false", name)
+		}
+	}
+}
+
+func TestCleanupStaleOnlyRemovesCrabbroOwnedTemps(t *testing.T) {
+	root := t.TempDir()
+	versionsDir := filepath.Join(root, "versions", "1.5.0", "darwin-aarch64", "abcdef0123456789")
+	if err := os.MkdirAll(versionsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	owned := []string{
+		filepath.Join(root, ".crabbro-bun-download-a.part"),
+		filepath.Join(root, ".crabbro-bun-state-b.tmp"),
+		filepath.Join(root, "current.json.crabbro-tmp-c"),
+		filepath.Join(versionsDir, ".crabbro-bun-stage-d.part"),
+		filepath.Join(versionsDir, ".crabbro-bun-state-e.tmp"),
+	}
+	unrelated := []string{
+		filepath.Join(root, "foo.part"),
+		filepath.Join(root, "bar.tmp"),
+		filepath.Join(root, "versions", "foo.part"),
+		filepath.Join(versionsDir, "foo.part"),
+		filepath.Join(versionsDir, "bar.tmp"),
+	}
+	for _, path := range append(append([]string{}, owned...), unrelated...) {
+		if err := os.WriteFile(path, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cleanupStale(root); err != nil {
+		t.Fatalf("cleanupStale: %v", err)
+	}
+	for _, path := range owned {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("owned temp file %s was not removed: %v", path, err)
+		}
+	}
+	for _, path := range unrelated {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("unrelated file %s was removed or changed: %v", path, err)
 		}
 	}
 }

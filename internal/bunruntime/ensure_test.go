@@ -29,13 +29,19 @@ func TestEnsureInstallIdempotentAndCleansStaleFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	staleFiles := []string{
-		filepath.Join(root, "stale.part"),
-		filepath.Join(root, "stale.tmp"),
-		filepath.Join(root, "versions", "old", "candidate.part"),
-		filepath.Join(root, "versions", "old", "state.tmp"),
+		filepath.Join(root, ".crabbro-bun-download-stale.part"),
+		filepath.Join(root, ".crabbro-bun-state-stale.tmp"),
+		filepath.Join(root, "versions", "old", ".crabbro-bun-stage-candidate.part"),
+		filepath.Join(root, "versions", "old", ".crabbro-bun-state-stale.tmp"),
 	}
-	for _, stale := range staleFiles {
-		if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
+	unrelatedFiles := []string{
+		filepath.Join(root, "foo.part"),
+		filepath.Join(root, "bar.tmp"),
+		filepath.Join(root, "versions", "old", "foo.part"),
+		filepath.Join(root, "versions", "old", "bar.tmp"),
+	}
+	for _, file := range append(append([]string{}, staleFiles...), unrelatedFiles...) {
+		if err := os.WriteFile(file, []byte("data"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -45,7 +51,7 @@ func TestEnsureInstallIdempotentAndCleansStaleFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	want := filepath.Join(root, "versions", version, target.Target, target.BinaryName)
+	want := expectedInstallPath(root, version, sha, target)
 	if got != want {
 		t.Fatalf("Ensure path = %q, want %q", got, want)
 	}
@@ -73,6 +79,11 @@ func TestEnsureInstallIdempotentAndCleansStaleFiles(t *testing.T) {
 	for _, stale := range staleFiles {
 		if _, err := os.Stat(stale); !os.IsNotExist(err) {
 			t.Fatalf("stale file %s was not removed: %v", stale, err)
+		}
+	}
+	for _, unrelated := range unrelatedFiles {
+		if _, err := os.Stat(unrelated); err != nil {
+			t.Fatalf("unrelated file %s was removed: %v", unrelated, err)
 		}
 	}
 	if leftovers := findLeftoverTempFiles(t, root); len(leftovers) != 0 {
@@ -165,7 +176,7 @@ func TestEnsureConcurrentSingleFlight(t *testing.T) {
 	wg.Wait()
 	close(results)
 
-	want := filepath.Join(root, "versions", version, target.Target, target.BinaryName)
+	want := expectedInstallPath(root, version, sha, target)
 	for res := range results {
 		if res.err != nil {
 			t.Fatalf("concurrent Ensure: %v", res.err)
@@ -226,7 +237,7 @@ func TestEnsureWaitsForExternalFileLock(t *testing.T) {
 		if res.err != nil {
 			t.Fatalf("Ensure after releasing file lock: %v", res.err)
 		}
-		want := filepath.Join(root, "versions", version, target.Target, target.BinaryName)
+		want := expectedInstallPath(root, version, sha, target)
 		if res.path != want {
 			t.Fatalf("Ensure path after lock = %q, want %q", res.path, want)
 		}

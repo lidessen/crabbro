@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -108,12 +109,16 @@ func isMuslInterpreter(interpreter string) bool {
 	return strings.Contains(filepath.Base(interpreter), "musl")
 }
 
-func bunOverride() (string, bool) {
-	value := strings.TrimSpace(os.Getenv("CRABBRO_BUN"))
-	if value == "" {
-		return "", false
+func bunOverride() (string, bool, error) {
+	raw, ok := os.LookupEnv("CRABBRO_BUN")
+	if !ok || raw == "" {
+		return "", false, nil
 	}
-	return value, true
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", false, fmt.Errorf("CRABBRO_BUN is set to whitespace only; provide a path to an executable Bun binary or unset it")
+	}
+	return value, true, nil
 }
 
 func validateOverride(value string) (string, error) {
@@ -139,6 +144,10 @@ func isExecutableFile(path string) error {
 }
 
 func validateExecutablePath(path, label string) error {
+	return validateExecutablePathFor(runtime.GOOS, path, label, os.Getenv("PATHEXT"))
+}
+
+func validateExecutablePathFor(goos, path, label, pathext string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -152,8 +161,38 @@ func validateExecutablePath(path, label string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s %s is not a regular file", label, path)
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+	if goos == "windows" {
+		if !isWindowsExecutableName(path, pathext) {
+			return fmt.Errorf("%s %s is not executable: expected a Windows executable extension (.exe, .cmd, .bat, .com, or PATHEXT)", label, path)
+		}
+		return nil
+	}
+	if info.Mode().Perm()&0o111 == 0 {
 		return fmt.Errorf("%s %s is not executable (mode %o)", label, path, info.Mode().Perm())
 	}
 	return nil
+}
+
+func isWindowsExecutableName(name, pathext string) bool {
+	ext := strings.ToLower(path.Ext(strings.ReplaceAll(name, "\\", "/")))
+	if ext == "" {
+		return false
+	}
+	switch ext {
+	case ".exe", ".cmd", ".bat", ".com":
+		return true
+	}
+	for _, candidate := range strings.Split(pathext, ";") {
+		candidate = strings.TrimSpace(strings.ToLower(candidate))
+		if candidate == "" {
+			continue
+		}
+		if !strings.HasPrefix(candidate, ".") {
+			candidate = "." + candidate
+		}
+		if ext == candidate {
+			return true
+		}
+	}
+	return false
 }

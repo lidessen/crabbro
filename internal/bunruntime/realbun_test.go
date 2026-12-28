@@ -74,7 +74,7 @@ func TestRealBunIsolatedEnsureUpdateAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ensure real Bun v1: %v", err)
 	}
-	if path1 != versionBinaryPath(root, v1, target) {
+	if path1 != expectedInstallPath(root, v1, sha, target) {
 		t.Fatalf("real Bun v1 path = %q", path1)
 	}
 	assertRunsRealBun(t, path1, realVersion)
@@ -111,7 +111,7 @@ func TestRealBunIsolatedEnsureUpdateAndRollback(t *testing.T) {
 	if !strings.Contains(state.LastError, injectedFailure.Error()) {
 		t.Fatalf("real Bun fallback LastError = %q", state.LastError)
 	}
-	if _, err := os.Stat(versionBinaryPath(root, v2, target)); !os.IsNotExist(err) {
+	if _, err := os.Stat(expectedInstallPath(root, v2, sha, target)); !os.IsNotExist(err) {
 		t.Fatalf("failed real Bun v2 candidate remains: %v", err)
 	}
 
@@ -126,7 +126,7 @@ func TestRealBunIsolatedEnsureUpdateAndRollback(t *testing.T) {
 	if state.LastError == "" {
 		t.Fatal("real Bun failing Update did not record LastError")
 	}
-	if _, err := os.Stat(versionBinaryPath(root, v2, target)); !os.IsNotExist(err) {
+	if _, err := os.Stat(expectedInstallPath(root, v2, sha, target)); !os.IsNotExist(err) {
 		t.Fatalf("failed real Bun v2 candidate remains after Update: %v", err)
 	}
 	assertRunsRealBun(t, path1, realVersion)
@@ -136,7 +136,7 @@ func TestRealBunIsolatedEnsureUpdateAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("real Bun successful Update: %v", err)
 	}
-	path2 := versionBinaryPath(root, v2, target)
+	path2 := expectedInstallPath(root, v2, sha, target)
 	if state.Current == nil || state.Current.Version != v2 || state.Current.Path != path2 {
 		t.Fatalf("real Bun Update current = %+v, want v2", state.Current)
 	}

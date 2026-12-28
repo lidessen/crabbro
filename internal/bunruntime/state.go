@@ -37,7 +37,7 @@ func writeStateAtomic(path string, state State) error {
 	}
 	data = append(data, '\n')
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".current-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".crabbro-bun-state-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temporary Bun runtime state: %w", err)
 	}
@@ -72,7 +72,17 @@ func writeStateAtomic(path string, state State) error {
 }
 
 func installPath(root string, spec candidateSpec) string {
-	return filepath.Join(root, "versions", spec.Version, spec.Target, spec.BinaryName)
+	return filepath.Join(root, "versions", spec.Version, spec.Target, digestKey(spec.SHA256), spec.BinaryName)
+}
+
+// digestKey scopes a binary path to its verified archive digest so a re-install
+// with different contents can never overwrite an active binary in place.
+func digestKey(sha string) string {
+	sha = strings.ToLower(strings.TrimSpace(sha))
+	if len(sha) > 16 {
+		return sha[:16]
+	}
+	return sha
 }
 
 func matchesInstallation(inst *Installation, spec candidateSpec, dest string) bool {
@@ -100,31 +110,54 @@ func sameInstall(a, b *Installation) bool {
 
 func cleanupStale(root string) error {
 	var firstErr error
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+	removeOwned := func(path string) {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = fmt.Errorf("remove stale Bun runtime file %s: %w", path, err)
+		}
+	}
+
+	entries, err := os.ReadDir(root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+		firstErr = fmt.Errorf("scan Bun runtime directory %s: %w", root, err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && isOwnedTempFile(entry.Name()) {
+			removeOwned(filepath.Join(root, entry.Name()))
+		}
+	}
+
+	versions := filepath.Join(root, "versions")
+	err = filepath.WalkDir(versions, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
 			if firstErr == nil {
-				firstErr = fmt.Errorf("scan Bun runtime directory %s: %w", root, walkErr)
+				firstErr = fmt.Errorf("scan Bun runtime directory %s: %w", versions, walkErr)
 			}
 			return nil
 		}
 		if entry.IsDir() {
 			return nil
 		}
-		name := entry.Name()
-		if !hasTempSuffix(name) {
-			return nil
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
-			firstErr = fmt.Errorf("remove stale Bun runtime file %s: %w", path, err)
+		if isOwnedTempFile(entry.Name()) {
+			removeOwned(path)
 		}
 		return nil
 	})
-	if err != nil && firstErr == nil {
-		firstErr = fmt.Errorf("scan Bun runtime directory %s: %w", root, err)
+	if err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+		firstErr = fmt.Errorf("scan Bun runtime directory %s: %w", versions, err)
 	}
 	return firstErr
 }
 
-func hasTempSuffix(name string) bool {
+// isOwnedTempFile recognizes only Crabbro's uniquely prefixed temporary files.
+func isOwnedTempFile(name string) bool {
+	if strings.HasPrefix(name, "current.json.crabbro-tmp-") {
+		return true
+	}
+	if !strings.HasPrefix(name, ".crabbro-bun-") {
+		return false
+	}
 	return strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".tmp")
 }
