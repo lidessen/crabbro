@@ -1,0 +1,130 @@
+package bunruntime
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const stateFileName = "current.json"
+
+func stateFile(root string) string {
+	return filepath.Join(root, stateFileName)
+}
+
+func loadState(path string) (State, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return State{}, nil
+	}
+	if err != nil {
+		return State{}, fmt.Errorf("read Bun runtime state %s: %w", path, err)
+	}
+	var state State
+	if err := json.Unmarshal(data, &state); err != nil {
+		return State{}, fmt.Errorf("parse Bun runtime state %s: %w", path, err)
+	}
+	return state, nil
+}
+
+func writeStateAtomic(path string, state State) error {
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".current-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temporary Bun runtime state: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temporary Bun runtime state: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temporary Bun runtime state: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("fsync temporary Bun runtime state: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temporary Bun runtime state: %w", err)
+	}
+	if err := replaceFile(tmpName, path); err != nil {
+		return fmt.Errorf("replace Bun runtime state: %w", err)
+	}
+	cleanup = false
+	_ = syncDir(dir)
+	return nil
+}
+
+func installPath(root string, spec candidateSpec) string {
+	return filepath.Join(root, "versions", spec.Version, spec.Target, spec.BinaryName)
+}
+
+func matchesInstallation(inst *Installation, spec candidateSpec, dest string) bool {
+	if inst == nil {
+		return false
+	}
+	if inst.Version != spec.Version || inst.Target != spec.Target {
+		return false
+	}
+	if filepath.Clean(inst.Path) != filepath.Clean(dest) {
+		return false
+	}
+	if inst.SHA256 != "" && !equalDigest(inst.SHA256, spec.SHA256) {
+		return false
+	}
+	return true
+}
+
+func sameInstall(a, b *Installation) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Version == b.Version && a.Target == b.Target && filepath.Clean(a.Path) == filepath.Clean(b.Path)
+}
+
+func cleanupStale(root string) error {
+	var firstErr error
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("scan Bun runtime directory %s: %w", root, walkErr)
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		name := entry.Name()
+		if !hasTempSuffix(name) {
+			return nil
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = fmt.Errorf("remove stale Bun runtime file %s: %w", path, err)
+		}
+		return nil
+	})
+	if err != nil && firstErr == nil {
+		firstErr = fmt.Errorf("scan Bun runtime directory %s: %w", root, err)
+	}
+	return firstErr
+}
+
+func hasTempSuffix(name string) bool {
+	return strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".tmp")
+}
