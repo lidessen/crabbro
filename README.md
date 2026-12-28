@@ -14,7 +14,7 @@ The loop the CLI is built for:
 
 ## Install
 
-Requires Go 1.27.3 or newer, plus Bun to build the default macOS desktop host. Plugins do not require system Node.js, npm, or system Bun: Crabbro uses its own private Bun runtime. From a checkout, one command builds the binaries and installs them:
+Requires Go 1.27.3 or newer, plus Bun (or Docker as a fallback) to build the default macOS desktop host. Plugins do not require system Node.js, npm, or system Bun: Crabbro uses its own private Bun runtime. From a checkout, one command builds the binaries and installs them:
 
 ```sh
 ./scripts/install.sh
@@ -671,7 +671,11 @@ with the original icon and established executable name (`Contents/MacOS/crabbro-
 for Finder and upgrade compatibility.
 The build uses a fresh frontend and fails if the frontend build,
 embed validation, or host compilation fails. Installation leaves the prior
-bundle in place if any build step fails. Linux installation remains CLI-only.
+bundle in place if any build step fails. `scripts/build-web.sh` uses host Bun
+when it is available; otherwise it builds in the pinned `oven/bun:1.5.0`
+container from a temporary staged copy of `web/`, leaving host `node_modules`
+untouched and replacing the output only after a successful build. Linux
+installation remains CLI-only.
 
 `examples/ui-client` prints the same feed as the window, from the same packages, without a UI
 toolkit:
