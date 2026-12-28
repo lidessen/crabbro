@@ -393,9 +393,11 @@ func reorderFlags(fs *flag.FlagSet, args []string) []string {
 		}
 	})
 	var flags, positional []string
+	hasTerminator := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
+			hasTerminator = true
 			positional = append(positional, args[i+1:]...)
 			break
 		}
@@ -410,7 +412,15 @@ func reorderFlags(fs *flag.FlagSet, args []string) []string {
 		}
 		positional = append(positional, arg)
 	}
-	return append(flags, positional...)
+	out := make([]string, 0, len(flags)+len(positional)+1)
+	out = append(out, flags...)
+	if hasTerminator {
+		// Preserve the end-of-options marker so positional arguments that look
+		// like flags are never parsed as flags.
+		out = append(out, "--")
+	}
+	out = append(out, positional...)
+	return out
 }
 
 const gatewayQuotasUsage = `Usage:

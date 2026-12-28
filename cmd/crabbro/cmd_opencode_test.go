@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +32,7 @@ type openCodeMockDaemon struct {
 	requests []openCodeMockRequest
 
 	providers          []api.OpenCodeProviderJSON
+	providersStatus    int
 	accounts           []api.OpenCodeAccountStatusJSON
 	accountsStatus     int
 	installResp        api.OpenCodeProviderJSON
@@ -112,6 +114,7 @@ func (m *openCodeMockDaemon) handle(w http.ResponseWriter, r *http.Request) {
 		Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Body: body,
 	})
 	providers := append([]api.OpenCodeProviderJSON(nil), m.providers...)
+	providersStatus := m.providersStatus
 	accounts := append([]api.OpenCodeAccountStatusJSON(nil), m.accounts...)
 	accountsStatus := m.accountsStatus
 	installResp := m.installResp
@@ -159,6 +162,10 @@ func (m *openCodeMockDaemon) handle(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/v1/opencode-providers":
 		switch r.Method {
 		case http.MethodGet:
+			if providersStatus != 0 {
+				writeJSON(providersStatus, map[string]any{"error": map[string]any{"code": "INTERNAL_ERROR", "message": "opencode provider discovery failed"}})
+				return
+			}
 			writeJSON(http.StatusOK, api.OpenCodeProviderListResponse{Providers: providers})
 		case http.MethodPost:
 			if installResp.ID != "" {
@@ -767,14 +774,24 @@ func TestGatewayAuthStatusIncludesOpenCodeAccounts(t *testing.T) {
 		}
 	}
 
-	// OpenCode account listing is best-effort: SIWC status still works when
-	// the OpenCode endpoint is unavailable.
+	// Real OpenCode discovery failures (HTTP 500) must surface rather than be
+	// silently omitted from status.
 	m.update(func(d *openCodeMockDaemon) { d.accountsStatus = http.StatusInternalServerError })
 	out, err = captureOpenCodeStdout(t, func() error {
 		return cmdGateway(cfg, []string{"auth", "status"})
 	})
+	if err == nil || !strings.Contains(err.Error(), "accounts unavailable") {
+		t.Fatalf("expected surfaced accounts error, got %v (output %q)", err, out)
+	}
+
+	// An explicitly unavailable OpenCode service (HTTP 503) still renders the
+	// SIWC entries.
+	m.update(func(d *openCodeMockDaemon) { d.accountsStatus = http.StatusServiceUnavailable })
+	out, err = captureOpenCodeStdout(t, func() error {
+		return cmdGateway(cfg, []string{"auth", "status"})
+	})
 	if err != nil {
-		t.Fatalf("status with unavailable accounts failed: %v", err)
+		t.Fatalf("status with unavailable OpenCode service failed: %v", err)
 	}
 	entries = nil
 	if err := json.Unmarshal([]byte(out), &entries); err != nil || len(entries) != 1 {
@@ -842,5 +859,169 @@ func TestGatewayAuthLogoutOpenCodeAndSIWC(t *testing.T) {
 	// Unknown plan returns not found.
 	if err := cmdGateway(cfg, []string{"auth", "logout", "missing-plan"}); err == nil {
 		t.Fatal("expected unknown plan error")
+	}
+}
+
+func TestReorderFlagsPreservesEndOfOptions(t *testing.T) {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	trust := fs.Bool("trust", false, "")
+	enable := fs.Bool("enable", true, "")
+	plan := fs.String("plan", "", "")
+	reordered := reorderFlags(fs, []string{"pkg", "--trust", "--", "--enable=false", "--plan", "x"})
+	if err := fs.Parse(reordered); err != nil {
+		t.Fatal(err)
+	}
+	if !*trust || !*enable || *plan != "" {
+		t.Fatalf("parsed flags trust=%t enable=%t plan=%q from %v", *trust, *enable, *plan, reordered)
+	}
+	got := fs.Args()
+	want := []string{"pkg", "--enable=false", "--plan", "x"}
+	if len(got) != len(want) {
+		t.Fatalf("args = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("args = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestOpenCodeInstallTerminatorDoesNotSetTrust(t *testing.T) {
+	m := newOpenCodeMockDaemon(t)
+	for _, args := range [][]string{
+		{"install", "--", "--trust", "pkg"},
+		{"install", "pkg", "--", "--trust"},
+		{"install", "--", "--trust=true", "pkg"},
+	} {
+		var out bytes.Buffer
+		err := cmdOpenCodeTo(m.config(), args, &out)
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "trust") {
+			t.Fatalf("%v: expected trust requirement failure, got %v", args, err)
+		}
+	}
+	if got := len(m.requestsMatching(http.MethodPost, "/v1/opencode-providers")); got != 0 {
+		t.Fatalf("end-of-options invocation made %d install requests", got)
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestGatewayAuthLoginOpenCodePromptRespectsContextCancel(t *testing.T) {
+	isolateOpenCodeGatewayAuth(t)
+	m := newOpenCodeMockDaemon(t)
+	gatewayAuthOpenBrowser = func(context.Context, string) error { return nil }
+	cfg := m.config()
+
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := &syncBuffer{}
+	type loginResult struct {
+		handled bool
+		err     error
+	}
+	done := make(chan loginResult, 1)
+	go func() {
+		handled, err := gatewayAuthOpenCodeLogin(ctx, cfg, "oc-gemini", "gemini-plan", "", true, false, pr, out)
+		done <- loginResult{handled: handled, err: err}
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(out.String(), "Paste the redirect URL or authorization code:") {
+		if time.Now().After(deadline) {
+			t.Fatalf("code prompt not displayed; output = %q", out.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	started := time.Now()
+	cancel()
+	select {
+	case res := <-done:
+		if !res.handled || res.err == nil || !strings.Contains(res.err.Error(), "canceled or timed out") {
+			t.Fatalf("handled=%t err=%v output=%q", res.handled, res.err, out.String())
+		}
+		if elapsed := time.Since(started); elapsed > time.Second {
+			t.Fatalf("prompt cancellation took %s", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("login prompt did not return promptly after context cancellation")
+	}
+	cancelReqs := m.requestsMatching(http.MethodPost, "/v1/opencode-providers/oc-gemini/auth/cancel")
+	if len(cancelReqs) != 1 {
+		t.Fatalf("cancel requests = %d", len(cancelReqs))
+	}
+	var cancelReq api.OpenCodeAuthCancelRequest
+	if err := json.Unmarshal(cancelReqs[0].Body, &cancelReq); err != nil || cancelReq.SessionID != "sess-1" {
+		t.Fatalf("cancel request = %+v err=%v", cancelReq, err)
+	}
+}
+
+func TestGatewayAuthOpenCodeDiscoveryErrors(t *testing.T) {
+	isolateOpenCodeGatewayAuth(t)
+	m := newOpenCodeMockDaemon(t)
+	cfg := m.config()
+
+	// HTTP 500 on provider discovery must be surfaced, not silently treated as
+	// "not an OpenCode provider".
+	m.update(func(d *openCodeMockDaemon) { d.providersStatus = http.StatusInternalServerError })
+	handled, err := gatewayAuthOpenCodeLogin(context.Background(), cfg, "oc-gemini", "gemini-plan", "", false, false, strings.NewReader(""), &bytes.Buffer{})
+	if !handled || err == nil || !strings.Contains(err.Error(), "opencode provider discovery failed") {
+		t.Fatalf("500 discovery handled=%t err=%v", handled, err)
+	}
+	if err := cmdGateway(cfg, []string{"auth", "login", "oc-gemini"}); err == nil || !strings.Contains(err.Error(), "opencode provider discovery failed") {
+		t.Fatalf("CLI login should surface discovery error, got %v", err)
+	}
+
+	// Auth failures must also surface rather than silently falling through.
+	m.update(func(d *openCodeMockDaemon) { d.providersStatus = http.StatusUnauthorized })
+	handled, err = gatewayAuthOpenCodeLogin(context.Background(), cfg, "oc-gemini", "gemini-plan", "", false, false, strings.NewReader(""), &bytes.Buffer{})
+	if !handled || err == nil {
+		t.Fatalf("401 discovery should surface: handled=%t err=%v", handled, err)
+	}
+
+	// HTTP 503 means the OpenCode service is explicitly unavailable, allowing
+	// fallback to the legacy provider/plan flow.
+	m.update(func(d *openCodeMockDaemon) { d.providersStatus = http.StatusServiceUnavailable })
+	handled, err = gatewayAuthOpenCodeLogin(context.Background(), cfg, "oc-gemini", "gemini-plan", "", false, false, strings.NewReader(""), &bytes.Buffer{})
+	if handled || err != nil {
+		t.Fatalf("503 discovery should fall back: handled=%t err=%v", handled, err)
+	}
+
+	// Logout account discovery: 500 surfaces, 503 falls back to SIWC logout.
+	m.update(func(d *openCodeMockDaemon) {
+		d.providersStatus = 0
+		d.accountsStatus = http.StatusInternalServerError
+		d.accounts = []api.OpenCodeAccountStatusJSON{{PlanID: "gemini-plan", ProviderID: "gemini", SignedIn: true}}
+	})
+	handled, err = gatewayAuthOpenCodeLogout(cfg, "gemini-plan")
+	if !handled || err == nil || !strings.Contains(err.Error(), "accounts unavailable") {
+		t.Fatalf("500 logout discovery handled=%t err=%v", handled, err)
+	}
+	if err := cmdGateway(cfg, []string{"auth", "logout", "gemini-plan"}); err == nil || !strings.Contains(err.Error(), "accounts unavailable") {
+		t.Fatalf("CLI logout should surface account discovery error, got %v", err)
+	}
+
+	m.update(func(d *openCodeMockDaemon) { d.accountsStatus = http.StatusServiceUnavailable })
+	handled, err = gatewayAuthOpenCodeLogout(cfg, "gemini-plan")
+	if handled || err != nil {
+		t.Fatalf("503 logout discovery should fall back: handled=%t err=%v", handled, err)
 	}
 }

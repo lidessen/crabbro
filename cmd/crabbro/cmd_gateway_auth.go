@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/provider"
@@ -552,11 +553,37 @@ func cancelOpenCodeAuth(api *apiclient.Client, providerKey, sessionID string) {
 	_ = api.CancelOpenCodeAuth(ctx, providerKey, wireapi.OpenCodeAuthCancelRequest{SessionID: sessionID})
 }
 
+// openCodeControlAPIConfigured reports whether the CLI config names a control
+// API endpoint. Tests and embedders with a zero clientConfig stay offline
+// instead of inheriting the default daemon socket/TCP address.
+func openCodeControlAPIConfigured(cfg *clientConfig) bool {
+	return cfg != nil && (cfg.UDS != "" || cfg.TCP != "")
+}
+
+// openCodeServiceUnavailable reports whether a discovery/status error means the
+// daemon's OpenCode service is explicitly unavailable or the daemon is offline.
+// Real errors (for example HTTP 500 or malformed responses) must be surfaced.
+func openCodeServiceUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *apiclient.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusServiceUnavailable
+	}
+	return errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ENOENT) ||
+		errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, net.ErrClosed)
+}
+
 // gatewayAuthOpenCodeLogin runs the OpenCode OAuth flow when target names an
 // installed trusted OpenCode provider. It returns handled=false when the target
 // should fall through to the existing gateway provider/plan login flow.
 func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, planID string, method provider.AuthKind, noBrowser, pretty bool, input io.Reader, out io.Writer) (bool, error) {
-	if target == "" || cfg == nil {
+	if target == "" || !openCodeControlAPIConfigured(cfg) {
 		return false, nil
 	}
 	api := cfg.apiClient()
@@ -564,7 +591,10 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 	providers, err := api.ListOpenCodeProviders(queryCtx)
 	cancelQuery()
 	if err != nil {
-		return false, nil
+		if openCodeServiceUnavailable(err) {
+			return false, nil
+		}
+		return true, fmt.Errorf("list OpenCode providers: %w", err)
 	}
 	ocp, found := matchOpenCodeProvider(providers, target)
 	if !found {
@@ -640,9 +670,25 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 		if _, err := fmt.Fprint(out, "Paste the redirect URL or authorization code: "); err != nil {
 			return true, err
 		}
-		line, err := readGatewayAuthLine(input, 65536)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return true, fmt.Errorf("read OpenCode authorization code: %w", err)
+		type lineResult struct {
+			line []byte
+			err  error
+		}
+		lineCh := make(chan lineResult, 1)
+		go func() {
+			line, err := readGatewayAuthLine(input, 65536)
+			lineCh <- lineResult{line: line, err: err}
+		}()
+		var line []byte
+		var readErr error
+		select {
+		case <-ctx.Done():
+			return true, errors.New("OpenCode authentication canceled or timed out")
+		case res := <-lineCh:
+			line, readErr = res.line, res.err
+		}
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return true, fmt.Errorf("read OpenCode authorization code: %w", readErr)
 		}
 		completeReq.Input = strings.TrimSpace(string(line))
 		if completeReq.Input == "" {
@@ -737,21 +783,27 @@ func gatewayAuthStatus(cfg *clientConfig, args []string) error {
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("fetch gateway plans: HTTP %d", resp.StatusCode)
 	}
-	accounts := fetchOpenCodeAccountsBestEffort(cfg)
+	accounts, err := fetchOpenCodeAccounts(cfg)
+	if err != nil {
+		return fmt.Errorf("list OpenCode accounts: %w", err)
+	}
 	return renderGatewayAuthStatus(os.Stdout, resp.Body, accounts, *pretty)
 }
 
-func fetchOpenCodeAccountsBestEffort(cfg *clientConfig) []wireapi.OpenCodeAccountStatusJSON {
-	if cfg == nil {
-		return nil
+func fetchOpenCodeAccounts(cfg *clientConfig) ([]wireapi.OpenCodeAccountStatusJSON, error) {
+	if !openCodeControlAPIConfigured(cfg) {
+		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	accounts, err := cfg.apiClient().ListOpenCodeAccounts(ctx)
 	if err != nil {
-		return nil
+		if openCodeServiceUnavailable(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
-	return accounts
+	return accounts, nil
 }
 
 func parseGatewaySIWCStatus(body io.Reader) ([]gatewaySIWCStatusEntry, error) {
@@ -855,14 +907,17 @@ func renderGatewayAuthStatus(w io.Writer, body io.Reader, accounts []wireapi.Ope
 }
 
 func gatewayAuthOpenCodeLogout(cfg *clientConfig, planID string) (bool, error) {
-	if cfg == nil || planID == "" {
+	if !openCodeControlAPIConfigured(cfg) || planID == "" {
 		return false, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	accounts, err := cfg.apiClient().ListOpenCodeAccounts(ctx)
 	cancel()
 	if err != nil {
-		return false, nil
+		if openCodeServiceUnavailable(err) {
+			return false, nil
+		}
+		return true, fmt.Errorf("list OpenCode accounts: %w", err)
 	}
 	providerID := ""
 	found := false

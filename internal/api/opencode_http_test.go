@@ -301,7 +301,7 @@ func TestOpenCodeHTTPAccountsProviderAndEnable(t *testing.T) {
 	}
 	svc.setEnabledErr = errors.New("broken provider")
 	w = doOpenCodeRequest(t, s, http.MethodPost, "/v1/opencode-providers/oc-one/enable", nil)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "broken provider") {
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "broken provider") || !strings.Contains(w.Body.String(), openCodeGenericErrorMessage) {
 		t.Fatalf("enable error = %d: %s", w.Code, w.Body.String())
 	}
 	svc.setEnabledErr = nil
@@ -312,8 +312,8 @@ func TestOpenCodeHTTPAccountsProviderAndEnable(t *testing.T) {
 	}
 	svc.uninstallErr = errors.New("uninstall failed")
 	w = doOpenCodeRequest(t, s, http.MethodDelete, "/v1/opencode-providers/oc-one", nil)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("delete error = %d", w.Code)
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "uninstall failed") {
+		t.Fatalf("delete error = %d: %s", w.Code, w.Body.String())
 	}
 	w = doOpenCodeRequest(t, s, http.MethodPost, "/v1/opencode-providers/oc-one", nil)
 	if w.Code != http.StatusMethodNotAllowed {
@@ -361,7 +361,7 @@ func TestOpenCodeHTTPModels(t *testing.T) {
 
 	svc.modelsErr = errors.New("catalog unavailable")
 	w = doOpenCodeRequest(t, s, http.MethodGet, "/v1/opencode-providers/oc-gemini/models", nil)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "catalog unavailable") {
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "catalog unavailable") || !strings.Contains(w.Body.String(), openCodeGenericErrorMessage) {
 		t.Fatalf("models error = %d: %s", w.Code, w.Body.String())
 	}
 
@@ -462,7 +462,7 @@ func TestOpenCodeHTTPAuthFlow(t *testing.T) {
 
 	svc.startErr = errors.New("login unavailable")
 	w = doOpenCodeRequest(t, s, http.MethodPost, "/v1/opencode-providers/oc-gemini/auth/start", wire.OpenCodeAuthStartRequest{})
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "login unavailable") {
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "login unavailable") || !strings.Contains(w.Body.String(), openCodeGenericErrorMessage) {
 		t.Fatalf("start error = %d: %s", w.Code, w.Body.String())
 	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/opencode-providers/oc-gemini/auth/start", strings.NewReader("not-json"))
@@ -582,4 +582,189 @@ func assertNoSensitiveJSONFields(t *testing.T, label string, body []byte) {
 		}
 	}
 	walk(v)
+}
+
+func TestOpenCodeHTTPErrorSanitization(t *testing.T) {
+	const leaky = "upstream failed: ya29.secret-access-token refresh=1//secret-refresh"
+	secrets := []string{"ya29.secret-access-token", "secret-access-token", "1//secret-refresh", "secret-refresh", "upstream failed"}
+	svc := &fakeOpenCodeService{
+		providers: []wire.OpenCodeProviderJSON{{ID: "oc-one", Trusted: true, Enabled: true}},
+		installResp: wire.OpenCodeProviderJSON{
+			ID: "oc-one", Trusted: true, Enabled: true,
+		},
+		startResp: wire.OpenCodeAuthStartResponse{
+			SessionID: "sess-1", ProviderID: "gemini", URL: "https://auth.example.invalid", Method: "code",
+		},
+		completeResp: wire.OpenCodeAuthCompleteResponse{
+			ProviderID: "gemini", PlanID: "gemini-plan", CredentialRef: "cred",
+		},
+	}
+	svc.installErr = errors.New(leaky)
+	svc.accountsErr = errors.New(leaky)
+	svc.setEnabledErr = errors.New(leaky)
+	svc.uninstallErr = errors.New(leaky)
+	svc.modelsErr = errors.New(leaky)
+	svc.startErr = errors.New(leaky)
+	svc.completeErr = errors.New(leaky)
+	svc.cancelErr = errors.New(leaky)
+	svc.logoutErr = errors.New(leaky)
+	s := openCodeTestServer(t, svc)
+
+	requests := []struct {
+		name, method, path string
+		body               any
+	}{
+		{"install", http.MethodPost, "/v1/opencode-providers", wire.OpenCodeInstallRequest{Source: "pkg", Trust: true}},
+		{"accounts", http.MethodGet, "/v1/opencode-providers/accounts", nil},
+		{"enable", http.MethodPost, "/v1/opencode-providers/oc-one/enable", nil},
+		{"uninstall", http.MethodDelete, "/v1/opencode-providers/oc-one", nil},
+		{"models", http.MethodGet, "/v1/opencode-providers/oc-one/models", nil},
+		{"auth start", http.MethodPost, "/v1/opencode-providers/oc-one/auth/start", wire.OpenCodeAuthStartRequest{}},
+		{"auth complete", http.MethodPost, "/v1/opencode-providers/oc-one/auth/complete", wire.OpenCodeAuthCompleteRequest{SessionID: "sess-1"}},
+		{"auth cancel", http.MethodPost, "/v1/opencode-providers/oc-one/auth/cancel", wire.OpenCodeAuthCancelRequest{SessionID: "sess-1"}},
+		{"auth logout", http.MethodPost, "/v1/opencode-providers/oc-one/auth/logout", wire.OpenCodeAuthLogoutRequest{PlanID: "gemini-plan"}},
+	}
+	for _, test := range requests {
+		w := doOpenCodeRequest(t, s, test.method, test.path, test.body)
+		if w.Code != http.StatusInternalServerError {
+			t.Errorf("%s status = %d, want 500 (%s)", test.name, w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		for _, secret := range secrets {
+			if strings.Contains(body, secret) {
+				t.Errorf("%s leaked %q: %s", test.name, secret, body)
+			}
+		}
+		if !strings.Contains(body, openCodeGenericErrorMessage) {
+			t.Errorf("%s missing generic error message: %s", test.name, body)
+		}
+	}
+}
+
+func TestOpenCodeHTTPErrorClassification(t *testing.T) {
+	svc := &fakeOpenCodeService{
+		providers: []wire.OpenCodeProviderJSON{{ID: "oc-one", Trusted: true, Enabled: true}},
+	}
+	s := openCodeTestServer(t, svc)
+
+	enableCases := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantText   string
+	}{
+		{"trust required", ErrOpenCodeTrustRequired, http.StatusBadRequest, "trust"},
+		{"invalid input", ErrOpenCodeInvalidInput, http.StatusBadRequest, "invalid opencode request"},
+		{"auth cancelled", ErrOpenCodeAuthCancelled, http.StatusBadRequest, "canceled"},
+		{"auth failed", ErrOpenCodeAuthFailed, http.StatusBadRequest, "authentication failed"},
+		{"unavailable", ErrOpenCodeUnavailable, http.StatusServiceUnavailable, "unavailable"},
+		{"not found sentinel", ErrOpenCodeNotFound, http.StatusNotFound, "not found"},
+		{"wrapped not found", errors.Join(ErrOpenCodeNotFound, errors.New("detail")), http.StatusNotFound, "not found"},
+		{"safe public error", &OpenCodePublicError{Status: http.StatusConflict, Message: "provider is busy"}, http.StatusConflict, "provider is busy"},
+		{"safe public error scrubbed", &OpenCodePublicError{Status: http.StatusBadRequest, Message: "failed access_token=ya29.secret-access-token"}, http.StatusBadRequest, "[redacted]"},
+	}
+	for _, test := range enableCases {
+		t.Run(test.name, func(t *testing.T) {
+			svc.setEnabledErr = test.err
+			w := doOpenCodeRequest(t, s, http.MethodPost, "/v1/opencode-providers/oc-one/enable", nil)
+			if w.Code != test.wantStatus || !strings.Contains(w.Body.String(), test.wantText) {
+				t.Fatalf("status=%d body=%s, want %d containing %q", w.Code, w.Body.String(), test.wantStatus, test.wantText)
+			}
+			if strings.Contains(w.Body.String(), "ya29.secret-access-token") {
+				t.Fatalf("error response leaked token: %s", w.Body.String())
+			}
+		})
+	}
+	svc.setEnabledErr = nil
+
+	const leaky = "failed ya29.secret-access-token refresh=1//secret-refresh"
+	cancelCases := []struct {
+		name     string
+		err      error
+		wantText string
+	}{
+		{"session sentinel", ErrOpenCodeSessionNotFound, "session not found"},
+		{"not found sentinel", ErrOpenCodeNotFound, "session not found"},
+		{"os not exist", os.ErrNotExist, "session not found"},
+		{"raw session not found", errors.New("session not found: " + leaky), "session not found"},
+		{"raw unknown session", errors.New("unknown session: " + leaky), "session not found"},
+	}
+	for _, test := range cancelCases {
+		t.Run("cancel/"+test.name, func(t *testing.T) {
+			svc.cancelErr = test.err
+			w := doOpenCodeRequest(t, s, http.MethodPost, "/v1/opencode-providers/oc-one/auth/cancel", wire.OpenCodeAuthCancelRequest{SessionID: "missing"})
+			if w.Code != http.StatusNotFound || !strings.Contains(strings.ToLower(w.Body.String()), test.wantText) {
+				t.Fatalf("status=%d body=%s, want 404 containing %q", w.Code, w.Body.String(), test.wantText)
+			}
+			for _, secret := range []string{"ya29.secret-access-token", "1//secret-refresh"} {
+				if strings.Contains(w.Body.String(), secret) {
+					t.Fatalf("cancel error leaked %q: %s", secret, w.Body.String())
+				}
+			}
+		})
+	}
+	svc.cancelErr = nil
+
+	svc.completeErr = ErrOpenCodeSessionNotFound
+	w := doOpenCodeRequest(t, s, http.MethodPost, "/v1/opencode-providers/oc-one/auth/complete", wire.OpenCodeAuthCompleteRequest{SessionID: "missing"})
+	if w.Code != http.StatusNotFound || !strings.Contains(strings.ToLower(w.Body.String()), "session not found") {
+		t.Fatalf("complete unknown session = %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestOpenCodeHTTPEnvelopes(t *testing.T) {
+	svc := &fakeOpenCodeService{
+		providers: []wire.OpenCodeProviderJSON{{ID: "oc-one", ProviderID: "gemini", Trusted: true, Enabled: true}},
+		accounts: []wire.OpenCodeAccountStatusJSON{{
+			PlanID: "gemini-plan", ProviderID: "gemini", SignedIn: true,
+		}},
+		installResp: wire.OpenCodeProviderJSON{ID: "oc-one", ProviderID: "gemini", Trusted: true, Enabled: true},
+	}
+	s := openCodeTestServer(t, svc)
+
+	decodeObject := func(t *testing.T, body []byte) map[string]json.RawMessage {
+		t.Helper()
+		var out map[string]json.RawMessage
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("invalid JSON object: %v\n%s", err, body)
+		}
+		return out
+	}
+
+	w := doOpenCodeRequest(t, s, http.MethodGet, "/v1/opencode-providers", nil)
+	obj := decodeObject(t, w.Body.Bytes())
+	if _, ok := obj["providers"]; !ok || len(obj) != 1 {
+		t.Fatalf("GET /v1/opencode-providers envelope = %s", w.Body.String())
+	}
+	var providers []wire.OpenCodeProviderJSON
+	if err := json.Unmarshal(obj["providers"], &providers); err != nil || len(providers) != 1 || providers[0].ID != "oc-one" {
+		t.Fatalf("providers envelope = %s err=%v", w.Body.String(), err)
+	}
+
+	w = doOpenCodeRequest(t, s, http.MethodGet, "/v1/opencode-providers/accounts", nil)
+	obj = decodeObject(t, w.Body.Bytes())
+	if _, ok := obj["accounts"]; !ok || len(obj) != 1 {
+		t.Fatalf("GET accounts envelope = %s", w.Body.String())
+	}
+
+	w = doOpenCodeRequest(t, s, http.MethodGet, "/v1/opencode-providers/oc-one", nil)
+	obj = decodeObject(t, w.Body.Bytes())
+	if _, ok := obj["id"]; !ok {
+		t.Fatalf("GET provider should return provider object directly: %s", w.Body.String())
+	}
+	if _, nested := obj["provider"]; nested {
+		t.Fatalf("GET provider wrapped unexpectedly: %s", w.Body.String())
+	}
+
+	w = doOpenCodeRequest(t, s, http.MethodPost, "/v1/opencode-providers", wire.OpenCodeInstallRequest{Source: "pkg", Trust: true})
+	obj = decodeObject(t, w.Body.Bytes())
+	if _, ok := obj["id"]; !ok {
+		t.Fatalf("POST provider should return provider object directly: %s", w.Body.String())
+	}
+
+	svc.cancelErr = ErrOpenCodeSessionNotFound
+	w = doOpenCodeRequest(t, s, http.MethodPost, "/v1/opencode-providers/oc-one/auth/cancel", wire.OpenCodeAuthCancelRequest{SessionID: "unknown"})
+	if w.Code != http.StatusNotFound || !strings.Contains(strings.ToLower(w.Body.String()), "session not found") {
+		t.Fatalf("cancel unknown session = %d: %s", w.Code, w.Body.String())
+	}
 }

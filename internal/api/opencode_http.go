@@ -6,12 +6,137 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/shared"
 	wire "github.com/lidessen/crabbro/pkg/api"
 )
+
+// Safe sentinel errors for OpenCode service operations. Unknown service errors
+// are collapsed to a generic message so raw internal details (including any
+// OAuth tokens that might appear in upstream errors) never reach HTTP clients.
+var (
+	ErrOpenCodeNotFound        = errors.New("opencode provider not found")
+	ErrOpenCodeSessionNotFound = errors.New("opencode authentication session not found")
+	ErrOpenCodeTrustRequired   = errors.New("opencode provider requires explicit trust")
+	ErrOpenCodeInvalidInput    = errors.New("invalid opencode request")
+	ErrOpenCodeAuthCancelled   = errors.New("opencode authentication canceled")
+	ErrOpenCodeAuthFailed      = errors.New("opencode authentication failed")
+	ErrOpenCodeUnavailable     = errors.New("opencode service unavailable")
+)
+
+// Shorter aliases for providers that prefer terse sentinel names.
+var (
+	ErrNotFound      = ErrOpenCodeNotFound
+	ErrInvalidInput  = ErrOpenCodeInvalidInput
+	ErrTrustRequired = ErrOpenCodeTrustRequired
+	ErrAuthCancelled = ErrOpenCodeAuthCancelled
+	ErrAuthFailed    = ErrOpenCodeAuthFailed
+	ErrUnavailable   = ErrOpenCodeUnavailable
+)
+
+// SafePublicError is implemented by OpenCode service errors whose status and
+// message are explicitly safe to return to control API clients. Messages are
+// still scrubbed for token-like values before being written.
+type SafePublicError interface {
+	error
+	PublicStatus() int
+	PublicMessage() string
+}
+
+// OpenCodePublicError implements SafePublicError with an optional wrapped cause.
+type OpenCodePublicError struct {
+	Status  int
+	Message string
+	Err     error
+}
+
+func (e *OpenCodePublicError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return e.Message
+}
+
+func (e *OpenCodePublicError) Unwrap() error { return e.Err }
+
+func (e *OpenCodePublicError) PublicStatus() int {
+	if e.Status < 400 || e.Status > 599 {
+		return http.StatusBadRequest
+	}
+	return e.Status
+}
+
+func (e *OpenCodePublicError) PublicMessage() string { return e.Message }
+
+const openCodeGenericErrorMessage = "opencode provider operation failed"
+
+var openCodeSecretPattern = regexp.MustCompile(`(?i)(?:bearer\s+\S+|\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|oauth[_-]?token|api[_-]?key|client[_-]?secret|secret|password|token|refresh|authorization)\s*[:=]\s*["']?[^\s"',;]+|\bya29\.[A-Za-z0-9._-]+|\b1//[A-Za-z0-9._-]+|\beyJ[A-Za-z0-9._-]{8,})`)
+
+func scrubOpenCodePublicMessage(message string) string {
+	message = strings.TrimSpace(message)
+	if message == "" {
+		return ""
+	}
+	message = openCodeSecretPattern.ReplaceAllString(message, "[redacted]")
+	if len(message) > 512 {
+		message = strings.TrimSpace(message[:512])
+	}
+	return message
+}
+
+func openCodeErrorCode(status int) string {
+	switch {
+	case status == http.StatusNotFound:
+		return shared.ErrCodeNotFound
+	case status == http.StatusUnauthorized:
+		return shared.ErrCodeUnauthorized
+	case status >= 500:
+		return shared.ErrCodeInternal
+	default:
+		return shared.ErrCodeBadRequest
+	}
+}
+
+func classifyOpenCodeError(err error) (status int, code, message string) {
+	if err == nil {
+		return http.StatusInternalServerError, shared.ErrCodeInternal, openCodeGenericErrorMessage
+	}
+	text := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, ErrOpenCodeSessionNotFound), strings.Contains(text, "session not found"), strings.Contains(text, "unknown session"):
+		return http.StatusNotFound, shared.ErrCodeNotFound, "opencode authentication session not found"
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, ErrOpenCodeNotFound):
+		return http.StatusNotFound, shared.ErrCodeNotFound, "opencode provider not found"
+	case errors.Is(err, ErrOpenCodeTrustRequired):
+		return http.StatusBadRequest, shared.ErrCodeBadRequest, "opencode provider requires explicit trust"
+	case errors.Is(err, ErrOpenCodeInvalidInput):
+		return http.StatusBadRequest, shared.ErrCodeBadRequest, "invalid opencode request"
+	case errors.Is(err, ErrOpenCodeAuthCancelled):
+		return http.StatusBadRequest, shared.ErrCodeBadRequest, "opencode authentication canceled"
+	case errors.Is(err, ErrOpenCodeAuthFailed):
+		return http.StatusBadRequest, shared.ErrCodeBadRequest, "opencode authentication failed"
+	case errors.Is(err, ErrOpenCodeUnavailable):
+		return http.StatusServiceUnavailable, shared.ErrCodeInternal, "opencode service unavailable"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return http.StatusBadRequest, shared.ErrCodeBadRequest, "opencode operation canceled"
+	}
+	var safe SafePublicError
+	if errors.As(err, &safe) {
+		status = safe.PublicStatus()
+		if status < 400 || status > 599 {
+			status = http.StatusBadRequest
+		}
+		message = scrubOpenCodePublicMessage(safe.PublicMessage())
+		if message == "" {
+			message = openCodeGenericErrorMessage
+		}
+		return status, openCodeErrorCode(status), message
+	}
+	return http.StatusInternalServerError, shared.ErrCodeInternal, openCodeGenericErrorMessage
+}
 
 // OpenCodeService is the control-plane boundary for trusted OpenCode v1
 // providers. The daemon wires the concrete provider manager to Server.OpenCode;
@@ -39,15 +164,8 @@ func (s *Server) openCodeUnavailable(w http.ResponseWriter) bool {
 }
 
 func writeOpenCodeError(w http.ResponseWriter, err error) {
-	message := "opencode provider operation failed"
-	if err != nil && err.Error() != "" {
-		message = err.Error()
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, message)
-		return
-	}
-	writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, message)
+	status, code, message := classifyOpenCodeError(err)
+	writeError(w, status, code, message)
 }
 
 func normalizeOpenCodeProvider(p wire.OpenCodeProviderJSON) wire.OpenCodeProviderJSON {
@@ -255,6 +373,12 @@ func (s *Server) handleOpenCodeProviderByID(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			if err := s.OpenCode.CancelLogin(r.Context(), req.SessionID); err != nil {
+				text := strings.ToLower(err.Error())
+				if errors.Is(err, ErrOpenCodeSessionNotFound) || errors.Is(err, ErrOpenCodeNotFound) || errors.Is(err, os.ErrNotExist) ||
+					strings.Contains(text, "session not found") || strings.Contains(text, "unknown session") {
+					writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, "opencode authentication session not found")
+					return
+				}
 				writeOpenCodeError(w, err)
 				return
 			}

@@ -81,11 +81,14 @@ func openCodeInstall(cfg *clientConfig, args []string, out io.Writer) error {
 	if helped, err := parseOpenCodeFlags(fs, usage, args, out); helped || err != nil {
 		return err
 	}
-	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+	if fs.NArg() == 0 {
 		return errors.New(usage)
 	}
 	if !*trust {
 		return errors.New("refusing to install an OpenCode provider without --trust: provider packages run third-party OpenCode plugin code and may request OAuth access to your accounts; rerun with --trust only if you trust this source")
+	}
+	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+		return errors.New(usage)
 	}
 	provider, err := cfg.apiClient().InstallOpenCodeProvider(context.Background(), api.OpenCodeInstallRequest{
 		Source: strings.TrimSpace(fs.Arg(0)),
