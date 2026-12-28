@@ -23,12 +23,16 @@ import (
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/siwc"
+	wireapi "github.com/lidessen/crabbro/pkg/api"
+	apiclient "github.com/lidessen/crabbro/pkg/client"
 )
 
 var gatewayAuthRequest = doRequest
 
+var gatewayAuthOpenBrowser = openGatewayAuthBrowser
+
 const gatewayAuthUsage = "usage: crabbro gateway auth <providers|login|status|logout>"
-const gatewayAuthLoginUsage = "login [provider-or-plan] [--method <oauth|api-key>] [--plan <plan-id>] [--stdin] [--no-browser]"
+const gatewayAuthLoginUsage = "login [provider-or-plan] [--method <oauth|api-key>] [--plan <plan-id>] [--stdin] [--no-browser] [--pretty]"
 const gatewayAuthLoginFullUsage = "usage: crabbro gateway auth " + gatewayAuthLoginUsage
 const gatewayAuthSessionSaved = "Gateway authentication session saved."
 
@@ -43,13 +47,14 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 	case "providers":
 		return gatewayAuthProvidersFor(cfg, args[1:], os.Stdout)
 	case "status":
-		return gatewaySIWCStatus(cfg, args[1:])
+		return gatewayAuthStatus(cfg, args[1:])
 	case "login":
 		fs := flag.NewFlagSet("gateway auth login", flag.ContinueOnError)
 		noBrowser := fs.Bool("no-browser", false, "Print the URL without opening a browser")
 		method := fs.String("method", "", "Authentication method")
 		planID := fs.String("plan", "", "Plan ID for a provider")
 		stdin := fs.Bool("stdin", false, "Read API key from standard input")
+		pretty := fs.Bool("pretty", false, "Human-readable output")
 		fs.SetOutput(io.Discard)
 		// The public syntax permits flags on either side of the plan ID.
 		loginArgs := args[1:]
@@ -89,6 +94,11 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		defer stop()
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
+		if target := fs.Arg(0); target != "" {
+			if handled, err := gatewayAuthOpenCodeLogin(ctx, cfg, target, *planID, authKind, *noBrowser, *pretty, os.Stdin, os.Stdout); handled {
+				return err
+			}
+		}
 		return gatewayAuthProvision(ctx, cfg, fs.Arg(0), *planID, authKind, *stdin, os.Stdin, os.Stdout, func(store siwc.Store, refs gatewaySIWCStatusEntry) error {
 			return gatewayAuthLogin(ctx, siwc.Client{}, store, refs, os.Stdout, interactive, !*noBrowser, openGatewayAuthBrowser, net.Listen)
 		})
@@ -99,6 +109,13 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		}
 		if len(args) != 2 || args[1] == "" || args[1][0] == '-' {
 			return errors.New("usage: crabbro gateway auth logout <plan-id>")
+		}
+		if handled, err := gatewayAuthOpenCodeLogout(cfg, args[1]); handled {
+			if err != nil {
+				return err
+			}
+			fmt.Println("OpenCode authentication session removed.")
+			return nil
 		}
 		refs, err := gatewayAuthPlan(cfg, args[1])
 		if err != nil {
@@ -490,4 +507,382 @@ func gatewayAuthLogin(ctx context.Context, client siwc.Client, store siwc.Store,
 		}
 		return nil
 	}
+}
+
+func matchOpenCodeProvider(providers []wireapi.OpenCodeProviderJSON, target string) (wireapi.OpenCodeProviderJSON, bool) {
+	for _, p := range providers {
+		for _, candidate := range []string{p.ID, p.ProviderID, p.PackageName} {
+			if candidate != "" && strings.EqualFold(candidate, target) {
+				return p, true
+			}
+		}
+	}
+	return wireapi.OpenCodeProviderJSON{}, false
+}
+
+func selectOpenCodeAuthMethod(methods []wireapi.OpenCodeAuthMethodJSON, noBrowser bool) int {
+	if len(methods) == 0 {
+		return 0
+	}
+	wanted := "auto"
+	if noBrowser {
+		wanted = "code"
+	}
+	for _, m := range methods {
+		if strings.EqualFold(m.Type, wanted) {
+			return m.Index
+		}
+	}
+	if !noBrowser {
+		for _, m := range methods {
+			if strings.EqualFold(m.Type, "code") {
+				return m.Index
+			}
+		}
+	}
+	return methods[0].Index
+}
+
+func cancelOpenCodeAuth(api *apiclient.Client, providerKey, sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = api.CancelOpenCodeAuth(ctx, providerKey, wireapi.OpenCodeAuthCancelRequest{SessionID: sessionID})
+}
+
+// gatewayAuthOpenCodeLogin runs the OpenCode OAuth flow when target names an
+// installed trusted OpenCode provider. It returns handled=false when the target
+// should fall through to the existing gateway provider/plan login flow.
+func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, planID string, method provider.AuthKind, noBrowser, pretty bool, input io.Reader, out io.Writer) (bool, error) {
+	if target == "" || cfg == nil {
+		return false, nil
+	}
+	api := cfg.apiClient()
+	queryCtx, cancelQuery := context.WithTimeout(ctx, 2*time.Second)
+	providers, err := api.ListOpenCodeProviders(queryCtx)
+	cancelQuery()
+	if err != nil {
+		return false, nil
+	}
+	ocp, found := matchOpenCodeProvider(providers, target)
+	if !found {
+		return false, nil
+	}
+	if !ocp.Trusted {
+		return true, fmt.Errorf("OpenCode provider %q is installed but not trusted; reinstall with --trust before signing in", ocp.ID)
+	}
+	if method != "" && method != provider.OAuthSIWC {
+		return true, errors.New("OpenCode providers use OAuth login; omit --method or use --method oauth")
+	}
+	providerKey := ocp.ID
+	if providerKey == "" {
+		providerKey = ocp.ProviderID
+	}
+	if providerKey == "" {
+		return true, errors.New("OpenCode provider has no id")
+	}
+	startResp, err := api.StartOpenCodeAuth(ctx, providerKey, wireapi.OpenCodeAuthStartRequest{
+		PlanID:      planID,
+		MethodIndex: selectOpenCodeAuthMethod(ocp.AuthMethods, noBrowser),
+	})
+	if err != nil {
+		return true, fmt.Errorf("start OpenCode authentication: %w", err)
+	}
+	completed := false
+	defer func() {
+		if !completed {
+			cancelOpenCodeAuth(api, providerKey, startResp.SessionID)
+		}
+	}()
+	displayName := ocp.DisplayName
+	if displayName == "" {
+		displayName = ocp.ProviderID
+	}
+	if displayName == "" {
+		displayName = providerKey
+	}
+	if startResp.URL != "" {
+		if _, err := fmt.Fprintf(out, "Open this URL to authorize %s:\n%s\n", displayName, startResp.URL); err != nil {
+			return true, err
+		}
+	}
+	if startResp.Instructions != "" {
+		if _, err := fmt.Fprintln(out, startResp.Instructions); err != nil {
+			return true, err
+		}
+	}
+	mode := startResp.Method
+	if mode == "" {
+		if noBrowser {
+			mode = "code"
+		} else {
+			mode = "auto"
+		}
+	}
+	if mode == "auto" && !noBrowser && startResp.URL != "" {
+		if gatewayAuthOpenBrowser(ctx, startResp.URL) != nil {
+			if _, err := fmt.Fprintln(out, "Could not open a browser; open the URL above manually."); err != nil {
+				return true, err
+			}
+		}
+	}
+	effectivePlan := planID
+	if startResp.PlanID != "" {
+		effectivePlan = startResp.PlanID
+	}
+	completeReq := wireapi.OpenCodeAuthCompleteRequest{
+		SessionID: startResp.SessionID,
+		PlanID:    effectivePlan,
+	}
+	if mode == "code" {
+		if _, err := fmt.Fprint(out, "Paste the redirect URL or authorization code: "); err != nil {
+			return true, err
+		}
+		line, err := readGatewayAuthLine(input, 65536)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return true, fmt.Errorf("read OpenCode authorization code: %w", err)
+		}
+		completeReq.Input = strings.TrimSpace(string(line))
+		if completeReq.Input == "" {
+			return true, errors.New("OpenCode authorization code is required")
+		}
+	}
+	completeResp, err := api.CompleteOpenCodeAuth(ctx, providerKey, completeReq)
+	if err != nil {
+		if ctx.Err() != nil {
+			return true, errors.New("OpenCode authentication canceled or timed out")
+		}
+		return true, fmt.Errorf("complete OpenCode authentication: %w", err)
+	}
+	completed = true
+	if err := writeOpenCodeAuthSummary(out, ocp, providerKey, effectivePlan, completeResp, pretty); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func writeOpenCodeAuthSummary(out io.Writer, ocp wireapi.OpenCodeProviderJSON, providerKey, effectivePlan string, resp wireapi.OpenCodeAuthCompleteResponse, pretty bool) error {
+	planOut := resp.PlanID
+	if planOut == "" {
+		planOut = effectivePlan
+	}
+	providerOut := resp.ProviderID
+	if providerOut == "" {
+		providerOut = ocp.ProviderID
+	}
+	if providerOut == "" {
+		providerOut = providerKey
+	}
+	header := "OpenCode authentication saved."
+	if pretty {
+		header = "│  " + header
+	}
+	if _, err := fmt.Fprintln(out, header); err != nil {
+		return err
+	}
+	if planOut != "" {
+		if _, err := fmt.Fprintf(out, "  Plan: %s\n", planOut); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintf(out, "  Provider: %s\n", providerOut); err != nil {
+		return err
+	}
+	if resp.AccountID != "" {
+		if _, err := fmt.Fprintf(out, "  Account: %s\n", resp.AccountID); err != nil {
+			return err
+		}
+	}
+	if len(resp.EligibleModels) == 0 {
+		if _, err := fmt.Fprintln(out, "  Eligible models: none"); err != nil {
+			return err
+		}
+	} else if _, err := fmt.Fprintf(out, "  Eligible models: %s\n", strings.Join(resp.EligibleModels, ", ")); err != nil {
+		return err
+	}
+	return nil
+}
+
+type gatewayOpenCodeStatusEntry struct {
+	PlanID         string   `json:"planId"`
+	ProviderID     string   `json:"providerId"`
+	Source         string   `json:"source"`
+	SignedIn       bool     `json:"signedIn"`
+	AccountID      string   `json:"accountId,omitempty"`
+	ExpiresAt      string   `json:"expiresAt,omitempty"`
+	Expired        bool     `json:"expired"`
+	EligibleModels []string `json:"eligibleModels"`
+}
+
+func gatewayAuthStatus(cfg *clientConfig, args []string) error {
+	fs := flag.NewFlagSet("gateway auth status", flag.ContinueOnError)
+	pretty := fs.Bool("pretty", false, "Human-readable output")
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("usage: crabbro gateway auth status [--pretty]")
+	}
+	resp, err := gatewayAuthRequest(cfg, http.MethodGet, "/v1/gateway/plans", nil)
+	if err != nil {
+		return fmt.Errorf("fetch gateway plans: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("fetch gateway plans: HTTP %d", resp.StatusCode)
+	}
+	accounts := fetchOpenCodeAccountsBestEffort(cfg)
+	return renderGatewayAuthStatus(os.Stdout, resp.Body, accounts, *pretty)
+}
+
+func fetchOpenCodeAccountsBestEffort(cfg *clientConfig) []wireapi.OpenCodeAccountStatusJSON {
+	if cfg == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	accounts, err := cfg.apiClient().ListOpenCodeAccounts(ctx)
+	if err != nil {
+		return nil
+	}
+	return accounts
+}
+
+func parseGatewaySIWCStatus(body io.Reader) ([]gatewaySIWCStatusEntry, error) {
+	var out struct {
+		Plans *[]struct {
+			ID      string          `json:"id"`
+			Healthy bool            `json:"healthy"`
+			SIWC    json.RawMessage `json:"siwc"`
+		} `json:"plans"`
+	}
+	if err := json.NewDecoder(body).Decode(&out); err != nil || out.Plans == nil {
+		return nil, fmt.Errorf("invalid gateway plans response")
+	}
+	entries := make([]gatewaySIWCStatusEntry, 0)
+	for _, p := range *out.Plans {
+		if len(p.SIWC) == 0 {
+			return nil, fmt.Errorf("gateway plans response does not include SIWC metadata; daemon update required")
+		}
+		if string(p.SIWC) == "null" {
+			continue
+		}
+		var refs struct {
+			SessionRef string `json:"sessionRef"`
+			HostIDRef  string `json:"hostIdRef"`
+		}
+		if err := json.Unmarshal(p.SIWC, &refs); err != nil || p.ID == "" || refs.SessionRef == "" || refs.HostIDRef == "" {
+			return nil, fmt.Errorf("invalid SIWC metadata in gateway plans response")
+		}
+		entries = append(entries, gatewaySIWCStatusEntry{p.ID, refs.SessionRef, refs.HostIDRef, p.Healthy})
+	}
+	return entries, nil
+}
+
+func renderGatewayAuthStatus(w io.Writer, body io.Reader, accounts []wireapi.OpenCodeAccountStatusJSON, pretty bool) error {
+	entries, err := parseGatewaySIWCStatus(body)
+	if err != nil {
+		return err
+	}
+	openCodeEntries := make([]gatewayOpenCodeStatusEntry, 0, len(accounts))
+	for _, a := range accounts {
+		models := append([]string{}, a.EligibleModels...)
+		if models == nil {
+			models = []string{}
+		}
+		openCodeEntries = append(openCodeEntries, gatewayOpenCodeStatusEntry{
+			PlanID:         a.PlanID,
+			ProviderID:     a.ProviderID,
+			Source:         "opencode",
+			SignedIn:       a.SignedIn,
+			AccountID:      a.AccountID,
+			ExpiresAt:      a.ExpiresAt,
+			Expired:        a.Expired,
+			EligibleModels: models,
+		})
+	}
+	if pretty {
+		if len(entries) == 0 && len(openCodeEntries) == 0 {
+			_, err := fmt.Fprintln(w, "no gateway authentication plans configured")
+			return err
+		}
+		for _, p := range entries {
+			if _, err := fmt.Fprintf(w, "planId=%s sessionRef=%s hostIdRef=%s healthy=%t\n", p.PlanID, p.SessionRef, p.HostIDRef, p.Healthy); err != nil {
+				return err
+			}
+		}
+		for _, e := range openCodeEntries {
+			if _, err := fmt.Fprintf(w, "planId=%s providerId=%s source=opencode signedIn=%t", e.PlanID, e.ProviderID, e.SignedIn); err != nil {
+				return err
+			}
+			if e.AccountID != "" {
+				if _, err := fmt.Fprintf(w, " accountId=%s", e.AccountID); err != nil {
+					return err
+				}
+			}
+			if e.ExpiresAt != "" {
+				if _, err := fmt.Fprintf(w, " expiresAt=%s", e.ExpiresAt); err != nil {
+					return err
+				}
+			}
+			models := e.EligibleModels
+			if len(models) == 0 {
+				models = []string{"none"}
+			}
+			if _, err := fmt.Fprintf(w, " expired=%t eligibleModels=%s\n", e.Expired, strings.Join(models, ",")); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if len(openCodeEntries) == 0 {
+		return json.NewEncoder(w).Encode(entries)
+	}
+	out := make([]any, 0, len(entries)+len(openCodeEntries))
+	for _, e := range entries {
+		out = append(out, e)
+	}
+	for _, e := range openCodeEntries {
+		out = append(out, e)
+	}
+	return json.NewEncoder(w).Encode(out)
+}
+
+func gatewayAuthOpenCodeLogout(cfg *clientConfig, planID string) (bool, error) {
+	if cfg == nil || planID == "" {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	accounts, err := cfg.apiClient().ListOpenCodeAccounts(ctx)
+	cancel()
+	if err != nil {
+		return false, nil
+	}
+	providerID := ""
+	found := false
+	for _, a := range accounts {
+		if a.PlanID == planID {
+			providerID = a.ProviderID
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false, nil
+	}
+	if providerID == "" {
+		providerID = planID
+	}
+	logoutCtx, cancelLogout := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelLogout()
+	if err := cfg.apiClient().LogoutOpenCodeAuth(logoutCtx, providerID, wireapi.OpenCodeAuthLogoutRequest{PlanID: planID}); err != nil {
+		return true, err
+	}
+	return true, nil
 }

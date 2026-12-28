@@ -80,6 +80,8 @@ func run() error {
 		return cmdHistory(cfg, flag.Args()[1:])
 	case "plugin":
 		return cmdPlugin(cfg, flag.Args()[1:])
+	case "opencode":
+		return cmdOpenCode(cfg, flag.Args()[1:])
 	case "secrets":
 		return cmdSecrets(cfg, flag.Args()[1:])
 	case "gateway":
@@ -129,6 +131,8 @@ Commands:
   plugin install <path>     Install from a directory with package-lock.json
   plugin inspect <id>       Read tools and uses (starts the worker)
   plugin invoke <p> <i> <t> Call a tool
+  opencode <install|list|inspect|enable|disable|uninstall|models|accounts>
+                            Manage trusted OpenCode v1 providers
   secrets list|set|delete   Manage mode-0600 credentials under ~/.crabbro/secrets/
   gateway start [--addr <host:port>] [--pretty]  Start the gateway
   gateway stop [--pretty]   Stop the gateway

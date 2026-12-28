@@ -71,6 +71,8 @@ type Server struct {
 	shutdownMu   sync.Mutex
 	shutdownCh   chan struct{}
 	shutdownOnce sync.Once
+	// OpenCode manages trusted OpenCode v1 providers. Nil disables its routes.
+	OpenCode OpenCodeService
 	// Inspect attributes traffic and holds session scope plus durable lists.
 	Inspect *inspect.Runtime
 	// RulesDir is the on-disk rule directory. Nil disables draft/commit.
@@ -143,6 +145,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/v1/plugins/host", s.handlePluginHost)
 	s.mux.HandleFunc("/v1/plugins", s.handlePlugins)
 	s.mux.HandleFunc("/v1/plugins/", s.handlePluginByID)
+	s.mux.HandleFunc("/v1/opencode-providers", s.handleOpenCodeProviders)
+	s.mux.HandleFunc("/v1/opencode-providers/accounts", s.handleOpenCodeAccounts)
+	s.mux.HandleFunc("/v1/opencode-providers/", s.handleOpenCodeProviderByID)
 	s.mux.HandleFunc("/v1/secrets", s.handleSecrets)
 	s.mux.HandleFunc("/v1/secrets/", s.handleSecretByName)
 	s.mux.HandleFunc("/v1/gateway/start", s.handleGatewayStart)
