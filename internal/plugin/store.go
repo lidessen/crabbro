@@ -1,9 +1,11 @@
 package plugin
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -12,7 +14,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/lidessen/crabbro/internal/bunruntime"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 )
 
@@ -58,9 +62,9 @@ type ProviderRuntime struct {
 }
 
 type diskState struct {
-	Packages        []PackageRecord                      `json:"packages"`
-	Instances       []InstanceRecord                     `json:"instances"`
-	Providers       map[string][]provider.ProviderSpec   `json:"providers,omitempty"`
+	Packages        []PackageRecord                       `json:"packages"`
+	Instances       []InstanceRecord                      `json:"instances"`
+	Providers       map[string][]provider.ProviderSpec    `json:"providers,omitempty"`
 	ProviderRuntime map[string]map[string]ProviderRuntime `json:"providerRuntime,omitempty"`
 }
 
@@ -69,11 +73,121 @@ func (m *Manager) load() error {
 	if err != nil {
 		if os.IsNotExist(err) {
 			m.state = diskState{}
+			return m.reconcileInterruptedInstalls()
+		}
+		return err
+	}
+	if err := json.Unmarshal(b, &m.state); err != nil {
+		return err
+	}
+	return m.reconcileInterruptedInstalls()
+}
+
+func backupDirPrefix(id string) string {
+	return ".backup-" + url.PathEscape(id) + "-"
+}
+
+func backupIDFromDirName(name string) (string, bool) {
+	rest, ok := strings.CutPrefix(name, ".backup-")
+	if !ok {
+		return "", false
+	}
+	dash := strings.LastIndex(rest, "-")
+	if dash <= 0 {
+		return "", false
+	}
+	id, err := url.PathUnescape(rest[:dash])
+	if err != nil || id == "" {
+		return "", false
+	}
+	return id, true
+}
+
+// reconcileInterruptedInstalls cleans up transient staging and backup
+// directories left behind by a crash, restoring the package recorded in
+// installed.json when an interrupted install had not been committed.
+func (m *Manager) reconcileInterruptedInstalls() error {
+	pkgRoot := filepath.Join(m.Dir, "packages")
+	entries, err := os.ReadDir(pkgRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	return json.Unmarshal(b, &m.state)
+	var errs []error
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		path := filepath.Join(pkgRoot, name)
+		switch {
+		case strings.HasPrefix(name, ".staging-"):
+			if err := os.RemoveAll(path); err != nil {
+				errs = append(errs, fmt.Errorf("remove interrupted staging %s: %w", name, err))
+			}
+		case strings.HasPrefix(name, ".backup-"):
+			if err := m.reconcileBackupDir(pkgRoot, path, name); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (m *Manager) reconcileBackupDir(pkgRoot, backupDir, name string) error {
+	backupPkg := filepath.Join(backupDir, "pkg")
+	info, err := os.Stat(backupPkg)
+	if err != nil || !info.IsDir() {
+		return os.RemoveAll(backupDir)
+	}
+	id, ok := backupIDFromDirName(name)
+	if !ok {
+		return nil
+	}
+	rec := m.packageByID(id)
+	if rec == nil {
+		return os.RemoveAll(backupDir)
+	}
+	dest := filepath.Join(pkgRoot, rec.ID)
+	if _, err := os.Stat(dest); err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			return err
+		}
+		if err := os.Rename(backupPkg, dest); err != nil {
+			return fmt.Errorf("restore interrupted install %s: %w", rec.ID, err)
+		}
+		return os.RemoveAll(backupDir)
+	}
+	if rec.Digest != "" {
+		if destDigest, err := fileDigest(filepath.Join(dest, "package.json")); err == nil && destDigest == rec.Digest {
+			// The install had already been committed; the backup is stale.
+			return os.RemoveAll(backupDir)
+		}
+		backupDigest, err := fileDigest(filepath.Join(backupPkg, "package.json"))
+		if err != nil || backupDigest != rec.Digest {
+			// Neither tree matches the persisted record; keep the backup for
+			// inspection instead of discarding the only remaining copy.
+			return nil
+		}
+	}
+	failedDest := filepath.Join(backupDir, "failed")
+	if err := os.Rename(dest, failedDest); err != nil {
+		return fmt.Errorf("set aside uncommitted install %s: %w", rec.ID, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		_ = os.Rename(failedDest, dest)
+		return err
+	}
+	if err := os.Rename(backupPkg, dest); err != nil {
+		_ = os.Rename(failedDest, dest)
+		return fmt.Errorf("restore committed package %s: %w", rec.ID, err)
+	}
+	return os.RemoveAll(backupDir)
 }
 
 func (m *Manager) save() error {
@@ -84,22 +198,47 @@ func (m *Manager) save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(m.statePath(), append(b, '\n'), 0o600)
+	tmp, err := os.CreateTemp(m.Dir, ".installed-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	fail := func(err error) error {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		return fail(err)
+	}
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, m.statePath()); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) statePath() string {
 	return filepath.Join(m.Dir, "installed.json")
 }
 
-// Install copies a local package and runs npm ci --ignore-scripts.
-// A package-lock.json is required. Lifecycle scripts are not run.
+// Install copies a local package into the store and installs its dependencies
+// with the managed Bun runtime. A bun.lock, bun.lockb, or package-lock.json is
+// required. Lifecycle scripts are never run.
 func (m *Manager) Install(src string, enable bool) (PackageRecord, error) {
-	if _, err := exec.LookPath("npm"); err != nil {
-		return PackageRecord{}, fmt.Errorf("npm is not installed")
-	}
-	lock := filepath.Join(src, "package-lock.json")
-	if _, err := os.Stat(lock); err != nil {
-		return PackageRecord{}, fmt.Errorf("package-lock.json is required")
+	bunLock := hasBunLockfile(src)
+	if !bunLock && !fileExists(filepath.Join(src, "package-lock.json")) {
+		return PackageRecord{}, fmt.Errorf("a lockfile is required (bun.lock, bun.lockb, or package-lock.json)")
 	}
 	meta, err := readPackage(src)
 	if err != nil {
@@ -113,26 +252,32 @@ func (m *Manager) Install(src string, enable bool) (PackageRecord, error) {
 	if rel, err := filepath.Rel(pkgRoot, dest); err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 		return PackageRecord{}, fmt.Errorf("invalid package id")
 	}
-	if err := os.RemoveAll(dest); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	bun, err := bunruntime.Ensure(ctx)
+	if err != nil {
+		return PackageRecord{}, fmt.Errorf("bun runtime unavailable: %w", err)
+	}
+	if err := os.MkdirAll(pkgRoot, 0o700); err != nil {
 		return PackageRecord{}, err
 	}
-	if err := copyTree(src, dest); err != nil {
+	staging, err := os.MkdirTemp(pkgRoot, ".staging-")
+	if err != nil {
 		return PackageRecord{}, err
 	}
-	cmd := exec.Command("npm", "ci", "--ignore-scripts")
-	cmd.Dir = dest
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "npm_config_ignore_scripts=true"}
-	if _, err := cmd.CombinedOutput(); err != nil {
-		_ = os.RemoveAll(dest)
-		return PackageRecord{}, fmt.Errorf("npm ci failed")
-	}
-	// Native addons live in dependencies, which exist only after npm ci, so
-	// the scan runs on the installed tree.
-	if err := rejectNative(dest, meta.Permissions); err != nil {
-		_ = os.RemoveAll(dest)
+	defer os.RemoveAll(staging)
+	if err := copyTree(src, staging); err != nil {
 		return PackageRecord{}, err
 	}
-	sum, _ := fileDigest(filepath.Join(dest, "package.json"))
+	if err := runBunInstall(ctx, bun, m.Dir, staging, bunLock); err != nil {
+		return PackageRecord{}, err
+	}
+	// Native addons live in dependencies, which exist only after bun install,
+	// so the scan runs on the installed tree.
+	if err := rejectNative(staging, meta.Permissions); err != nil {
+		return PackageRecord{}, err
+	}
+	sum, _ := fileDigest(filepath.Join(staging, "package.json"))
 	rec := PackageRecord{
 		ID: meta.ID, Name: meta.Name, Version: meta.Version, Path: dest, Entry: meta.Entry,
 		API: meta.API, Enabled: enable, Priority: 100, FailureMode: "fail-open",
@@ -143,6 +288,69 @@ func (m *Manager) Install(src string, enable bool) (PackageRecord, error) {
 		rec.Isolation = "process"
 	}
 	m.mu.Lock()
+	// Move the existing package aside so a failed swap or state save can put it
+	// back untouched.
+	backupDir := ""
+	if _, err := os.Stat(dest); err == nil {
+		backupDir, err = os.MkdirTemp(pkgRoot, backupDirPrefix(meta.ID))
+		if err != nil {
+			m.mu.Unlock()
+			return PackageRecord{}, err
+		}
+		if err := os.Rename(dest, filepath.Join(backupDir, "pkg")); err != nil {
+			_ = os.RemoveAll(backupDir)
+			m.mu.Unlock()
+			return PackageRecord{}, err
+		}
+	}
+	restoreFiles := func() error {
+		var errs []error
+		// Detach the newly installed tree before restoring the backup. A
+		// successful rename reuses the staging path, so the deferred cleanup
+		// removes the failed tree once Install returns.
+		_ = os.RemoveAll(staging)
+		if err := os.Rename(dest, staging); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("detach failed package: %w", err))
+			if backupDir != "" {
+				// Refuse to delete the backup when its destination is still
+				// occupied; leave both trees for inspection.
+				return errors.Join(errs...)
+			}
+		}
+		if backupDir != "" {
+			if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+				errs = append(errs, fmt.Errorf("prepare package destination: %w", err))
+				return errors.Join(errs...)
+			}
+			if err := os.Rename(filepath.Join(backupDir, "pkg"), dest); err != nil {
+				errs = append(errs, fmt.Errorf("restore previous package: %w", err))
+				// Never remove backupDir when restore did not succeed.
+				return errors.Join(errs...)
+			}
+			if err := os.RemoveAll(backupDir); err != nil {
+				errs = append(errs, fmt.Errorf("remove package backup: %w", err))
+			}
+			return errors.Join(errs...)
+		}
+		if err := os.RemoveAll(dest); err != nil {
+			errs = append(errs, fmt.Errorf("remove failed package: %w", err))
+		}
+		return errors.Join(errs...)
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		if rollbackErr := restoreFiles(); rollbackErr != nil {
+			err = errors.Join(err, fmt.Errorf("rollback failed: %w", rollbackErr))
+		}
+		m.mu.Unlock()
+		return PackageRecord{}, err
+	}
+	if err := os.Rename(staging, dest); err != nil {
+		if rollbackErr := restoreFiles(); rollbackErr != nil {
+			err = errors.Join(err, fmt.Errorf("rollback failed: %w", rollbackErr))
+		}
+		m.mu.Unlock()
+		return PackageRecord{}, err
+	}
 	prevPackages := append([]PackageRecord(nil), m.state.Packages...)
 	prevProviders, hadPrevProviders := m.state.Providers[rec.ID]
 	prevRuntime, hadPrevRuntime := m.state.ProviderRuntime[rec.ID]
@@ -186,6 +394,9 @@ func (m *Manager) Install(src string, enable bool) (PackageRecord, error) {
 		if enable {
 			if err := reg.ReplacePluginModules(rec.ID, m.buildModulesLocked(rec.ID)); err != nil {
 				restoreState()
+				if rollbackErr := restoreFiles(); rollbackErr != nil {
+					err = errors.Join(err, fmt.Errorf("rollback failed: %w", rollbackErr))
+				}
 				m.mu.Unlock()
 				return PackageRecord{}, err
 			}
@@ -195,10 +406,15 @@ func (m *Manager) Install(src string, enable bool) (PackageRecord, error) {
 	}
 	if err := m.save(); err != nil {
 		restoreState()
+		if rollbackErr := restoreFiles(); rollbackErr != nil {
+			err = errors.Join(err, fmt.Errorf("rollback failed: %w", rollbackErr))
+		}
 		if reg != nil {
 			prevPkg := m.packageByID(rec.ID)
 			if prevPkg != nil && prevPkg.Enabled {
-				_ = reg.ReplacePluginModules(rec.ID, m.buildModulesLocked(rec.ID))
+				if regErr := reg.ReplacePluginModules(rec.ID, m.buildModulesLocked(rec.ID)); regErr != nil {
+					err = errors.Join(err, fmt.Errorf("rollback registration failed: %w", regErr))
+				}
 			} else {
 				reg.UnregisterPlugin(rec.ID)
 			}
@@ -206,12 +422,55 @@ func (m *Manager) Install(src string, enable bool) (PackageRecord, error) {
 		m.mu.Unlock()
 		return PackageRecord{}, err
 	}
+	_ = os.RemoveAll(backupDir)
 	m.mu.Unlock()
-	if !enable {
+	if replaced || !enable {
 		m.deactivateIfRunning(rec.ID)
 	}
 	m.notifyProviderSync()
 	return rec, nil
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func hasBunLockfile(src string) bool {
+	return fileExists(filepath.Join(src, "bun.lock")) || fileExists(filepath.Join(src, "bun.lockb"))
+}
+
+// runBunInstall installs dependencies in staging with a private cache and home
+// directory so the user's Bun state is never read or written. Lifecycle
+// scripts are disabled for both the package and its dependencies.
+func runBunInstall(ctx context.Context, bun, storeDir, staging string, frozen bool) error {
+	cacheDir := filepath.Join(storeDir, "bun-cache")
+	homeDir := filepath.Join(storeDir, "bun-home")
+	for _, dir := range []string{cacheDir, homeDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	args := []string{"install", "--ignore-scripts"}
+	if frozen {
+		args = append(args, "--frozen-lockfile")
+	}
+	cmd := exec.CommandContext(ctx, bun, args...)
+	cmd.Dir = staging
+	cmd.Env = []string{
+		"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+		"HOME=" + homeDir,
+		"BUN_INSTALL_CACHE_DIR=" + cacheDir,
+		"npm_config_ignore_scripts=true",
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("bun install failed: %w: %s", err, msg)
+		}
+		return fmt.Errorf("bun install failed: %w", err)
+	}
+	return nil
 }
 
 // SetEnabled enables or disables an installed plugin, syncing its providers and
