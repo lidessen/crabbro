@@ -71,15 +71,12 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 	if err := json.Unmarshal(raw, &origRaw); err != nil {
 		return nil, nil, errors.New("invalid offload JSON fields")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	source = nil
-	if err := decoder.Decode(&source); err != nil {
-		return nil, nil, errors.New("invalid offload JSON fields")
-	}
-	original := make(map[string][]byte, len(source))
-	for name, value := range source {
-		original[name], _ = json.Marshal(value)
+	if source == nil {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&source); err != nil {
+			return nil, nil, errors.New("invalid offload JSON fields")
+		}
 	}
 	var rawHint string
 	if metadata, ok := source["metadata"].(map[string]any); ok {
@@ -98,21 +95,31 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 		ctx = shared.WithOffloadSessionHint(ctx, "off_"+hex.EncodeToString(sum[:12]))
 	}
 	credentials := offloadCredentialsFromRequest(src)
+	allDirty := false
 	if len(rewrites) > 0 {
 		credentials.collectBody(source, false)
-		if _, err := transform.ApplyJSONRewrites(source, rewrites, maxBody-int64(len(raw))); err != nil {
+		changed, err := transform.ApplyJSONRewrites(source, rewrites, maxBody-int64(len(raw)))
+		if err != nil {
 			return nil, nil, err
 		}
+		allDirty = changed
 	}
-	credentials.collectBody(source, true)
+	dirty := credentials.collectBody(source, true)
 	redact := credentials.replacer()
 	clean := make(map[string]any, len(source)+1)
 	for name, value := range source {
 		if redact != nil && redact.Replace(name) != name {
 			return nil, nil, errOffloadCredentialInStructuredField
 		}
-		if err := redactOffloadContent(&value, redact, false); err != nil {
+		changed, err := redactOffloadContent(&value, redact, false)
+		if err != nil {
 			return nil, nil, err
+		}
+		if changed {
+			if dirty == nil {
+				dirty = make(map[string]bool)
+			}
+			dirty[name] = true
 		}
 		clean[name] = value
 	}
@@ -152,12 +159,15 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 			encoded.WriteByte(',')
 		}
 		key, _ := json.Marshal(name)
-		value, err := json.Marshal(clean[name])
-		if err != nil {
-			return nil, nil, errors.New("invalid offload JSON fields")
-		}
-		if len(rewrites) == 0 && name != "model" && bytes.Equal(value, original[name]) && origRaw[name] != nil {
+		var value []byte
+		if !allDirty && !dirty[name] && name != "model" && origRaw[name] != nil {
 			value = origRaw[name]
+		} else {
+			var err error
+			value, err = json.Marshal(clean[name])
+			if err != nil {
+				return nil, nil, errors.New("invalid offload JSON fields")
+			}
 		}
 		encoded.Write(key)
 		encoded.WriteByte(':')
@@ -166,7 +176,7 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 	encoded.WriteByte('}')
 	body := encoded.Bytes()
 	if int64(len(body)) > maxBody {
-		return nil, nil, errors.New("offload body exceeds limit")
+		return nil, nil, errRequestBodyTooLarge
 	}
 	cleanQuery := ""
 	if src.URL != nil && src.URL.RawQuery != "" {
@@ -204,7 +214,7 @@ func buildOffloadRequestFromJSON(src *http.Request, adapter, model string, maxBo
 	stripHopByHop(cleanHeaders)
 	for name, values := range cleanHeaders {
 		lowerName := strings.ToLower(name)
-		if strings.HasPrefix(lowerName, "x-crabbro-") || strings.HasPrefix(lowerName, "oauth-") || strings.HasPrefix(lowerName, "x-oauth-") || offloadCredentialField(name) || strings.EqualFold(name, "Accept-Encoding") || strings.EqualFold(name, "Content-Encoding") || strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Host") {
+		if strings.HasPrefix(lowerName, "x-crabbro-") || strings.HasPrefix(lowerName, "oauth-") || strings.HasPrefix(lowerName, "x-oauth-") || strings.HasPrefix(lowerName, "sec-websocket-") || offloadCredentialField(name) || strings.EqualFold(name, "Accept-Encoding") || strings.EqualFold(name, "Content-Encoding") || strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Host") {
 			delete(cleanHeaders, name)
 			continue
 		}

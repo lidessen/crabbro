@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/claudecfg"
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/mitm"
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/internal/shared"
@@ -22,6 +24,7 @@ const offloadUsage = "usage: crabbro gateway offload [status [--pretty]|setup-cl
 type offloadRule struct {
 	ID              shared.RuleID `json:"id"`
 	Name            string        `json:"name"`
+	Source          string        `json:"source,omitempty"`
 	Enabled         bool          `json:"enabled"`
 	Host            string        `json:"host"`
 	Match           string        `json:"match"`
@@ -79,15 +82,20 @@ func parseOffload(r *shared.Rule) (offloadRule, bool) {
 		return o, false
 	}
 	doc, err := rule.ParseYAML(r.Script)
-	if err != nil || doc.Request == nil {
+	if err != nil || (doc.Request == nil && doc.Frame == nil) {
 		return o, false
 	}
 	var stages []rule.Stage
-	offloadStages(doc.Request.Pipeline, &stages)
+	if doc.Request != nil {
+		offloadStages(doc.Request.Pipeline, &stages)
+	}
+	if doc.Frame != nil {
+		offloadStages(doc.Frame.Pipeline, &stages)
+	}
 	if len(stages) == 0 {
 		return o, false
 	}
-	o = offloadRule{ID: r.ID, Name: r.Name, Enabled: r.Enabled, Targets: []string{}, TargetsResolved: true}
+	o = offloadRule{ID: r.ID, Name: r.Name, Source: r.Source, Enabled: r.Enabled, Targets: []string{}, TargetsResolved: true}
 	if m := doc.On.Request; m != nil {
 		o.Host = m.Host
 		path := m.Path
@@ -96,27 +104,82 @@ func parseOffload(r *shared.Rule) (offloadRule, bool) {
 		}
 		o.Match = strings.TrimSpace(strings.Join([]string{m.Method, m.Host, path}, " "))
 	}
-	for _, st := range stages {
-		protocol, _ := st.With["protocol"].(string)
-		if o.Protocol == "" {
-			o.Protocol = protocol
+	addTarget := func(target string) {
+		if target != "" && !slices.Contains(o.Targets, target) {
+			o.Targets = append(o.Targets, target)
 		}
-		if protocol == "anthropic-messages" {
+	}
+	for _, st := range stages {
+		protoName, _ := st.With["protocol"].(string)
+		if o.Protocol == "" {
+			o.Protocol = protoName
+		}
+		if protoName == "anthropic-messages" && (o.Host == "" || strings.EqualFold(o.Host, "api.anthropic.com")) {
 			o.UsesClaude = true
 		}
 		if groups, ok := st.With["modelOverrides"].([]any); ok {
 			for _, group := range groups {
 				if m, ok := group.(map[string]any); ok {
 					if target, ok := m["target"].(string); ok {
-						o.Targets = append(o.Targets, target)
+						addTarget(target)
 					}
 				}
 			}
-		} else if target, ok := st.With["model"].(string); ok {
-			o.Targets = append(o.Targets, target)
+		} else {
+			if target, ok := st.With["model"].(string); ok {
+				addTarget(target)
+			}
+			if modelMap, ok := st.With["modelMap"].(map[string]any); ok {
+				keys := make([]string, 0, len(modelMap))
+				for k := range modelMap {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					if target, ok := modelMap[k].(string); ok {
+						addTarget(target)
+					}
+				}
+			}
 		}
 	}
 	return o, true
+}
+
+func offloadMatchesRouteModel(patterns []string, target string) bool {
+	norm := protocol.NormalizeModelName(target)
+	for _, pat := range patterns {
+		if pat == "*" || pat == target || offloadWildcardMatch(pat, target) || (norm != "" && offloadWildcardMatch(pat, norm)) {
+			return true
+		}
+	}
+	return false
+}
+
+func offloadWildcardMatch(pattern, s string) bool {
+	pi, si := 0, 0
+	starIdx, matchIdx := -1, 0
+	for si < len(s) {
+		switch {
+		case pi < len(pattern) && (pattern[pi] == '?' || pattern[pi] == s[si]):
+			pi++
+			si++
+		case pi < len(pattern) && pattern[pi] == '*':
+			starIdx = pi
+			matchIdx = si
+			pi++
+		case starIdx >= 0:
+			pi = starIdx + 1
+			matchIdx++
+			si = matchIdx
+		default:
+			return false
+		}
+	}
+	for pi < len(pattern) && pattern[pi] == '*' {
+		pi++
+	}
+	return pi == len(pattern)
 }
 func offloadRules(cfg *clientConfig) ([]offloadRule, error) {
 	var list shared.ListRulesResponse
@@ -188,14 +251,14 @@ func buildGatewayOffloadStatus(cfg *clientConfig, home string) (offloadStatus, e
 			}
 			found := false
 			for _, route := range routes.Routes {
-				if route.Enabled && (route.ID == target || slices.Contains(route.Models, target)) {
+				if route.Enabled && (route.ID == target || offloadMatchesRouteModel(route.Models, target)) {
 					found = true
 				}
 			}
 			planID, model, ok := strings.Cut(target, "/")
 			if ok && model != "" {
 				for _, p := range plans.Plans {
-					if p.Enabled && p.DirectEnabled && p.ID == planID && slices.Contains(p.Models, model) {
+					if p.Enabled && p.DirectEnabled && len(p.DirectProfiles) == 0 && p.ID == planID && slices.Contains(p.Models, model) {
 						found = true
 					}
 				}
@@ -221,7 +284,11 @@ func buildGatewayOffloadStatus(cfg *clientConfig, home string) (offloadStatus, e
 	}
 	if len(out.Rules) > 0 && !enabled {
 		out.Issues = append(out.Issues, "all offload rules are disabled")
-		out.NextSteps = append(out.NextSteps, "crabbro gateway offload enable "+string(out.Rules[0].ID))
+		if out.Rules[0].Source == "gateway-plan" {
+			out.NextSteps = append(out.NextSteps, "Enable offload in the gateway plan YAML")
+		} else {
+			out.NextSteps = append(out.NextSteps, "crabbro gateway offload enable "+string(out.Rules[0].ID))
+		}
 	}
 	if !st.MITMEnabled {
 		out.Issues = append(out.Issues, "HTTPS interception (MITM) is disabled")
@@ -329,14 +396,19 @@ func gatewayOffload(cfg *clientConfig, args []string) error {
 		if len(args) > 2 {
 			return fmt.Errorf("%s", offloadUsage)
 		}
+		rules, err := offloadRules(cfg)
+		if err != nil {
+			return err
+		}
 		id := ""
 		if len(args) == 2 {
 			id = args[1]
-		} else {
-			rules, err := offloadRules(cfg)
-			if err != nil {
-				return err
+			for _, r := range rules {
+				if string(r.ID) == id && r.Source == "gateway-plan" {
+					return fmt.Errorf("rule %q is managed by a gateway plan; edit the plan YAML instead", id)
+				}
 			}
+		} else {
 			if len(rules) == 0 {
 				return fmt.Errorf("no offload rules found; create one with: %s", offloadCreate)
 			}
@@ -346,6 +418,9 @@ func gatewayOffload(cfg *clientConfig, args []string) error {
 					ids = append(ids, string(r.ID))
 				}
 				return fmt.Errorf("multiple offload rules found (%s); pass <rule-id>", strings.Join(ids, ", "))
+			}
+			if rules[0].Source == "gateway-plan" {
+				return fmt.Errorf("rule %q is managed by a gateway plan; edit the plan YAML instead", rules[0].ID)
 			}
 			id = string(rules[0].ID)
 		}

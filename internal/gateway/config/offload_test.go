@@ -154,3 +154,52 @@ func TestBuildOffloadRulesRejectsInvalidParameters(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildOffloadRulesModelMapAndDirectChecks(t *testing.T) {
+	plan := &Plan{
+		ID:     "custom",
+		Models: map[string]*ModelSpec{"fast": {}, "strong": {}},
+		Offload: []PlanOffloadSpec{{
+			Protocol: "anthropic-messages",
+			Model:    "strong",
+			ModelMap: map[string]string{"claude-haiku-*": "fast", "other-*": "external-route"},
+		}},
+	}
+	rules, err := BuildOffloadRules(plan)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(rules[0].Script, "custom/fast") || !strings.Contains(rules[0].Script, "external-route") {
+		t.Fatalf("modelMap not qualified as expected: %s", rules[0].Script)
+	}
+
+	disabled := false
+	planDisabledDirect := *plan
+	planDisabledDirect.Direct = &DirectSpec{Enabled: &disabled}
+	if _, err := BuildOffloadRules(&planDisabledDirect); err == nil || !strings.Contains(err.Error(), "default direct addressing") {
+		t.Fatalf("expected direct addressing rejection, got %v", err)
+	}
+
+	planProfileDirect := *plan
+	planProfileDirect.Direct = &DirectSpec{Profiles: []string{"work"}}
+	if _, err := BuildOffloadRules(&planProfileDirect); err == nil || !strings.Contains(err.Error(), "default direct addressing") {
+		t.Fatalf("expected profile-restricted direct rejection, got %v", err)
+	}
+}
+
+func TestValidateCrossFileOffloadRuleIDCollision(t *testing.T) {
+	p1 := &Plan{
+		ID:      "a",
+		Models:  map[string]*ModelSpec{"m": {}},
+		Offload: []PlanOffloadSpec{{ID: "b-c", Protocol: "responses", Model: "m"}},
+	}
+	p2 := &Plan{
+		ID:      "a-b",
+		Models:  map[string]*ModelSpec{"m": {}},
+		Offload: []PlanOffloadSpec{{ID: "c", Protocol: "responses", Model: "m"}},
+	}
+	diags := ValidateCrossFile(map[string]*Plan{"a": p1, "a-b": p2}, nil)
+	if len(diags) != 1 || diags[0].Path != "$.offload" || !strings.Contains(diags[0].Message, "plan-a-b-c") {
+		t.Fatalf("expected cross-plan offload ID collision diagnostic, got %+v", diags)
+	}
+}

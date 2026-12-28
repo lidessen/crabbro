@@ -26,9 +26,10 @@ forward selected requests or failures upstream.
    Code. Use `crabbro gateway offload enable [rule-id]` or `disable [rule-id]`
    to toggle a rule; supply the ID when multiple offload rules exist.
 4. Run `crabbro gateway offload status --pretty` and resolve reported issues.
-   Send a Claude Code request, then inspect its capture and rule trace and check
-   gateway status and usage to confirm the request reached the intended route.
-   Recheck `crabbro gateway offload status --pretty` before relying on it.
+   Send a Claude Code request, then inspect its capture and offload receipt
+   (`offloadAttempts`), plus gateway status and usage to confirm the request
+   reached the intended route. Recheck `crabbro gateway offload status --pretty`
+   before relying on it.
 
 For direct gateway access instead of proxy interception, `crabbro gateway
 client-env <claude|codex>` prints client exports. It accepts `--model`,

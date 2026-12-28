@@ -73,6 +73,7 @@ request:
 		{"missing model", strings.Replace(base, "        model: plan/model\n", "", 1), false},
 		{"invalid protocol", strings.Replace(base, "protocol: responses", "protocol: unknown", 1), false},
 		{"empty model", strings.Replace(base, "model: plan/model", "model: ''", 1), false},
+		{"unknown property", base + "        modelOverride: typo\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := NewRuleStore().Create("offload", 1, tc.script)

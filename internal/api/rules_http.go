@@ -2,9 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/lidessen/crabbro/internal/fixture"
+	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/internal/shared"
 	"net/http"
 	"strings"
@@ -129,7 +131,9 @@ func (s *Server) handleRulesUpdate(w http.ResponseWriter, r *http.Request, id sh
 
 	updated, err := s.RuleStore.Update(id, req.Name, req.Priority, req.Script)
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, rule.ErrManagedRuleReadOnly) {
+			writeError(w, http.StatusConflict, shared.ErrCodeBadRequest, err.Error())
+		} else if strings.Contains(err.Error(), "not found") {
 			writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, fmt.Sprintf("rule %q not found", id),
 				shared.ErrorDetail{Field: "id", Message: err.Error()})
 		} else {
@@ -144,7 +148,9 @@ func (s *Server) handleRulesUpdate(w http.ResponseWriter, r *http.Request, id sh
 // handleRulesDelete responds to DELETE /v1/rules/:id.
 func (s *Server) handleRulesDelete(w http.ResponseWriter, r *http.Request, id shared.RuleID) {
 	if err := s.RuleStore.Delete(id); err != nil {
-		if strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, rule.ErrManagedRuleReadOnly) {
+			writeError(w, http.StatusConflict, shared.ErrCodeBadRequest, err.Error())
+		} else if strings.Contains(err.Error(), "not found") {
 			writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, fmt.Sprintf("rule %q not found", id),
 				shared.ErrorDetail{Field: "id", Message: err.Error()})
 		} else {
@@ -179,6 +185,10 @@ func (s *Server) handleRulesToggle(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := s.RuleStore.SetEnabled(shared.RuleID(idStr), req.Enabled)
 	if err != nil {
+		if errors.Is(err, rule.ErrManagedRuleReadOnly) {
+			writeError(w, http.StatusConflict, shared.ErrCodeBadRequest, err.Error())
+			return
+		}
 		writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, fmt.Sprintf("rule %q not found", idStr),
 			shared.ErrorDetail{Field: "id", Message: err.Error()})
 		return

@@ -2,6 +2,7 @@ package gatewayview
 
 import (
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -28,16 +29,20 @@ func DescribeOffloadRules(rules []api.Rule) []OffloadRule {
 			continue
 		}
 		doc, err := rule.ParseYAML(r.Script)
-		if err != nil || doc.Request == nil || doc.On.Request == nil {
-			continue
-		}
-		offload := OffloadRule{ID: r.ID, Enabled: r.Enabled, Source: r.Source}
-		offload.addStages(doc.Request.Pipeline)
-		if len(offload.Targets) == 0 {
+		if err != nil || doc.On.Request == nil || (doc.Request == nil && doc.Frame == nil) {
 			continue
 		}
 		m := doc.On.Request
-		offload.Host = m.Host
+		offload := OffloadRule{ID: r.ID, Enabled: r.Enabled, Source: r.Source, Host: m.Host}
+		if doc.Request != nil {
+			offload.addStages(doc.Request.Pipeline)
+		}
+		if doc.Frame != nil {
+			offload.addStages(doc.Frame.Pipeline)
+		}
+		if len(offload.Targets) == 0 {
+			continue
+		}
 		path := m.Path
 		if path == "" && m.PathPrefix != "" {
 			path = m.PathPrefix + "*"
@@ -69,8 +74,20 @@ func (r *OffloadRule) addStages(stages []rule.Stage) {
 				}
 			} else {
 				r.addTarget(stage.With["model"])
+				if modelMap, ok := stage.With["modelMap"].(map[string]any); ok {
+					keys := make([]string, 0, len(modelMap))
+					for k := range modelMap {
+						keys = append(keys, k)
+					}
+					sort.Strings(keys)
+					for _, k := range keys {
+						r.addTarget(modelMap[k])
+					}
+				}
 			}
-			r.UsesClaude = r.UsesClaude || stage.With["protocol"] == "anthropic-messages"
+			if stage.With["protocol"] == "anthropic-messages" && (r.Host == "" || strings.EqualFold(r.Host, "api.anthropic.com")) {
+				r.UsesClaude = true
+			}
 		}
 		if stage.Select != nil {
 			for _, option := range stage.Select.Cases {
@@ -85,6 +102,9 @@ func (r *OffloadRule) addStages(stages []rule.Stage) {
 
 func (r *OffloadRule) addTarget(value any) {
 	target, _ := value.(string)
+	if target == "" {
+		return
+	}
 	if !slices.Contains(r.Targets, target) {
 		r.Targets = append(r.Targets, target)
 	}

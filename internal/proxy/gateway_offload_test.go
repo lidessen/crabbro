@@ -102,11 +102,11 @@ func TestGatewayOffloadEndToEnd(t *testing.T) {
 		}
 		if strings.Contains(string(body), `"stream":true`) {
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[]}}\n\n")
+			_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","status":"completed","output":[]}`)
+		_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)
 	}))
 	defer upstream.Close()
 	dir := t.TempDir()
@@ -685,5 +685,94 @@ request:
 		if w.Code != 200 || w.Body.String() != tc.want {
 			t.Fatalf("%s: %d %s", tc.model, w.Code, w.Body)
 		}
+	}
+}
+
+func TestGatewayOffloadBodyBytesAndErrorStatuses(t *testing.T) {
+	p := offloadProxy(t, &limitedOffloader{limit: int64(shared.MaxBodySize) + 2048})
+	large := fmt.Sprintf(`{"input":"%s"}`, strings.Repeat("x", shared.MaxBodySize+512))
+	req := httptest.NewRequest(http.MethodPost, "http://subscription.example/v1/responses", strings.NewReader(large))
+	w := httptest.NewRecorder()
+	p.handleProxy(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("large body status = %d %s", w.Code, w.Body.String())
+	}
+	recs := p.DefaultSink().List(0)
+	if len(recs) != 1 || !recs[0].RequestBodyTruncated || recs[0].RequestBodyBytes <= int64(shared.MaxBodySize) {
+		t.Fatalf("expected full RequestBodyBytes > MaxBodySize, got %+v", recs)
+	}
+
+	pSmall := offloadProxy(t, &limitedOffloader{limit: 32})
+	reqOver := httptest.NewRequest(http.MethodPost, "http://subscription.example/v1/responses", strings.NewReader(`{"input":"`+strings.Repeat("y", 100)+`"}`))
+	wOver := httptest.NewRecorder()
+	pSmall.handleProxy(wOver, reqOver)
+	if wOver.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized status = %d, want 413", wOver.Code)
+	}
+	overRecs := pSmall.DefaultSink().List(0)
+	if len(overRecs) != 1 || overRecs[0].FailureStage != "gateway_offload" {
+		t.Fatalf("oversized failure stage = %+v", overRecs)
+	}
+
+	reqEnc := httptest.NewRequest(http.MethodPost, "http://subscription.example/v1/responses", strings.NewReader(`{"input":"hi"}`))
+	reqEnc.Header.Set("Content-Encoding", "br")
+	wEnc := httptest.NewRecorder()
+	p.handleProxy(wEnc, reqEnc)
+	if wEnc.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("unsupported encoding status = %d, want 415", wEnc.Code)
+	}
+}
+
+func TestGatewayOffloadUnmatchedRunsSiblingActions(t *testing.T) {
+	const script = `version: 1
+id: offload
+on:
+  request:
+    method: POST
+    path: /v1/messages
+request:
+  pipeline:
+    - uses: crabbro.tag
+      with:
+        tags: [matched-rule]
+    - uses: crabbro.rewrite-request-json
+      with:
+        edits:
+          - select: "$"
+            set: {max_tokens: 17}
+    - uses: crabbro.gateway-offload
+      with:
+        protocol: anthropic-messages
+        model: coding-route
+        clientModels: [worker]
+`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model     string `json:"model"`
+			MaxTokens int    `json:"max_tokens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body.Model != "native" || body.MaxTokens != 99 {
+			t.Errorf("unmatched request was rewritten: %+v", body)
+		}
+		_, _ = io.WriteString(w, "upstream")
+	}))
+	defer upstream.Close()
+
+	p := offloadProxyWithRule(t, offloadFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("unmatched model should not reach gateway")
+		return nil, nil
+	}), script)
+	req := httptest.NewRequest(http.MethodPost, upstream.URL+"/v1/messages", strings.NewReader(`{"model":"native","max_tokens":99}`))
+	w := httptest.NewRecorder()
+	p.handleProxy(w, req)
+	if w.Code != http.StatusOK || w.Body.String() != "upstream" {
+		t.Fatalf("got %d %q", w.Code, w.Body.String())
+	}
+	recs := p.DefaultSink().List(0)
+	if len(recs) != 1 || len(recs[0].Tags) != 1 || recs[0].Tags[0] != "matched-rule" {
+		t.Fatalf("sibling tag action was skipped: %+v", recs)
 	}
 }

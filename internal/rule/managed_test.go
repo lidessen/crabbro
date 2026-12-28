@@ -1,6 +1,7 @@
 package rule
 
 import (
+	"errors"
 	"github.com/lidessen/crabbro/internal/shared"
 	"testing"
 )
@@ -47,5 +48,26 @@ func TestSyncManagedRules(t *testing.T) {
 	}
 	if s.Count() != 2 {
 		t.Fatal("removed unrelated rules")
+	}
+}
+
+func TestManagedGatewayPlanRuleReadOnly(t *testing.T) {
+	s := NewRuleStore()
+	r := &shared.Rule{ID: "plan-demo-0", Name: "demo", Enabled: true, FailureMode: "fail-closed"}
+	if err := s.SyncManagedRules("gateway-plan", []*shared.Rule{r}); err != nil {
+		t.Fatal(err)
+	}
+	name := "mutated"
+	if _, err := s.Update("plan-demo-0", &name, nil, nil); !errors.Is(err, ErrManagedRuleReadOnly) {
+		t.Fatalf("Update err = %v, want ErrManagedRuleReadOnly", err)
+	}
+	if err := s.Delete("plan-demo-0"); !errors.Is(err, ErrManagedRuleReadOnly) {
+		t.Fatalf("Delete err = %v, want ErrManagedRuleReadOnly", err)
+	}
+	if _, err := s.SetEnabled("plan-demo-0", false); !errors.Is(err, ErrManagedRuleReadOnly) {
+		t.Fatalf("SetEnabled err = %v, want ErrManagedRuleReadOnly", err)
+	}
+	if _, err := s.SetFailureMode("plan-demo-0", "fail-open"); !errors.Is(err, ErrManagedRuleReadOnly) {
+		t.Fatalf("SetFailureMode err = %v, want ErrManagedRuleReadOnly", err)
 	}
 }

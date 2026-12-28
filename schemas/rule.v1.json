@@ -141,6 +141,7 @@
             "properties": {
               "with": {
                 "type": "object",
+                "additionalProperties": false,
                 "required": ["protocol"],
                 "oneOf": [
                   { "required": ["model"], "not": { "required": ["modelOverrides"] } },

@@ -468,21 +468,20 @@ func (c *gatewayController) Start(ctx context.Context, req api.GatewayStartReque
 	}
 	opts.Providers = c.providers
 	opts.OnConfigChange = c.syncOffloadRules
+	opts.DeferInitialConfigChange = true
 	gw, err := gateway.New(opts, c.secrets, c.sink)
 	if err != nil {
 		return shared.GatewayStatusResponse{}, err
 	}
 	if err := gw.Start(); err != nil {
 		_ = gw.Stop()
-		if c.rules != nil {
-			_ = c.rules.SyncManagedRules("gateway-plan", nil)
-		}
 		return shared.GatewayStatusResponse{}, err
 	}
 	c.gw = gw
 	c.addr = addr
 	c.bridge.ptr.Store(gw)
 	c.api.SetGateway(gw)
+	c.syncOffloadRulesFor(gw, gw.Config.Snapshot())
 	if c.reloadPending.Swap(false) {
 		gw.Reload()
 	}
@@ -508,12 +507,19 @@ func (c *gatewayController) Stop(ctx context.Context) (shared.GatewayStatusRespo
 }
 
 func (c *gatewayController) syncOffloadRules(snap *config.Snapshot) {
+	c.syncOffloadRulesFor(c.bridge.ptr.Load(), snap)
+}
+
+func (c *gatewayController) syncOffloadRulesFor(gw *gateway.Gateway, snap *config.Snapshot) {
 	if c.rules == nil {
 		return
 	}
 	rules, err := config.BuildManagedOffloadRules(snap)
 	if err == nil {
 		err = c.rules.SyncManagedRules("gateway-plan", rules)
+	}
+	if gw != nil {
+		gw.SetOffloadSyncError(err)
 	}
 	if err != nil {
 		log.Printf("sync gateway plan offload rules: %v", err)

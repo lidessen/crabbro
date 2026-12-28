@@ -115,6 +115,7 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 		ex.record.Method, ex.record.Scheme, ex.record.Host, ex.record.Path = clean.Method, clean.URL.Scheme, clean.URL.Host, clean.URL.Path
 		ex.record.URL, ex.record.OriginalURL, ex.record.EffectiveURL = clean.URL.String(), clean.URL.String(), clean.URL.String()
 		ex.record.RequestHeaderList, ex.record.RequestHeaders = headerFields(clean.Header)
+		ex.record.RequestBodyBytes = int64(len(body))
 		ex.preview = body
 		if len(ex.preview) > shared.MaxBodySize {
 			ex.preview = ex.preview[:shared.MaxBodySize]
@@ -130,6 +131,12 @@ func (p *Proxy) offload(ex *Exchange, action shared.RuleAction) (*http.Response,
 		ex.failureStage = "gateway_offload"
 		if errors.Is(err, errOffloadCredentialInStructuredField) {
 			return nil, &errReject{status: http.StatusBadRequest, body: errOffloadCredentialInStructuredField.Error()}
+		}
+		if errors.Is(err, errRequestBodyTooLarge) {
+			return nil, &errReject{status: http.StatusRequestEntityTooLarge, body: "offload request body exceeds gateway limit"}
+		}
+		if errors.Is(err, errUnsupportedContentEncoding) {
+			return nil, &errReject{status: http.StatusUnsupportedMediaType, body: "unsupported request content encoding"}
 		}
 		return nil, errors.New("invalid gateway offload request")
 	}

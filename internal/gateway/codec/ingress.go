@@ -142,6 +142,9 @@ func ParseIngress(r *http.Request, body []byte) (IngressInfo, error) {
 		return IngressInfo{}, fmt.Errorf("unknown gateway endpoint %q", cleanPath)
 	}
 
+	if info.SessionHint == "" {
+		info.SessionHint = shared.OffloadSessionHint(r.Context())
+	}
 	if len(body) > 0 {
 		var meta struct {
 			Model              string `json:"model"`
@@ -171,9 +174,6 @@ func ParseIngress(r *http.Request, body []byte) (IngressInfo, error) {
 				info.SessionHint = strings.TrimSpace(meta.PreviousResponseID)
 			}
 		}
-	}
-	if info.SessionHint == "" {
-		info.SessionHint = shared.OffloadSessionHint(r.Context())
 	}
 	return info, nil
 }

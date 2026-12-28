@@ -1,6 +1,7 @@
 package rule
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -9,6 +10,10 @@ import (
 
 	"github.com/lidessen/crabbro/internal/shared"
 )
+
+// ErrManagedRuleReadOnly is returned when attempting to mutate a rule owned by
+// an external managed source such as a gateway plan.
+var ErrManagedRuleReadOnly = errors.New("rule is managed by a gateway plan; edit the plan YAML instead")
 
 // RuleStore provides in-memory CRUD for rules. It is safe for concurrent
 // use by multiple goroutines (sync.RWMutex).
@@ -120,6 +125,9 @@ func (s *RuleStore) Update(id shared.RuleID, name *string, priority *int, script
 	if !ok {
 		return nil, fmt.Errorf("rule %q not found", id)
 	}
+	if r.Source == "gateway-plan" {
+		return nil, fmt.Errorf("rule %q: %w", id, ErrManagedRuleReadOnly)
+	}
 
 	if name != nil {
 		r.Name = *name
@@ -145,8 +153,12 @@ func (s *RuleStore) Delete(id shared.RuleID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, ok := s.rules[id]; !ok {
+	r, ok := s.rules[id]
+	if !ok {
 		return fmt.Errorf("rule %q not found", id)
+	}
+	if r.Source == "gateway-plan" {
+		return fmt.Errorf("rule %q: %w", id, ErrManagedRuleReadOnly)
 	}
 
 	delete(s.rules, id)
@@ -162,6 +174,9 @@ func (s *RuleStore) SetEnabled(id shared.RuleID, enabled bool) (*shared.Rule, er
 	r, ok := s.rules[id]
 	if !ok {
 		return nil, fmt.Errorf("rule %q not found", id)
+	}
+	if r.Source == "gateway-plan" {
+		return nil, fmt.Errorf("rule %q: %w", id, ErrManagedRuleReadOnly)
 	}
 
 	r.Enabled = enabled
@@ -180,6 +195,9 @@ func (s *RuleStore) SetFailureMode(id shared.RuleID, mode string) (*shared.Rule,
 	r, ok := s.rules[id]
 	if !ok {
 		return nil, fmt.Errorf("rule %q not found", id)
+	}
+	if r.Source == "gateway-plan" {
+		return nil, fmt.Errorf("rule %q: %w", id, ErrManagedRuleReadOnly)
 	}
 	r.FailureMode = mode
 	r.UpdatedAt = time.Now().UTC()

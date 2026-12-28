@@ -135,6 +135,29 @@ func (m *ruleMiddleware) Wrap(next ExchangeHandler) ExchangeHandler {
 				resp, err := m.proxy.offload(ex, action)
 				if errors.Is(err, errOffloadClientModelUnmatched) {
 					ex.jsonRewrites = ex.jsonRewrites[:priorRewrites]
+					otherActions := make([]shared.RuleAction, 0, len(reqActions))
+					for _, a := range reqActions {
+						if a.Type != shared.ActionGatewayOffload && a.Type != shared.ActionRewriteRequestJSON {
+							otherActions = append(otherActions, a)
+						}
+					}
+					if len(otherActions) > 0 {
+						m.proxy.noteApply(ex, m.rule, "request")
+						synthetic, patchErr := applyRequestPatch(ex, otherActions)
+						if patchErr != nil {
+							return nil, patchErr
+						}
+						if synthetic != nil {
+							ex.decision = "respond"
+							if err := applyResponseActions(synthetic, respActions); err != nil {
+								return nil, err
+							}
+							if result.HasResponsePipeline {
+								return m.applyResponsePhase(ex, synthetic)
+							}
+							return synthetic, nil
+						}
+					}
 					return next(ex)
 				}
 				if errors.Is(err, errOffloadNativeWebSearch) {

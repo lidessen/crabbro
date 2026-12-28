@@ -300,11 +300,8 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	if len(attempts) == 0 {
 		shared.ReportOffloadFailure(r.Context(), shared.OffloadRoutingUnavailable)
 		e.recordRouterRejection(sel.Route.ID, ingress.RequestedModel, ingress.Protocol, sel.Signals.SessionKey, http.StatusBadGateway, "gateway_routing_error", started)
-	} else {
-		lastKind := attempts[len(attempts)-1].ErrorKind
-		if lastKind == ErrKindUpstreamUnavailable || lastKind == ErrKindRateLimit || lastKind == ErrKindQuotaExhausted {
-			shared.ReportOffloadFailure(r.Context(), shared.OffloadUpstreamUnavailable)
-		}
+	} else if offloadAttemptsIndicateUpstreamUnavailable(attempts) {
+		shared.ReportOffloadFailure(r.Context(), shared.OffloadUpstreamUnavailable)
 	}
 	if lastStatus == http.StatusBadRequest || (lastStatus > 0 && len(lastErrBody) > 0) {
 		e.writeUpstreamError(w, rec, attempts, lastStatus, lastHeaders, lastErrBody, started)
@@ -318,6 +315,23 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		lastErrMsg = "all gateway candidates failed"
 	}
 	e.writeFailure(w, rec, ingress.Protocol, http.StatusBadGateway, "upstream_error", lastErrMsg, started)
+}
+
+func offloadAttemptsIndicateUpstreamUnavailable(attempts []shared.GatewayAttempt) bool {
+	if len(attempts) == 0 {
+		return false
+	}
+	switch attempts[len(attempts)-1].ErrorKind {
+	case ErrKindClientBadRequest, ErrKindContextOverflow, ErrKindDecisionRefusal:
+		return false
+	}
+	for _, att := range attempts {
+		switch att.ErrorKind {
+		case ErrKindUpstreamUnavailable, ErrKindRateLimit, ErrKindQuotaExhausted, ErrKindAuthError, ErrKindModelUnavailable:
+			return true
+		}
+	}
+	return false
 }
 
 // attemptRetry tracks exclusions for one request. A quota failure excludes the

@@ -83,13 +83,18 @@ func BuildOffloadRules(plan *Plan) ([]*shared.Rule, error) {
 	}
 	var out []*shared.Rule
 	seen := map[string]bool{}
-	qualify := func(s string) string {
+	qualify := func(s string) (string, error) {
 		if !strings.Contains(s, "/") {
 			if _, ok := plan.Models[s]; ok {
-				return plan.ID + "/" + s
+				s = plan.ID + "/" + s
 			}
 		}
-		return s
+		if planID, model, ok := strings.Cut(s, "/"); ok && planID == plan.ID && model != "" {
+			if !plan.DirectEnabled() || !plan.AllowsDirectProfile("") {
+				return "", fmt.Errorf("direct target %q requires default direct addressing on plan %q", s, plan.ID)
+			}
+		}
+		return s, nil
 	}
 	for i, spec := range plan.Offload {
 		failureMode := spec.FailureMode
@@ -147,13 +152,21 @@ func BuildOffloadRules(plan *Plan) ([]*shared.Rule, error) {
 		}
 		with := map[string]any{"protocol": spec.Protocol}
 		if spec.Model != "" {
-			spec.Model = qualify(spec.Model)
+			qualified, qErr := qualify(spec.Model)
+			if qErr != nil {
+				return nil, fmt.Errorf("offload[%d]: %w", i, qErr)
+			}
+			spec.Model = qualified
 			with["model"] = spec.Model
 		}
 		if len(spec.ModelOverrides) > 0 {
 			overrides := append([]PlanOffloadModelOverride(nil), spec.ModelOverrides...)
 			for j := range overrides {
-				overrides[j].Target = qualify(overrides[j].Target)
+				qualified, qErr := qualify(overrides[j].Target)
+				if qErr != nil {
+					return nil, fmt.Errorf("offload[%d]: %w", i, qErr)
+				}
+				overrides[j].Target = qualified
 			}
 			spec.ModelOverrides = overrides
 			with["modelOverrides"] = overrides
@@ -162,7 +175,16 @@ func BuildOffloadRules(plan *Plan) ([]*shared.Rule, error) {
 			with["clientModels"] = spec.ClientModels
 		}
 		if len(spec.ModelMap) > 0 {
-			with["modelMap"] = spec.ModelMap
+			modelMap := make(map[string]string, len(spec.ModelMap))
+			for k, target := range spec.ModelMap {
+				qualified, qErr := qualify(target)
+				if qErr != nil {
+					return nil, fmt.Errorf("offload[%d]: %w", i, qErr)
+				}
+				modelMap[k] = qualified
+			}
+			spec.ModelMap = modelMap
+			with["modelMap"] = modelMap
 		}
 		if spec.PreserveClientModel != nil {
 			with["preserveClientModel"] = *spec.PreserveClientModel

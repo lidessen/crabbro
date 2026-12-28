@@ -45,6 +45,7 @@ type offloadFixture struct {
 	mitm    shared.MITMStatusResponse
 	rules   []*shared.Rule
 	routes  []shared.GatewayRouteStatus
+	plans   []shared.GatewayPlanStatus
 	toggles map[string]bool
 }
 
@@ -66,7 +67,9 @@ func newOffloadServer(t *testing.T, f *offloadFixture) *clientConfig {
 	mux.HandleFunc("/v1/gateway/routes", func(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, shared.GatewayRouteListResponse{Routes: f.routes})
 	})
-	mux.HandleFunc("/v1/gateway/plans", func(w http.ResponseWriter, r *http.Request) { writeStatus(w, shared.GatewayPlanListResponse{}) })
+	mux.HandleFunc("/v1/gateway/plans", func(w http.ResponseWriter, r *http.Request) {
+		writeStatus(w, shared.GatewayPlanListResponse{Plans: f.plans})
+	})
 	mux.HandleFunc("/v1/rules/", func(w http.ResponseWriter, r *http.Request) {
 		var req shared.ToggleRuleRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -183,5 +186,57 @@ func TestOffloadParseNestedStages(t *testing.T) {
 	got, ok := parseOffload(&shared.Rule{ID: "one", Enabled: true, Script: offloadTestScript})
 	if !ok || got.Host != "api.anthropic.com" || got.Match != "POST api.anthropic.com /v1/messages" || !got.UsesClaude || len(got.Targets) != 1 || got.Targets[0] != "route" {
 		t.Fatalf("unexpected parsed rule: %+v, found=%t", got, ok)
+	}
+}
+
+func TestOffloadStatusWildcardProfilesFrameAndPlanManagedToggle(t *testing.T) {
+	f := readyFixture()
+	f.routes = []shared.GatewayRouteStatus{{ID: "wild", Enabled: true, Models: []string{"claude-*"}}}
+	f.plans = []shared.GatewayPlanStatus{{ID: "restricted", Enabled: true, DirectEnabled: true, DirectProfiles: []string{"work"}, Models: []string{"m1"}}}
+	f.rules = []*shared.Rule{
+		{
+			ID:      "frame-ws",
+			Name:    "Frame WS",
+			Enabled: true,
+			Script: `version: 1
+id: frame-ws
+on:
+  request:
+    host: api.anthropic.com
+    path: /v1/realtime
+frame:
+  pipeline:
+    - uses: crabbro.gateway-offload
+      with:
+        protocol: responses
+        model: claude-sonnet
+        modelMap:
+          'x': restricted/m1
+`,
+		},
+	}
+	cfg := newOffloadServer(t, f)
+	got, err := buildGatewayOffloadStatus(cfg, configuredHome(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Rules) != 1 || got.Rules[0].TargetsResolved {
+		t.Fatalf("expected profile-restricted direct target in modelMap to fail resolution: %+v", got.Rules)
+	}
+
+	// Remove profile restriction: wildcard route + direct plan both resolve.
+	f.plans[0].DirectProfiles = nil
+	got, err = buildGatewayOffloadStatus(cfg, configuredHome(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Ready || !got.Rules[0].TargetsResolved {
+		t.Fatalf("expected wildcard route + unrestricted direct plan to resolve: %+v", got)
+	}
+
+	// Managed gateway-plan rule refuses CLI toggle.
+	f.rules[0].Source = "gateway-plan"
+	if err := gatewayOffload(cfg, []string{"disable", "frame-ws"}); err == nil || !strings.Contains(err.Error(), "managed by a gateway plan") {
+		t.Fatalf("expected managed rule toggle rejection, got %v", err)
 	}
 }

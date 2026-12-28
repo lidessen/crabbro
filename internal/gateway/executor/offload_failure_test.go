@@ -24,6 +24,8 @@ func TestOffloadFailureSignals(t *testing.T) {
 		{name: "cooling", cooling: true, want: shared.OffloadRoutingUnavailable},
 		{name: "rate limit", status: 429, body: `{"error":"rate limit"}`, want: shared.OffloadUpstreamUnavailable},
 		{name: "quota exhausted", status: 429, body: `{"error":"insufficient_quota"}`, want: shared.OffloadUpstreamUnavailable},
+		{name: "auth error", status: 401, body: `{"error":"invalid api key"}`, want: shared.OffloadUpstreamUnavailable},
+		{name: "model unavailable", status: 404, body: `{"error":"model_not_found"}`, want: shared.OffloadUpstreamUnavailable},
 		{name: "bad request", status: 400, body: `{"error":"invalid request"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -48,5 +50,20 @@ func TestOffloadFailureSignals(t *testing.T) {
 				t.Fatal("cooling candidate was attempted")
 			}
 		})
+	}
+}
+
+func TestOffloadAttemptsIndicateUpstreamUnavailable(t *testing.T) {
+	if !offloadAttemptsIndicateUpstreamUnavailable([]shared.GatewayAttempt{
+		{ErrorKind: ErrKindUpstreamUnavailable},
+		{ErrorKind: ErrKindVendorRejection},
+	}) {
+		t.Fatal("expected earlier upstream unavailability followed by vendor rejection to report upstream_unavailable")
+	}
+	if offloadAttemptsIndicateUpstreamUnavailable([]shared.GatewayAttempt{
+		{ErrorKind: ErrKindUpstreamUnavailable},
+		{ErrorKind: ErrKindClientBadRequest},
+	}) {
+		t.Fatal("non-retryable client bad request should not report upstream_unavailable")
 	}
 }

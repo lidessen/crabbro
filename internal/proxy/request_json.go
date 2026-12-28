@@ -13,6 +13,11 @@ import (
 	"github.com/lidessen/crabbro/internal/transform"
 )
 
+var (
+	errRequestBodyTooLarge        = errors.New("JSON request body exceeds limit")
+	errUnsupportedContentEncoding = errors.New("unsupported request content encoding")
+)
+
 func readRequestJSON(req *http.Request, limit int64) ([]byte, map[string]any, error) {
 	if req.Body == nil {
 		return nil, nil, errors.New("missing request body")
@@ -27,14 +32,14 @@ func readRequestJSON(req *http.Request, limit int64) ([]byte, map[string]any, er
 		defer gz.Close()
 		reader = gz
 	} else if enc != "" && !strings.EqualFold(enc, "identity") {
-		return nil, nil, errors.New("unsupported request content encoding")
+		return nil, nil, errUnsupportedContentEncoding
 	}
 	raw, err := io.ReadAll(io.LimitReader(reader, limit+1))
 	if err != nil {
 		return nil, nil, errors.New("failed reading JSON request body")
 	}
 	if int64(len(raw)) > limit {
-		return nil, nil, errors.New("JSON request body exceeds limit")
+		return nil, nil, errRequestBodyTooLarge
 	}
 	var obj map[string]any
 	dec := json.NewDecoder(bytes.NewReader(raw))

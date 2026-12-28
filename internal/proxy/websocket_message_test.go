@@ -203,6 +203,117 @@ func TestWebSocketGatewayOffload(t *testing.T) {
 	}
 }
 
+func TestWebSocketGatewayOffloadSecurityLimitsAttemptsAndErrors(t *testing.T) {
+	stage := "    - uses: crabbro.gateway-offload\n      with:\n        protocol: responses\n        model: local/model\n"
+	req, err := http.NewRequestWithContext(context.Background(), "GET", "https://subscription.example/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Protocol", "realtime, openai-insecure-api-key.sk-ws-secret-12345")
+
+	// 1. Sec-WebSocket-* stripped, protocol secret redacted, OffloadAttempts recorded, and sanitized gateway JSON error surfaced.
+	var input, upstream, client bytes.Buffer
+	appendTestWSFrame(t, &input, 1, `{"input":"realtime with sk-ws-secret-12345"}`, true)
+	appendTestWSFrame(t, &input, 1, `{"input":"trigger-rate-limit"}`, true)
+	ex := &Exchange{ctx: context.Background(), outbound: req, sourceURL: req.URL, sourceHeader: req.Header.Clone(), record: &shared.Request{Path: "/ws"}, matched: []*shared.Rule{wsTerminalRule(stage)}}
+	p := &Proxy{
+		RuleEngine: rule.NewRuleEngine(),
+		GatewayOffloader: offloadFunc(func(r *http.Request) (*http.Response, error) {
+			for name := range r.Header {
+				if strings.HasPrefix(strings.ToLower(name), "sec-websocket-") {
+					t.Errorf("websocket header leaked: %s", name)
+				}
+			}
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "sk-ws-secret-12345") {
+				t.Errorf("protocol secret leaked in body: %s", body)
+			}
+			if !strings.Contains(string(body), "trigger-rate-limit") {
+				if !strings.Contains(string(body), "realtime with [REDACTED]") {
+					t.Errorf("unexpected body: %s", body)
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"ok"}`))}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"rate_limit","code":"rate_limit","message":"quota exceeded"}}`)),
+			}, nil
+		}),
+	}
+	obs := &wsObservations{}
+	var offloads sync.WaitGroup
+	p.relayFramesWithWriters(ex, &input, &wsWriter{dst: &upstream, mask: true}, &wsWriter{dst: &client}, "client", obs, &offloads)
+	offloads.Wait()
+	if len(obs.offloadAttempts) != 2 {
+		t.Fatalf("offloadAttempts = %+v, want 2", obs.offloadAttempts)
+	}
+	var frames []string
+	for client.Len() > 0 {
+		_, payload, _, err := readWSFrame(&client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames = append(frames, string(payload))
+	}
+	joined := strings.Join(frames, "\n")
+	if !strings.Contains(joined, `"id":"ok"`) || !strings.Contains(joined, `"quota exceeded"`) || !strings.Contains(joined, `"status":429`) {
+		t.Fatalf("unexpected WS frames: %v", frames)
+	}
+
+	// 2. Respects custom MaxRequestBody().
+	pSmall := &Proxy{GatewayOffloader: &limitedOffloader{limit: 16}}
+	if err := pSmall.offloadWebSocket(ex, []byte(`{"input":"this exceeds sixteen bytes"}`), shared.RuleAction{Params: map[string]any{"protocol": "responses", "model": "local/model"}}, &wsWriter{dst: &bytes.Buffer{}}); err == nil {
+		t.Fatal("expected WS offload to enforce custom MaxRequestBody")
+	}
+
+	// 3. Concurrency cap rejects excess concurrent offloads without unbounded goroutines.
+	block := make(chan struct{})
+	started := make(chan struct{}, maxConcurrentWSOffloads+2)
+	var capInput, capUpstream, capClient bytes.Buffer
+	for i := 0; i < maxConcurrentWSOffloads+1; i++ {
+		appendTestWSFrame(t, &capInput, 1, `{"input":"concurrent"}`, true)
+	}
+	pCap := &Proxy{
+		RuleEngine: rule.NewRuleEngine(),
+		GatewayOffloader: offloadFunc(func(r *http.Request) (*http.Response, error) {
+			started <- struct{}{}
+			<-block
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"done"}`))}, nil
+		}),
+	}
+	capObs := &wsObservations{}
+	var capWG sync.WaitGroup
+	doneRelay := make(chan struct{})
+	go func() {
+		defer close(doneRelay)
+		pCap.relayFramesWithWriters(ex, &capInput, &wsWriter{dst: &capUpstream, mask: true}, &wsWriter{dst: &capClient}, "client", capObs, &capWG)
+	}()
+	for i := 0; i < maxConcurrentWSOffloads; i++ {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for concurrent offloads")
+		}
+	}
+	<-doneRelay
+	close(block)
+	capWG.Wait()
+	var capFrames []string
+	for capClient.Len() > 0 {
+		_, payload, _, err := readWSFrame(&capClient)
+		if err != nil {
+			t.Fatal(err)
+		}
+		capFrames = append(capFrames, string(payload))
+	}
+	if !strings.Contains(strings.Join(capFrames, "\n"), "too many concurrent gateway offloads") {
+		t.Fatalf("expected concurrency cap error frame, got %v", capFrames)
+	}
+}
+
 func TestWebSocketGatewayOffloadStreamsBeforeCompletion(t *testing.T) {
 	events, sendEvent := io.Pipe()
 	client, sendClient := io.Pipe()

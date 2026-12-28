@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -21,12 +22,15 @@ import (
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/internal/scrub"
 	"github.com/lidessen/crabbro/internal/shared"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 const (
-	maxWSMessageBytes     = 1 << 20
-	maxWSCapturedMessages = 100
-	maxWSPreviewBytes     = 1024
+	maxWSMessageBytes       = 1 << 20
+	maxWSCapturedMessages   = 100
+	maxWSPreviewBytes       = 1024
+	maxConcurrentWSOffloads = 8
+	maxWSErrorBytes         = 1024
 )
 
 func isWebSocketUpgrade(r *http.Request) bool {
@@ -198,6 +202,9 @@ func (p *Proxy) bridgeWebSocket(w http.ResponseWriter, ex *Exchange, resp *http.
 	offloads.Wait()
 	ex.record.WebSocketMessages = observations.messages
 	ex.record.WebSocketMessagesTruncated = observations.truncated
+	if len(observations.offloadAttempts) > 0 {
+		ex.record.OffloadAttempts = append(ex.record.OffloadAttempts, observations.offloadAttempts...)
+	}
 
 	now := time.Now()
 	ex.record.CompletedAt = &now
@@ -217,10 +224,24 @@ func (ex *Exchange) clientReader(c net.Conn) io.Reader {
 }
 
 type wsObservations struct {
-	mu        sync.Mutex
-	messages  []shared.WebSocketMessage
-	truncated bool
+	mu              sync.Mutex
+	messages        []shared.WebSocketMessage
+	truncated       bool
+	offloadAttempts []api.OffloadAttempt
 }
+
+type wsTerminalAction struct {
+	ruleID shared.RuleID
+	action shared.RuleAction
+}
+
+type wsOffloadError struct {
+	frame []byte
+	cause error
+}
+
+func (e *wsOffloadError) Error() string { return e.cause.Error() }
+func (e *wsOffloadError) Unwrap() error { return e.cause }
 
 // wsWriter serializes complete frames, including their headers and payloads.
 type wsWriter struct {
@@ -245,6 +266,7 @@ func (p *Proxy) relayFramesWithWriters(ex *Exchange, src io.Reader, dst, reverse
 	var message []byte
 	var messageOpcode byte
 	fragmented := false
+	sem := make(chan struct{}, maxConcurrentWSOffloads)
 	for {
 		opcode, payload, fin, err := readWSFrame(src)
 		if err != nil {
@@ -291,20 +313,55 @@ func (p *Proxy) relayFramesWithWriters(ex *Exchange, src io.Reader, dst, reverse
 			observations.mu.Unlock()
 		}
 		if terminal != nil && reverse != nil {
-			if terminal.Type == shared.ActionRespondFrame {
-				if reverse.write(1, []byte(terminal.Params["payload"].(string))) != nil {
+			if terminal.action.Type == shared.ActionRespondFrame {
+				if reverse.write(1, []byte(terminal.action.Params["payload"].(string))) != nil {
 					return
 				}
 			} else {
-				payload := append([]byte(nil), out...)
-				action := *terminal
-				offloads.Add(1)
-				go func() {
-					defer offloads.Done()
-					if err := p.offloadWebSocket(ex, payload, action, reverse); err != nil && ex.ctx.Err() == nil {
-						_ = reverse.write(1, []byte(`{"type":"error","error":{"message":"gateway offload failed"}}`))
+				select {
+				case sem <- struct{}{}:
+					payload := append([]byte(nil), out...)
+					ruleID := terminal.ruleID
+					action := terminal.action
+					offloads.Add(1)
+					go func() {
+						defer func() {
+							<-sem
+							offloads.Done()
+						}()
+						err := p.offloadWebSocket(ex, payload, action, reverse)
+						outcome := api.OffloadForwarded
+						if err != nil {
+							outcome = api.OffloadFailed
+						}
+						if observations != nil {
+							observations.mu.Lock()
+							if len(observations.offloadAttempts) < maxWSCapturedMessages {
+								observations.offloadAttempts = append(observations.offloadAttempts, api.OffloadAttempt{RuleID: ruleID, Outcome: outcome})
+							}
+							observations.mu.Unlock()
+						}
+						if err != nil && ex.ctx.Err() == nil {
+							frame := []byte(`{"type":"error","error":{"message":"gateway offload failed"}}`)
+							var wsErr *wsOffloadError
+							if errors.As(err, &wsErr) && len(wsErr.frame) > 0 {
+								frame = wsErr.frame
+							}
+							_ = reverse.write(1, frame)
+						}
+					}()
+				default:
+					if observations != nil {
+						observations.mu.Lock()
+						if len(observations.offloadAttempts) < maxWSCapturedMessages {
+							observations.offloadAttempts = append(observations.offloadAttempts, api.OffloadAttempt{RuleID: terminal.ruleID, Outcome: api.OffloadFailed})
+						}
+						observations.mu.Unlock()
 					}
-				}()
+					if ex.ctx.Err() == nil {
+						_ = reverse.write(1, []byte(`{"type":"error","error":{"code":"rate_limit_exceeded","message":"too many concurrent gateway offloads"}}`))
+					}
+				}
 			}
 		}
 		if drop {
@@ -329,7 +386,7 @@ func (p *Proxy) offloadWebSocket(ex *Exchange, payload []byte, action shared.Rul
 	source.Body = io.NopCloser(bytes.NewReader(payload))
 	protocol, _ := action.Params["protocol"].(string)
 	model, _ := action.Params["model"].(string)
-	clean, err := buildOffloadRequestWithOptions(source, protocol, model, shared.DefaultMaxGatewayRequestBody, offloadOptionsFromParams(action.Params))
+	clean, err := buildOffloadRequestWithOptions(source, protocol, model, p.offloadMaxBody(), offloadOptionsFromParams(action.Params))
 	if err != nil {
 		return err
 	}
@@ -353,7 +410,11 @@ func (p *Proxy) offloadWebSocket(ex *Exchange, payload []byte, action shared.Rul
 		}
 	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("gateway rejected request")
+		cause := fmt.Errorf("gateway rejected request (%d)", resp.StatusCode)
+		if frame := wsGatewayErrorFrame(resp.StatusCode, resp.Body); len(frame) > 0 {
+			return &wsOffloadError{frame: frame, cause: cause}
+		}
+		return cause
 	}
 	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		return writeWSSSE(resp.Body, client)
@@ -407,6 +468,43 @@ func writeWSSSE(body io.Reader, client *wsWriter) error {
 		return err
 	}
 	return flush()
+}
+
+func wsGatewayErrorFrame(status int, body io.Reader) []byte {
+	raw, err := io.ReadAll(io.LimitReader(body, maxWSErrorBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > maxWSErrorBytes {
+		return nil
+	}
+	var parsed struct {
+		Error struct {
+			Type    string `json:"type"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return nil
+	}
+	msg := strings.TrimSpace(parsed.Error.Message)
+	if msg == "" || !utf8.ValidString(msg) {
+		return nil
+	}
+	errObj := map[string]any{"message": msg}
+	if typ := strings.TrimSpace(parsed.Error.Type); typ != "" {
+		errObj["type"] = typ
+	}
+	if code := strings.TrimSpace(parsed.Error.Code); code != "" {
+		errObj["code"] = code
+	}
+	out, err := json.Marshal(map[string]any{
+		"type":   "error",
+		"status": status,
+		"error":  errObj,
+	})
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 type bufferedConn struct {
@@ -544,13 +642,13 @@ func writeWSFrame(w io.Writer, opcode byte, payload []byte, mask bool) error {
 }
 
 // rewriteFrame applies matched frame rules to one complete message.
-func (p *Proxy) rewriteFrame(ex *Exchange, direction, opcode string, payload []byte, fin bool) ([]byte, bool, *shared.RuleAction, []shared.RuleTrace) {
+func (p *Proxy) rewriteFrame(ex *Exchange, direction, opcode string, payload []byte, fin bool) ([]byte, bool, *wsTerminalAction, []shared.RuleTrace) {
 	if len(ex.matched) == 0 || p.RuleEngine == nil {
 		return payload, false, nil, nil
 	}
 	current := string(payload)
 	dropped := false
-	var terminal *shared.RuleAction
+	var terminal *wsTerminalAction
 	var traces []shared.RuleTrace
 	for _, rl := range ex.matched {
 		if dropped {
@@ -574,8 +672,7 @@ func (p *Proxy) rewriteFrame(ex *Exchange, direction, opcode string, payload []b
 			case shared.ActionRespondFrame, shared.ActionGatewayOffload:
 				if direction == "client" {
 					dropped = true
-					action := a
-					terminal = &action
+					terminal = &wsTerminalAction{ruleID: rl.ID, action: a}
 				}
 			case shared.ActionReplaceFrame:
 				if s, ok := a.Params["payload"].(string); ok {

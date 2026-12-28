@@ -35,8 +35,9 @@ import (
 
 // Options configures the LLM & Decision Gateway daemon subsystem.
 type Options struct {
-	OnConfigChange func(*config.Snapshot)
-	Providers      *provider.Registry
+	OnConfigChange           func(*config.Snapshot)
+	DeferInitialConfigChange bool
+	Providers                *provider.Registry
 	ListenAddr     string
 	Token          string
 	TrustedProxies []string // IPs/CIDRs allowed to supply X-Forwarded-For / X-Real-IP
@@ -64,13 +65,14 @@ type Gateway struct {
 	Policy         *policy.Engine
 	Sink           capture.ExchangeSink
 
-	maxBody     int64
-	server      *http.Server
-	listener    net.Listener
-	startOnce   sync.Once
-	mu          sync.Mutex
-	closed      bool
-	quotaCancel context.CancelFunc
+	maxBody        int64
+	server         *http.Server
+	listener       net.Listener
+	startOnce      sync.Once
+	mu             sync.Mutex
+	closed         bool
+	quotaCancel    context.CancelFunc
+	offloadSyncErr string
 }
 
 // New initializes a Gateway rooted at opt.RootDir using shared secrets and sink.
@@ -182,7 +184,7 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 		}
 	}
 	policyEngine.Sync(cfg.Snapshot().Policies)
-	if opt.OnConfigChange != nil {
+	if !opt.DeferInitialConfigChange && opt.OnConfigChange != nil {
 		opt.OnConfigChange(cfg.Snapshot())
 	}
 	health.OnChange = func(planID, state, reason string) {
@@ -476,6 +478,21 @@ func (g *Gateway) DecisionStatus(routeID string) (configured bool, provider, mod
 	return false, "", "", ""
 }
 
+// SetOffloadSyncError records or clears the latest managed offload rule sync error
+// so Gateway.Status().Diagnostics surfaces rule-sync collisions and failures.
+func (g *Gateway) SetOffloadSyncError(err error) {
+	if g == nil {
+		return
+	}
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	g.mu.Lock()
+	g.offloadSyncErr = msg
+	g.mu.Unlock()
+}
+
 // Status returns the control-API view of the gateway subsystem.
 func (g *Gateway) Status() shared.GatewayStatusResponse {
 	if g == nil {
@@ -491,6 +508,13 @@ func (g *Gateway) Status() shared.GatewayStatusResponse {
 		}
 		healthy++
 	}
+	diags := append([]shared.Diagnostic(nil), snap.Diagnostics...)
+	g.mu.Lock()
+	syncErr := g.offloadSyncErr
+	g.mu.Unlock()
+	if syncErr != "" {
+		diags = append(diags, shared.Diagnostic{Path: "$.offload", Message: "offload rule sync failed: " + syncErr})
+	}
 	return shared.GatewayStatusResponse{
 		Enabled:            true,
 		ListenAddr:         g.Addr(),
@@ -499,7 +523,7 @@ func (g *Gateway) Status() shared.GatewayStatusResponse {
 		RouteCount:         len(snap.AllRoutes),
 		HealthyPlans:       healthy,
 		CoolingPlans:       cooling,
-		Diagnostics:        snap.Diagnostics,
+		Diagnostics:        diags,
 	}
 }
 

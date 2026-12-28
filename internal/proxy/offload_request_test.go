@@ -484,9 +484,71 @@ func TestOffloadFieldsAndSessionHint(t *testing.T) {
 			t.Fatal("session source field was not preserved in the body")
 		}
 		info, err := codec.ParseIngress(req, out)
-		if err != nil || info.SessionHint != tc.hint {
-			t.Fatalf("ingress = %+v, %v", info, err)
+		if err != nil || info.SessionHint != want {
+			t.Fatalf("ingress = %+v (want sessionHint %q), %v", info, want, err)
 		}
+	}
+}
+
+func TestOffloadStripsWebSocketHeadersAndProtocolSecrets(t *testing.T) {
+	body := `{"input":"realtime mode with sk-ws-secret-value and openai-beta.realtime-v1"}`
+	src, err := http.NewRequest(http.MethodPost, "https://subscription.example/v1/responses", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	src.Header.Set("Sec-WebSocket-Version", "13")
+	src.Header.Set("Sec-WebSocket-Extensions", "permessage-deflate")
+	src.Header.Set("Sec-WebSocket-Protocol", "realtime, openai-insecure-api-key.sk-ws-secret-value, openai-beta.realtime-v1")
+	req, err := buildOffloadRequest(src, "responses", "route/model", 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range req.Header {
+		if strings.HasPrefix(strings.ToLower(name), "sec-websocket-") {
+			t.Fatalf("websocket header retained: %s", name)
+		}
+	}
+	out, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(out)
+	if strings.Contains(got, "sk-ws-secret-value") {
+		t.Fatalf("websocket protocol secret leaked: %s", got)
+	}
+	if !strings.Contains(got, "realtime mode with [REDACTED] and openai-beta.realtime-v1") {
+		t.Fatalf("unexpected redaction result: %s", got)
+	}
+}
+
+func TestOffloadRedactsBodyAccountAndSessionCookies(t *testing.T) {
+	body := `{"account_id":"acct-only-in-body","metadata":{"account":"meta-acct-secret","user_id":"user-acct-only-in-body"},"messages":[{"role":"user","content":"acct-only-in-body meta-acct-secret cf-clear-secret sess-key-secret theme-dark"}]}`
+	src, err := http.NewRequest(http.MethodPost, "https://subscription.example/v1/messages", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Header.Add("Cookie", "sessionKey=sess-key-secret; cf_clearance=cf-clear-secret; theme=theme-dark")
+	req, err := buildOffloadRequest(src, "anthropic-messages", "route/model", 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(out)
+	for _, secret := range []string{"acct-only-in-body", "meta-acct-secret", "cf-clear-secret", "sess-key-secret"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("secret %q leaked into %s", secret, got)
+		}
+	}
+	if !strings.Contains(got, "theme-dark") {
+		t.Fatalf("ordinary cookie value was unexpectedly redacted: %s", got)
+	}
+	info, err := codec.ParseIngress(req, out)
+	if err != nil || !strings.HasPrefix(info.SessionHint, "off_") {
+		t.Fatalf("expected anonymized offload session hint, got %+v err=%v", info, err)
 	}
 }
 

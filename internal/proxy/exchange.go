@@ -75,7 +75,9 @@ func (p *Proxy) startCapture(ex *Exchange) {
 	p.emit(shared.EventRequestStarted, ex.record.ID, map[string]any{"method": ex.record.Method, "url": ex.record.URL, "host": ex.record.Host, "sessionId": ex.record.SessionID, "hidden": ex.record.Hidden})
 	p.emit(shared.EventRequestHeaders, ex.record.ID, nil)
 	if len(ex.preview) > 0 {
-		ex.record.RequestBodyBytes = int64(len(ex.preview))
+		if ex.record.RequestBodyBytes == 0 {
+			ex.record.RequestBodyBytes = int64(len(ex.preview))
+		}
 		ex.record.RequestBodyTruncated = ex.previewTruncated
 		if p.Sink != nil {
 			ex.record.RequestBodyRef = p.Sink.StoreBody(append([]byte(nil), ex.preview...))
@@ -141,7 +143,9 @@ func (p *Proxy) serveClientExchange(w http.ResponseWriter, r *http.Request, ingr
 		var rej *errReject
 		if errors.As(runErr, &rej) {
 			ex.decision = "reject"
-			ex.failureStage = "middleware"
+			if ex.failureStage == "" {
+				ex.failureStage = "middleware"
+			}
 			p.finishExchange(ex, rej.status, textResponse(rej.status, rej.body), w, "request_failed")
 			return
 		}

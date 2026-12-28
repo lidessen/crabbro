@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
@@ -467,6 +468,33 @@ func ValidateCrossFile(plans map[string]*Plan, routes map[string]*Route) []share
 					File: file, Path: path,
 					Message: "advisor must target a separate enabled Anthropic generative route without local advice enabled",
 				})
+			}
+		}
+	}
+	offloadRuleOwner := map[shared.RuleID]string{}
+	planIDs := make([]string, 0, len(plans))
+	for id := range plans {
+		planIDs = append(planIDs, id)
+	}
+	sort.Strings(planIDs)
+	for _, id := range planIDs {
+		plan := plans[id]
+		if plan == nil || !plan.IsEnabled() || len(plan.Offload) == 0 {
+			continue
+		}
+		rules, err := BuildOffloadRules(plan)
+		if err != nil {
+			continue
+		}
+		for _, r := range rules {
+			if owner, exists := offloadRuleOwner[r.ID]; exists {
+				diags = append(diags, shared.Diagnostic{
+					File:    plan.ID + ".yaml",
+					Path:    "$.offload",
+					Message: fmt.Sprintf("generated offload rule id %q conflicts with plan %q", r.ID, owner),
+				})
+			} else {
+				offloadRuleOwner[r.ID] = plan.ID
 			}
 		}
 	}

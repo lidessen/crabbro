@@ -8,6 +8,7 @@ import (
 	"github.com/lidessen/crabbro/internal/plugin"
 	"github.com/lidessen/crabbro/internal/rule"
 	"github.com/lidessen/crabbro/internal/secret"
+	"github.com/lidessen/crabbro/internal/shared"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,6 +75,52 @@ offload:
 	}
 	if store.Count() != 0 {
 		t.Fatal("managed rules remain after stop")
+	}
+}
+
+func TestGatewayOffloadSyncCollisionSurfacedInDiagnostics(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "plans")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan := `version: 1
+id: test
+credential: test
+endpoints:
+  openai-responses:
+    baseUrl: https://example.com/v1
+models:
+  model:
+    endpoints: [openai-responses]
+offload:
+  - protocol: responses
+    model: model
+`
+	if err := os.WriteFile(filepath.Join(dir, "test.yaml"), []byte(plan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := rule.NewRuleStore()
+	if err := store.UpsertFile(&shared.Rule{ID: "plan-test-0", Name: "conflicting file rule", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	c := &gatewayController{addr: "127.0.0.1:0", bridge: &offloadBridge{}, api: &api.Server{}, rules: store, options: gateway.Options{RootDir: root, CaptureMode: "off"}}
+	st, err := c.Start(context.Background(), api.GatewayStartRequest{})
+	if err != nil {
+		if strings.Contains(err.Error(), "operation not permitted") {
+			t.Skip("listener unavailable")
+		}
+		t.Fatal(err)
+	}
+	defer c.Stop(context.Background())
+	found := false
+	for _, d := range st.Diagnostics {
+		if d.Path == "$.offload" && strings.Contains(d.Message, "offload rule sync failed") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected offload sync failure in gateway diagnostics, got %+v", st.Diagnostics)
 	}
 }
 
