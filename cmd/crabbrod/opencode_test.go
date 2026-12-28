@@ -159,3 +159,56 @@ func TestOpenCodeServiceAdapterLogoutRejectsForeignPlanSecrets(t *testing.T) {
 		t.Fatalf("reloads = %d, want 0", reloads)
 	}
 }
+
+func TestOpenCodeServiceAdapterEligibleModelsRejectsForeignPlanWithoutModelFilter(t *testing.T) {
+	root := t.TempDir()
+	secrets := secret.New(filepath.Join(root, "secrets"))
+	gwRoot := filepath.Join(root, "gateway")
+	plansDir := filepath.Join(gwRoot, "plans")
+	if err := os.MkdirAll(plansDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	providersDir := filepath.Join(root, "opencode-providers")
+	if err := os.MkdirAll(providersDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	trusted := `{"packages":[{"id":"pkg-gemini","path":"` + providersDir + `","entry":"index.mjs","trusted":true,"enabled":true,"providerId":"gemini-app","models":[{"id":"gemini-neon"}]}]}`
+	if err := os.WriteFile(filepath.Join(providersDir, "trusted.json"), []byte(trusted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := provider.NewRegistry()
+	mgr, err := opencodeprovider.NewManager(providersDir, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	adapter := newOpenCodeServiceAdapter(mgr, secrets, gwRoot, reg, nil)
+
+	writePlan := func(id, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(plansDir, id+".yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePlan("plan-empty-prov", "version: 1\nid: plan-empty-prov\ncredential: opencode-x\nmodels:\n  - m1\n")
+	writePlan("plan-mismatch", "version: 1\nid: plan-mismatch\nprovider: other-provider\ncredential: opencode-x\nmodels:\n  - m1\n")
+
+	for _, planID := range []string{"plan-empty-prov", "plan-mismatch"} {
+		_, err := adapter.EligibleModels(context.Background(), "gemini-app", planID, false)
+		if !errors.Is(err, opencodeprovider.ErrConflict) {
+			t.Fatalf("EligibleModels(%s) err = %v, want ErrConflict", planID, err)
+		}
+		var safe api.SafePublicError
+		if !errors.As(err, &safe) || safe.PublicStatus() != http.StatusConflict {
+			t.Fatalf("EligibleModels(%s) err = %v, want 409 SafePublicError", planID, err)
+		}
+	}
+
+	res, err := adapter.EligibleModels(context.Background(), "gemini-app", "", false)
+	if err != nil {
+		t.Fatalf("EligibleModels(no plan) err = %v", err)
+	}
+	if len(res.Models) != 1 || res.Models[0] != "gemini-neon" {
+		t.Fatalf("EligibleModels(no plan) models = %v, want [gemini-neon]", res.Models)
+	}
+}

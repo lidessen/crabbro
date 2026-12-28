@@ -256,23 +256,25 @@ func (a *openCodeServiceAdapter) EligibleModels(ctx context.Context, idOrProvide
 		return wire.OpenCodeModelsResponse{}, api.ErrOpenCodeNotFound
 	}
 	planID = strings.TrimSpace(planID)
+	credRef := ""
+	if planID != "" {
+		if p, ok := a.readPlanSummary(planID); ok {
+			if p.Provider == "" || p.Provider != rec.ProviderID {
+				return wire.OpenCodeModelsResponse{}, &api.OpenCodePublicError{
+					Status:  http.StatusConflict,
+					Message: "plan does not belong to this opencode provider",
+					Err:     opencodeprovider.ErrConflict,
+				}
+			}
+			credRef = strings.TrimSpace(p.Credential)
+		}
+	}
 	if !rec.HasModelFilter || planID == "" {
 		return wire.OpenCodeModelsResponse{
 			ProviderID: rec.ProviderID,
 			PlanID:     planID,
 			Models:     discoveredModelIDs(rec),
 		}, nil
-	}
-	credRef := ""
-	if p, ok := a.readPlanSummary(planID); ok {
-		if p.Provider != rec.ProviderID {
-			return wire.OpenCodeModelsResponse{}, &api.OpenCodePublicError{
-				Status:  http.StatusConflict,
-				Message: "plan does not belong to this opencode provider",
-				Err:     opencodeprovider.ErrConflict,
-			}
-		}
-		credRef = strings.TrimSpace(p.Credential)
 	}
 	if credRef == "" {
 		credRef = opencodeprovider.SecretRefForPlan(rec.ProviderID, planID)
