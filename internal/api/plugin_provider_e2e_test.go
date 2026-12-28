@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/lidessen/crabbro/internal/bunruntime"
 	"github.com/lidessen/crabbro/internal/gateway"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/plugin"
@@ -21,13 +23,34 @@ import (
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
+func requireBunForPluginE2E(t *testing.T) string {
+	t.Helper()
+	if _, ok := os.LookupEnv("CRABBRO_BUN"); ok {
+		bun, err := bunruntime.Ensure(context.Background())
+		if err != nil {
+			t.Fatalf("CRABBRO_BUN invalid: %v", err)
+		}
+		return bun
+	}
+	candidates := []string{"/usr/local/bin/bun", "/opt/homebrew/bin/bun"}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, filepath.Join(home, ".bun", "bin", "bun"))
+	}
+	if p, err := exec.LookPath("bun"); err == nil {
+		candidates = append(candidates, p)
+	}
+	for _, p := range candidates {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			t.Setenv("CRABBRO_BUN", p)
+			return p
+		}
+	}
+	t.Skip("bun is not installed")
+	return ""
+}
+
 func TestPluginProviderEndToEndGatewayFlow(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
-	if _, err := exec.LookPath("npm"); err != nil {
-		t.Skip("npm not installed")
-	}
+	requireBunForPluginE2E(t)
 
 	const initialSecret = "sk-plugin-initial-secret-001"
 	const refreshedSecret = "sk-plugin-refreshed-secret-002"

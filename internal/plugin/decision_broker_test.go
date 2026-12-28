@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"testing/synctest"
@@ -334,10 +333,8 @@ func TestDecisionBrokerRejectsMissingOrMismatchedCallID(t *testing.T) {
 	})
 }
 
-func TestDecisionBrokerEndToEndNode(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node is not installed")
-	}
+func TestDecisionBrokerEndToEndBun(t *testing.T) {
+	requireBun(t)
 	pkgDir := t.TempDir()
 	entry := `export default {
   uses: {

@@ -1,144 +1,169 @@
-import { pathToFileURL } from "node:url";
+// Process-isolated plugin supervisor. The child process owns a worker thread
+// that runs the sandboxed plugin (worker.mjs), while this main thread relays
+// frames over stdio and monitors the child's memory. Keeping the main thread
+// free means a tight-looping plugin in the worker can always be terminated
+// and the child can exit cleanly even when the plugin blocks its own thread.
 
-// A process-isolated plugin speaks the same frames as a worker, over stdio.
-// The host is the parent. This file is the child.
+import { Worker } from "node:worker_threads";
+import { fileURLToPath } from "node:url";
+import { createReadStream, writeSync } from "node:fs";
 
-const chunks = [];
+const MB = 1024 * 1024;
+const MEMORY_ERROR = "plugin memory limit exceeded";
+const exitProcess = process.exit.bind(process);
+const heapMb = Number(process.env.CRABBRO_PLUGIN_HEAP_MB || 64);
+const entry = process.env.CRABBRO_PLUGIN_ENTRY || "";
+const packageName = process.env.CRABBRO_PLUGIN_PACKAGE || "";
+const baseRss = process.memoryUsage().rss;
+
+// Dedicated IPC file descriptors keep stdout/stderr strictly as log streams
+// so plugin console.log/process.stdout writes can never corrupt binary frames.
+const IPC_OUT_FD = 3;
+const IPC_IN_FD = 4;
+const ipcIn = createReadStream(null, { fd: IPC_IN_FD });
+
 let buffered = Buffer.alloc(0);
+let shuttingDown = false;
+let worker;
+const pendingIds = new Set();
 
-const pending = new Map();
-let seq = 1;
-
-function send(obj) {
+function encode(obj) {
   const body = Buffer.from(JSON.stringify(obj));
   const head = Buffer.alloc(4);
   head.writeUInt32BE(body.length);
-  process.stdout.write(Buffer.concat([head, body]));
+  return Buffer.concat([head, body]);
 }
 
-function broker(op, payload) {
-  const id = "b" + seq++;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    send({ type: "broker", id, op, payload });
-  });
+function send(obj) {
+  try {
+    const buf = encode(obj);
+    let off = 0;
+    while (off < buf.length) {
+      const n = writeSync(IPC_OUT_FD, buf, off, buf.length - off);
+      if (n <= 0) break;
+      off += n;
+    }
+  } catch {
+    /* host went away */
+  }
 }
 
-const entry = process.env.CRABBRO_PLUGIN_ENTRY;
-const loaded = await import(pathToFileURL(entry).href);
-const plugin = loaded.default || loaded;
-send({ type: "ready" });
-
-function normalize(result) {
-  if (!result || typeof result !== "object") return { match: true, outputs: {}, actions: [] };
-  return { match: result.match !== false, outputs: result.outputs || {}, actions: result.actions || [] };
+function failPending(error) {
+  for (const id of pendingIds) {
+    send({ type: "result", id, error });
+  }
+  pendingIds.clear();
 }
 
-async function onMessage(msg) {
-  if (msg.type === "brokerResult") {
-    const waiter = pending.get(msg.id);
-    if (!waiter) return;
-    pending.delete(msg.id);
-    if (msg.error) waiter.reject(new Error(msg.error));
-    else waiter.resolve(msg.payload);
-    return;
+function stop(code, error) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (error) failPending(error);
+  try {
+    if (worker) {
+      const p = worker.terminate();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    }
+  } catch {
+    /* ignore */
   }
   try {
-    if (msg.type === "provider.auth.prepare" || msg.type === "provider.auth.refresh") {
-      const auth = plugin.providers?.[msg.providerId]?.auth?.[msg.kind];
-      const fn = msg.type === "provider.auth.prepare" ? auth?.prepare : auth?.refresh;
-      if (typeof fn !== "function") throw new Error("unknown provider auth method");
-      const result = await fn({ credentialRef: msg.credentialRef, instance: msg.instance });
-      send({ type: "result", id: msg.id, result });
-      return;
-    }
-    if (msg.type === "provider.adaptAttempt") {
-      const fn = plugin.providers?.[msg.providerId]?.adaptAttempt;
-      if (typeof fn !== "function") throw new Error("unknown provider adaptAttempt hook");
-      const result = await fn({
-        target: msg.target || {},
-        ingressProtocol: msg.ingressProtocol || "",
-        action: msg.action || "",
-        method: msg.method || "",
-        targetPath: msg.targetPath || "",
-        sessionKey: msg.sessionKey || "",
-        ingressHeaders: msg.ingressHeaders || {},
-        headers: msg.headers || {},
-        body: msg.body || "",
-        state: msg.state || {},
-      });
-      send({ type: "result", id: msg.id, result: result || null });
-      return;
-    }
-    if (msg.type === "provider.quota.probe") {
-      const fn = plugin.providers?.[msg.providerId]?.probeQuota;
-      if (typeof fn !== "function") throw new Error("unknown provider probeQuota hook");
-      const result = await fn({
-        target: msg.target || {},
-        fetch: (url, opts) => broker("quota.fetch", { quotaCallId: msg.quotaCallId, url, ...(opts || {}) }),
-      });
-      send({ type: "result", id: msg.id, result: result || null });
-      return;
-    }
-    if (msg.type === "provider.reset.list") {
-      const fn = plugin.providers?.[msg.providerId]?.listResetCoupons;
-      if (typeof fn !== "function") throw new Error("unknown provider listResetCoupons hook");
-      const result = await fn({
-        target: msg.target || {},
-        fetch: (url, opts) => broker("quota.fetch", { quotaCallId: msg.quotaCallId, url, ...(opts || {}) }),
-      });
-      send({ type: "result", id: msg.id, result: result ?? null });
-      return;
-    }
-    if (msg.type === "provider.reset.redeem") {
-      const fn = plugin.providers?.[msg.providerId]?.redeemResetCoupon;
-      if (typeof fn !== "function") throw new Error("unknown provider redeemResetCoupon hook");
-      const result = await fn({
-        target: msg.target || {},
-        coupon: msg.coupon || {},
-        requestId: msg.requestId || "",
-        fetch: (url, opts) => broker("quota.fetch", { quotaCallId: msg.quotaCallId, url, ...(opts || {}) }),
-      });
-      send({ type: "result", id: msg.id, result: result ?? null });
-      return;
-    }
-    if (msg.type === "describe") {
-      const uses = plugin.uses || plugin.actions || {};
-      send({
-        type: "result",
-        id: msg.id,
-        describe: { uses: Object.fromEntries(Object.keys(uses).map((k) => [k, { effect: (uses[k] && uses[k].effect) || "mutate" }])) },
-        effect: "observe",
-      });
-      return;
-    }
-    if (msg.type === "uses") {
-      const table = plugin.uses || plugin.actions || {};
-      const cap = table[msg.capability];
-      const fn = cap && (cap.execute || cap.handle);
-      if (!fn) throw new Error("unknown capability");
-      const result = await fn({ config: msg.config || {}, secrets: msg.secrets || {}, request: msg.payload && msg.payload.request, env: msg.env || {} }, msg.with || {});
-      send({ type: "result", id: msg.id, result: normalize(result), effect: (cap && cap.effect) || "mutate" });
-      return;
-    }
-  } catch (err) {
-    send({ type: "result", id: msg.id, error: String(err && err.message ? err.message : err) });
+    exitProcess(code);
+  } catch {
+    /* ignore */
   }
 }
 
-process.stdin.on("data", (chunk) => {
+// Give the host the child's startup baseline before any plugin code runs.
+send({ type: "mem", rss: baseRss });
+
+worker = new Worker(fileURLToPath(new URL("./worker.mjs", import.meta.url)), {
+  workerData: { entry, packageName, heapMb },
+  env: { PATH: process.env.PATH || "", HOME: process.env.HOME || "" },
+});
+
+worker.on("message", (fromWorker) => {
+  if (!fromWorker || typeof fromWorker !== "object") return;
+  if (fromWorker.type === "broker") {
+    send(fromWorker);
+    return;
+  }
+  if (fromWorker.type === "memory") {
+    if (!shuttingDown) {
+      failPending(MEMORY_ERROR);
+      send({ type: "log", level: "error", message: MEMORY_ERROR });
+      stop(1);
+    }
+    return;
+  }
+  if (fromWorker.type === "result" && fromWorker.id) {
+    pendingIds.delete(fromWorker.id);
+  }
+  if (fromWorker.type === "ready" || fromWorker.type === "result" || fromWorker.type === "log" || fromWorker.type === "heap") {
+    send(fromWorker);
+  }
+});
+
+worker.on("error", (err) => {
+  send({ type: "log", level: "error", message: String(err && err.message ? err.message : err) });
+});
+
+worker.on("exit", (code) => {
+  if (!shuttingDown) stop(code === 0 ? 0 : 1);
+});
+
+// Catch a plugin that allocates unbounded memory in a tight loop on the
+// worker thread where its own timers cannot run.
+const memTimer = setInterval(() => {
+  if (shuttingDown) return;
+  try {
+    if (process.memoryUsage().rss - baseRss > heapMb * MB + 8 * MB) {
+      failPending(MEMORY_ERROR);
+      send({ type: "log", level: "error", message: MEMORY_ERROR });
+      stop(1);
+    }
+  } catch {
+    /* ignore */
+  }
+}, 25);
+try {
+  memTimer.unref?.();
+} catch {
+  /* ignore */
+}
+
+ipcIn.on("data", (chunk) => {
   buffered = Buffer.concat([buffered, chunk]);
   while (buffered.length >= 4) {
     const len = buffered.readUInt32BE(0);
+    if (len <= 0 || len > 8 * 1024 * 1024) {
+      stop(1);
+      return;
+    }
     if (buffered.length < 4 + len) return;
-    const body = buffered.subarray(4, 4 + len);
+    const body = buffered.subarray(4, 4 + len).toString("utf8");
     buffered = buffered.subarray(4 + len);
+    let msg;
     try {
-      const msg = JSON.parse(body.toString("utf8"));
-      void onMessage(msg);
+      msg = JSON.parse(body);
     } catch {
       send({ type: "log", message: "bad frame" });
+      continue;
     }
+    if (!msg || typeof msg !== "object") continue;
+    if (msg.type === "terminate" || msg.type === "shutdown") {
+      stop(0);
+      return;
+    }
+    if (msg.type === "brokerResult") {
+      if (worker) worker.postMessage(msg);
+      continue;
+    }
+    if (msg.id) pendingIds.add(msg.id);
+    if (worker) worker.postMessage(msg);
   }
 });
-void chunks;
+
+ipcIn.on("end", () => stop(0));
+ipcIn.on("close", () => stop(0));
+ipcIn.on("error", () => {});

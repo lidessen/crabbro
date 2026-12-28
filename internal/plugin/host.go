@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"embed"
@@ -22,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lidessen/crabbro/internal/bunruntime"
 	"github.com/lidessen/crabbro/internal/decision"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/rule"
@@ -32,10 +32,16 @@ import (
 //go:embed js/*.mjs
 var runtimeFS embed.FS
 
-// ErrNoNode is returned when the plugin host cannot be started.
-var ErrNoNode = errors.New("node is not installed")
+// ErrNoBun is returned when the plugin host cannot be started.
+var ErrNoBun = errors.New("bun is not installed")
 
-// Manager installs plugins and supervises one Node host.
+// ErrNoNode is a compatibility alias for ErrNoBun.
+var ErrNoNode = ErrNoBun
+
+// ErrMemoryLimit is returned when a plugin exceeds its configured heap limit.
+var ErrMemoryLimit = errors.New("plugin memory limit exceeded")
+
+// Manager installs plugins and supervises one Bun host.
 type Manager struct {
 	Dir       string
 	Secrets   *secret.Store
@@ -46,6 +52,11 @@ type Manager struct {
 
 	mu             sync.Mutex
 	pendingMu      sync.Mutex
+	ensureBun      func(context.Context) (string, error)
+	closeCtx       context.Context
+	closeCancel    context.CancelFunc
+	starting       bool
+	startDone      chan struct{}
 	state          diskState
 	reg            *provider.Registry
 	onProviderSync func()
@@ -65,23 +76,23 @@ type Manager struct {
 	sock      string
 	sockDir   string
 	stopBeat  chan struct{}
-	stderr    bytes.Buffer
 }
 
-// ExecHost runs the Node host bound to sock. It does not return until the process exits.
+// ExecHost runs the Bun host bound to sock. It does not return until the process exits.
 func ExecHost(sock string) error {
-	node, err := exec.LookPath("node")
+	bun, err := bunruntime.Ensure(context.Background())
 	if err != nil {
-		return ErrNoNode
+		return fmt.Errorf("%w: %v", ErrNoBun, err)
 	}
 	dir, err := os.MkdirTemp("", "crabbro-host-")
 	if err != nil {
 		return err
 	}
+	defer os.RemoveAll(dir)
 	if err := extractRuntime(dir); err != nil {
 		return err
 	}
-	cmd := exec.Command(node, filepath.Join(dir, "host.mjs"), sock)
+	cmd := exec.Command(bun, filepath.Join(dir, "host.mjs"), sock)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
@@ -96,13 +107,17 @@ func NewManager(dir string, secrets *secret.Store) (*Manager, error) {
 	if secrets == nil {
 		secrets = secret.New(filepath.Join(filepath.Dir(dir), "secrets"))
 	}
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 	m := &Manager{
-		Dir:       dir,
-		Secrets:   secrets,
-		Heartbeat: 2 * time.Second,
-		IdleGrace: 30 * time.Second,
-		HeapMB:    64,
-		pending:   map[string]*pendingCall{},
+		Dir:         dir,
+		Secrets:     secrets,
+		Heartbeat:   2 * time.Second,
+		IdleGrace:   30 * time.Second,
+		HeapMB:      64,
+		ensureBun:   bunruntime.Ensure,
+		closeCtx:    closeCtx,
+		closeCancel: closeCancel,
+		pending:     map[string]*pendingCall{},
 	}
 	if err := m.load(); err != nil {
 		return nil, err
@@ -112,6 +127,9 @@ func NewManager(dir string, secrets *secret.Store) (*Manager, error) {
 
 // Close stops the host process.
 func (m *Manager) Close() {
+	if m.closeCancel != nil {
+		m.closeCancel()
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -157,7 +175,7 @@ func (m *Manager) stopLocked() {
 	}
 }
 
-// HostStatus is the supervisor view. It does not start Node.
+// HostStatus is the supervisor view. It does not start Bun.
 type HostStatus struct {
 	Running  bool  `json:"running"`
 	PID      int   `json:"pid,omitempty"`
@@ -229,7 +247,7 @@ func (m *Manager) Secret(pluginID, instance, name string) (string, error) {
 
 // Invoke implements rule.Runtime.
 func (m *Manager) Invoke(ctx context.Context, req rule.InvokeRequest) (rule.InvokeResult, error) {
-	if err := m.ensureHost(); err != nil {
+	if err := m.ensureHost(ctx); err != nil {
 		return rule.InvokeResult{}, err
 	}
 	m.mu.Lock()
@@ -279,7 +297,7 @@ func (m *Manager) Invoke(ctx context.Context, req rule.InvokeRequest) (rule.Invo
 	// crash). It says so at once; start it again and ask once more.
 	var reply map[string]any
 	for attempt := 0; ; attempt++ {
-		if err := m.activate(rec, cfg); err != nil {
+		if err := m.activateWithTimeout(ctx, rec, cfg, 5*time.Second); err != nil {
 			return rule.InvokeResult{}, err
 		}
 		var err error
@@ -300,6 +318,10 @@ func (m *Manager) Invoke(ctx context.Context, req rule.InvokeRequest) (rule.Invo
 		if attempt == 0 && (errMsg == "plugin is not active" || errMsg == "plugin exited") {
 			m.forget(rec.ID)
 			continue
+		}
+		if errMsg == "plugin memory limit exceeded" {
+			m.forget(rec.ID)
+			return rule.InvokeResult{}, fmt.Errorf("%s: %w", kind, ErrMemoryLimit)
 		}
 		if errMsg != "" {
 			return rule.InvokeResult{}, fmt.Errorf("plugin failed")
@@ -327,7 +349,7 @@ func (m *Manager) Invoke(ctx context.Context, req rule.InvokeRequest) (rule.Invo
 
 // Describe starts the worker and returns catalogs. list does not call this.
 func (m *Manager) Describe(id string) (map[string]any, error) {
-	if err := m.ensureHost(); err != nil {
+	if err := m.ensureHost(context.Background()); err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
@@ -384,7 +406,7 @@ func (m *Manager) activateWithTimeout(ctx context.Context, rec PackageRecord, cf
 	return nil
 }
 
-// deactivateIfRunning stops an active worker without launching the Node host if idle.
+// deactivateIfRunning stops an active worker without launching the Bun host if idle.
 func (m *Manager) deactivateIfRunning(id string) {
 	m.mu.Lock()
 	running := m.conn != nil && m.cmd != nil && m.cmd.ProcessState == nil
@@ -409,19 +431,97 @@ func (m *Manager) terminate(id string) error {
 	return err
 }
 
-func (m *Manager) ensureHost() error {
+func mergeContexts(a, b context.Context) (context.Context, context.CancelFunc) {
+	if a == nil {
+		a = context.Background()
+	}
+	if b == nil {
+		b = context.Background()
+	}
+	ctx, cancel := context.WithCancel(a)
+	stop := context.AfterFunc(b, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+func (m *Manager) ensureHost(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.closed {
+		m.mu.Unlock()
 		return fmt.Errorf("plugin manager is closed")
 	}
 	if m.conn != nil && m.cmd != nil && m.cmd.ProcessState == nil {
+		m.mu.Unlock()
 		return nil
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		return ErrNoNode
+	ensureBun := m.ensureBun
+	closeCtx := m.closeCtx
+	m.mu.Unlock()
+
+	if ensureBun == nil {
+		ensureBun = bunruntime.Ensure
 	}
+	ensureCtx, cancelEnsure := mergeContexts(ctx, closeCtx)
+	defer cancelEnsure()
+
+	// Resolve Bun without holding m.mu so Close() and non-blocking methods
+	// remain responsive during a slow download or lock wait.
+	bun, err := ensureBun(ensureCtx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if closeCtx != nil && closeCtx.Err() != nil {
+			return fmt.Errorf("plugin manager is closed")
+		}
+		return fmt.Errorf("%w: %v", ErrNoBun, err)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	var done chan struct{}
+	for {
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return fmt.Errorf("plugin manager is closed")
+		}
+		if m.conn != nil && m.cmd != nil && m.cmd.ProcessState == nil {
+			m.mu.Unlock()
+			return nil
+		}
+		if !m.starting {
+			m.starting = true
+			done = make(chan struct{})
+			m.startDone = done
+			m.mu.Unlock()
+			break
+		}
+		wait := m.startDone
+		m.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ensureCtx.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("plugin manager is closed")
+		}
+	}
+	defer func() {
+		m.mu.Lock()
+		m.starting = false
+		m.startDone = nil
+		close(done)
+		m.mu.Unlock()
+	}()
+
 	dir := filepath.Join(m.Dir, "runtime")
 	if err := extractRuntime(dir); err != nil {
 		return err
@@ -429,20 +529,18 @@ func (m *Manager) ensureHost() error {
 	// The socket lives in a directory only this user can enter (MkdirTemp
 	// makes it 0700), so its own mode and the moment it is changed do not
 	// matter, on any platform.
-	sockDir, err := os.MkdirTemp("", "crabbro-host-")
+	sockDir, err := os.MkdirTemp("", "cb-")
 	if err != nil {
 		return err
 	}
-	sock := filepath.Join(sockDir, "host.sock")
+	sock := filepath.Join(sockDir, "h")
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		_ = os.RemoveAll(sockDir)
 		return err
 	}
 	token := hex.EncodeToString(raw[:])
-	cmd := exec.Command(node, filepath.Join(dir, "host.mjs"), sock)
-	m.stderr.Reset()
-	cmd.Stderr = &m.stderr
+	cmd := exec.Command(bun, filepath.Join(dir, "host.mjs"), sock)
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + os.Getenv("HOME"),
@@ -450,43 +548,85 @@ func (m *Manager) ensureHost() error {
 		"CRABBRO_PLUGIN_TOKEN=" + token,
 	}
 	cmd.Dir = dir
+
+	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(sockDir)
 		return err
 	}
-	m.cmd = cmd
-	m.sockDir = sockDir
+	stopCmd := context.AfterFunc(closeCtx, func() {
+		_ = cmd.Process.Kill()
+	})
+	defer stopCmd()
+	cleanupProcess := func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+		_ = os.RemoveAll(sockDir)
+	}
+
 	deadline := time.Now().Add(5 * time.Second)
 	var conn net.Conn
 	for {
-		c, err := net.Dial("unix", sock)
-		if err == nil {
+		c, dialErr := net.Dial("unix", sock)
+		if dialErr == nil {
 			conn = c
 			break
 		}
+		if ensureCtx.Err() != nil {
+			cleanupProcess()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("plugin manager is closed")
+		}
 		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			_ = os.RemoveAll(sockDir)
+			cleanupProcess()
 			return fmt.Errorf("plugin host did not listen")
 		}
-		time.Sleep(20 * time.Millisecond)
+		timer := time.NewTimer(20 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ensureCtx.Done():
+			timer.Stop()
+		}
 	}
+
+	pending := map[string]*pendingCall{}
+	go m.readLoop(conn, pending)
+
+	// Authenticate the host BEFORE publishing m.conn / m.cmd / m.pending so
+	// concurrent callers waiting on ensureHost can never send an activate or
+	// invoke frame ahead of hello.
+	if _, err := m.roundTripConn(ensureCtx, conn, pending, map[string]any{"type": "hello", "api": "1.0.0", "token": token}, 2*time.Second); err != nil {
+		_ = conn.Close()
+		cleanupProcess()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if closeCtx != nil && closeCtx.Err() != nil {
+			return fmt.Errorf("plugin manager is closed")
+		}
+		return err
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = conn.Close()
+		cleanupProcess()
+		return fmt.Errorf("plugin manager is closed")
+	}
+	m.cmd = cmd
+	m.sockDir = sockDir
 	m.conn = conn
 	m.sock = sock
-	m.pending = map[string]*pendingCall{}
+	m.pending = pending
 	m.active = map[string]bool{}
-	go m.readLoop(conn, m.pending)
 	m.lastBeat = time.Now()
 	m.misses = 0
 	m.stopBeat = make(chan struct{})
 	go m.watch(m.stopBeat, cmd)
 	m.mu.Unlock()
-	_, err = m.roundTrip(context.Background(), map[string]any{"type": "hello", "api": "1.0.0", "token": token}, 2*time.Second)
-	m.mu.Lock()
-	if err != nil {
-		m.stopLocked()
-		return err
-	}
 	return nil
 }
 
@@ -757,6 +897,12 @@ func (m *Manager) roundTrip(ctx context.Context, msg map[string]any, timeout tim
 		m.mu.Unlock()
 		return nil, fmt.Errorf("plugin host is not running")
 	}
+	m.mu.Unlock()
+	return m.roundTripConn(ctx, conn, pending, msg, timeout)
+}
+
+func (m *Manager) roundTripConn(ctx context.Context, conn net.Conn, pending map[string]*pendingCall, msg map[string]any, timeout time.Duration) (map[string]any, error) {
+	m.mu.Lock()
 	m.seq++
 	id := fmt.Sprintf("m%d", m.seq)
 	m.mu.Unlock()
@@ -851,20 +997,36 @@ func extractRuntime(dir string) error {
 }
 
 func rssKB(pid int) int64 {
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	if err != nil {
+	if pid <= 0 {
 		return 0
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(line, "VmRSS:") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 {
-				n, _ := strconv.ParseInt(fields[1], 10, 64)
-				return n
+	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(line, "VmRSS:") {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					if n, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
+						return n
+					}
+				}
 			}
 		}
 	}
-	return 0
+	// macOS and other Unix systems have no procfs; ps reports RSS in KiB.
+	ps := "/bin/ps"
+	if _, err := os.Stat(ps); err != nil {
+		ps = "ps"
+	}
+	out, err := exec.Command(ps, "-o", "rss=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return 0
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) == 0 {
+		return 0
+	}
+	n, _ := strconv.ParseInt(fields[0], 10, 64)
+	return n
 }
 
 func secretValues(secrets map[string]string) []string {

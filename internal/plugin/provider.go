@@ -164,7 +164,7 @@ func (m *Manager) CallProviderAuth(ctx context.Context, method string, req provi
 	if !allowed {
 		return provider.AuthResult{}, fmt.Errorf("provider auth is not authorized")
 	}
-	if err := m.ensureHost(); err != nil {
+	if err := m.ensureHost(ctx); err != nil {
 		return provider.AuthResult{}, err
 	}
 	var reply map[string]any
@@ -395,7 +395,7 @@ func (m *pluginProviderModule) adaptAttempt(ctx provider.AttemptContext, req *pr
 	if err != nil {
 		return err
 	}
-	if err := m.manager.ensureHost(); err != nil {
+	if err := m.manager.ensureHost(context.Background()); err != nil {
 		return err
 	}
 

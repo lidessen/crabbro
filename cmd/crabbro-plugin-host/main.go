@@ -1,5 +1,5 @@
-// Command crabbro-plugin-host is the Node supervisor entry. The daemon starts
-// the same runtime directly; this command extracts it and execs node.
+// Command crabbro-plugin-host is the Bun supervisor entry. The daemon starts
+// the same runtime directly; this command extracts it and execs bun.
 package main
 
 import (

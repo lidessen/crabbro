@@ -176,7 +176,7 @@ func (m *pluginProviderModule) probeQuota(ctx context.Context, c *http.Client, t
 		return m.probeDeclarativeQuota(probeCtx, safeClient, defaultBase, allowedOrigins, allowPrivate, authHeader, authPrefix, key)
 	}
 
-	if err := m.manager.ensureHost(); err != nil {
+	if err := m.manager.ensureHost(probeCtx); err != nil {
 		return api.RemoteQuotaJSON{}, provider.SanitizedMessageError{Message: "plugin host unavailable"}
 	}
 	sess := &quotaProbeSession{
@@ -821,7 +821,7 @@ func (m *pluginProviderModule) listResetCoupons(ctx context.Context, c *http.Cli
 	}
 	callCtx, cancel := context.WithTimeout(ctx, MaxQuotaProbeTimeout)
 	defer cancel()
-	if err := m.manager.ensureHost(); err != nil {
+	if err := m.manager.ensureHost(callCtx); err != nil {
 		return nil, provider.SanitizedMessageError{Message: "plugin host unavailable"}
 	}
 	callID, err := m.manager.newQuotaSession(sess)
@@ -915,7 +915,7 @@ func (m *pluginProviderModule) useResetCouponWithRequestID(ctx context.Context, 
 	}
 	callCtx, cancel := context.WithTimeout(ctx, MaxQuotaProbeTimeout)
 	defer cancel()
-	if err := m.manager.ensureHost(); err != nil {
+	if err := m.manager.ensureHost(callCtx); err != nil {
 		return provider.SanitizedMessageError{Message: "plugin host unavailable"}
 	}
 	callID, err := m.manager.newQuotaSession(sess)

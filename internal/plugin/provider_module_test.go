@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,12 +20,7 @@ import (
 
 func installTestPlugin(t *testing.T, m *Manager, pkgJSON, entryJS string, enable bool) PackageRecord {
 	t.Helper()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
-	if _, err := exec.LookPath("npm"); err != nil {
-		t.Skip("npm is not installed")
-	}
+	requireBun(t)
 	src := t.TempDir()
 	files := map[string]string{
 		"package.json":      pkgJSON,
@@ -636,12 +630,7 @@ func TestPluginLifecycleSyncCollisionsAndConcurrency(t *testing.T) {
 
 func installWithErr(t *testing.T, m *Manager, pkgJSON, entryJS string, enable bool) (PackageRecord, error) {
 	t.Helper()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
-	if _, err := exec.LookPath("npm"); err != nil {
-		t.Skip("npm is not installed")
-	}
+	requireBun(t)
 	src := t.TempDir()
 	files := map[string]string{
 		"package.json":      pkgJSON,

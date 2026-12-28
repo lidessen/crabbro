@@ -1,8 +1,23 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
+import { heapStats } from "bun:jsc";
+import { installPluginSandbox } from "./preload.mjs";
+
+const MB = 1024 * 1024;
+const MEMORY_ERROR = "plugin memory limit exceeded";
+const heapMb = Number(workerData?.heapMb || process.env.CRABBRO_PLUGIN_HEAP_MB || 64);
+const exitProcess = process.exit.bind(process);
+const getHeapStats = heapStats;
+const postParent = parentPort.postMessage.bind(parentPort);
+
+let lastReportedHeap = -1;
+let reportTick = 0;
 
 const pending = new Map();
+const active = new Set();
 let seq = 1;
+
+installPluginSandbox({ heapMb });
 
 function broker(op, payload, callId) {
   const id = "b" + seq++;
@@ -74,18 +89,80 @@ function normalize(result) {
   };
 }
 
+function currentHeapBytes() {
+  try {
+    const stats = getHeapStats();
+    if (!stats) return 0;
+    // On Bun/JSC, heapSize already includes extraMemorySize; take max to
+    // avoid double-counting external ArrayBuffer/Buffer allocations.
+    const heapSize = Number(stats.heapSize || 0);
+    const extra = Number(stats.extraMemorySize || 0);
+    return heapSize >= extra ? heapSize : extra;
+  } catch {
+    return 0;
+  }
+}
+
+function reportHeap(force = false) {
+  const bytes = currentHeapBytes();
+  reportTick++;
+  if (force || reportTick >= 4 || Math.abs(bytes - lastReportedHeap) >= 256 * 1024) {
+    lastReportedHeap = bytes;
+    reportTick = 0;
+    try {
+      postParent({ type: "heap", bytes });
+    } catch {
+      /* ignore */
+    }
+  }
+  return bytes;
+}
+
+function memoryExceeded() {
+  // Enforce strictly per-worker isolated JSC heap stats here; never check
+  // process-wide RSS inside a worker thread or one plugin kills another.
+  return currentHeapBytes() > heapMb * MB;
+}
+
+function killOnMemory() {
+  for (const id of active) {
+    postParent({ type: "result", id, error: MEMORY_ERROR });
+  }
+  active.clear();
+  postParent({ type: "memory", error: MEMORY_ERROR });
+  try {
+    exitProcess(1);
+  } catch {
+    /* ignore */
+  }
+}
+
+const memTimer = setInterval(() => {
+  if (reportHeap(false) > heapMb * MB) killOnMemory();
+}, 25);
+try {
+  memTimer.unref?.();
+} catch {
+  /* ignore */
+}
+
 let plugin = {};
 try {
   const loaded = await import(pathToFileURL(workerData.entry).href);
   plugin = loaded.default || loaded;
 } catch (err) {
-  parentPort.postMessage({ type: "ready", error: String(err && err.message ? err.message : err) });
-  process.exit(1);
+  postParent({ type: "ready", error: String(err && err.message ? err.message : err) });
+  throw err;
 }
-parentPort.postMessage({ type: "ready" });
+if (reportHeap(true) > heapMb * MB) killOnMemory();
+postParent({ type: "ready" });
 
 parentPort.on("message", async (msg) => {
   if (!msg || typeof msg !== "object") return;
+  if (msg.type === "memProbe") {
+    postParent({ type: "memProbeResult", probeId: msg.probeId, bytes: currentHeapBytes() });
+    return;
+  }
   if (msg.type === "brokerResult") {
     const waiter = pending.get(msg.id);
     if (!waiter) return;
@@ -94,7 +171,10 @@ parentPort.on("message", async (msg) => {
     else waiter.resolve(msg.payload);
     return;
   }
+  const requestId = msg.id;
+  if (requestId) active.add(requestId);
   try {
+    if (memoryExceeded()) killOnMemory();
     if (msg.type === "provider.auth.prepare" || msg.type === "provider.auth.refresh") {
       const auth = plugin.providers?.[msg.providerId]?.auth?.[msg.kind];
       const fn = msg.type === "provider.auth.prepare" ? auth?.prepare : auth?.refresh;
@@ -118,6 +198,7 @@ parentPort.on("message", async (msg) => {
         body: msg.body || "",
         state: msg.state || {},
       });
+      if (memoryExceeded()) return killOnMemory();
       parentPort.postMessage({ type: "result", id: msg.id, result: result || null });
       return;
     }
@@ -174,6 +255,7 @@ parentPort.on("message", async (msg) => {
       const fn = cap && (cap.execute || cap.handle || (typeof cap === "function" ? cap : null));
       if (!fn) throw new Error("unknown capability");
       const result = await fn(ctx, msg.with || {});
+      if (memoryExceeded()) return killOnMemory();
       parentPort.postMessage({
         type: "result",
         id: msg.id,
@@ -203,5 +285,8 @@ parentPort.on("message", async (msg) => {
     }
   } catch (err) {
     parentPort.postMessage({ type: "result", id: msg.id, error: String(err && err.message ? err.message : err) });
+  } finally {
+    if (requestId) active.delete(requestId);
+    if (reportHeap(true) > heapMb * MB) killOnMemory();
   }
 });

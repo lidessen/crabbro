@@ -19,9 +19,7 @@ import (
 )
 
 func TestProviderRegistrationAndAuthRPC(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	requireBun(t)
 	for _, isolation := range []string{"worker", "process"} {
 		t.Run(isolation, func(t *testing.T) {
 			dir := t.TempDir()
@@ -64,13 +62,13 @@ func TestProviderRegistrationAndAuthRPC(t *testing.T) {
 				t.Fatal("unrelated credential accepted")
 			}
 			req.CredentialRef = "assigned"
-			probeDir, err := os.MkdirTemp("/tmp", "cb-probe-*")
+			probeDir, err := os.MkdirTemp("", "cb-")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer os.RemoveAll(probeDir)
-			listener, err := net.Listen("unix", filepath.Join(probeDir, "probe.sock"))
-			if errors.Is(err, syscall.EPERM) {
+			listener, err := net.Listen("unix", filepath.Join(probeDir, "p"))
+			if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EINVAL) {
 				t.Skip("sandbox denies Unix socket listeners")
 			}
 			if err != nil {
@@ -104,13 +102,10 @@ func TestWriteFrameSizeLimit(t *testing.T) {
 	}
 }
 
-// Exercise the process-isolated RPC handler over its actual framed stdio without
-// relying on a Unix socket, which may be unavailable in restricted environments.
+// Exercise the process-isolated RPC handler over its dedicated IPC fds (3/4)
+// without relying on a Unix socket, which may be unavailable in restricted environments.
 func TestProviderAuthProcessFrames(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
+	bun := requireBun(t)
 	dir := t.TempDir()
 	if err := extractRuntime(dir); err != nil {
 		t.Fatal(err)
@@ -119,43 +114,63 @@ func TestProviderAuthProcessFrames(t *testing.T) {
 	if err := os.WriteFile(entry, []byte(`export default {providers:{partner:{auth:{"plugin-token":{prepare: async ({credentialRef}) => ({credentialRef}), refresh: async ({credentialRef}) => ({credentialRef,retry:true})}}}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outR.Close()
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		_ = outW.Close()
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, node, filepath.Join(dir, "process.mjs"))
+	cmd := exec.CommandContext(ctx, bun, filepath.Join(dir, "process.mjs"))
 	cmd.Env = append(os.Environ(), "CRABBRO_PLUGIN_ENTRY="+entry)
-	input, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	output, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// ExtraFiles[0] -> fd 3 (child->parent IPC), ExtraFiles[1] -> fd 4 (parent->child IPC).
+	cmd.ExtraFiles = []*os.File{outW, inR}
 	if err := cmd.Start(); err != nil {
+		_ = outW.Close()
+		_ = inR.Close()
+		_ = inW.Close()
 		t.Fatal(err)
 	}
-	defer func() { input.Close(); _ = cmd.Wait() }()
+	_ = outW.Close()
+	_ = inR.Close()
+	defer func() { _ = inW.Close(); _ = cmd.Wait() }()
+	input := inW
+	output := outR
 	read := func() map[string]any {
-		var n uint32
-		if err := binary.Read(output, binary.BigEndian, &n); err != nil {
-			t.Fatal(err)
+		for {
+			var n uint32
+			if err := binary.Read(output, binary.BigEndian, &n); err != nil {
+				t.Fatal(err)
+			}
+			if n == 0 || n > maxFrameBytes {
+				t.Fatalf("invalid frame size %d", n)
+			}
+			body := make([]byte, n)
+			if _, err := io.ReadFull(output, body); err != nil {
+				t.Fatal(err)
+			}
+			var result map[string]any
+			if err := json.Unmarshal(body, &result); err != nil {
+				t.Fatal(err)
+			}
+			if result["type"] == "heap" || result["type"] == "mem" {
+				continue
+			}
+			return result
 		}
-		if n == 0 || n > maxFrameBytes {
-			t.Fatalf("invalid frame size %d", n)
-		}
-		body := make([]byte, n)
-		if _, err := io.ReadFull(output, body); err != nil {
-			t.Fatal(err)
-		}
-		var result map[string]any
-		if err := json.Unmarshal(body, &result); err != nil {
-			t.Fatal(err)
-		}
-		return result
 	}
-	if read()["type"] != "ready" {
-		t.Fatal("process not ready")
+	waitReady := func() {
+		frame := read()
+		if frame["type"] != "ready" {
+			t.Fatalf("process not ready: %v", frame)
+		}
 	}
+	waitReady()
 	for _, method := range []string{"provider.auth.prepare", "provider.auth.refresh"} {
 		data, err := json.Marshal(map[string]any{"type": method, "id": "one", "providerId": "partner", "kind": "plugin-token", "credentialRef": "assigned"})
 		if err != nil {
