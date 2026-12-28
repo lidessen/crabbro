@@ -576,6 +576,8 @@ func openCodeServiceUnavailable(err error) bool {
 		errors.Is(err, net.ErrClosed)
 }
 
+var gatewayAuthConfirmInteractive = gatewayAuthInteractiveConfirmation
+
 // gatewayAuthInteractiveConfirmation reports whether stdin is safe to prompt
 // for a blocking confirmation. Tests and non-TTY pipes never prompt.
 func gatewayAuthInteractiveConfirmation(input io.Reader) bool {
@@ -588,6 +590,44 @@ func gatewayAuthInteractiveConfirmation(input io.Reader) bool {
 	}
 	info, err := file.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// sanitizeOpenCodePlanID mirrors cmd/crabbrod/opencode.go's sanitizePlanID so
+// omitted --plan resolves to the exact same default plan ID during first-auth
+// detection.
+func sanitizeOpenCodePlanID(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if len(out) > 64 {
+		out = strings.TrimRight(out[:64], "-")
+	}
+	return out
+}
+
+func readGatewayAuthLineContext(ctx context.Context, input io.Reader, limit int) ([]byte, bool, error) {
+	type lineResult struct {
+		line []byte
+		err  error
+	}
+	lineCh := make(chan lineResult, 1)
+	go func() {
+		line, err := readGatewayAuthLine(input, limit)
+		lineCh <- lineResult{line: line, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, true, nil
+	case res := <-lineCh:
+		return res.line, false, res.err
+	}
 }
 
 // gatewayAuthOpenCodeLogin runs the OpenCode OAuth flow when target names an
@@ -624,28 +664,25 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 	if providerKey == "" {
 		return true, errors.New("OpenCode provider has no id")
 	}
+	providerID := ocp.ProviderID
+	if providerID == "" {
+		providerID = providerKey
+	}
+	effectivePlanID := strings.TrimSpace(planID)
+	if effectivePlanID == "" {
+		effectivePlanID = sanitizeOpenCodePlanID(providerID)
+	}
 	assumeYes := len(yes) > 0 && yes[0]
 	firstAuthorization := true
 	accountCtx, cancelAccounts := context.WithTimeout(ctx, 2*time.Second)
 	accounts, accountsErr := api.ListOpenCodeAccounts(accountCtx)
 	cancelAccounts()
 	if accountsErr == nil {
-		providerID := ocp.ProviderID
-		if providerID == "" {
-			providerID = providerKey
-		}
 		for _, acct := range accounts {
 			if !acct.SignedIn {
 				continue
 			}
-			if planID != "" {
-				if acct.PlanID == planID {
-					firstAuthorization = false
-					break
-				}
-				continue
-			}
-			if acct.ProviderID == "" || acct.ProviderID == providerID || acct.ProviderID == ocp.ID || acct.ProviderID == providerKey || acct.ProviderID == ocp.PackageName {
+			if acct.ProviderID == providerID && acct.PlanID == effectivePlanID {
 				firstAuthorization = false
 				break
 			}
@@ -658,18 +695,21 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 	if displayName == "" {
 		displayName = providerKey
 	}
-	planLabel := planID
+	planLabel := effectivePlanID
 	if planLabel == "" {
 		planLabel = "(auto)"
 	}
 	if err := writeOpenCodeAccessDisclosure(out, fmt.Sprintf("Access disclosure before authorizing %s for plan %s:", displayName, planLabel)); err != nil {
 		return true, err
 	}
-	if firstAuthorization && !assumeYes && gatewayAuthInteractiveConfirmation(input) {
+	if firstAuthorization && !assumeYes && gatewayAuthConfirmInteractive(input) {
 		if _, err := fmt.Fprint(out, "Continue with authorization? [y/N] "); err != nil {
 			return true, err
 		}
-		line, readErr := readGatewayAuthLine(input, 16)
+		line, canceled, readErr := readGatewayAuthLineContext(ctx, input, 16)
+		if canceled {
+			return true, errors.New("OpenCode authorization canceled or timed out")
+		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return true, errors.New("read authorization confirmation failed")
 		}
@@ -728,22 +768,9 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 		if _, err := fmt.Fprint(out, "Paste the redirect URL or authorization code: "); err != nil {
 			return true, err
 		}
-		type lineResult struct {
-			line []byte
-			err  error
-		}
-		lineCh := make(chan lineResult, 1)
-		go func() {
-			line, err := readGatewayAuthLine(input, 65536)
-			lineCh <- lineResult{line: line, err: err}
-		}()
-		var line []byte
-		var readErr error
-		select {
-		case <-ctx.Done():
+		line, canceled, readErr := readGatewayAuthLineContext(ctx, input, 65536)
+		if canceled {
 			return true, errors.New("OpenCode authentication canceled or timed out")
-		case res := <-lineCh:
-			line, readErr = res.line, res.err
 		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return true, fmt.Errorf("read OpenCode authorization code: %w", readErr)

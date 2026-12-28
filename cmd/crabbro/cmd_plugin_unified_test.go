@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,9 +12,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lidessen/crabbro/pkg/api"
 )
+
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
 
 type unifiedPluginMockRequest struct {
 	Method string
@@ -290,11 +296,13 @@ func TestPluginUnifiedListAndPretty(t *testing.T) {
 		"Access:",
 		"Account: Declared secrets:read permission (scoped via broker)",
 		"Account: No account or secret access declared",
-		"Account: Bound plan OAuth credentials in Crabbro secret store",
+		"Account: Crabbro supplies only the bound plan's OAuth credentials",
+		"OS user",
 		"Requests: Only explicit hook/tool payloads dispatched by Crabbro broker",
-		"Requests: Full prompts, tool calls, and responses",
-		"Network: No direct outbound network access (blocked by sandbox)",
-		"Network: Direct outbound network access",
+		"Requests: Full prompts, tool calls, and model responses",
+		"Network: Direct outbound network blocked by plugin broker",
+		"Network: manifest declaration only (net:private); broker denies net.fetch",
+		"Network: Arbitrary direct outbound network connections",
 		"Permissions: secrets:read, net:private",
 	} {
 		if !strings.Contains(pretty, want) {
@@ -346,7 +354,7 @@ func TestPluginUnifiedInspectAndAmbiguity(t *testing.T) {
 	if item.Key != "opencode:oc-gemini" || item.InterfaceLabel != "OpenCode compatible" {
 		t.Fatalf("opencode inspect = %+v", item)
 	}
-	if !strings.Contains(item.Access.NetworkAccess, "Direct outbound network access") {
+	if !strings.Contains(item.Access.NetworkAccess, "direct outbound network connections") {
 		t.Fatalf("opencode inspect access = %+v", item.Access)
 	}
 
@@ -389,18 +397,23 @@ func TestPluginUnifiedInstallNativeAndOpenCode(t *testing.T) {
 		t.Fatalf("native install body = %+v", m.nativeInstalls)
 	}
 
-	// Missing --trust prints the complete pre-install disclosure and fails.
+	// Missing --trust prints the complete pre-install disclosure to stderr and fails.
 	out.Reset()
-	err := cmdPluginTo(cfg, []string{"install", "npm:evil-provider", "--interface", "opencode"}, &out)
+	var errOut bytes.Buffer
+	err := cmdPluginToIO(cfg, []string{"install", "npm:evil-provider", "--interface", "opencode"}, &out, &errOut)
 	if err == nil || !strings.Contains(err.Error(), "--trust") {
 		t.Fatalf("untrusted opencode install error = %v", err)
 	}
-	disclosure := out.String()
+	if out.Len() != 0 {
+		t.Fatalf("untrusted non-pretty install must not write disclosure to stdout: %q", out.String())
+	}
+	disclosure := errOut.String()
 	for _, want := range []string{
 		"Access disclosure before installing OpenCode compatible plugin",
-		"Accounts/Credentials: Bound plan OAuth credentials in Crabbro secret store",
-		"Request content: Full prompts, tool calls, and responses",
-		"Network: Direct outbound network access",
+		"Accounts/Credentials: Crabbro supplies only the bound plan's OAuth credentials",
+		"OS user",
+		"Request content: Full prompts, tool calls, and model responses",
+		"Network: Arbitrary direct outbound network connections",
 	} {
 		if !strings.Contains(disclosure, want) {
 			t.Fatalf("open install disclosure missing %q:\n%s", want, disclosure)
@@ -410,13 +423,21 @@ func TestPluginUnifiedInstallNativeAndOpenCode(t *testing.T) {
 		t.Fatal("untrusted opencode install reached provider API")
 	}
 
-	// With --interface opencode, --trust delegates to InstallOpenCodeProvider.
+	// With --interface opencode, --trust writes disclosure to stderr and pure JSON to stdout.
 	out.Reset()
-	if err := cmdPluginTo(cfg, []string{"install", "--interface", "opencode", "--trust", "npm:good-provider"}, &out); err != nil {
+	errOut.Reset()
+	if err := cmdPluginToIO(cfg, []string{"install", "--interface", "opencode", "--trust", "npm:good-provider"}, &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "Access disclosure before installing") || !strings.Contains(out.String(), `"id":"oc-installed"`) {
-		t.Fatalf("trusted opencode install output = %s", out.String())
+	if !strings.Contains(errOut.String(), "Access disclosure before installing") {
+		t.Fatalf("expected disclosure on stderr, got: %q", errOut.String())
+	}
+	var installed api.OpenCodeProviderJSON
+	if err := json.Unmarshal(out.Bytes(), &installed); err != nil {
+		t.Fatalf("stdout must be pure valid JSON: %v\n%s", err, out.String())
+	}
+	if installed.ID != "oc-installed" {
+		t.Fatalf("installed ID = %q", installed.ID)
 	}
 	if len(m.installBodies) != 1 || m.installBodies[0].Source != "npm:good-provider" || !m.installBodies[0].Trust || m.installBodies[0].Enable == nil || !*m.installBodies[0].Enable {
 		t.Fatalf("opencode install bodies = %+v", m.installBodies)
@@ -425,9 +446,21 @@ func TestPluginUnifiedInstallNativeAndOpenCode(t *testing.T) {
 		t.Fatal("opencode install must not call native POST /v1/plugins")
 	}
 
+	// Failing disclosure writer must abort BEFORE calling InstallOpenCodeProvider.
+	out.Reset()
+	writeErr := errors.New("stderr broken pipe")
+	err = cmdPluginToIO(cfg, []string{"install", "--interface", "opencode", "--trust", "npm:abort-provider"}, &out, failingWriter{err: writeErr})
+	if err == nil || !errors.Is(err, writeErr) {
+		t.Fatalf("expected disclosure write error, got %v", err)
+	}
+	if len(m.installBodies) != 1 {
+		t.Fatalf("failing disclosure write must abort before install API call; got %d calls", len(m.installBodies))
+	}
+
 	// "--" end-of-options marker is preserved: the source may start with dashes.
 	out.Reset()
-	if err := cmdPluginTo(cfg, []string{"install", "--interface", "opencode", "--trust", "--enable=false", "--", "--source-only"}, &out); err != nil {
+	errOut.Reset()
+	if err := cmdPluginToIO(cfg, []string{"install", "--interface", "opencode", "--trust", "--enable=false", "--", "--source-only"}, &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.installBodies) != 2 || m.installBodies[1].Source != "--source-only" || m.installBodies[1].Enable == nil || *m.installBodies[1].Enable {
@@ -513,27 +546,60 @@ func TestOpenCodeInstallPrintsAccessDisclosure(t *testing.T) {
 	m := newOpenCodeMockDaemon(t)
 	cfg := m.config()
 
-	var out bytes.Buffer
-	err := cmdOpenCodeTo(cfg, []string{"install", "opencode-gemini-app"}, &out)
+	var out, errOut bytes.Buffer
+	err := cmdOpenCodeToIO(cfg, []string{"install", "opencode-gemini-app"}, &out, &errOut)
 	if err == nil || !strings.Contains(err.Error(), "--trust") {
 		t.Fatalf("untrusted install error = %v", err)
 	}
+	if out.Len() != 0 {
+		t.Fatalf("untrusted non-pretty opencode install must not write disclosure to stdout: %q", out.String())
+	}
 	for _, want := range []string{
 		"Access disclosure before installing OpenCode compatible plugin",
-		"Accounts/Credentials: Bound plan OAuth credentials",
-		"Request content: Full prompts, tool calls, and responses",
-		"Network: Direct outbound network access",
+		"Accounts/Credentials: Crabbro supplies only the bound plan's OAuth credentials",
+		"OS user",
+		"Request content: Full prompts, tool calls, and model responses",
+		"Network: Arbitrary direct outbound network connections",
 	} {
-		if !strings.Contains(out.String(), want) {
-			t.Fatalf("cmd_opencode install disclosure missing %q:\n%s", want, out.String())
+		if !strings.Contains(errOut.String(), want) {
+			t.Fatalf("cmd_opencode install disclosure missing %q:\n%s", want, errOut.String())
 		}
 	}
 	if got := len(m.requestsMatching(http.MethodPost, "/v1/opencode-providers")); got != 0 {
 		t.Fatalf("untrusted install made %d requests", got)
 	}
 
+	// Non-pretty --trust keeps stdout pure valid JSON and disclosure on stderr.
 	out.Reset()
-	if err := cmdOpenCodeTo(cfg, []string{"install", "--trust", "--pretty", "opencode-gemini-app"}, &out); err != nil {
+	errOut.Reset()
+	if err := cmdOpenCodeToIO(cfg, []string{"install", "--trust", "opencode-gemini-app"}, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errOut.String(), "Access disclosure before installing") {
+		t.Fatalf("expected disclosure on stderr, got %q", errOut.String())
+	}
+	var installed api.OpenCodeProviderJSON
+	if err := json.Unmarshal(out.Bytes(), &installed); err != nil {
+		t.Fatalf("opencode install stdout must be pure valid JSON: %v\n%s", err, out.String())
+	}
+	if installed.ID != "oc-installed" {
+		t.Fatalf("installed ID = %q", installed.ID)
+	}
+
+	// Failing stderr writer aborts BEFORE calling POST /v1/opencode-providers.
+	before := len(m.requestsMatching(http.MethodPost, "/v1/opencode-providers"))
+	writeErr := errors.New("stderr broken pipe")
+	err = cmdOpenCodeToIO(cfg, []string{"install", "--trust", "opencode-abort-app"}, &bytes.Buffer{}, failingWriter{err: writeErr})
+	if err == nil || !errors.Is(err, writeErr) {
+		t.Fatalf("expected disclosure write error, got %v", err)
+	}
+	if after := len(m.requestsMatching(http.MethodPost, "/v1/opencode-providers")); after != before {
+		t.Fatalf("failing disclosure write called install API (%d -> %d)", before, after)
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if err := cmdOpenCodeToIO(cfg, []string{"install", "--trust", "--pretty", "opencode-gemini-app"}, &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Access disclosure before installing") || !strings.Contains(out.String(), "id=oc-installed") {
@@ -555,9 +621,10 @@ func TestGatewayAuthOpenCodeLoginPrintsPreAuthorizationDisclosure(t *testing.T) 
 	for _, want := range []string{
 		"Access disclosure before authorizing",
 		"gemini-plan",
-		"Accounts/Credentials: Bound plan OAuth credentials in Crabbro secret store",
-		"Request content: Full prompts, tool calls, and responses",
-		"Network: Direct outbound network access",
+		"Accounts/Credentials: Crabbro supplies only the bound plan's OAuth credentials",
+		"OS user",
+		"Request content: Full prompts, tool calls, and model responses",
+		"Network: Arbitrary direct outbound network connections",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("login output missing %q:\n%s", want, out)
@@ -588,4 +655,105 @@ func TestGatewayAuthOpenCodeLoginPrintsPreAuthorizationDisclosure(t *testing.T) 
 	if err != nil {
 		t.Fatalf("--yes after target failed: %v\n%s", err, out)
 	}
+}
+
+func TestGatewayAuthOpenCodeFirstAuthConfirmation(t *testing.T) {
+	isolateOpenCodeGatewayAuth(t)
+	prevConfirm := gatewayAuthConfirmInteractive
+	t.Cleanup(func() { gatewayAuthConfirmInteractive = prevConfirm })
+	gatewayAuthConfirmInteractive = func(io.Reader) bool { return true }
+	gatewayAuthOpenBrowser = func(_ context.Context, _ string) error { return nil }
+
+	t.Run("prompts for new plan even when another plan on same provider is signed in", func(t *testing.T) {
+		m := newOpenCodeMockDaemon(t)
+		m.update(func(d *openCodeMockDaemon) {
+			d.accounts = []api.OpenCodeAccountStatusJSON{{
+				PlanID:     "gemini-existing",
+				ProviderID: "gemini",
+				SignedIn:   true,
+			}}
+		})
+		var out bytes.Buffer
+		handled, err := gatewayAuthOpenCodeLogin(context.Background(), m.config(), "oc-gemini", "", "", false, false, strings.NewReader("n\n"), &out)
+		if !handled || err == nil || !strings.Contains(err.Error(), "canceled before confirmation") {
+			t.Fatalf("handled=%v err=%v out=%s", handled, err, out.String())
+		}
+		if !strings.Contains(out.String(), "for plan gemini:") {
+			t.Fatalf("expected omitted --plan to resolve to providerID default 'gemini': %s", out.String())
+		}
+		if !strings.Contains(out.String(), "Continue with authorization? [y/N]") {
+			t.Fatalf("expected confirmation prompt for new default plan: %s", out.String())
+		}
+		if got := len(m.requestsMatching(http.MethodPost, "/v1/opencode-providers/oc-gemini/auth/start")); got != 0 {
+			t.Fatalf("StartOpenCodeAuth must not be called when declined, got %d", got)
+		}
+	})
+
+	t.Run("declining confirmation exits cleanly without starting auth", func(t *testing.T) {
+		m := newOpenCodeMockDaemon(t)
+		var out bytes.Buffer
+		handled, err := gatewayAuthOpenCodeLogin(context.Background(), m.config(), "oc-gemini", "gemini-new", "", false, false, strings.NewReader("n\n"), &out)
+		if !handled || err == nil || !strings.Contains(err.Error(), "canceled before confirmation") {
+			t.Fatalf("handled=%v err=%v out=%s", handled, err, out.String())
+		}
+		if got := len(m.requestsMatching(http.MethodPost, "/v1/opencode-providers/oc-gemini/auth/start")); got != 0 {
+			t.Fatalf("StartOpenCodeAuth must not be called when declined, got %d", got)
+		}
+	})
+
+	t.Run("skips confirmation when exact provider and default plan are already signed in", func(t *testing.T) {
+		m := newOpenCodeMockDaemon(t)
+		m.update(func(d *openCodeMockDaemon) {
+			d.accounts = []api.OpenCodeAccountStatusJSON{{
+				PlanID:     "gemini",
+				ProviderID: "gemini",
+				SignedIn:   true,
+			}}
+		})
+		var out bytes.Buffer
+		handled, err := gatewayAuthOpenCodeLogin(context.Background(), m.config(), "oc-gemini", "", "", false, false, strings.NewReader(""), &out)
+		if !handled || err != nil {
+			t.Fatalf("handled=%v err=%v out=%s", handled, err, out.String())
+		}
+		if strings.Contains(out.String(), "Continue with authorization? [y/N]") {
+			t.Fatalf("must not prompt for already signed-in (providerID, default plan): %s", out.String())
+		}
+	})
+
+	t.Run("context cancel during confirmation prompt exits promptly without starting auth", func(t *testing.T) {
+		m := newOpenCodeMockDaemon(t)
+		pr, pw := io.Pipe()
+		t.Cleanup(func() {
+			_ = pw.Close()
+			_ = pr.Close()
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct {
+			handled bool
+			err     error
+		}, 1)
+		var out bytes.Buffer
+		go func() {
+			h, e := gatewayAuthOpenCodeLogin(ctx, m.config(), "oc-gemini", "gemini-cancel", "", false, false, pr, &out)
+			done <- struct {
+				handled bool
+				err     error
+			}{handled: h, err: e}
+		}()
+
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+
+		select {
+		case res := <-done:
+			if !res.handled || res.err == nil || !strings.Contains(res.err.Error(), "canceled or timed out") {
+				t.Fatalf("unexpected cancel result: handled=%v err=%v", res.handled, res.err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("confirmation prompt did not exit promptly on context cancel")
+		}
+		if got := len(m.requestsMatching(http.MethodPost, "/v1/opencode-providers/oc-gemini/auth/start")); got != 0 {
+			t.Fatalf("StartOpenCodeAuth must not be called after context cancel, got %d", got)
+		}
+	})
 }

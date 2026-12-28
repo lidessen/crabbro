@@ -38,52 +38,12 @@ type OpenCodeAuthCompleteRequest = api.OpenCodeAuthCompleteRequest
 type OpenCodeAuthCompleteResponse = api.OpenCodeAuthCompleteResponse
 type OpenCodeModelsResponse = api.OpenCodeModelsResponse
 
-// UnifiedPluginSourceDTO decodes the optional unified source descriptor
-// returned by GET /v1/plugins items[].source.
-type UnifiedPluginSourceDTO struct {
-	Kind  string `json:"kind"`
-	Label string `json:"label"`
-	Raw   string `json:"raw"`
-}
-
-// UnifiedPluginTrustDTO decodes the optional unified trust descriptor
-// returned by GET /v1/plugins items[].trust.
-type UnifiedPluginTrustDTO struct {
-	Status                string `json:"status"`
-	Label                 string `json:"label"`
-	Detail                string `json:"detail"`
-	ExplicitTrustRequired bool   `json:"explicitTrustRequired"`
-	Trusted               bool   `json:"trusted"`
-	TrustedAt             string `json:"trustedAt,omitempty"`
-}
-
-// UnifiedPluginAccessDTO decodes the optional unified access descriptor
-// returned by GET /v1/plugins items[].access.
-type UnifiedPluginAccessDTO struct {
-	Summary              string   `json:"summary"`
-	Permissions          []string `json:"permissions"`
-	AccountAccess        string   `json:"accountAccess"`
-	RequestContentAccess string   `json:"requestContentAccess"`
-	NetworkAccess        string   `json:"networkAccess"`
-}
-
-// UnifiedPluginItemDTO decodes one entry from GET /v1/plugins items[] when
-// talking to a daemon with unified plugin reporting enabled.
-type UnifiedPluginItemDTO struct {
-	Key            string                 `json:"key"`
-	ID             string                 `json:"id"`
-	Name           string                 `json:"name"`
-	Subtitle       string                 `json:"subtitle"`
-	Version        string                 `json:"version"`
-	Enabled        bool                   `json:"enabled"`
-	Interface      string                 `json:"interface"`
-	InterfaceLabel string                 `json:"interfaceLabel"`
-	Source         UnifiedPluginSourceDTO `json:"source"`
-	Trust          UnifiedPluginTrustDTO  `json:"trust"`
-	Access         UnifiedPluginAccessDTO `json:"access"`
-	Native         *api.Plugin            `json:"native,omitempty"`
-	OpenCode       *OpenCodeProvider      `json:"opencode,omitempty"`
-}
+// Canonical unified plugin DTO aliases backed by pkg/api/plugins_unified.go
+// so daemon, CLI, and desktop share one wire contract without duplicating structs.
+type UnifiedPluginSourceDTO = api.PluginSourceJSON
+type UnifiedPluginTrustDTO = api.PluginTrustJSON
+type UnifiedPluginAccessDTO = api.PluginAccessJSON
+type UnifiedPluginItemDTO = api.UnifiedPluginJSON
 
 type PluginsPayload struct {
 	NativeAvailable   bool                    `json:"nativeAvailable"`

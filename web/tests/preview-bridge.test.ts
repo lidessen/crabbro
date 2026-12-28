@@ -394,9 +394,10 @@ describe("DEV ?reference preview bridge completeness across all workspaces", () 
     expect(openCodeItem?.interfaceLabel).toBe("OpenCode compatible");
     expect(openCodeItem?.source.label).toBeTruthy();
     expect(openCodeItem?.trust.explicitTrustRequired).toBe(true);
-    expect(openCodeItem?.access.accountAccess).toContain("bound plan");
-    expect(openCodeItem?.access.requestContentAccess).toContain("prompts, tool calls, and responses");
-    expect(openCodeItem?.access.networkAccess).toContain("Bun host");
+    expect(openCodeItem?.access.accountAccess).toContain("bound plan's OAuth credentials");
+    expect(openCodeItem?.access.accountAccess).toContain("OS user");
+    expect(openCodeItem?.access.requestContentAccess).toContain("prompts, tool calls, and model responses");
+    expect(openCodeItem?.access.networkAccess).toContain("Bun subprocess");
     expect(openCodeItem?.access.permissions.length).toBeGreaterThanOrEqual(3);
 
     await expect(installOpenCodeProvider({ source: "@acme/preview", trust: false })).rejects.toThrow(/trust/i);

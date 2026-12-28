@@ -212,7 +212,7 @@ export interface UnifiedPluginRecord {
   trust: UnifiedPluginTrust;
   access: UnifiedPluginAccess;
   native?: NativePlugin;
-  opencode?: OpenCodeProvider;
+  openCode?: OpenCodeProvider;
 }
 
 export interface PluginsSnapshot {

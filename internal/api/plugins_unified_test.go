@@ -137,7 +137,7 @@ func TestPluginsHTTPUnifiedListAndFilters(t *testing.T) {
 	if !strings.Contains(resp.Items[1].Access.AccountAccess, "No account") {
 		t.Fatalf("native without permissions inferred access: %+v", resp.Items[1].Access)
 	}
-	if !strings.Contains(resp.Items[2].Access.AccountAccess, "Bound plan OAuth credentials") {
+	if !strings.Contains(resp.Items[2].Access.AccountAccess, "bound plan's OAuth credentials") || !strings.Contains(resp.Items[2].Access.AccountAccess, "OS user") {
 		t.Fatalf("opencode access = %+v", resp.Items[2].Access)
 	}
 

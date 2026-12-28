@@ -209,7 +209,7 @@ test("shows native and OpenCode compatible plugins as peers with filtering and s
   expect(html).toContain("Source: Built-in");
   expect(html).toContain("Source: npm package");
   expect(html).toContain("Trust: Trusted");
-  expect(html).toContain("Access: Credentials, request/response content &amp; outbound network");
+  expect(html).toContain("Access: Bound plan OAuth credentials (runs as Crabbro&#39;s OS user), routed request content, and direct outbound network access");
   expect(html).toContain('aria-label="Interface"');
   expect(html).toContain('aria-label="Source"');
   expect(html).toContain('aria-label="Trust"');
@@ -257,7 +257,7 @@ test("prefers backend unifiedItems source, trust, and access fields over local f
         requestContentAccess: "Only model payloads routed to acme-work.",
         networkAccess: "Restricted to api.acme.test via Bun host.",
       },
-      opencode: { ...openCodeSample, trusted: true },
+      openCode: { ...openCodeSample, trusted: true },
     },
     {
       key: "native:unisolated",
@@ -336,7 +336,22 @@ test("legacy fallback builds structured native access from manifest permissions 
   expect(items[0].trustInfo.label).toBe("Not declared");
   expect(items[0].accessInfo.accountAccess).toContain("secrets:read");
   expect(items[0].accessInfo.requestContentAccess).toContain("history:read");
-  expect(items[0].accessInfo.networkAccess).toContain("net permission");
+  expect(items[0].accessInfo.networkAccess).toContain("manifest declaration only (net); broker denies net.fetch");
+
+  const quotaAndAddon = buildUnifiedPlugins([
+    {
+      ...nativeSample,
+      id: "quota-addon",
+      name: "Quota Addon",
+      isolation: "worker",
+      permissions: ["quota:fetch", "native"],
+    },
+  ], []);
+  expect(quotaAndAddon[0].trustInfo.status).toBe("native-addon");
+  expect(quotaAndAddon[0].trustInfo.label).toContain("outside JS worker sandbox");
+  expect(quotaAndAddon[0].accessInfo.networkAccess).toContain("SSRF-validated Go-brokered quota HTTP fetches (quota:fetch)");
+  expect(quotaAndAddon[0].accessInfo.networkAccess).toContain("outside the JS worker sandbox (process isolation)");
+  expect(quotaAndAddon[0].accessInfo.requestContentAccess).toContain("outside the JS worker sandbox (process isolation)");
 });
 
 test("degrades gracefully when OpenCode endpoints are unavailable on the daemon", async () => {
@@ -384,11 +399,12 @@ test("enforces risk disclosure and trust checkbox before installing an OpenCode 
   const installHtml = render();
   expect(installHtml).toContain('data-risk-disclosure="install"');
   expect(installHtml).toContain("Account &amp; credentials:");
-  expect(installHtml).toContain("scoped to the bound plan");
+  expect(installHtml).toContain("bound plan&#39;s OAuth credentials");
+  expect(installHtml).toContain("OS user");
   expect(installHtml).toContain("Request &amp; response content:");
-  expect(installHtml).toContain("prompts, tool calls, and responses routed to the bound plan");
+  expect(installHtml).toContain("full prompts, tool calls, and model responses for requests routed to plans using this provider");
   expect(installHtml).toContain("Outbound network:");
-  expect(installHtml).toContain("dedicated trusted Bun host");
+  expect(installHtml).toContain("arbitrary direct outbound network connections");
   expect(isDisabled(findButton("Install & trust"))).toBe(true);
 
   findInput("source").props?.onInput?.({ target: { value: "@acme/opencode-provider@0.4.2" } });
@@ -457,9 +473,10 @@ test("requires pre-authorization risk disclosure before starting OAuth code flow
   expect(disclosureHtml).toContain('data-auth-kind="reauth"');
   expect(disclosureHtml).toContain("before re-authorizing");
   expect(disclosureHtml).toContain("Account &amp; credentials:");
+  expect(disclosureHtml).toContain("OS user");
   expect(disclosureHtml).toContain("Request &amp; response content:");
   expect(disclosureHtml).toContain("Outbound network:");
-  expect(disclosureHtml).toContain("dedicated trusted Bun host");
+  expect(disclosureHtml).toContain("arbitrary direct outbound network connections");
   expect(isDisabled(findButton("Start authorization"))).toBe(true);
 
   // Entering a new plan ID switches copy to first-time authorization disclosure.

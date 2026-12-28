@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	openCodeAccessAccount = "Bound plan OAuth credentials in Crabbro secret store (1 plan = 1 account; no access to other plans or external configs)"
-	openCodeAccessRequest = "Full prompts, tool calls, and responses for requests routed to plans using this provider"
-	openCodeAccessNetwork = "Direct outbound network access from its dedicated trusted Bun subprocess (OAuth, usage, and upstream model requests)"
+	openCodeAccessAccount = "Crabbro supplies only the bound plan's OAuth credentials (1 plan = 1 account) via a scoped local callback and does not write external configs; however, the dedicated Bun subprocess runs as Crabbro's OS user, so trusted provider code can also access files readable by that OS user"
+	openCodeAccessRequest = "Full prompts, tool calls, and model responses for requests routed to plans using this provider"
+	openCodeAccessNetwork = "Arbitrary direct outbound network connections from its dedicated trusted Bun subprocess (OAuth, usage, and upstream model traffic)"
 )
 
 // writeOpenCodeAccessDisclosure prints the pre-install / pre-authorization
@@ -48,10 +48,14 @@ Commands:
   opencode accounts [--pretty]`
 
 func cmdOpenCode(cfg *clientConfig, args []string) error {
-	return cmdOpenCodeTo(cfg, args, os.Stdout)
+	return cmdOpenCodeToIO(cfg, args, os.Stdout, os.Stderr)
 }
 
 func cmdOpenCodeTo(cfg *clientConfig, args []string, out io.Writer) error {
+	return cmdOpenCodeToIO(cfg, args, out, os.Stderr)
+}
+
+func cmdOpenCodeToIO(cfg *clientConfig, args []string, out, errOut io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: crabbro opencode <install|list|inspect|enable|disable|uninstall|models|accounts>")
 	}
@@ -60,7 +64,7 @@ func cmdOpenCodeTo(cfg *clientConfig, args []string, out io.Writer) error {
 		_, err := fmt.Fprintln(out, openCodeUsage)
 		return err
 	case "install":
-		return openCodeInstall(cfg, args[1:], out)
+		return openCodeInstall(cfg, args[1:], out, errOut)
 	case "list":
 		return openCodeList(cfg, args[1:], out)
 	case "inspect":
@@ -94,7 +98,7 @@ func parseOpenCodeFlags(fs *flag.FlagSet, usage string, args []string, out io.Wr
 	return false, nil
 }
 
-func openCodeInstall(cfg *clientConfig, args []string, out io.Writer) error {
+func openCodeInstall(cfg *clientConfig, args []string, out, errOut io.Writer) error {
 	const usage = "usage: crabbro opencode install <source> --trust [--enable=true] [--pretty]"
 	fs := flag.NewFlagSet("opencode install", flag.ContinueOnError)
 	trust := fs.Bool("trust", false, "Confirm trust in the provider package")
@@ -108,16 +112,15 @@ func openCodeInstall(cfg *clientConfig, args []string, out io.Writer) error {
 	}
 	source := strings.TrimSpace(fs.Arg(0))
 	heading := fmt.Sprintf("Access disclosure before installing OpenCode compatible plugin %q:", source)
-	if !*trust {
-		_ = writeOpenCodeAccessDisclosure(out, heading)
-		return errors.New("refusing to install an OpenCode provider without --trust: provider packages run third-party OpenCode plugin code and may request OAuth access to your accounts; rerun with --trust only if you trust this source")
-	}
+	disclosureOut := errOut
 	if *pretty {
-		if err := writeOpenCodeAccessDisclosure(out, heading); err != nil {
-			return err
-		}
-	} else {
-		_ = writeOpenCodeAccessDisclosure(os.Stderr, heading)
+		disclosureOut = out
+	}
+	if err := writeOpenCodeAccessDisclosure(disclosureOut, heading); err != nil {
+		return fmt.Errorf("write OpenCode access disclosure: %w", err)
+	}
+	if !*trust {
+		return errors.New("refusing to install an OpenCode provider without --trust: provider packages run third-party OpenCode plugin code and may request OAuth access to your accounts; rerun with --trust only if you trust this source")
 	}
 	provider, err := cfg.apiClient().InstallOpenCodeProvider(context.Background(), api.OpenCodeInstallRequest{
 		Source: source,

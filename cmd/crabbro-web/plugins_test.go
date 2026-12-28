@@ -6,10 +6,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	internalapi "github.com/lidessen/crabbro/internal/api"
+	"github.com/lidessen/crabbro/internal/capture"
+	"github.com/lidessen/crabbro/internal/plugin"
+	"github.com/lidessen/crabbro/internal/ring"
+	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/pkg/api"
 	"github.com/lidessen/crabbro/pkg/client"
 )
@@ -136,6 +144,10 @@ func TestOpenCodeDTOAliasesMatchCanonicalAPITypes(t *testing.T) {
 		_ = func(v api.OpenCodeAuthCompleteRequest) OpenCodeAuthCompleteRequest { return v }
 		_ = func(v api.OpenCodeAuthCompleteResponse) OpenCodeAuthCompleteResponse { return v }
 		_ = func(v api.OpenCodeModelsResponse) OpenCodeModelsResponse { return v }
+		_ = func(v api.PluginSourceJSON) UnifiedPluginSourceDTO { return v }
+		_ = func(v api.PluginTrustJSON) UnifiedPluginTrustDTO { return v }
+		_ = func(v api.PluginAccessJSON) UnifiedPluginAccessDTO { return v }
+		_ = func(v api.UnifiedPluginJSON) UnifiedPluginItemDTO { return v }
 	)
 
 	provider := OpenCodeProvider{
@@ -199,7 +211,7 @@ func TestListPluginsSnapshotUnifiedItemsPassthrough(t *testing.T) {
 						"source": {"kind": "npm", "label": "npm package", "raw": "@acme/opencode-provider@0.4.1"},
 						"trust": {"status": "trusted", "label": "Trusted", "detail": "Explicitly trusted", "explicitTrustRequired": true, "trusted": true, "trustedAt": "2026-12-20T09:00:00Z"},
 						"access": {"summary": "Credentials, requests & network", "permissions": ["credentials", "requests", "network:outbound"], "accountAccess": "Credentials scoped to bound plan", "requestContentAccess": "Prompts, tool calls, and responses", "networkAccess": "Direct outbound network from Bun host"},
-						"opencode": {"id": "oc-acme", "providerId": "acme", "displayName": "Acme Cloud", "version": "0.4.1", "source": "@acme/opencode-provider@0.4.1", "trusted": true, "enabled": true, "models": null, "authMethods": null}
+						"openCode": {"id": "oc-acme", "providerId": "acme", "displayName": "Acme Cloud", "version": "0.4.1", "source": "@acme/opencode-provider@0.4.1", "trusted": true, "enabled": true, "models": null, "authMethods": null}
 					}
 				]
 			}`)
@@ -264,6 +276,140 @@ func TestListPluginsSnapshotLegacyFallbackOmitsUnifiedItems(t *testing.T) {
 	}
 	if len(snap.NativePlugins) != 1 || len(snap.OpenCodeProviders) != 1 {
 		t.Fatalf("expected legacy native + opencode slices populated: %+v", snap)
+	}
+}
+
+type stubOpenCodeService struct {
+	providers []api.OpenCodeProviderJSON
+	accounts  []api.OpenCodeAccountStatusJSON
+}
+
+func (s *stubOpenCodeService) List() []api.OpenCodeProviderJSON {
+	return append([]api.OpenCodeProviderJSON(nil), s.providers...)
+}
+func (s *stubOpenCodeService) Get(string) (api.OpenCodeProviderJSON, bool) {
+	return api.OpenCodeProviderJSON{}, false
+}
+func (s *stubOpenCodeService) Install(context.Context, api.OpenCodeInstallRequest) (api.OpenCodeProviderJSON, error) {
+	return api.OpenCodeProviderJSON{}, internalapi.ErrOpenCodeUnavailable
+}
+func (s *stubOpenCodeService) SetEnabled(string, bool) error { return internalapi.ErrOpenCodeUnavailable }
+func (s *stubOpenCodeService) Uninstall(string) error        { return internalapi.ErrOpenCodeUnavailable }
+func (s *stubOpenCodeService) StartLogin(context.Context, string, api.OpenCodeAuthStartRequest) (api.OpenCodeAuthStartResponse, error) {
+	return api.OpenCodeAuthStartResponse{}, internalapi.ErrOpenCodeUnavailable
+}
+func (s *stubOpenCodeService) CompleteLogin(context.Context, string, api.OpenCodeAuthCompleteRequest) (api.OpenCodeAuthCompleteResponse, error) {
+	return api.OpenCodeAuthCompleteResponse{}, internalapi.ErrOpenCodeUnavailable
+}
+func (s *stubOpenCodeService) CancelLogin(context.Context, string) error {
+	return internalapi.ErrOpenCodeUnavailable
+}
+func (s *stubOpenCodeService) Logout(context.Context, string, string) error {
+	return internalapi.ErrOpenCodeUnavailable
+}
+func (s *stubOpenCodeService) EligibleModels(context.Context, string, string, bool) (api.OpenCodeModelsResponse, error) {
+	return api.OpenCodeModelsResponse{}, internalapi.ErrOpenCodeUnavailable
+}
+func (s *stubOpenCodeService) ListAccounts(context.Context) ([]api.OpenCodeAccountStatusJSON, error) {
+	return s.accounts, nil
+}
+
+func TestListPluginsSnapshotEndToEndWithAPIServer(t *testing.T) {
+	dir := t.TempDir()
+	native := []api.Plugin{{
+		ID:          "alpha-native",
+		Name:        "Alpha Native",
+		Version:     "1.0.0",
+		Path:        "github:org/alpha-native",
+		API:         "1.0",
+		Enabled:     true,
+		Isolation:   "worker",
+		FailureMode: "fail-open",
+		Permissions: []string{"secrets:read", "quota:fetch", "net:private"},
+	}}
+	rawState, err := json.Marshal(map[string]any{"packages": native})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "installed.json"), rawState, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := plugin.NewManager(dir, secret.New(filepath.Join(dir, "secrets")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Close)
+
+	srv := internalapi.New("", "", ring.NewRequestBuffer(8), capture.NewBodyCache(1<<10, 1<<10), capture.NewEventHub(), nil, nil, nil, "127.0.0.1:0", nil)
+	srv.Plugins = mgr
+	srv.OpenCode = &stubOpenCodeService{
+		providers: []api.OpenCodeProviderJSON{{
+			ID:          "oc-acme",
+			PackageName: "@acme/opencode-provider",
+			Version:     "0.4.1",
+			Source:      "@acme/opencode-provider@0.4.1",
+			Trusted:     true,
+			Enabled:     true,
+			ProviderID:  "acme",
+			DisplayName: "Acme Cloud",
+			BaseURL:     "https://api.acme.test",
+			TrustedAt:   "2026-12-20T09:00:00Z",
+		}},
+		accounts: []api.OpenCodeAccountStatusJSON{{
+			PlanID:        "acme-work",
+			ProviderID:    "acme",
+			CredentialRef: "opencode-acme-work",
+			SignedIn:      true,
+		}},
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	b := &Bridge{
+		ctx:    context.Background(),
+		client: client.New(client.Options{BaseURL: ts.URL, Timeout: 2 * time.Second}),
+	}
+	snap, err := b.ListPluginsSnapshot()
+	if err != nil {
+		t.Fatalf("ListPluginsSnapshot error: %v", err)
+	}
+	if !snap.NativeAvailable || !snap.OpenCodeAvailable || !snap.AccountsAvailable {
+		t.Fatalf("expected all services available: %+v", snap)
+	}
+	if len(snap.UnifiedItems) != 2 {
+		t.Fatalf("expected 2 unified items from real api.Server, got %d: %+v", len(snap.UnifiedItems), snap.UnifiedItems)
+	}
+	byKey := map[string]UnifiedPluginItemDTO{}
+	for _, item := range snap.UnifiedItems {
+		byKey[item.Key] = item
+	}
+	gotNative, ok := byKey["native:alpha-native"]
+	if !ok {
+		t.Fatalf("missing native:alpha-native in %+v", byKey)
+	}
+	wantNative := api.BuildNativeUnifiedPlugin(native[0])
+	if gotNative.InterfaceLabel != "Crabbro native" || gotNative.Source != wantNative.Source || gotNative.Trust != wantNative.Trust {
+		t.Fatalf("native item mismatch:\n got: %+v\nwant: %+v", gotNative, wantNative)
+	}
+	if gotNative.Access.NetworkAccess != wantNative.Access.NetworkAccess || gotNative.Access.AccountAccess != wantNative.Access.AccountAccess {
+		t.Fatalf("native access mismatch:\n got: %+v\nwant: %+v", gotNative.Access, wantNative.Access)
+	}
+	if gotNative.Native == nil || gotNative.Native.ID != "alpha-native" {
+		t.Fatalf("expected decoded nested native record: %+v", gotNative)
+	}
+
+	gotOC, ok := byKey["opencode:oc-acme"]
+	if !ok {
+		t.Fatalf("missing opencode:oc-acme in %+v", byKey)
+	}
+	if gotOC.InterfaceLabel != "OpenCode compatible" || gotOC.Source.Kind != "npm" || !gotOC.Trust.ExplicitTrustRequired || !gotOC.Trust.Trusted {
+		t.Fatalf("unexpected opencode item: %+v", gotOC)
+	}
+	if !strings.Contains(gotOC.Access.AccountAccess, "OS user") || strings.Contains(gotOC.Access.AccountAccess, "no access to other plans") {
+		t.Fatalf("unexpected opencode account disclosure: %q", gotOC.Access.AccountAccess)
+	}
+	if gotOC.OpenCode == nil || gotOC.OpenCode.ID != "oc-acme" || gotOC.OpenCode.Models == nil || gotOC.OpenCode.AuthMethods == nil {
+		t.Fatalf("expected decoded and normalized nested openCode record: %+v", gotOC.OpenCode)
 	}
 }
 

@@ -1412,9 +1412,34 @@ function buildPreviewUnifiedItems(
   for (const plugin of nativePlugins) {
     const permissions = plugin.permissions ? [...plugin.permissions].filter(Boolean) : [];
     const hasSecrets = permissions.includes("secrets:read");
-    const hasHistory = permissions.includes("history:read");
-    const hasPrivateNet = permissions.includes("net:private");
-    const hasNet = hasPrivateNet || permissions.includes("net");
+    const norm = permissions.map(p => p.trim().toLowerCase());
+    const hasHistory = norm.includes("history:read");
+    const hasQuotaFetch = norm.includes("quota:fetch");
+    const hasNativeAddon = norm.includes("native");
+    const netDecls = permissions.filter(p => {
+      const lower = p.trim().toLowerCase();
+      return lower === "net" || lower.startsWith("net:");
+    });
+    const networkParts: string[] = [];
+    if (hasQuotaFetch) {
+      networkParts.push("SSRF-validated Go-brokered quota HTTP fetches (quota:fetch)");
+    }
+    if (netDecls.length > 0) {
+      networkParts.push(`manifest declaration only (${netDecls.join(", ")}); broker denies net.fetch`);
+    }
+    let networkAccess = networkParts.length > 0
+      ? networkParts.join("; ")
+      : "Direct outbound network blocked by plugin broker";
+    let requestContentAccess = hasHistory
+      ? "Declared history:read permission (can read captured history)."
+      : permissions.length > 0
+        ? `Scoped to declared permissions: ${permissions.join(", ")}.`
+        : "No request or response content permissions declared.";
+    if (hasNativeAddon) {
+      const nativeNote = "native addon executes outside the JS worker sandbox (process isolation)";
+      requestContentAccess = `${requestContentAccess}; ${nativeNote}`;
+      networkAccess = `${networkAccess}; ${nativeNote}`;
+    }
     const isolation = plugin.isolation?.trim() ?? "";
     items.push({
       key: `native:${plugin.id}`,
@@ -1427,15 +1452,21 @@ function buildPreviewUnifiedItems(
       interfaceLabel: "Crabbro native",
       source: previewClassifySource(plugin.path || ""),
       trust: {
-        status: isolation ? "isolated" : "undeclared",
-        label: isolation ? `Isolated (${isolation})` : "Not declared",
-        detail: plugin.failureMode
-          ? `Failure mode: ${plugin.failureMode}`
+        status: hasNativeAddon ? "native-addon" : isolation ? "isolated" : "undeclared",
+        label: hasNativeAddon
+          ? "Native addon (outside JS worker sandbox)"
           : isolation
-            ? "Isolation declared in plugin manifest"
-            : "No isolation policy declared in manifest",
+            ? `Isolated (${isolation})`
+            : "Not declared",
+        detail: hasNativeAddon
+          ? "native permission declared: native addons execute outside the JS worker sandbox (process isolation)"
+          : plugin.failureMode
+            ? `Failure mode: ${plugin.failureMode}`
+            : isolation
+              ? "Isolation declared in plugin manifest"
+              : "No isolation policy declared in manifest",
         explicitTrustRequired: false,
-        trusted: Boolean(isolation),
+        trusted: Boolean(isolation) && !hasNativeAddon,
       },
       access: {
         summary: permissions.length === 0
@@ -1445,18 +1476,10 @@ function buildPreviewUnifiedItems(
             : `${permissions.length} declared permissions`,
         permissions,
         accountAccess: hasSecrets
-          ? "Declared secrets:read permission (can read configured secrets)."
+          ? "Declared secrets:read permission (scoped via broker)."
           : "No account or secret access declared in manifest.",
-        requestContentAccess: hasHistory
-          ? "Declared history:read permission (can read captured history)."
-          : permissions.length > 0
-            ? `Scoped to declared permissions: ${permissions.join(", ")}.`
-            : "No request or response content permissions declared.",
-        networkAccess: hasPrivateNet
-          ? "Declared net and net:private permissions (public and private outbound network)."
-          : hasNet
-            ? "Declared net permission (public outbound network; private/loopback blocked)."
-            : "No outbound network permission declared in manifest.",
+        requestContentAccess,
+        networkAccess,
       },
       native: cloneNativePlugin(plugin),
     });
@@ -1485,13 +1508,13 @@ function buildPreviewUnifiedItems(
         trustedAt: provider.trustedAt || undefined,
       },
       access: {
-        summary: "Credentials, request/response content & outbound network",
-        permissions: ["credentials", "requests", "network:outbound"],
-        accountAccess: "Can access and use credentials scoped to the bound plan.",
-        requestContentAccess: "Sees prompts, tool calls, and responses routed to the bound plan.",
-        networkAccess: "Direct outbound network access from the dedicated trusted Bun host.",
+        summary: "Bound plan OAuth credentials (runs as Crabbro's OS user), routed request content, and direct outbound network access",
+        permissions: ["account:bound-plan-secret", "requests:routed-plan-content", "network:direct-outbound"],
+        accountAccess: "Crabbro supplies only the bound plan's OAuth credentials (1 plan = 1 account) via a scoped local callback and does not write external configs; however, the dedicated Bun subprocess runs as Crabbro's OS user, so trusted provider code can also access files readable by that OS user",
+        requestContentAccess: "Full prompts, tool calls, and model responses for requests routed to plans using this provider",
+        networkAccess: "Arbitrary direct outbound network connections from its dedicated trusted Bun subprocess (OAuth, usage, and upstream model traffic)",
       },
-      opencode: cloneOpenCodeProvider(provider),
+      openCode: cloneOpenCodeProvider(provider),
     });
   }
   return items.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));

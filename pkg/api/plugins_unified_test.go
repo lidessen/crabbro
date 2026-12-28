@@ -40,6 +40,7 @@ func TestClassifyPluginSource(t *testing.T) {
 		{"windows path", `C:\plugins\demo`, "local"},
 		{"npm prefix", "npm:left-pad", "npm"},
 		{"scoped package", "@scope/plugin", "npm"},
+		{"scoped versioned package", "@acme/opencode-provider@0.4.1", "npm"},
 		{"bare package", "opencode-gemini-app", "npm"},
 		{"unknown", "not a valid ??? source", "unknown"},
 	}
@@ -89,7 +90,7 @@ func TestBuildNativeUnifiedPluginLegacyRecord(t *testing.T) {
 	if got.Access.RequestContentAccess != "Only explicit hook/tool payloads dispatched by Crabbro broker" {
 		t.Fatalf("legacy request access = %q", got.Access.RequestContentAccess)
 	}
-	if got.Access.NetworkAccess != "No direct outbound network access (blocked by sandbox)" {
+	if got.Access.NetworkAccess != "Direct outbound network blocked by plugin broker" {
 		t.Fatalf("legacy network access = %q", got.Access.NetworkAccess)
 	}
 	if got.Native == nil || got.OpenCode != nil {
@@ -136,8 +137,14 @@ func TestBuildNativeUnifiedPluginAccessFromPermissions(t *testing.T) {
 	if got.Access.RequestContentAccess != "Only explicit hook/tool payloads dispatched by Crabbro broker" {
 		t.Fatalf("request access = %q", got.Access.RequestContentAccess)
 	}
-	if !strings.Contains(got.Access.NetworkAccess, "net:private") || !strings.Contains(got.Access.NetworkAccess, "quota:fetch") {
-		t.Fatalf("network access = %q", got.Access.NetworkAccess)
+	if !strings.Contains(got.Access.NetworkAccess, "SSRF-validated Go-brokered quota HTTP fetches (quota:fetch)") {
+		t.Fatalf("quota:fetch network access = %q", got.Access.NetworkAccess)
+	}
+	if !strings.Contains(got.Access.NetworkAccess, "manifest declaration only (net:private); broker denies net.fetch") {
+		t.Fatalf("net:private network access = %q", got.Access.NetworkAccess)
+	}
+	if strings.Contains(got.Access.NetworkAccess, "Declared brokered network access") {
+		t.Fatalf("must not claim net:private grants brokered network access: %q", got.Access.NetworkAccess)
 	}
 	if !strings.Contains(got.Access.Summary, "secrets:read") {
 		t.Fatalf("access summary = %q", got.Access.Summary)
@@ -146,6 +153,32 @@ func TestBuildNativeUnifiedPluginAccessFromPermissions(t *testing.T) {
 	perms[0] = "mutated"
 	if got.Access.Permissions[0] != "secrets:read" {
 		t.Fatalf("permissions aliased caller slice: %#v", got.Access.Permissions)
+	}
+
+	netOnly := BuildNativeUnifiedPlugin(Plugin{ID: "net-only", Permissions: []string{"net", "net:private"}})
+	if !strings.Contains(netOnly.Access.NetworkAccess, "manifest declaration only (net, net:private); broker denies net.fetch") {
+		t.Fatalf("net-only network access = %q", netOnly.Access.NetworkAccess)
+	}
+	if strings.Contains(netOnly.Access.NetworkAccess, "quota:fetch") {
+		t.Fatalf("net-only must not claim quota:fetch: %q", netOnly.Access.NetworkAccess)
+	}
+
+	nativeAddon := BuildNativeUnifiedPlugin(Plugin{
+		ID:          "addon",
+		Isolation:   "worker",
+		Permissions: []string{"native"},
+	})
+	if nativeAddon.Trust.Status != "native-addon" || !strings.Contains(nativeAddon.Trust.Label, "outside JS worker sandbox") {
+		t.Fatalf("native addon trust = %+v", nativeAddon.Trust)
+	}
+	if !strings.Contains(nativeAddon.Trust.Detail, "outside the JS worker sandbox (process isolation)") {
+		t.Fatalf("native addon trust detail = %q", nativeAddon.Trust.Detail)
+	}
+	if !strings.Contains(nativeAddon.Access.RequestContentAccess, "outside the JS worker sandbox (process isolation)") {
+		t.Fatalf("native addon request access = %q", nativeAddon.Access.RequestContentAccess)
+	}
+	if !strings.Contains(nativeAddon.Access.NetworkAccess, "outside the JS worker sandbox (process isolation)") {
+		t.Fatalf("native addon network access = %q", nativeAddon.Access.NetworkAccess)
 	}
 
 	process := BuildNativeUnifiedPlugin(Plugin{ID: "beta", Isolation: "process"})
@@ -179,13 +212,17 @@ func TestBuildOpenCodeUnifiedPluginAccessAndTrust(t *testing.T) {
 	if got.Trust.Status != "untrusted" || got.Trust.Label != "Untrusted (explicit trust required)" || got.Trust.Trusted || !got.Trust.ExplicitTrustRequired {
 		t.Fatalf("untrusted trust = %+v", got.Trust)
 	}
-	if got.Access.AccountAccess != "Bound plan OAuth credentials in Crabbro secret store (1 plan = 1 account; no access to other plans or external configs)" {
+	wantAccount := "Crabbro supplies only the bound plan's OAuth credentials (1 plan = 1 account) via a scoped local callback and does not write external configs; however, the dedicated Bun subprocess runs as Crabbro's OS user, so trusted provider code can also access files readable by that OS user"
+	if got.Access.AccountAccess != wantAccount {
 		t.Fatalf("account access = %q", got.Access.AccountAccess)
 	}
-	if got.Access.RequestContentAccess != "Full prompts, tool calls, and responses for requests routed to plans using this provider" {
+	if strings.Contains(strings.ToLower(got.Access.AccountAccess), "no access to other plans") {
+		t.Fatalf("must not overstate OS-level isolation: %q", got.Access.AccountAccess)
+	}
+	if got.Access.RequestContentAccess != "Full prompts, tool calls, and model responses for requests routed to plans using this provider" {
 		t.Fatalf("request access = %q", got.Access.RequestContentAccess)
 	}
-	if got.Access.NetworkAccess != "Direct outbound network access from its dedicated trusted Bun subprocess (OAuth, usage, and upstream model requests)" {
+	if got.Access.NetworkAccess != "Arbitrary direct outbound network connections from its dedicated trusted Bun subprocess (OAuth, usage, and upstream model traffic)" {
 		t.Fatalf("network access = %q", got.Access.NetworkAccess)
 	}
 	if !reflect.DeepEqual(got.Access.Permissions, []string{"account:bound-plan-secret", "requests:routed-plan-content", "network:direct-outbound"}) {
@@ -223,13 +260,13 @@ func TestUnifiedAccessIsIndependentOfInterfaceLabel(t *testing.T) {
 	if !strings.Contains(nativeNoAccess.Access.AccountAccess, "No account") {
 		t.Fatalf("native account access inferred from label: %q", nativeNoAccess.Access.AccountAccess)
 	}
-	if strings.Contains(nativeNoAccess.Access.NetworkAccess, "Direct outbound") {
+	if !strings.Contains(nativeNoAccess.Access.NetworkAccess, "blocked by plugin broker") {
 		t.Fatalf("native network access inferred from label: %q", nativeNoAccess.Access.NetworkAccess)
 	}
-	if !strings.Contains(openCode.Access.AccountAccess, "Bound plan OAuth credentials") {
+	if !strings.Contains(openCode.Access.AccountAccess, "Crabbro supplies only the bound plan's OAuth credentials") || !strings.Contains(openCode.Access.AccountAccess, "OS user") {
 		t.Fatalf("opencode account access = %q", openCode.Access.AccountAccess)
 	}
-	if !strings.Contains(openCode.Access.NetworkAccess, "Direct outbound network access") {
+	if !strings.Contains(openCode.Access.NetworkAccess, "direct outbound network connections") {
 		t.Fatalf("opencode network access = %q", openCode.Access.NetworkAccess)
 	}
 	// Trust state changes do not rewrite access disclosure.

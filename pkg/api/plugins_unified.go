@@ -73,7 +73,7 @@ type UnifiedPluginsResponse struct {
 	OpenCodeStatus    string              `json:"openCodeStatus"`
 }
 
-var npmPackagePattern = regexp.MustCompile(`^(@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$`)
+var npmPackagePattern = regexp.MustCompile(`^(@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*(@[A-Za-z0-9][A-Za-z0-9._+-]*)?$`)
 
 // ClassifyPluginSource classifies a raw plugin source or path into a stable
 // source kind. It never consults the plugin interface or trust label.
@@ -149,25 +149,42 @@ func BuildNativeUnifiedPlugin(p Plugin) UnifiedPluginJSON {
 		permissions = []string{}
 	}
 	hasSecrets := false
-	hasBrokeredNetwork := false
-	networkPerms := make([]string, 0)
+	hasQuotaFetch := false
+	hasNativeAddon := false
+	netDecls := make([]string, 0)
 	for _, perm := range permissions {
 		norm := strings.ToLower(strings.TrimSpace(perm))
-		if norm == "secrets:read" {
+		switch {
+		case norm == "secrets:read":
 			hasSecrets = true
-		}
-		if norm == "net" || strings.HasPrefix(norm, "net:") || norm == "quota:fetch" {
-			hasBrokeredNetwork = true
-			networkPerms = append(networkPerms, perm)
+		case norm == "quota:fetch":
+			hasQuotaFetch = true
+		case norm == "native":
+			hasNativeAddon = true
+		case norm == "net" || strings.HasPrefix(norm, "net:"):
+			netDecls = append(netDecls, perm)
 		}
 	}
 	accountAccess := "No account or secret access declared"
 	if hasSecrets {
 		accountAccess = "Declared secrets:read permission (scoped via broker)"
 	}
-	networkAccess := "No direct outbound network access (blocked by sandbox)"
-	if hasBrokeredNetwork {
-		networkAccess = fmt.Sprintf("Declared brokered network access (%s)", strings.Join(networkPerms, ", "))
+	networkParts := make([]string, 0, 2)
+	if hasQuotaFetch {
+		networkParts = append(networkParts, "SSRF-validated Go-brokered quota HTTP fetches (quota:fetch)")
+	}
+	if len(netDecls) > 0 {
+		networkParts = append(networkParts, fmt.Sprintf("manifest declaration only (%s); broker denies net.fetch", strings.Join(netDecls, ", ")))
+	}
+	networkAccess := "Direct outbound network blocked by plugin broker"
+	if len(networkParts) > 0 {
+		networkAccess = strings.Join(networkParts, "; ")
+	}
+	requestContentAccess := "Only explicit hook/tool payloads dispatched by Crabbro broker"
+	if hasNativeAddon {
+		const nativeNote = "native addon executes outside the JS worker sandbox (process isolation)"
+		requestContentAccess += "; " + nativeNote
+		networkAccess += "; " + nativeNote
 	}
 	summary := "Broker-mediated explicit dispatch only; no account or network access declared"
 	if len(permissions) > 0 {
@@ -178,7 +195,10 @@ func BuildNativeUnifiedPlugin(p Plugin) UnifiedPluginJSON {
 	isolation := strings.ToLower(isolationRaw)
 	trustStatus := "isolated"
 	trustLabel := "Manifest-governed"
-	if isolation != "" {
+	if hasNativeAddon {
+		trustStatus = "native-addon"
+		trustLabel = "Native addon (outside JS worker sandbox)"
+	} else if isolation != "" {
 		trustStatus = "sandboxed"
 		switch isolation {
 		case "worker":
@@ -189,10 +209,13 @@ func BuildNativeUnifiedPlugin(p Plugin) UnifiedPluginJSON {
 			trustLabel = "Sandboxed (" + isolationRaw + ")"
 		}
 	}
-	detailParts := make([]string, 0, 2)
+	detailParts := make([]string, 0, 3)
+	if hasNativeAddon {
+		detailParts = append(detailParts, "native permission declared: native addons execute outside the JS worker sandbox (process isolation)")
+	}
 	if isolationRaw != "" {
 		detailParts = append(detailParts, "isolation="+isolationRaw)
-	} else {
+	} else if !hasNativeAddon {
 		detailParts = append(detailParts, "manifest-governed; no worker/process isolation recorded")
 	}
 	if p.FailureMode != "" {
@@ -224,7 +247,7 @@ func BuildNativeUnifiedPlugin(p Plugin) UnifiedPluginJSON {
 			Summary:              summary,
 			Permissions:          permissions,
 			AccountAccess:        accountAccess,
-			RequestContentAccess: "Only explicit hook/tool payloads dispatched by Crabbro broker",
+			RequestContentAccess: requestContentAccess,
 			NetworkAccess:        networkAccess,
 		},
 		Native: &native,
@@ -271,11 +294,11 @@ func BuildOpenCodeUnifiedPlugin(p OpenCodeProviderJSON) UnifiedPluginJSON {
 			TrustedAt:             p.TrustedAt,
 		},
 		Access: PluginAccessJSON{
-			Summary:              "Plan OAuth credentials, routed request content, and direct outbound network access",
+			Summary:              "Bound plan OAuth credentials (runs as Crabbro's OS user), routed request content, and direct outbound network access",
 			Permissions:          []string{"account:bound-plan-secret", "requests:routed-plan-content", "network:direct-outbound"},
-			AccountAccess:        "Bound plan OAuth credentials in Crabbro secret store (1 plan = 1 account; no access to other plans or external configs)",
-			RequestContentAccess: "Full prompts, tool calls, and responses for requests routed to plans using this provider",
-			NetworkAccess:        "Direct outbound network access from its dedicated trusted Bun subprocess (OAuth, usage, and upstream model requests)",
+			AccountAccess:        "Crabbro supplies only the bound plan's OAuth credentials (1 plan = 1 account) via a scoped local callback and does not write external configs; however, the dedicated Bun subprocess runs as Crabbro's OS user, so trusted provider code can also access files readable by that OS user",
+			RequestContentAccess: "Full prompts, tool calls, and model responses for requests routed to plans using this provider",
+			NetworkAccess:        "Arbitrary direct outbound network connections from its dedicated trusted Bun subprocess (OAuth, usage, and upstream model traffic)",
 		},
 		OpenCode: &openCode,
 	}

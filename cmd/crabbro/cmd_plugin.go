@@ -17,10 +17,14 @@ import (
 )
 
 func cmdPlugin(cfg *clientConfig, args []string) error {
-	return cmdPluginTo(cfg, args, os.Stdout)
+	return cmdPluginToIO(cfg, args, os.Stdout, os.Stderr)
 }
 
 func cmdPluginTo(cfg *clientConfig, args []string, out io.Writer) error {
+	return cmdPluginToIO(cfg, args, out, os.Stderr)
+}
+
+func cmdPluginToIO(cfg *clientConfig, args []string, out, errOut io.Writer) error {
 	if len(args) < 1 {
 		return fmt.Errorf("usage: crabbro plugin <install|list|inspect|tools|invoke|enable|disable|uninstall|instance|host>")
 	}
@@ -28,7 +32,7 @@ func cmdPluginTo(cfg *clientConfig, args []string, out io.Writer) error {
 	case "list":
 		return pluginListUnified(cfg, args[1:], out)
 	case "install":
-		return pluginInstallUnified(cfg, args[1:], out)
+		return pluginInstallUnified(cfg, args[1:], out, errOut)
 	case "inspect":
 		return pluginInspectUnified(cfg, args[1:], out)
 	case "enable", "disable":
@@ -302,7 +306,7 @@ func pluginInterfaceChoice(raw string) (string, error) {
 	}
 }
 
-func pluginInstallUnified(cfg *clientConfig, args []string, out io.Writer) error {
+func pluginInstallUnified(cfg *clientConfig, args []string, out, errOut io.Writer) error {
 	const usage = "usage: crabbro plugin install <source> [--interface native|opencode] [--trust] [--enable=true] [--pretty]"
 	fs := flag.NewFlagSet("plugin install", flag.ContinueOnError)
 	interfaceFlag := fs.String("interface", "native", "Plugin interface: native or opencode")
@@ -322,8 +326,12 @@ func pluginInstallUnified(cfg *clientConfig, args []string, out io.Writer) error
 	source := strings.TrimSpace(fs.Arg(0))
 	if iface == api.PluginInterfaceOpenCode {
 		heading := fmt.Sprintf("Access disclosure before installing OpenCode compatible plugin %q:", source)
-		if err := writeOpenCodeAccessDisclosure(out, heading); err != nil {
-			return err
+		disclosureOut := errOut
+		if *pretty {
+			disclosureOut = out
+		}
+		if err := writeOpenCodeAccessDisclosure(disclosureOut, heading); err != nil {
+			return fmt.Errorf("write OpenCode access disclosure: %w", err)
 		}
 		if !*trust {
 			return errors.New("refusing to install an OpenCode compatible plugin without --trust: provider packages run third-party OpenCode plugin code and may access bound plan credentials; rerun with --trust only if you trust this source")
