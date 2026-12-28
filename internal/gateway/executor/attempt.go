@@ -127,16 +127,39 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 		return &attemptOutcome{retryable: true, errMsg: secret.ScrubText(err.Error(), scrubVals...)}
 	}
 
-	tr, err := e.Transports.ForProxy(cand.Plan.ProxyURL)
-	if err != nil {
-		*attempts = append(*attempts, shared.GatewayAttempt{
-			Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,
-			Model:        cand.Target.Model,
-			Protocol:     cand.EndpointProto,
-			ErrorKind:    ErrKindUpstreamUnavailable,
-			ErrorMessage: secret.ScrubText(err.Error(), scrubVals...),
-		})
-		return &attemptOutcome{retryable: true, errMsg: secret.ScrubText(err.Error(), scrubVals...)}
+	targetCtx := candidateTargetContext(cand)
+	var mod provider.Module
+	var hasMod bool
+	var managedAuth bool
+	if e.Providers != nil {
+		mod, hasMod = e.Providers.Resolve(targetCtx)
+		if hasMod {
+			if mp, ok := mod.(provider.ManagedAuthProvider); ok && mp.ManagesAuthHeaders() {
+				managedAuth = true
+			}
+		}
+	}
+
+	var tr http.RoundTripper
+	if hasMod {
+		if tp, ok := mod.(provider.TransportProvider); ok {
+			if customRT, ok := tp.TransportFor(targetCtx); ok && customRT != nil {
+				tr = customRT
+			}
+		}
+	}
+	if tr == nil {
+		tr, err = e.Transports.ForProxy(cand.Plan.ProxyURL)
+		if err != nil {
+			*attempts = append(*attempts, shared.GatewayAttempt{
+				Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,
+				Model:        cand.Target.Model,
+				Protocol:     cand.EndpointProto,
+				ErrorKind:    ErrKindUpstreamUnavailable,
+				ErrorMessage: secret.ScrubText(err.Error(), scrubVals...),
+			})
+			return &attemptOutcome{retryable: true, errMsg: secret.ScrubText(err.Error(), scrubVals...)}
+		}
 	}
 
 	reqCtx, cancelReq := context.WithCancel(r.Context())
@@ -156,11 +179,18 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	}
 	upReq.Header.Del("Accept-Encoding")
 	upReq.Header.Set("Content-Type", "application/json")
-	codec.InjectUpstreamAuth(upReq.Header, cand.Endpoint, cand.EndpointProto, "")
+	if !managedAuth {
+		codec.InjectUpstreamAuth(upReq.Header, cand.Endpoint, cand.EndpointProto, "")
+	} else {
+		var authHeader string
+		if cand.Endpoint != nil {
+			authHeader = cand.Endpoint.AuthHeader
+		}
+		upReq.Header = scrub.StripAuthHeaders(upReq.Header, authHeader)
+	}
 	if upReq.Header.Get("User-Agent") == "" {
 		upReq.Header.Set("User-Agent", "crabbro-gateway/1.0")
 	}
-	targetCtx := candidateTargetContext(cand)
 	var sessionKey string
 	if a.sel != nil {
 		sessionKey = a.sel.Signals.SessionKey
@@ -384,12 +414,12 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 			status:         resp.StatusCode,
 			headers:        resp.Header.Clone(),
 			errBody:        errBody,
-			errMsg:         fc.Summary,
+			errMsg:         secret.ScrubText(fc.Summary, scrubVals...),
 		}
 	}
 
 	if err := auth.ProcessResponse(resp, ingress.Stream); err != nil {
-		return &attemptOutcome{retryable: true, errMsg: err.Error()}
+		return &attemptOutcome{retryable: true, errMsg: secret.ScrubText(err.Error(), scrubVals...)}
 	}
 
 	a.resp, a.ttftMs = resp, ttftMs

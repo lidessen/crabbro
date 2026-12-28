@@ -119,6 +119,77 @@ func (a *siwcAuthenticator) ProcessResponse(resp *http.Response, stream bool) er
 	}
 	return nil
 }
+type managedTransportAuthenticator struct {
+	executor  *Executor
+	candidate router.Candidate
+	provider  provider.ManagedAuthProvider
+	values    []string
+}
+
+func (a *managedTransportAuthenticator) Load(_ context.Context) error {
+	if a.executor == nil || a.executor.Secrets == nil {
+		return errors.New("secret store is not configured")
+	}
+	if a.candidate.CredentialRef == "" {
+		return errors.New("credential reference is empty")
+	}
+	rawSecret, err := a.executor.Secrets.Get(a.candidate.CredentialRef)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(rawSecret) == "" {
+		return errors.New("credential secret is empty")
+	}
+	seen := make(map[string]struct{})
+	add := func(v string) {
+		if v == "" {
+			return
+		}
+		if _, ok := seen[v]; ok {
+			return
+		}
+		seen[v] = struct{}{}
+		a.values = append(a.values, v)
+	}
+	add(rawSecret)
+	if a.provider != nil {
+		for _, v := range a.provider.ExtractScrubValues(rawSecret) {
+			add(v)
+		}
+	}
+	return nil
+}
+
+func (a *managedTransportAuthenticator) Prepare(req *http.Request, body []byte) ([]byte, error) {
+	var authHeader string
+	if a.candidate.Endpoint != nil {
+		authHeader = a.candidate.Endpoint.AuthHeader
+	}
+	req.Header = scrub.StripAuthHeaders(req.Header, authHeader)
+	return body, nil
+}
+
+func (a *managedTransportAuthenticator) HandleUnauthorized(context.Context, *http.Request, []byte) (bool, error) {
+	return false, nil
+}
+
+func (a *managedTransportAuthenticator) ScrubValues() []string { return a.values }
+
+func (a *managedTransportAuthenticator) ProcessResponse(resp *http.Response, _ bool) error {
+	var authHeader string
+	if a.candidate.Endpoint != nil {
+		authHeader = a.candidate.Endpoint.AuthHeader
+	}
+	resp.Header = scrub.ScrubHeaders(resp.Header, a.values, authHeader)
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{newScrubReader(resp.Body, a.values), resp.Body}
+	return nil
+}
+
+func (a *managedTransportAuthenticator) DecisionAllowed() bool { return true }
+
 type pluginAuthenticator struct {
 	executor  *Executor
 	candidate router.Candidate
@@ -191,6 +262,9 @@ func (e *Executor) authenticator(c router.Candidate) Authenticator {
 	if e != nil && e.Providers != nil {
 		target := candidateTargetContext(c)
 		if mod, ok := e.Providers.Resolve(target); ok {
+			if mp, ok := mod.(provider.ManagedAuthProvider); ok && mp.ManagesAuthHeaders() {
+				return &managedTransportAuthenticator{executor: e, candidate: c, provider: mp}
+			}
 			if ap, ok := mod.(provider.AuthenticatorProvider); ok {
 				if pa, ok := ap.PluginAuthenticatorFor(target); ok && pa != nil {
 					return &pluginAuthenticator{executor: e, candidate: c, plugin: *pa}

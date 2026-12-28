@@ -15,6 +15,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/ledger"
 	"github.com/lidessen/crabbro/internal/gateway/media"
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
+	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
@@ -123,11 +124,12 @@ type Selection struct {
 
 // Router implements the 4-stage Cache × Quota × Quality route selector.
 type Router struct {
-	Secrets  *secret.Store
-	Sessions *SessionCacheStore
-	Health   *HealthStore
-	Ledger   *ledger.Store
-	Quotas   interface {
+	Providers *provider.Registry
+	Secrets   *secret.Store
+	Sessions  *SessionCacheStore
+	Health    *HealthStore
+	Ledger    *ledger.Store
+	Quotas    interface {
 		Get(string) (*quota.RemoteQuota, bool)
 	}
 	DecisionCaller DecisionCaller
@@ -564,7 +566,7 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 	}
 
 	// Stage 3: Hard-constraint filtering (with soft-window last-resort fallback).
-	evaluated := r.evaluateCandidates(snap, rt, sig, demandTier, warm, hasWarm, now)
+	evaluated := r.evaluateCandidates(ctx, snap, rt, sig, demandTier, warm, hasWarm, now)
 	eligible := make([]Candidate, 0, len(evaluated))
 	for _, c := range evaluated {
 		if c.Eligible {
@@ -573,7 +575,7 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 	}
 	if len(eligible) == 0 {
 		// Last-resort graceful fallback: allow targets blocked only by "soft" windows.
-		evaluated = r.evaluateCandidatesWithSoftFallback(snap, rt, sig, demandTier, warm, hasWarm, now)
+		evaluated = r.evaluateCandidatesWithSoftFallback(ctx, snap, rt, sig, demandTier, warm, hasWarm, now)
 		for _, c := range evaluated {
 			if c.Eligible {
 				eligible = append(eligible, c)
@@ -849,12 +851,12 @@ func (r *Router) estimateWarmGravity(rt *config.Route, snap *config.Snapshot, wa
 	return 0
 }
 
-func (r *Router) evaluateCandidates(snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time) []Candidate {
-	return r.evalTargets(snap, rt, sig, demandTier, warm, hasWarm, now, false)
+func (r *Router) evaluateCandidates(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time) []Candidate {
+	return r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, false)
 }
 
-func (r *Router) evaluateCandidatesWithSoftFallback(snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time) []Candidate {
-	return r.evalTargets(snap, rt, sig, demandTier, warm, hasWarm, now, true)
+func (r *Router) evaluateCandidatesWithSoftFallback(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time) []Candidate {
+	return r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, true)
 }
 
 // contextWindowSelectionError reports a pure contextWindow rejection when at
@@ -882,7 +884,7 @@ func contextWindowSelectionError(routeID string, evaluated []Candidate) *Context
 	}
 }
 
-func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, allowSoftExhausted bool) []Candidate {
+func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, allowSoftExhausted bool) []Candidate {
 	weights := effectiveWeights(rt.Policy)
 	out := make([]Candidate, 0, len(rt.Targets))
 
@@ -911,6 +913,34 @@ func (r *Router) evalTargets(snap *config.Snapshot, rt *config.Route, sig Signal
 			continue
 		}
 		cand.ModelSpec = ms
+
+		if r.Providers != nil {
+			target := provider.TargetContext{
+				ProviderID:    plan.Provider,
+				PlanID:        plan.ID,
+				CredentialRef: plan.CredentialRef(),
+				Model:         tgt.Model,
+			}
+			if len(plan.Endpoints) > 0 {
+				target.Endpoints = make(map[string]string, len(plan.Endpoints))
+				for proto, ep := range plan.Endpoints {
+					if ep != nil {
+						target.Endpoints[proto] = ep.BaseURL
+					}
+				}
+			}
+			if mod, ok := r.Providers.Resolve(target); ok {
+				if mep, ok := mod.(provider.ModelEligibilityProvider); ok {
+					allowed, known, err := mep.EligibleModels(ctx, target)
+					if err == nil && known && allowed != nil && !allowed[tgt.Model] {
+						cand.RejectReason = "model not eligible for account"
+						cand.rejectKind = rejectKindOther
+						out = append(out, cand)
+						continue
+					}
+				}
+			}
+		}
 
 		epProto, ep, rej := chooseEndpoint(rt, plan, tgt, ms, sig.Protocol)
 		if rej != "" {
