@@ -189,6 +189,8 @@ export interface UsageBucketView {
   durationSamples?: number;
   genTokens?: number;
   genMs?: number;
+  estCostUsd?: number | null;
+  costBasis?: string;
 }
 
 export interface GatewaySnapshot {

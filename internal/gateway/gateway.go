@@ -957,7 +957,11 @@ func (g *Gateway) Usage(window, planFilter string) (shared.GatewayUsageResponse,
 	}
 	until := time.Now().UTC()
 	since := until.Add(-dur)
-	return g.Ledger.Aggregate(window, since, until, planFilter)
+	resp, err := g.Ledger.Aggregate(window, since, until, planFilter)
+	if err == nil {
+		g.attachUsagePricing(&resp)
+	}
+	return resp, err
 }
 
 // UsageWithTrend returns usage totals together with equal-width trend buckets
@@ -972,7 +976,58 @@ func (g *Gateway) UsageWithTrend(window, planFilter string) (shared.GatewayUsage
 	// Advance by one millisecond so rows recorded at the current millisecond fall
 	// inside the half-open [since, until) window.
 	until := time.Now().UTC().Truncate(time.Millisecond).Add(time.Millisecond)
-	return g.Ledger.AggregateWithTrend(window, until, planFilter)
+	resp, err := g.Ledger.AggregateWithTrend(window, until, planFilter)
+	if err == nil || len(resp.Buckets) > 0 {
+		g.attachUsagePricing(&resp)
+	}
+	return resp, err
+}
+
+func (g *Gateway) attachUsagePricing(resp *shared.GatewayUsageResponse) {
+	if g == nil || g.Config == nil || resp == nil || len(resp.Buckets) == 0 {
+		return
+	}
+	snap := g.Config.Snapshot()
+	if snap == nil {
+		return
+	}
+	for i := range resp.Buckets {
+		b := &resp.Buckets[i]
+		plan := snap.AllPlans[b.Plan]
+		var modelSpec *config.ModelSpec
+		if plan != nil {
+			modelSpec = plan.Models[b.Model]
+		}
+		pricing := config.ConfiguredModelPricing(modelSpec, plan)
+		if pricing == nil {
+			continue
+		}
+		usd := pricing.Cost(shared.TokenUsage{
+			InputTokens:      b.InputTokens,
+			OutputTokens:     b.OutputTokens,
+			CacheReadTokens:  b.CacheReadTokens,
+			CacheWriteTokens: b.CacheWriteTokens,
+			ReasoningTokens:  b.ReasoningTokens,
+		})
+		b.EstCostUSD = &usd
+		b.CostBasis = formatConfiguredPricingBasis(plan, b.Model, pricing)
+	}
+}
+
+func formatConfiguredPricingBasis(plan *config.Plan, model string, p *config.TokenPricing) string {
+	label := strings.TrimSpace(model)
+	if label == "" {
+		label = "model"
+	}
+	provider := "Configured"
+	if plan != nil && strings.TrimSpace(plan.Provider) != "" {
+		provider = strings.TrimSpace(plan.Provider)
+	}
+	rates := fmt.Sprintf("%g / %g / %g per 1M", p.InputPerMillion, p.CacheReadPerMillion, p.OutputPerMillion)
+	if p.CacheWritePerMillion > 0 {
+		return fmt.Sprintf("%s · %s · %s · %g cache write", provider, label, rates, p.CacheWritePerMillion)
+	}
+	return fmt.Sprintf("%s · %s · %s", provider, label, rates)
 }
 
 // PolicyUsage returns the read-only abstract (policy_id, bucket_key) usage view.

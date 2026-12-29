@@ -84,10 +84,18 @@ export function formatBasis(card: RateCard): string {
 }
 
 /**
- * API-equivalent USD estimate. Missing token fields are never coerced to zero:
- * a matched model with missing data is reported as Unpriced.
+ * API-equivalent USD estimate. Prefers backend-computed cost from explicit
+ * plan/model pricing config when present, then falls back to the built-in
+ * public rate card. Missing token fields are never coerced to zero: a matched
+ * model with missing data is reported as Unpriced.
  */
 export function estimateCost(bucket: UsageBucketView | null | undefined): CostEstimate {
+  if (typeof bucket?.estCostUsd === "number" && Number.isFinite(bucket.estCostUsd) && bucket.estCostUsd >= 0) {
+    const basis = typeof bucket.costBasis === "string" && bucket.costBasis.trim()
+      ? bucket.costBasis.trim()
+      : "Configured model pricing";
+    return { usd: bucket.estCostUsd, card: null, status: "priced", basis };
+  }
   const card = rateForModel(bucket?.model);
   if (!card) return { usd: null, card: null, status: "unpriced", basis: "Unpriced · no exact rate" };
 

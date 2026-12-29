@@ -655,6 +655,18 @@ test("Gateway Usage pricing uses exact public rates, 1.25x Claude cache write, a
     expect(estimate.status).toBe("priced");
   }
 
+  // Backend-configured pricing overrides static table absence (e.g. chatgpt-oauth / gpt-6.2-sol).
+  expect(estimateCost({
+    plan: "chatgpt-oauth", model: "gpt-6.2-sol", requests: 10, errors: 0,
+    inputTokens: 100_000, cacheReadTokens: 500_000, outputTokens: 20_000, totalTokens: 620_000,
+    estCostUsd: 0.45, costBasis: "openai · gpt-6.2-sol · 2 / 0.1 / 10 per 1M",
+  })).toEqual({
+    usd: 0.45,
+    card: null,
+    status: "priced",
+    basis: "openai · gpt-6.2-sol · 2 / 0.1 / 10 per 1M",
+  });
+
   // Unknown models and missing token fields are never guessed or coerced to zero.
   expect(rateForModel("gpt-5.4-turbo-preview")).toBeNull();
   expect(estimateCost({ plan: "p", model: "mystery-model-v9", requests: 1, errors: 0,

@@ -452,10 +452,10 @@ func DefaultTierPricing(tier string) *TokenPricing {
 	}
 }
 
-// ResolveModelPricing returns the effective USD pricing table for one served
-// model/plan pair: explicit model pricing, then plan window pricing, then
-// built-in tier reference pricing.
-func ResolveModelPricing(model *ModelSpec, plan *Plan) *TokenPricing {
+// ConfiguredModelPricing returns explicitly configured USD pricing for a
+// model/plan pair (from model overrides, models.yaml, or plan window pricing),
+// or nil when no explicit rate is configured.
+func ConfiguredModelPricing(model *ModelSpec, plan *Plan) *TokenPricing {
 	if model != nil && model.Pricing != nil && model.Pricing.HasPositiveRate() {
 		return model.Pricing
 	}
@@ -465,6 +465,16 @@ func ResolveModelPricing(model *ModelSpec, plan *Plan) *TokenPricing {
 				return w.Pricing
 			}
 		}
+	}
+	return nil
+}
+
+// ResolveModelPricing returns the effective USD pricing table for one served
+// model/plan pair: explicit model pricing, then plan window pricing, then
+// built-in tier reference pricing.
+func ResolveModelPricing(model *ModelSpec, plan *Plan) *TokenPricing {
+	if p := ConfiguredModelPricing(model, plan); p != nil {
+		return p
 	}
 	tier := TierStrong
 	if model != nil {
