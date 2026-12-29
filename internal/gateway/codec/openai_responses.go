@@ -48,7 +48,7 @@ func (oaResponsesCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.Gen
 		Temperature:    raw.Temperature,
 		Stream:         raw.Stream || ingress.Stream,
 		SessionHint:    ingress.SessionHint,
-		PromptCacheKey: raw.PromptCacheKey,
+		PromptCacheKey: firstNonEmpty(raw.PromptCacheKey, ingress.SessionHint),
 	}
 	if raw.Instructions != "" {
 		out.System = append(out.System, ir.ContentPart{Kind: ir.PartText, Text: raw.Instructions})
@@ -184,7 +184,16 @@ func decodeOAResponsesParts(c any) []ir.ContentPart {
 }
 
 func (oaResponsesCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
-	items := make([]map[string]any, 0, len(req.Messages))
+	items := make([]map[string]any, 0, len(req.Messages)+1)
+	if len(req.System) > 0 {
+		if sysText := partsText(req.System); sysText != "" {
+			items = append(items, map[string]any{
+				"type":    "message",
+				"role":    "developer",
+				"content": []map[string]any{{"type": "input_text", "text": sysText}},
+			})
+		}
+	}
 	for _, m := range req.Messages {
 		switch m.Role {
 		case "tool":
@@ -264,9 +273,6 @@ func (oaResponsesCodec) EncodeRequest(req *ir.GenRequest) ([]byte, error) {
 	payload := map[string]any{
 		"model": req.Model,
 		"input": items,
-	}
-	if len(req.System) > 0 {
-		payload["instructions"] = partsText(req.System)
 	}
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))

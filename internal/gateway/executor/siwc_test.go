@@ -255,7 +255,7 @@ func TestSIWCScrubReaderSplit(t *testing.T) {
 }
 
 func TestSIWCMissingContentTypeAndStringInput(t *testing.T) {
-	normalized, err := siwcBody([]byte(`{"model":"gpt-6.2-sol","input":"Reply OK"}`))
+	normalized, err := siwcBody([]byte(`{"model":"gpt-6.2-sol","input":"Reply OK"}`), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,4 +318,46 @@ func (r *oneByteReader) Read(p []byte) (int, error) {
 	p[0] = r.data[0]
 	r.data = r.data[1:]
 	return 1, nil
+}
+
+func TestSIWCBodyPromotesInstructionsAndInjectsPromptCacheKey(t *testing.T) {
+	raw := []byte(`{"model":"gpt-6.2-sol","instructions":"System spec.","input":"hello"}`)
+	out, err := siwcBody(raw, "sess-123")
+	if err != nil {
+		t.Fatalf("siwcBody err = %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if doc["stream"] != true || doc["store"] != false {
+		t.Fatalf("stream/store not enforced: %s", out)
+	}
+	if _, hasInst := doc["instructions"]; hasInst {
+		t.Fatalf("instructions should be moved into input[]: %s", out)
+	}
+	if doc["prompt_cache_key"] != "sess-123" {
+		t.Fatalf("prompt_cache_key = %v, want sess-123", doc["prompt_cache_key"])
+	}
+	items, ok := doc["input"].([]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("input = %#v, want [developer, user]", doc["input"])
+	}
+	if first, _ := items[0].(map[string]any); first["role"] != "developer" {
+		t.Fatalf("input[0].role = %v, want developer", first["role"])
+	}
+	if second, _ := items[1].(map[string]any); second["role"] != "user" {
+		t.Fatalf("input[1].role = %v, want user", second["role"])
+	}
+
+	// Explicit prompt_cache_key in the request body must be preserved.
+	explicit := []byte(`{"model":"gpt-6.2-sol","input":"hello","prompt_cache_key":"caller-key"}`)
+	out2, err := siwcBody(explicit, "sess-override")
+	if err != nil {
+		t.Fatalf("siwcBody explicit err = %v", err)
+	}
+	var doc2 map[string]any
+	if err := json.Unmarshal(out2, &doc2); err != nil || doc2["prompt_cache_key"] != "caller-key" {
+		t.Fatalf("explicit prompt_cache_key overwritten: %s", out2)
+	}
 }

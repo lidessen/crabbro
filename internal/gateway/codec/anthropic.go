@@ -71,6 +71,10 @@ func normalizePromptCacheKey(raw string) string {
 	return trimmed
 }
 
+// NormalizePromptCacheKey trims a session/cache key and hashes values over 64
+// characters so upstream OpenAI prompt_cache_key limits are always respected.
+func NormalizePromptCacheKey(raw string) string { return normalizePromptCacheKey(raw) }
+
 func normalizeEffort(effort string) string {
 	return strings.ToLower(strings.TrimSpace(effort))
 }
@@ -146,7 +150,7 @@ func (anthropicCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenRe
 		StopSequences:  raw.StopSequences,
 		Stream:         raw.Stream || ingress.Stream,
 		SessionHint:    ingress.SessionHint,
-		PromptCacheKey: normalizePromptCacheKey(raw.Metadata.UserID),
+		PromptCacheKey: normalizePromptCacheKey(firstNonEmpty(raw.Metadata.UserID, ingress.SessionHint)),
 	}
 	if len(raw.System) > 0 {
 		out.System = decodeAnthContent(raw.System)

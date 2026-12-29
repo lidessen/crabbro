@@ -245,6 +245,13 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 		*attempts = append(*attempts, shared.GatewayAttempt{Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Model: cand.Target.Model, Protocol: cand.EndpointProto, Status: http.StatusBadRequest, ErrorKind: ErrKindClientBadRequest, ErrorMessage: secret.ScrubText(err.Error(), scrubVals...)})
 		return &attemptOutcome{retryable: false, errMsg: secret.ScrubText(err.Error(), scrubVals...)}
 	}
+	if sa, ok := auth.(*siwcAuthenticator); ok {
+		if sessionKey != "" {
+			sa.sessionKey = sessionKey
+		} else {
+			sa.sessionKey = ingress.SessionHint
+		}
+	}
 	upBody, err = auth.Prepare(upReq, upBody)
 	if err != nil {
 		ttftTimer.Stop()

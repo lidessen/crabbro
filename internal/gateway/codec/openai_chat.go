@@ -75,7 +75,7 @@ func (oaChatCodec) DecodeRequest(body []byte, ingress IngressInfo) (*ir.GenReque
 		Temperature:    raw.Temperature,
 		Stream:         raw.Stream || ingress.Stream,
 		SessionHint:    ingress.SessionHint,
-		PromptCacheKey: raw.PromptCacheKey,
+		PromptCacheKey: firstNonEmpty(raw.PromptCacheKey, ingress.SessionHint),
 	}
 	if raw.MaxTokens > 0 {
 		out.MaxTokens = raw.MaxTokens

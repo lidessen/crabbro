@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/siwc"
@@ -86,26 +87,61 @@ func (e *Executor) refreshSIWCSession(ctx context.Context, d siwc.Discovery, sto
 	return next, true, nil
 }
 
-func siwcBody(body []byte) ([]byte, error) {
+func siwcBody(body []byte, sessionKey string) ([]byte, error) {
 	var v map[string]json.RawMessage
 	if json.Unmarshal(body, &v) != nil || v == nil {
 		return nil, errors.New("invalid SIWC request body")
 	}
 	v["stream"] = json.RawMessage("true")
 	v["store"] = json.RawMessage("false")
+
+	var items []json.RawMessage
 	if rawInput, ok := v["input"]; ok {
 		var text string
 		if json.Unmarshal(rawInput, &text) == nil {
-			listInput, err := json.Marshal([]map[string]any{{
+			msg, err := json.Marshal(map[string]any{
 				"type": "message",
 				"role": "user",
 				"content": []map[string]any{{
 					"type": "input_text",
 					"text": text,
 				}},
-			}})
+			})
 			if err == nil {
-				v["input"] = listInput
+				items = []json.RawMessage{msg}
+			}
+		} else {
+			_ = json.Unmarshal(rawInput, &items)
+		}
+	}
+
+	// SIWC Responses endpoints do not prompt-cache top-level instructions; move
+	// non-empty instructions into a leading developer message in input[].
+	if rawInst, ok := v["instructions"]; ok {
+		var inst string
+		if json.Unmarshal(rawInst, &inst) == nil && strings.TrimSpace(inst) != "" {
+			if devMsg, err := json.Marshal(map[string]any{
+				"type":    "message",
+				"role":    "developer",
+				"content": []map[string]any{{"type": "input_text", "text": inst}},
+			}); err == nil {
+				items = append([]json.RawMessage{devMsg}, items...)
+				delete(v, "instructions")
+			}
+		}
+	}
+
+	if items != nil {
+		if encoded, err := json.Marshal(items); err == nil {
+			v["input"] = encoded
+		}
+	}
+
+	if key := codec.NormalizePromptCacheKey(sessionKey); key != "" {
+		var existing string
+		if rawKey, exists := v["prompt_cache_key"]; !exists || json.Unmarshal(rawKey, &existing) != nil || strings.TrimSpace(existing) == "" {
+			if encoded, err := json.Marshal(key); err == nil {
+				v["prompt_cache_key"] = encoded
 			}
 		}
 	}

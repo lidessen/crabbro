@@ -50,13 +50,14 @@ func (a *keyAuthenticator) ProcessResponse(*http.Response, bool) error { return 
 func (a *keyAuthenticator) DecisionAllowed() bool                      { return true }
 
 type siwcAuthenticator struct {
-	executor  *Executor
-	candidate router.Candidate
-	ref       string
-	tokens    siwc.Tokens
-	value     string
-	refreshed bool
-	values    []string
+	executor   *Executor
+	candidate  router.Candidate
+	ref        string
+	sessionKey string
+	tokens     siwc.Tokens
+	value      string
+	refreshed  bool
+	values     []string
 }
 
 func (a *siwcAuthenticator) Load(ctx context.Context) error {
@@ -75,7 +76,11 @@ func (a *siwcAuthenticator) Prepare(req *http.Request, body []byte) ([]byte, err
 	if !siwcTarget(req) {
 		return nil, errors.New("invalid SIWC endpoint")
 	}
-	body, err := siwcBody(body)
+	sessionKey := a.sessionKey
+	if strings.TrimSpace(sessionKey) == "" {
+		sessionKey = codec.AgentSessionID(req.Header)
+	}
+	body, err := siwcBody(body, sessionKey)
 	if err != nil {
 		return nil, err
 	}

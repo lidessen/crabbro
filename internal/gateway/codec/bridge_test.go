@@ -570,3 +570,35 @@ func TestBridgeCachedPromptRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestBridgeSessionHintPromptCacheKeyAndDeveloperSystem(t *testing.T) {
+	br := NewBridge()
+	anth := []byte(`{"model":"m","max_tokens":20,"system":"You are a coding assistant.","messages":[{"role":"user","content":"hello"}]}`)
+	ingress := IngressInfo{
+		Protocol:    config.ProtocolAnthropic,
+		Family:      config.FamilyGenerative,
+		SessionHint: "claude-session-abc",
+	}
+	out, _, err := br.BuildUpstreamBody(testCand(config.ProtocolOpenAIResponses, "gpt-6.2-sol"), ingress, anth)
+	if err != nil {
+		t.Fatalf("bridge anthropic to responses: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(out, &payload); err != nil {
+		t.Fatalf("unmarshal bridged payload: %v", err)
+	}
+	if payload["prompt_cache_key"] != "claude-session-abc" {
+		t.Fatalf("prompt_cache_key = %v, want claude-session-abc", payload["prompt_cache_key"])
+	}
+	if _, hasInst := payload["instructions"]; hasInst {
+		t.Fatalf("expected system prompt in developer input message rather than top-level instructions: %s", out)
+	}
+	items, ok := payload["input"].([]any)
+	if !ok || len(items) < 2 {
+		t.Fatalf("input items = %#v, want leading developer message + user message", payload["input"])
+	}
+	first, _ := items[0].(map[string]any)
+	if first["role"] != "developer" {
+		t.Fatalf("input[0].role = %v, want developer", first["role"])
+	}
+}
