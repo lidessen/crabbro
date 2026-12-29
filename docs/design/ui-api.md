@@ -40,6 +40,7 @@ configure the connection. `--generate-ts` writes TypeScript bindings and exits.
 | `DraftRule` | `POST /v1/config/draft?id=` |
 | `CommitRule` | `POST /v1/config/commit?id=` |
 | `DiscardRule` | `POST /v1/config/discard?id=` |
+| — | `GET /v1/settings`, `PATCH /v1/settings` (persistent `~/.crabbro/config.yaml` daemon settings) |
 | `EnableRule`, `DisableRule` | `POST /v1/rules/{id}/toggle` |
 | `ListPlugins` | `GET /v1/plugins` |
 | `InspectPlugin` | `GET /v1/plugins/{id}` |

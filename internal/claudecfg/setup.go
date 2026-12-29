@@ -17,7 +17,6 @@ import (
 
 	"github.com/lidessen/crabbro/internal/mitm"
 	"github.com/lidessen/crabbro/pkg/client"
-	"go.yaml.in/yaml/v4"
 )
 
 const workerModel = "crabbro-worker"
@@ -42,34 +41,12 @@ func Setup(ctx context.Context, c *client.Client) error {
 	if err != nil {
 		return err
 	}
-	stateDir := filepath.Join(home, ".crabbro")
-	saved, err := mitm.LoadStartupPolicy(stateDir)
-	if err != nil {
-		return err
-	}
-	for _, pattern := range saved.Deny {
-		if mitm.HostMatches(host, pattern) {
-			return errors.New("saved MITM denylist blocks api.anthropic.com")
-		}
-	}
-	saved.Version = 1
-	saved.Enabled = true
-	if !allowsHost(saved.Allow, host) {
-		saved.Allow = append(saved.Allow, host)
-	}
-	data, err := yaml.Marshal(saved)
-	if err != nil {
-		return err
-	}
 	advisor, err := configuredAdvisor(ctx, c)
 	if err != nil {
 		return err
 	}
 	if err := apply(home, status.ProxyAddr, advisor); err != nil {
 		return err
-	}
-	if err := writeConfig(filepath.Join(stateDir, "mitm.yaml"), data); err != nil {
-		return fmt.Errorf("Claude Code files saved; save MITM policy: %w", err)
 	}
 	if !allowsHost(policy.AllowPatterns, host) {
 		if err := c.AddMITMAllowedHost(ctx, host); err != nil {

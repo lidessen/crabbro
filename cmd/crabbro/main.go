@@ -38,14 +38,19 @@ func run() error {
 	}
 
 	explicitUDS := false
+	explicitTCP := false
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "uds-path" {
+		switch f.Name {
+		case "uds-path":
 			explicitUDS = true
+		case "tcp-addr":
+			explicitTCP = true
 		}
 	})
 	cmd := flag.Arg(0)
 	cfg := &clientConfig{
 		UDSExplicit: explicitUDS,
+		TCPExplicit: explicitTCP,
 		UDS:         expandPath(*udsPath),
 		TCP:         *tcpAddr,
 		Token:       *apiToken,
@@ -139,15 +144,19 @@ Commands:
   opencode <install|list|inspect|enable|disable|uninstall|models|accounts>
                             Manage trusted OpenCode v1 providers
   secrets list|set|delete   Manage mode-0600 credentials under ~/.crabbro/secrets/
-  gateway start [--addr <host:port>] [--pretty]  Start the gateway
+  gateway start [--addr <host:port>] [--restart] [--save] [--pretty]  Start the gateway
   gateway stop [--pretty]   Stop the gateway
+  gateway lan <on|off|status>  Toggle persistent LAN exposure in config.yaml
+  gateway token <list|show|create|update|enable|disable|rotate|revoke>
+                            Manage scoped gateway access tokens (stored in usage.db)
   gateway status|plans|routes    Inspect multi-protocol LLM & Decision gateway
   gateway auth <login|status|logout>  Manage gateway account authentication
   gateway usage|preview|reload  View quota usage, dry-run router, or reload config
   gateway offload [status|setup-claude|enable|disable]  Manage offload readiness
   gateway why <request-id>  Explain a recorded gateway route
   gateway cooldown-clear <plan> Clear an active plan cooldown
-  config status             List rule, scope, or gateway config files and drafts
+  config list|get|set|unset|path  Manage persistent daemon settings (~/.crabbro/config.yaml)
+  config status|draft|validate|commit|discard  Manage declarative YAML files and drafts
   rules list                List rules
   rules diagnose [--json]   Diagnose rule files
   rules validate <file>     Check a YAML rule without loading it

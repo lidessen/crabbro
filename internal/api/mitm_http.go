@@ -2,11 +2,23 @@ package api
 
 import (
 	"encoding/json"
-
-	"github.com/lidessen/crabbro/internal/shared"
 	"net/http"
 	"time"
+
+	"github.com/lidessen/crabbro/internal/mitm"
+	"github.com/lidessen/crabbro/internal/shared"
 )
+
+func (s *Server) persistMITMState() error {
+	if s == nil || s.PersistMITM == nil || s.MITMHandler == nil {
+		return nil
+	}
+	return s.PersistMITM(
+		s.MITMHandler.Enabled(),
+		s.MITMHandler.Matcher.AllowPatterns(),
+		s.MITMHandler.Matcher.DenyPatterns(),
+	)
+}
 
 // ---------------------------------------------------------------------------
 // MITM handlers (Milestone 3)
@@ -24,6 +36,10 @@ func (s *Server) handleMITMEnable(w http.ResponseWriter, r *http.Request) {
 	}
 	s.MITMHandler.SetEnabled(true)
 	s.publishMITM()
+	if err := s.persistMITMState(); err != nil {
+		writeError(w, http.StatusInternalServerError, shared.ErrCodeInternal, err.Error())
+		return
+	}
 	s.EventHub.Emit(&shared.Event{
 		Type:      shared.EventMITMEnabled,
 		Timestamp: time.Now(),
@@ -43,6 +59,10 @@ func (s *Server) handleMITMDisable(w http.ResponseWriter, r *http.Request) {
 	}
 	s.MITMHandler.SetEnabled(false)
 	s.publishMITM()
+	if err := s.persistMITMState(); err != nil {
+		writeError(w, http.StatusInternalServerError, shared.ErrCodeInternal, err.Error())
+		return
+	}
 	s.EventHub.Emit(&shared.Event{
 		Type:      shared.EventMITMDisabled,
 		Timestamp: time.Now(),
@@ -112,9 +132,21 @@ func (s *Server) handleMITMAllow(w http.ResponseWriter, r *http.Request) {
 				shared.ErrorDetail{Field: "pattern", Message: "must be a non-empty string"})
 			return
 		}
-		s.MITMHandler.Matcher.AddAllow(req.Pattern)
+		normalized, ok := mitm.NormalizeHostPattern(req.Pattern)
+		if !ok {
+			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "invalid host pattern",
+				shared.ErrorDetail{Field: "pattern", Message: "must be a valid hostname, wildcard pattern, or IP address"})
+			return
+		}
+		prev := s.MITMHandler.Matcher.AllowPatterns()
+		s.MITMHandler.Matcher.AddAllow(normalized)
+		if err := s.persistMITMState(); err != nil {
+			s.MITMHandler.Matcher.SetAllow(prev)
+			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, err.Error())
+			return
+		}
 		s.publishMITM()
-		writeJSON(w, http.StatusOK, map[string]string{"pattern": req.Pattern, "action": "added"})
+		writeJSON(w, http.StatusOK, map[string]string{"pattern": normalized, "action": "added"})
 
 	case http.MethodDelete:
 		pattern := r.URL.Query().Get("pattern")
@@ -122,7 +154,13 @@ func (s *Server) handleMITMAllow(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "pattern query parameter is required")
 			return
 		}
+		prev := s.MITMHandler.Matcher.AllowPatterns()
 		s.MITMHandler.Matcher.RemoveAllow(pattern)
+		if err := s.persistMITMState(); err != nil {
+			s.MITMHandler.Matcher.SetAllow(prev)
+			writeError(w, http.StatusInternalServerError, shared.ErrCodeInternal, err.Error())
+			return
+		}
 		s.publishMITM()
 		writeJSON(w, http.StatusOK, map[string]string{"pattern": pattern, "action": "removed"})
 
@@ -185,9 +223,21 @@ func (s *Server) handleMITMDeny(w http.ResponseWriter, r *http.Request) {
 				shared.ErrorDetail{Field: "pattern", Message: "must be a non-empty string"})
 			return
 		}
-		s.MITMHandler.Matcher.AddDeny(req.Pattern)
+		normalized, ok := mitm.NormalizeHostPattern(req.Pattern)
+		if !ok {
+			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "invalid host pattern",
+				shared.ErrorDetail{Field: "pattern", Message: "must be a valid hostname, wildcard pattern, or IP address"})
+			return
+		}
+		prev := s.MITMHandler.Matcher.DenyPatterns()
+		s.MITMHandler.Matcher.AddDeny(normalized)
+		if err := s.persistMITMState(); err != nil {
+			s.MITMHandler.Matcher.SetDeny(prev)
+			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, err.Error())
+			return
+		}
 		s.publishMITM()
-		writeJSON(w, http.StatusOK, map[string]string{"pattern": req.Pattern, "action": "added"})
+		writeJSON(w, http.StatusOK, map[string]string{"pattern": normalized, "action": "added"})
 
 	case http.MethodDelete:
 		pattern := r.URL.Query().Get("pattern")
@@ -195,7 +245,13 @@ func (s *Server) handleMITMDeny(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "pattern query parameter is required")
 			return
 		}
+		prev := s.MITMHandler.Matcher.DenyPatterns()
 		s.MITMHandler.Matcher.RemoveDeny(pattern)
+		if err := s.persistMITMState(); err != nil {
+			s.MITMHandler.Matcher.SetDeny(prev)
+			writeError(w, http.StatusInternalServerError, shared.ErrCodeInternal, err.Error())
+			return
+		}
 		s.publishMITM()
 		writeJSON(w, http.StatusOK, map[string]string{"pattern": pattern, "action": "removed"})
 

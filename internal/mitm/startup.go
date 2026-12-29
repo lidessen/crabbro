@@ -74,7 +74,7 @@ func LoadStartupPolicy(stateDir string) (StartupPolicy, error) {
 			return StartupPolicy{}, fmt.Errorf("%s %s accepts at most 128 host patterns", startupPolicyFile, list.name)
 		}
 		for i, pattern := range list.patterns {
-			normalized, ok := startupHostPattern(pattern)
+			normalized, ok := NormalizeHostPattern(pattern)
 			if !ok {
 				return StartupPolicy{}, fmt.Errorf("%s %s[%d] is not a valid host pattern", startupPolicyFile, list.name, i)
 			}
@@ -84,7 +84,9 @@ func LoadStartupPolicy(stateDir string) (StartupPolicy, error) {
 	return policy, nil
 }
 
-func startupHostPattern(pattern string) (string, bool) {
+// NormalizeHostPattern validates and canonicalizes a MITM host/wildcard pattern
+// or IP literal.
+func NormalizeHostPattern(pattern string) (string, bool) {
 	if pattern == "" || strings.TrimSpace(pattern) != pattern || len(pattern) > 253 {
 		return "", false
 	}

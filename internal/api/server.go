@@ -81,6 +81,11 @@ type Server struct {
 	Replay func(shared.VerifyRequest) (shared.VerifyResult, error)
 	// PublishMITM republishes the network policy after a control-plane change.
 	PublishMITM func()
+	// PersistMITM persists runtime MITM changes (enable/disable/allow/deny) into config.yaml.
+	PersistMITM func(enabled bool, allow, deny []string) error
+	// GetSettings and PatchSettings expose GET/PATCH /v1/settings backed by config.yaml.
+	GetSettings   func() (shared.SettingsResponse, error)
+	PatchSettings func(context.Context, map[string]any) (shared.SettingsPatchResponse, error)
 	// Token is required on TCP control connections. Unix sockets are owner-only
 	// and do not need it. Empty disables the check.
 	Token string
@@ -142,6 +147,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/v1/config/validate", s.handleConfigValidate)
 	s.mux.HandleFunc("/v1/config/commit", s.handleConfigCommit)
 	s.mux.HandleFunc("/v1/config/discard", s.handleConfigDiscard)
+	s.mux.HandleFunc("/v1/settings", s.handleSettings)
 	s.mux.HandleFunc("/v1/plugins/host", s.handlePluginHost)
 	s.mux.HandleFunc("/v1/plugins", s.handlePlugins)
 	s.mux.HandleFunc("/v1/plugins/", s.handlePluginByID)

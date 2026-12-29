@@ -57,7 +57,7 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 			addr = fs.String("addr", "", "Gateway listen address")
 			trustedProxies = fs.String("trusted-proxies", "", "Comma-separated trusted proxy IPs/CIDRs")
 			restart = fs.Bool("restart", false, "Restart the gateway listener if already running")
-			save = fs.Bool("save", false, "Persist listenAddr and trustedProxies to ~/.crabbro/gateway/server.yaml")
+			save = fs.Bool("save", false, "Persist listenAddr and trustedProxies to ~/.crabbro/config.yaml")
 		}
 		if err := fs.Parse(args[1:]); err != nil {
 			return err

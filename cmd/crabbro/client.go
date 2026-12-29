@@ -16,6 +16,7 @@ import (
 // clientConfig holds the connection configuration for the control API.
 type clientConfig struct {
 	UDSExplicit bool
+	TCPExplicit bool
 	UDS         string
 	TCP         string
 	Token       string

@@ -78,20 +78,37 @@ func run() error {
 
 	homeDir := filepath.Dir(expandDaemonPath(*udsPath))
 	defer setupDaemonLog(homeDir, os.Stderr)()
-	mitmStartup, err := resolveMITMStartup(flag.CommandLine, homeDir, *mitmEnabled, *mitmAllow, *mitmDeny)
+	startup, err := resolveDaemonStartup(flag.CommandLine, homeDir, daemonFlagValues{
+		proxyAddr:             *proxyAddr,
+		tcpAddr:               *tcpAddr,
+		ringSize:              *ringSize,
+		historyPath:           *historyPath,
+		historyRetention:      *historyRetention,
+		historyMaxRows:        *historyMax,
+		mitmEnabled:           *mitmEnabled,
+		mitmAllow:             *mitmAllow,
+		mitmDeny:              *mitmDeny,
+		gatewayAddr:           *gatewayAddr,
+		gatewayToken:          *gatewayToken,
+		gatewayTrustedProxies: *gatewayTrustedProxies,
+		gatewayCapture:        *gatewayCapture,
+		gatewayMaxBody:        *gatewayMaxBody,
+		gatewayUsageRetention: *gatewayUsageRetention,
+	})
 	if err != nil {
 		return err
 	}
+	cfgVals := startup.Resolved.Values
 
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 
 	log.Printf("crabbrod starting (version %s)", version.String())
-	log.Printf("proxy address:  %s", *proxyAddr)
-	log.Printf("control API:    UDS=%s, TCP=%s", *udsPath, *tcpAddr)
-	log.Printf("ring buffer:    %d entries", *ringSize)
+	log.Printf("proxy address:  %s", cfgVals.ProxyAddr)
+	log.Printf("control API:    UDS=%s, TCP=%s", *udsPath, cfgVals.APITCPAddr)
+	log.Printf("ring buffer:    %d entries", cfgVals.RingBufferSize)
 
 	// Create shared components.
-	rb := ring.NewRequestBuffer(*ringSize)
+	rb := ring.NewRequestBuffer(cfgVals.RingBufferSize)
 	ruleStore := rule.NewRuleStore()
 	ruleEngine := rule.NewRuleEngine()
 	secretStore := secret.New(filepath.Join(homeDir, "secrets"))
@@ -112,16 +129,16 @@ func run() error {
 	// -----------------------------------------------------------------------
 	mitmHandler, err := prepareMITM()
 	if err != nil {
-		if mitmStartup.Enabled || len(mitmStartup.Allow) > 0 || len(mitmStartup.Deny) > 0 {
+		if cfgVals.MITMEnabled || len(cfgVals.MITMAllow) > 0 || len(cfgVals.MITMDeny) > 0 {
 			return err
 		}
 		log.Printf("MITM unavailable: %v", err)
 	} else {
-		mitmHandler.SetEnabled(mitmStartup.Enabled)
-		mitmHandler.Matcher.SetAllow(mitmStartup.Allow)
-		mitmHandler.Matcher.SetDeny(mitmStartup.Deny)
+		mitmHandler.SetEnabled(cfgVals.MITMEnabled)
+		mitmHandler.Matcher.SetAllow(cfgVals.MITMAllow)
+		mitmHandler.Matcher.SetDeny(cfgVals.MITMDeny)
 		log.Printf("MITM: enabled=%t, allow=%q, deny=%q",
-			mitmStartup.Enabled, mitmHandler.Matcher.AllowPatterns(), mitmHandler.Matcher.DenyPatterns())
+			cfgVals.MITMEnabled, mitmHandler.Matcher.AllowPatterns(), mitmHandler.Matcher.DenyPatterns())
 	}
 
 	// Shared exchange observation sink.
@@ -139,7 +156,7 @@ func run() error {
 	sink := capture.NewDefaultSink(rb, bodyCache, eventHub, sessions, nil)
 
 	// Start proxy.
-	pxy := proxy.NewWithSink(*proxyAddr, sink, ruleStore, ruleEngine)
+	pxy := proxy.NewWithSink(cfgVals.ProxyAddr, sink, ruleStore, ruleEngine)
 
 	// Wire MITM to proxy (if configured) and publish one policy snapshot.
 	// An empty allowlist denies interception.
@@ -151,7 +168,7 @@ func run() error {
 	} else {
 		pxy.PublishPolicy(proxy.NetworkPolicy{Enabled: false, EmptyAllowDenies: true})
 	}
-	if mitmHandler != nil && mitmStartup.Enabled && len(mitmHandler.Matcher.AllowPatterns()) == 0 {
+	if mitmHandler != nil && cfgVals.MITMEnabled && len(mitmHandler.Matcher.AllowPatterns()) == 0 {
 		log.Printf("MITM: enabled with an empty allowlist; no host will be intercepted until a pattern is added")
 	}
 
@@ -167,7 +184,7 @@ func run() error {
 	ruleCountFn := ruleStore.Count
 
 	// Start control API.
-	apiSrv := api.New(*udsPath, *tcpAddr, rb, bodyCache, eventHub, fixtureStore, ruleStore, ruleEngine, *proxyAddr, mitmHandler)
+	apiSrv := api.New(*udsPath, cfgVals.APITCPAddr, rb, bodyCache, eventHub, fixtureStore, ruleStore, ruleEngine, cfgVals.ProxyAddr, mitmHandler)
 	apiSrv.Version = version.String()
 	apiSrv.RequestCountFn = pxy.RequestCount
 	apiSrv.RuleCountFn = ruleCountFn
@@ -187,14 +204,14 @@ func run() error {
 	if pluginMgr != nil {
 		apiSrv.Plugins = pluginMgr
 	}
-	if histPath := resolveHistoryPath(*historyPath, *udsPath); histPath != "" {
-		hist, err := history.Open(histPath, *historyRetention, *historyMax)
+	if histPath := startup.HistoryPath; histPath != "" {
+		hist, err := history.Open(histPath, cfgVals.HistoryRetention, cfgVals.HistoryMaxRows)
 		if err != nil {
 			log.Printf("history: %v", err)
 		} else {
 			sink.History = hist
 			apiSrv.History = hist
-			log.Printf("history: %s (retention %s, max %d)", histPath, historyRetention.String(), *historyMax)
+			log.Printf("history: %s (retention %s, max %d)", histPath, cfgVals.HistoryRetention.String(), cfgVals.HistoryMaxRows)
 			defer hist.Close()
 		}
 	}
@@ -210,22 +227,29 @@ func run() error {
 	bridge := &offloadBridge{}
 	pxy.GatewayOffloader = bridge
 	gatewayRoot := filepath.Join(homeDir, "gateway")
-	gwStartup, err := resolveGatewayStartup(flag.CommandLine, homeDir, gatewayRoot, *gatewayAddr, *gatewayToken, *gatewayTrustedProxies)
-	if err != nil {
-		pxy.Stop()
-		return fmt.Errorf("loading gateway startup config: %w", err)
-	}
-	gwCtrl := &gatewayController{addr: gwStartup.Addr, bridge: bridge, api: apiSrv, providers: providerRegistry,
+	gwCtrl := &gatewayController{addr: cfgVals.GatewayListenAddr, bridge: bridge, api: apiSrv, providers: providerRegistry,
 		options: gateway.Options{
-			Token:          gwStartup.Token,
-			TrustedProxies: gwStartup.TrustedProxies,
-			CaptureMode:    *gatewayCapture,
-			MaxRequestBody: *gatewayMaxBody,
-			UsageRetention: *gatewayUsageRetention,
+			Token:          startup.GatewayToken,
+			TrustedProxies: cfgVals.GatewayTrustedProxies,
+			CaptureMode:    cfgVals.GatewayCaptureMode,
+			MaxRequestBody: cfgVals.GatewayMaxRequestBody,
+			UsageRetention: cfgVals.GatewayUsageRetention,
 			RootDir:        gatewayRoot,
 		},
 		secrets: secretStore, sink: sink, rules: ruleStore,
 	}
+	settingsCtrl := &settingsController{
+		homeDir:       homeDir,
+		flagOverrides: startup.FlagOverrides,
+		mitmHandler:   mitmHandler,
+		publishMITM:   func() { pxy.PublishFromMITM() },
+		eventHub:      eventHub,
+		gwCtrl:        gwCtrl,
+	}
+	gwCtrl.persistListener = settingsCtrl.PersistGatewayListener
+	apiSrv.GetSettings = settingsCtrl.Get
+	apiSrv.PatchSettings = settingsCtrl.Patch
+	apiSrv.PersistMITM = settingsCtrl.PersistMITM
 	if pluginMgr != nil {
 		if err := pluginMgr.BindProviderRegistry(providerRegistry, gwCtrl.reloadGateway); err != nil {
 			log.Printf("plugin providers: %v", err)
@@ -264,7 +288,7 @@ func run() error {
 				log.Printf("decision sink: %v", err)
 			}
 		}
-		log.Printf("gateway addr:   %s (capture=%s)", gw.Addr(), *gatewayCapture)
+		log.Printf("gateway addr:   %s (capture=%s)", gw.Addr(), cfgVals.GatewayCaptureMode)
 	} else {
 		log.Printf("gateway:        disabled")
 	}
@@ -418,17 +442,18 @@ func (b *offloadBridge) DecisionStatus(routeID string) (bool, string, string, st
 }
 
 type gatewayController struct {
-	rules         *rule.RuleStore
-	mu            sync.Mutex
-	addr          string
-	gw            *gateway.Gateway
-	bridge        *offloadBridge
-	api           *api.Server
-	providers     *provider.Registry
-	options       gateway.Options
-	secrets       *secret.Store
-	sink          capture.ExchangeSink
-	reloadPending atomic.Bool
+	rules           *rule.RuleStore
+	mu              sync.Mutex
+	addr            string
+	gw              *gateway.Gateway
+	bridge          *offloadBridge
+	api             *api.Server
+	providers       *provider.Registry
+	options         gateway.Options
+	secrets         *secret.Store
+	sink            capture.ExchangeSink
+	persistListener func(listenAddr string, trustedProxies []string) error
+	reloadPending   atomic.Bool
 }
 
 func (c *gatewayController) reloadGateway() {
@@ -544,14 +569,117 @@ func (c *gatewayController) Start(ctx context.Context, req api.GatewayStartReque
 		gw.Reload()
 	}
 	if req.Persist {
-		if err := config.SaveServerConfig(c.options.RootDir, config.ServerConfig{
-			ListenAddr:     addr,
-			TrustedProxies: c.options.TrustedProxies,
-		}); err != nil {
-			return gw.Status(), fmt.Errorf("gateway started on %s, but saving %s failed: %w", gw.Addr(), config.ServerConfigFile, err)
+		if c.persistListener != nil {
+			if err := c.persistListener(addr, c.options.TrustedProxies); err != nil {
+				return gw.Status(), fmt.Errorf("gateway started on %s, but saving config.yaml failed: %w", gw.Addr(), err)
+			}
+		} else {
+			if err := config.SaveServerConfig(c.options.RootDir, config.ServerConfig{
+				ListenAddr:     addr,
+				TrustedProxies: c.options.TrustedProxies,
+			}); err != nil {
+				return gw.Status(), fmt.Errorf("gateway started on %s, but saving %s failed: %w", gw.Addr(), config.ServerConfigFile, err)
+			}
 		}
 	}
 	return gw.Status(), nil
+}
+
+// ApplySettings applies gateway-reload scalar settings atomically with rollback.
+// If listenAddr is "off"/"disabled", the running gateway is stopped cleanly.
+func (c *gatewayController) ApplySettings(ctx context.Context, listenAddr string, trustedProxies []string, captureMode string, maxBody int64, listenTouched bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if isGatewayDisabledAddr(listenAddr) {
+		c.addr = listenAddr
+		c.options.TrustedProxies = append([]string(nil), trustedProxies...)
+		c.options.CaptureMode = captureMode
+		c.options.MaxRequestBody = maxBody
+		if c.gw != nil {
+			gw := c.gw
+			c.gw = nil
+			c.bridge.ptr.Store(nil)
+			c.api.SetGateway(nil)
+			err := gw.Stop()
+			if c.rules != nil {
+				_ = c.rules.SyncManagedRules("gateway-plan", nil)
+			}
+			return err
+		}
+		return nil
+	}
+
+	// If gateway is currently stopped and the user only adjusted options other than
+	// listen_addr, update stored options without starting the listener.
+	if c.gw == nil && !listenTouched {
+		c.addr = listenAddr
+		c.options.TrustedProxies = append([]string(nil), trustedProxies...)
+		c.options.CaptureMode = captureMode
+		c.options.MaxRequestBody = maxBody
+		return nil
+	}
+
+	prevGW := c.gw
+	prevAddr := c.addr
+	prevOpts := c.options
+
+	if prevGW != nil {
+		c.gw = nil
+		c.bridge.ptr.Store(nil)
+		c.api.SetGateway(nil)
+		_ = prevGW.Stop()
+	}
+
+	startWith := func(addr string, base gateway.Options) (*gateway.Gateway, error) {
+		opts := base
+		opts.ListenAddr = addr
+		opts.Providers = c.providers
+		opts.OnConfigChange = c.syncOffloadRules
+		opts.DeferInitialConfigChange = true
+		gw, err := gateway.New(opts, c.secrets, c.sink)
+		if err != nil {
+			return nil, err
+		}
+		if err := gw.Start(); err != nil {
+			_ = gw.Stop()
+			return nil, err
+		}
+		return gw, nil
+	}
+
+	nextOpts := c.options
+	nextOpts.TrustedProxies = append([]string(nil), trustedProxies...)
+	nextOpts.CaptureMode = captureMode
+	nextOpts.MaxRequestBody = maxBody
+
+	gw, err := startWith(listenAddr, nextOpts)
+	if err != nil {
+		if prevGW != nil {
+			if restored, rErr := startWith(prevAddr, prevOpts); rErr == nil {
+				c.gw = restored
+				c.addr = prevAddr
+				c.options = prevOpts
+				c.bridge.ptr.Store(restored)
+				c.api.SetGateway(restored)
+				c.syncOffloadRulesFor(restored, restored.Config.Snapshot())
+			}
+		}
+		return err
+	}
+
+	c.gw = gw
+	c.addr = listenAddr
+	c.options = nextOpts
+	c.bridge.ptr.Store(gw)
+	c.api.SetGateway(gw)
+	c.syncOffloadRulesFor(gw, gw.Config.Snapshot())
+	if c.reloadPending.Swap(false) {
+		gw.Reload()
+	}
+	return nil
 }
 func (c *gatewayController) Stop(ctx context.Context) (shared.GatewayStatusResponse, error) {
 	c.mu.Lock()

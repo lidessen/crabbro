@@ -107,6 +107,10 @@ type (
 	GatewayTokenUpdateRequest    = api.GatewayTokenUpdateRequest
 	GatewayTokenToggleRequest    = api.GatewayTokenToggleRequest
 	GatewayTokenSecretResponse   = api.GatewayTokenSecretResponse
+	SettingEntry                 = api.SettingEntry
+	SettingsResponse             = api.SettingsResponse
+	SettingsPatchRequest         = api.SettingsPatchRequest
+	SettingsPatchResponse        = api.SettingsPatchResponse
 )
 
 const (

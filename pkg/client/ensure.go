@@ -28,12 +28,8 @@ func (c *Client) EnsureDaemon(ctx context.Context) error {
 		return err
 	}
 	uds := c.uds
-	tcp := c.tcp
 	if uds == "" {
 		uds = expandPath(api.DefaultUDSPath)
-	}
-	if tcp == "" {
-		tcp = api.DefaultTCPAddr
 	}
 	if err := os.MkdirAll(filepath.Dir(uds), 0o700); err != nil {
 		return err
@@ -44,7 +40,11 @@ func (c *Client) EnsureDaemon(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(bin, "--uds-path", uds, "--tcp-addr", tcp)
+	argv := []string{"--uds-path", uds}
+	if c.tcp != "" && c.tcp != api.DefaultTCPAddr {
+		argv = append(argv, "--tcp-addr", c.tcp)
+	}
+	cmd := exec.Command(bin, argv...)
 	detachDaemon(cmd)
 	cmd.Stdout = logf
 	cmd.Stderr = logf

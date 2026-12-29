@@ -1,18 +1,16 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
-	gwconfig "github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/settings"
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
@@ -20,12 +18,12 @@ const gatewayLANUsage = `usage: crabbro gateway lan <on|off|status> [options]
 
 Subcommands:
   on  [--addr 0.0.0.0:23881 | --port 23881] [--trusted-proxies ...]
-      Bind the gateway to LAN immediately and save to ~/.crabbro/gateway/server.yaml.
+      Bind the gateway to LAN immediately and save to ~/.crabbro/config.yaml.
       Requires at least one enabled gateway token or ~/.crabbro/gateway.token.
   off
-      Revert the gateway to loopback-only (127.0.0.1:23881) and save to server.yaml.
+      Revert the gateway to loopback-only (127.0.0.1:23881) and save to config.yaml.
   status
-      Show the live gateway listener address and persisted server.yaml setting.`
+      Show the live gateway listener address and persisted config.yaml setting.`
 
 func gatewayLANCmd(cfg *clientConfig, args []string) error {
 	if len(args) == 0 {
@@ -77,47 +75,34 @@ func gatewayLANSwitch(cfg *clientConfig, args []string, enable bool) error {
 		listenAddr = net.JoinHostPort(host, strconv.Itoa(*port))
 	}
 
-	var tp []string
+	patch := map[string]any{
+		settings.KeyGatewayListenAddr: listenAddr,
+	}
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "trusted-proxies" {
-			tp = splitTrustedProxies(*trustedProxies)
+			tp := splitTrustedProxies(*trustedProxies)
 			if tp == nil {
 				tp = []string{}
 			}
+			patch[settings.KeyGatewayTrustedProxies] = tp
 		}
 	})
 
-	payload, err := json.Marshal(struct {
-		ListenAddr     string   `json:"listenAddr"`
-		TrustedProxies []string `json:"trustedProxies,omitempty"`
-		Restart        bool     `json:"restart"`
-		Persist        bool     `json:"persist"`
-	}{
-		ListenAddr:     listenAddr,
-		TrustedProxies: tp,
-		Restart:        true,
-		Persist:        true,
-	})
-	if err != nil {
-		return err
-	}
-	raw, err := gatewayFetch(cfg, http.MethodPost, "/v1/gateway/start", bytes.NewReader(payload))
+	resp, online, err := patchSettingsOnlineOrOffline(cfg, patch)
 	if err != nil {
 		return err
 	}
 	if *asJSON {
-		fmt.Println(string(raw))
-		return nil
+		return json.NewEncoder(os.Stdout).Encode(resp)
 	}
-	var st shared.GatewayStatusResponse
-	if json.Unmarshal(raw, &st) != nil {
-		fmt.Println(string(raw))
+	if !online {
+		fmt.Printf("Saved %s = %s to %s (daemon is not running)\n", settings.KeyGatewayListenAddr, listenAddr, resp.Path)
 		return nil
 	}
 	if enable {
-		fmt.Printf("LAN exposure enabled and saved to ~/.crabbro/gateway/%s (listening on %s)\n", gwconfig.ServerConfigFile, st.ListenAddr)
+		fmt.Printf("LAN exposure enabled and saved to %s (listening on %s)\n", resp.Path, listenAddr)
 	} else {
-		fmt.Printf("LAN exposure disabled and saved to ~/.crabbro/gateway/%s (listening on %s)\n", gwconfig.ServerConfigFile, st.ListenAddr)
+		fmt.Printf("LAN exposure disabled and saved to %s (listening on %s)\n", resp.Path, listenAddr)
 	}
 	return nil
 }
@@ -138,34 +123,44 @@ func gatewayLANStatus(cfg *clientConfig, args []string) error {
 	var st shared.GatewayStatusResponse
 	_ = json.Unmarshal(raw, &st)
 
-	gwRoot := filepath.Join(filepath.Dir(expandPath(cfg.UDS)), "gateway")
-	saved, exists, loadErr := gwconfig.LoadServerConfig(gwRoot)
-	liveLAN := st.Enabled && !isLoopbackAddrString(st.ListenAddr)
-	savedAddr := ""
-	if exists {
-		savedAddr = saved.ListenAddr
+	settingsResp, _, sErr := fetchSettingsOnlineOrOffline(cfg)
+	var savedAddr, source string
+	var trustedProxies any
+	for _, e := range settingsResp.Settings {
+		switch e.Key {
+		case settings.KeyGatewayListenAddr:
+			if e.Saved != nil {
+				savedAddr = formatSettingValue(e.Saved)
+			}
+			source = e.Source
+		case settings.KeyGatewayTrustedProxies:
+			trustedProxies = e.Value
+		}
 	}
+
+	liveLAN := st.Enabled && !isLoopbackAddrString(st.ListenAddr)
 	if *asJSON {
 		out := map[string]any{
 			"enabled":        st.Enabled,
 			"listenAddr":     st.ListenAddr,
 			"lanActive":      liveLAN,
-			"persisted":      exists,
 			"savedAddr":      savedAddr,
-			"trustedProxies": saved.TrustedProxies,
+			"source":         source,
+			"configPath":     settingsResp.Path,
+			"trustedProxies": trustedProxies,
 		}
-		if loadErr != nil {
-			out["configError"] = loadErr.Error()
+		if sErr != nil {
+			out["configError"] = sErr.Error()
 		}
 		return json.NewEncoder(os.Stdout).Encode(out)
 	}
 	fmt.Printf("live_addr=%s lan_active=%t\n", st.ListenAddr, liveLAN)
-	if loadErr != nil {
-		fmt.Printf("saved_config=error (%v)\n", loadErr)
-	} else if exists {
-		fmt.Printf("saved_addr=%s (%s)\n", saved.ListenAddr, filepath.Join(gwRoot, gwconfig.ServerConfigFile))
+	if sErr != nil {
+		fmt.Printf("saved_config=error (%v)\n", sErr)
+	} else if savedAddr != "" {
+		fmt.Printf("saved_addr=%s (source=%s path=%s)\n", savedAddr, source, settingsResp.Path)
 	} else {
-		fmt.Printf("saved_addr=<default %s> (no %s)\n", shared.DefaultGatewayAddr, gwconfig.ServerConfigFile)
+		fmt.Printf("saved_addr=<default %s> (path=%s)\n", shared.DefaultGatewayAddr, settingsResp.Path)
 	}
 	return nil
 }

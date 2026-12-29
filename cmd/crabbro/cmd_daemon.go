@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"github.com/lidessen/crabbro/internal/daemonctl"
-	"github.com/lidessen/crabbro/internal/mitm"
+	"github.com/lidessen/crabbro/internal/settings"
 	"github.com/lidessen/crabbro/internal/shared"
 	"net/http"
 	"os"
@@ -37,7 +37,7 @@ func cmdDaemon(cfg *clientConfig, args []string) error {
 }
 
 func cmdDaemonStart(cfg *clientConfig, args []string) error {
-	if _, err := mitm.LoadStartupPolicy(filepath.Dir(expandPath(cfg.UDS))); err != nil {
+	if _, err := settings.Load(filepath.Dir(expandPath(cfg.UDS))); err != nil {
 		return err
 	}
 	argv, err := daemonStartArgs(cfg, args)
@@ -135,9 +135,16 @@ func daemonStartArgs(cfg *clientConfig, args []string) ([]string, error) {
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
-	argv := []string{"--proxy-addr", *proxyAddr, "--uds-path", cfg.UDS, "--tcp-addr", cfg.TCP}
+	argv := []string{"--uds-path", cfg.UDS}
+	if cfg.TCPExplicit {
+		argv = append(argv, "--tcp-addr", cfg.TCP)
+	}
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "proxy-addr":
+			if *proxyAddr != "" {
+				argv = append(argv, "--proxy-addr", *proxyAddr)
+			}
 		case "mitm", "mitm-allow", "mitm-deny":
 			argv = append(argv, "--"+f.Name+"="+f.Value.String())
 		case "gateway-addr":
