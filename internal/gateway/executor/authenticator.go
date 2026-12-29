@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -104,11 +105,26 @@ func (a *siwcAuthenticator) ScrubValues() []string { return a.values }
 func (a *siwcAuthenticator) DecisionAllowed() bool { return false }
 func (a *siwcAuthenticator) ProcessResponse(resp *http.Response, stream bool) error {
 	resp.Header = scrub.ScrubHeaders(resp.Header, a.values, a.candidate.Endpoint.AuthHeader)
+	origBody := resp.Body
+	scrubbed := newScrubReader(origBody, a.values)
+	isSSE := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	var reader io.Reader = scrubbed
+	if !isSSE && strings.TrimSpace(resp.Header.Get("Content-Type")) == "" {
+		br := bufio.NewReader(scrubbed)
+		if peek, err := br.Peek(6); len(peek) > 0 && (err == nil || errors.Is(err, io.EOF) || errors.Is(err, bufio.ErrBufferFull)) {
+			trimmed := bytes.TrimLeft(peek, " \t\r\n")
+			if bytes.HasPrefix(trimmed, []byte("event:")) || bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte(":")) {
+				isSSE = true
+				resp.Header.Set("Content-Type", "text/event-stream")
+			}
+		}
+		reader = br
+	}
 	resp.Body = struct {
 		io.Reader
 		io.Closer
-	}{newScrubReader(resp.Body, a.values), resp.Body}
-	if !stream && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+	}{reader, origBody}
+	if !stream && isSSE {
 		body, err := completedResponse(resp.Body)
 		resp.Body.Close()
 		if err != nil {

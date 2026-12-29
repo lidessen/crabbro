@@ -91,6 +91,22 @@ func siwcBody(body []byte) ([]byte, error) {
 	}
 	v["stream"] = json.RawMessage("true")
 	v["store"] = json.RawMessage("false")
+	if rawInput, ok := v["input"]; ok {
+		var text string
+		if json.Unmarshal(rawInput, &text) == nil {
+			listInput, err := json.Marshal([]map[string]any{{
+				"type": "message",
+				"role": "user",
+				"content": []map[string]any{{
+					"type": "input_text",
+					"text": text,
+				}},
+			}})
+			if err == nil {
+				v["input"] = listInput
+			}
+		}
+	}
 	return json.Marshal(v)
 }
 

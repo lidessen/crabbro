@@ -286,12 +286,25 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
-	if g.Token != "" && !g.checkAuth(r) {
+	if g.Token != "" && !isLoopbackRequest(r) && !g.checkAuth(r) {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid gateway token")
 		return
 	}
 
 	g.serveIngress(w, r)
+}
+
+func isLoopbackRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	attrs := reqattr.FromContext(r.Context())
+	if attrs == nil {
+		return false
+	}
+	v, ok := attrs.Lookup("is_loopback")
+	loopback, _ := v.(bool)
+	return ok && loopback
 }
 
 func (g *Gateway) serveIngress(w http.ResponseWriter, r *http.Request) {

@@ -250,6 +250,61 @@ func TestSIWCScrubReaderSplit(t *testing.T) {
 	}
 }
 
+func TestSIWCMissingContentTypeAndStringInput(t *testing.T) {
+	normalized, err := siwcBody([]byte(`{"model":"gpt-6.2-sol","input":"Reply OK"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Stream bool             `json:"stream"`
+		Store  bool             `json:"store"`
+		Input  []map[string]any `json:"input"`
+	}
+	if err := json.Unmarshal(normalized, &doc); err != nil {
+		t.Fatalf("normalized body not list input: %s (%v)", normalized, err)
+	}
+	if !doc.Stream || doc.Store || len(doc.Input) != 1 || doc.Input[0]["role"] != "user" {
+		t.Fatalf("unexpected normalized body: %s", normalized)
+	}
+
+	ssePayload := "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"OK\"}]}]}}\n\n"
+	auth := &siwcAuthenticator{candidate: router.Candidate{Endpoint: &config.EndpointSpec{}}}
+
+	// Non-streaming client when upstream omits Content-Type header on SSE response.
+	nonStreamResp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(&oneByteReader{data: []byte(ssePayload)}),
+	}
+	if err := auth.ProcessResponse(nonStreamResp, false); err != nil {
+		t.Fatalf("ProcessResponse(non-stream) err = %v", err)
+	}
+	if nonStreamResp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("non-stream content-type = %q", nonStreamResp.Header.Get("Content-Type"))
+	}
+	gotJSON, _ := io.ReadAll(nonStreamResp.Body)
+	if !strings.Contains(string(gotJSON), `"id":"resp_1"`) {
+		t.Fatalf("non-stream body = %s", gotJSON)
+	}
+
+	// Streaming client when upstream omits Content-Type header on SSE response.
+	streamResp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(&oneByteReader{data: []byte(ssePayload)}),
+	}
+	if err := auth.ProcessResponse(streamResp, true); err != nil {
+		t.Fatalf("ProcessResponse(stream) err = %v", err)
+	}
+	if streamResp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("stream content-type = %q", streamResp.Header.Get("Content-Type"))
+	}
+	gotSSE, _ := io.ReadAll(streamResp.Body)
+	if string(gotSSE) != ssePayload {
+		t.Fatalf("stream body mismatch: got %q", gotSSE)
+	}
+}
+
 type oneByteReader struct{ data []byte }
 
 func (r *oneByteReader) Read(p []byte) (int, error) {

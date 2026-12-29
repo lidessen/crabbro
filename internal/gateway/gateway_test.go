@@ -277,10 +277,38 @@ func TestNonLoopbackWithTokenAndRequestAttrs(t *testing.T) {
 		t.Fatal("gateway trusted proxies not compiled from Options")
 	}
 	url := "http://127.0.0.1:" + port
+
+	// Direct loopback client is allowed without a gateway token.
+	localResp, err := http.Get(url + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localResp.Body.Close()
+	if localResp.StatusCode != http.StatusOK {
+		t.Fatalf("direct loopback request status = %d, want 200", localResp.StatusCode)
+	}
+
+	// Non-loopback client (via trusted proxy X-Forwarded-For) requires the token.
+	extUnauth, err := http.NewRequest(http.MethodGet, url+"/v1/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extUnauth.Header.Set("X-Forwarded-For", "192.168.1.50")
+	unauth, err := http.DefaultClient.Do(extUnauth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauth.Body.Close()
+	if unauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated external request status = %d, want 401", unauth.StatusCode)
+	}
+
+	// Non-loopback client with valid token succeeds.
 	req, err := http.NewRequest(http.MethodGet, url+"/v1/models", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	req.Header.Set("X-Forwarded-For", "192.168.1.50")
 	req.Header.Set("Authorization", "Bearer gateway-secret-token")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -288,15 +316,17 @@ func TestNonLoopbackWithTokenAndRequestAttrs(t *testing.T) {
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("authenticated request status = %d", resp.StatusCode)
+		t.Fatalf("authenticated external request status = %d, want 200", resp.StatusCode)
 	}
-	unauth, err := http.Get(url + "/v1/models")
-	if err != nil {
-		t.Fatal(err)
-	}
-	unauth.Body.Close()
-	if unauth.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated request status = %d", unauth.StatusCode)
+
+	// Direct non-loopback peer spoofing X-Forwarded-For: 127.0.0.1 must still be rejected.
+	spoofReq := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	spoofReq.RemoteAddr = "192.168.1.50:54321"
+	spoofReq.Header.Set("X-Forwarded-For", "127.0.0.1")
+	spoofRec := httptest.NewRecorder()
+	gw.ServeHTTP(spoofRec, spoofReq)
+	if spoofRec.Code != http.StatusUnauthorized {
+		t.Fatalf("spoofed LAN request status = %d, want 401", spoofRec.Code)
 	}
 }
 
