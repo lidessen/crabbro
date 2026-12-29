@@ -35,6 +35,7 @@ const (
 
 	CategoryAgent    = "agent"
 	CategoryIDE      = "ide"
+	CategoryApp      = "app"
 	CategoryCLI      = "cli"
 	CategorySDK      = "sdk"
 	CategoryHTTP     = "http"
@@ -45,6 +46,7 @@ const (
 	SourceHeader  = "header"
 	SourceConfig  = "config"
 	SourceBuiltin = "builtin"
+	SourceTitle   = "title"
 	SourceUnknown = "unknown"
 
 	UnknownID   = "unknown"
@@ -150,9 +152,10 @@ type compiledRule struct {
 
 // Resolver evaluates user-configured and built-in client rules in priority order.
 type Resolver struct {
-	userRules    []compiledRule
-	builtinRules []compiledRule
-	metaByID     map[string]Identity
+	userRules     []compiledRule
+	productRules  []compiledRule
+	fallbackRules []compiledRule
+	metaByID      map[string]Identity
 }
 
 var defaultResolver = mustCompileResolver(nil)
@@ -242,18 +245,22 @@ func mustCompileResolver(userRules []compiledRule) *Resolver {
 }
 
 func buildResolver(userRules []compiledRule) *Resolver {
-	builtins := compiledBuiltins()
-	meta := make(map[string]Identity, len(builtins)+len(userRules))
-	for _, r := range builtins {
+	products, fallbacks := compiledBuiltins()
+	meta := make(map[string]Identity, len(products)+len(fallbacks)+len(userRules))
+	for _, r := range fallbacks {
+		meta[r.id] = Identity{ID: r.id, Name: r.name, Category: r.category, Source: r.source}
+	}
+	for _, r := range products {
 		meta[r.id] = Identity{ID: r.id, Name: r.name, Category: r.category, Source: r.source}
 	}
 	for _, r := range userRules {
 		meta[r.id] = Identity{ID: r.id, Name: r.name, Category: r.category, Source: r.source}
 	}
 	return &Resolver{
-		userRules:    userRules,
-		builtinRules: builtins,
-		metaByID:     meta,
+		userRules:     userRules,
+		productRules:  products,
+		fallbackRules: fallbacks,
+		metaByID:      meta,
 	}
 }
 
@@ -378,8 +385,15 @@ func compileClause(filename, path string, c ClauseSpec) (compiledClause, []share
 	return cc, diags
 }
 
-// Resolve identifies the calling client from explicit headers, user rules, or
-// built-in matchers. Never returns an empty ID or Name.
+// Resolve identifies the calling client in strict precedence order:
+//  1. Explicit X-Crabbro-Client header
+//  2. User-configured rules from clients.yaml
+//  3. Built-in product matchers (coding agents, IDEs, chat apps, internal)
+//  4. OpenRouter-convention X-Title / X-OpenRouter-Title attribution header
+//  5. Built-in SDK / CLI / HTTP transport fallbacks
+//  6. Unknown fallback
+//
+// Never returns an empty ID or Name.
 func (r *Resolver) Resolve(in Input) Identity {
 	if r == nil {
 		r = defaultResolver
@@ -392,8 +406,16 @@ func (r *Resolver) Resolve(in Input) Identity {
 			return id
 		}
 	}
-	for i := range r.builtinRules {
-		if id, ok := r.builtinRules[i].evaluate(in); ok {
+	for i := range r.productRules {
+		if id, ok := r.productRules[i].evaluate(in); ok {
+			return id
+		}
+	}
+	if id, ok := r.resolveTitleHeader(in.Headers); ok {
+		return id
+	}
+	for i := range r.fallbackRules {
+		if id, ok := r.fallbackRules[i].evaluate(in); ok {
 			return id
 		}
 	}
@@ -450,6 +472,83 @@ func (r *Resolver) resolveExplicitHeader(h http.Header) (Identity, bool) {
 		Category: CategoryCustom,
 		Source:   SourceHeader,
 	}, true
+}
+
+func (r *Resolver) resolveTitleHeader(h http.Header) (Identity, bool) {
+	if len(h) == 0 {
+		return Identity{}, false
+	}
+	raw := headerValue(h, "x-openrouter-title")
+	if raw == "" {
+		raw = headerValue(h, "x-title")
+	}
+	raw = sanitizeDisplayTitle(raw)
+	if raw == "" {
+		return Identity{}, false
+	}
+	id := slugifyClientID(raw)
+	if id == "" {
+		return Identity{}, false
+	}
+	if meta, ok := r.metaByID[id]; ok {
+		meta.Source = SourceTitle
+		return meta, true
+	}
+	return Identity{
+		ID:       id,
+		Name:     raw,
+		Category: CategoryApp,
+		Source:   SourceTitle,
+	}, true
+}
+
+func sanitizeDisplayTitle(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := false
+	for i := 0; i < len(s) && b.Len() < 64; i++ {
+		ch := s[i]
+		if ch < 0x20 || ch == 0x7f {
+			continue
+		}
+		if ch == ' ' || ch == '\t' {
+			if b.Len() > 0 && !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		b.WriteByte(ch)
+		lastSpace = false
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func slugifyClientID(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	b.Grow(len(s))
+	lastDash := false
+	for i := 0; i < len(s) && b.Len() < 64; i++ {
+		ch := s[i]
+		isAlnum := (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+		if isAlnum || ch == '.' || ch == '_' {
+			b.WriteByte(ch)
+			lastDash = false
+		} else if b.Len() > 0 && !lastDash {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	out := strings.TrimRight(b.String(), "-._")
+	if !clientIDPattern.MatchString(out) {
+		return ""
+	}
+	return out
 }
 
 func normalizeExplicitID(raw string) string {
@@ -584,9 +683,21 @@ func wildcardMatch(pattern, value string) bool {
 	return strings.HasSuffix(v, parts[len(parts)-1])
 }
 
-func compiledBuiltins() []compiledRule {
-	specs := []RuleSpec{
-		// Coding agents & IDE products first (higher specificity than SDKs).
+func compileRuleList(prefix string, specs []RuleSpec) []compiledRule {
+	out := make([]compiledRule, 0, len(specs))
+	for i, spec := range specs {
+		cr, diags := compileRule("builtin", fmt.Sprintf("$.%s[%d]", prefix, i), spec, SourceBuiltin)
+		if len(diags) > 0 {
+			panic(fmt.Sprintf("invalid builtin client rule %q: %+v", spec.ID, diags))
+		}
+		out = append(out, cr)
+	}
+	return out
+}
+
+func compiledBuiltins() (products []compiledRule, fallbacks []compiledRule) {
+	productSpecs := []RuleSpec{
+		// ── Coding Agents & CLI Harnesses ──────────────────────────────────────
 		{
 			ID: "claude-code", Name: "Claude Code", Category: CategoryAgent,
 			Match: MatchSpec{Any: []ClauseSpec{
@@ -600,9 +711,45 @@ func compiledBuiltins() []compiledRule {
 			Match: MatchSpec{Any: []ClauseSpec{
 				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "codex_cli_rs"}},
 				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "codex-cli"}},
-				{Header: &HeaderMatchSpec{Name: "originator", Equals: "codex_cli_rs"}},
+				{Header: &HeaderMatchSpec{Name: "originator", Prefix: "codex"}},
 			}},
 			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)codex(?:_cli_rs|-cli)[/\s]+([^\s;)]+)`},
+		},
+		{
+			ID: "gemini-cli", Name: "Gemini CLI", Category: CategoryAgent,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "geminicli"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "gemini-cli/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)gemini-?cli(?:-[a-z]+)?/([^\s(]+)`},
+		},
+		{
+			ID: "qwen-code", Name: "Qwen Code", Category: CategoryAgent,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "qwencode/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "qwen-code/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)qwen-?code/([^\s(]+)`},
+		},
+		{
+			ID: "opencode", Name: "OpenCode", Category: CategoryAgent,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "opencode/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "opencode"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "opencode.ai"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)opencode/(?:latest/)?([0-9][^\s/]*)`},
+		},
+		{
+			ID: "crush", Name: "Crush", Category: CategoryAgent,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "crush/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Equals: "crush"}},
+				{Header: &HeaderMatchSpec{Name: "originator", Equals: "crush"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "crush"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "charm.land/crush"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^crush/([^\s]+)`},
 		},
 		{
 			ID: "pi", Name: "Pi", Category: CategoryAgent,
@@ -619,65 +766,94 @@ func compiledBuiltins() []compiledRule {
 			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^omp/([^\s]+)`},
 		},
 		{
-			ID: "opencode", Name: "OpenCode", Category: CategoryAgent,
+			ID: "kimi-cli", Name: "Kimi CLI", Category: CategoryAgent,
 			Match: MatchSpec{Any: []ClauseSpec{
-				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "opencode/"}},
-				{Header: &HeaderMatchSpec{Name: "x-title", Contains: "opencode"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "kimicli/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "kimi-cli/"}},
 			}},
-			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)opencode/([^\s]+)`},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)kimi-?cli/([^\s]+)`},
 		},
 		{
-			ID: "cursor", Name: "Cursor", Category: CategoryIDE,
+			ID: "factory-droid", Name: "Factory Droid", Category: CategoryAgent,
 			Match: MatchSpec{Any: []ClauseSpec{
-				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "cursor/"}},
-				{Header: &HeaderMatchSpec{Name: "x-title", Contains: "cursor"}},
-				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "cursor.sh"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "factory-cli/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "droid/"}},
 			}},
-			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)cursor/([^\s]+)`},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)(?:factory-cli|droid)/([^\s]+)`},
 		},
 		{
-			ID: "windsurf", Name: "Windsurf", Category: CategoryIDE,
+			ID: "amp", Name: "Amp", Category: CategoryAgent,
 			Match: MatchSpec{Any: []ClauseSpec{
-				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "windsurf/"}},
-				{Header: &HeaderMatchSpec{Name: "x-title", Contains: "windsurf"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "amp-cli/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "amp/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "amp"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "ampcode.com"}},
 			}},
-			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)windsurf/([^\s]+)`},
-		},
-		{
-			ID: "cline", Name: "Cline", Category: CategoryAgent,
-			Match: MatchSpec{Any: []ClauseSpec{
-				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "cline"}},
-				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "cline.bot"}},
-			}},
-		},
-		{
-			ID: "roo-code", Name: "Roo Code", Category: CategoryAgent,
-			Match: MatchSpec{Any: []ClauseSpec{
-				{Header: &HeaderMatchSpec{Name: "x-title", Contains: "roo code"}},
-				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "roocode"}},
-			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)amp(?:-cli)?/([^\s]+)`},
 		},
 		{
 			ID: "aider", Name: "Aider", Category: CategoryAgent,
 			Match: MatchSpec{Any: []ClauseSpec{
 				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "aider"}},
 				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "aider"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "aider.chat"}},
 			}},
 			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)aider/([^\s]+)`},
 		},
 		{
-			ID: "continue", Name: "Continue", Category: CategoryIDE,
+			ID: "cline", Name: "Cline", Category: CategoryAgent,
 			Match: MatchSpec{Any: []ClauseSpec{
-				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "continue"}},
-				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "continue.dev"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "cline/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "cline"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "cline.bot"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "github.com/cline/cline"}},
 			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)cline/([^\s]+)`},
 		},
 		{
-			ID: "zed", Name: "Zed", Category: CategoryIDE,
+			ID: "roo-code", Name: "Roo Code", Category: CategoryAgent,
 			Match: MatchSpec{Any: []ClauseSpec{
-				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "zed/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "roo-code/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "roocode/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Contains: "roo code"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "roocode"}},
 			}},
-			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^zed/([^\s]+)`},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)roo-?code/([^\s]+)`},
+		},
+		{
+			ID: "kilo-code", Name: "Kilo Code", Category: CategoryAgent,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "kilo-code/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "kilocode/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Contains: "kilo code"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "kilocode.ai"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)kilo-?code/([^\s]+)`},
+		},
+		{
+			ID: "openhands", Name: "OpenHands", Category: CategoryAgent,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "openhands"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "openhands"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "all-hands.dev"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)openhands/([^\s]+)`},
+		},
+		{
+			ID: "deepseek-harness", Name: "DeepSeek Harness", Category: CategoryAgent,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "deepseek-harness/"}},
+				{Header: &HeaderMatchSpec{Name: "x-deepseek-harness-session-id", Present: true}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^deepseek-harness/([^\s]+)`},
+		},
+		{
+			ID: "command-code", Name: "Command Code", Category: CategoryAgent,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "commandcode-session-id", Present: true}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "commandcode"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)commandcode/([^\s]+)`},
 		},
 		{
 			ID: "antigravity", Name: "Antigravity", Category: CategoryAgent,
@@ -688,12 +864,202 @@ func compiledBuiltins() []compiledRule {
 			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)(?:antigravity|agy)/([^\s]+)`},
 		},
 		{
-			ID: "command-code", Name: "Command Code", Category: CategoryAgent,
+			ID: "workcells", Name: "Workcells", Category: CategoryAgent,
 			Match: MatchSpec{Any: []ClauseSpec{
-				{Header: &HeaderMatchSpec{Name: "commandcode-session-id", Present: true}},
-				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "commandcode"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "workcells/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^workcells/([^\s]+)`},
+		},
+		{
+			ID: "goose", Name: "Goose", Category: CategoryAgent,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "goose/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "goose-http"}},
+				{Header: &HeaderMatchSpec{Name: "agent-session-id", Present: true}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)goose(?:-http)?/([^\s]+)`},
+		},
+
+		// ── AI IDEs & Editor Extensions ────────────────────────────────────────
+		{
+			ID: "cursor", Name: "Cursor", Category: CategoryIDE,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "cursor/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "cursor"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "cursor.sh"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "cursor.com"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)cursor/([^\s]+)`},
+		},
+		{
+			ID: "windsurf", Name: "Windsurf", Category: CategoryIDE,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "windsurf/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "windsurf"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "codeium.com"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "windsurf.com"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)windsurf/([^\s]+)`},
+		},
+		{
+			ID: "github-copilot", Name: "GitHub Copilot", Category: CategoryIDE,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "githubcopilotchat/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "copilot/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "copilot-cli/"}},
+				{Header: &HeaderMatchSpec{Name: "copilot-integration-id", Present: true}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)(?:githubcopilotchat|copilot(?:-cli)?)/([^\s]+)`},
+		},
+		{
+			ID: "continue", Name: "Continue", Category: CategoryIDE,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "continue/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "continue"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "continue.dev"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)continue/([^\s]+)`},
+		},
+		{
+			ID: "zed", Name: "Zed", Category: CategoryIDE,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "zed/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "zed"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "zed.dev"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^zed/([^\s]+)`},
+		},
+		{
+			ID: "trae", Name: "Trae", Category: CategoryIDE,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "trae/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "trae"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)trae/([^\s]+)`},
+		},
+		{
+			ID: "kiro", Name: "Kiro", Category: CategoryIDE,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "kiro/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "kiro"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)kiro/([^\s]+)`},
+		},
+		{
+			ID: "augment", Name: "Augment", Category: CategoryIDE,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "augment/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "augment-cli/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "augment"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)augment(?:-cli)?/([^\s]+)`},
+		},
+		{
+			ID: "jetbrains-ai", Name: "JetBrains AI", Category: CategoryIDE,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "jetbrains"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "junie/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)(?:jetbrains[^/]*/|junie/)([^\s]+)`},
+		},
+
+		// ── Desktop & Web LLM Chat Apps ────────────────────────────────────────
+		{
+			ID: "cherry-studio", Name: "Cherry Studio", Category: CategoryApp,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "x-title", Contains: "cherry studio"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "cherry-ai.com"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "cherrystudio"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)cherrystudio/([^\s]+)`},
+		},
+		{
+			ID: "open-webui", Name: "Open WebUI", Category: CategoryApp,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "open webui"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "openwebui.com"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "open-webui"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)open-webui/([^\s]+)`},
+		},
+		{
+			ID: "lobechat", Name: "LobeChat", Category: CategoryApp,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "x-title", Contains: "lobechat"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Contains: "lobehub"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "lobehub.com"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "lobechat"}},
 			}},
 		},
+		{
+			ID: "chatbox", Name: "Chatbox", Category: CategoryApp,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "x-title", Contains: "chatbox"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "chatboxai.app"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "chatbox/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)chatbox/([^\s]+)`},
+		},
+		{
+			ID: "sillytavern", Name: "SillyTavern", Category: CategoryApp,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "sillytavern"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "sillytavern"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "sillytavern"}},
+			}},
+		},
+		{
+			ID: "librechat", Name: "LibreChat", Category: CategoryApp,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "librechat"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "librechat"}},
+			}},
+		},
+		{
+			ID: "lm-studio", Name: "LM Studio", Category: CategoryApp,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "lmstudio/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "lm studio"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "lm studio"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)lmstudio/([^\s]+)`},
+		},
+		{
+			ID: "jan", Name: "Jan", Category: CategoryApp,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "jan/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "jan"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "jan.ai"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^jan/([^\s]+)`},
+		},
+		{
+			ID: "raycast", Name: "Raycast", Category: CategoryApp,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "raycast/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "raycast"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^raycast/([^\s]+)`},
+		},
+		{
+			ID: "warp", Name: "Warp", Category: CategoryApp,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "warp/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "warp"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^warp/([^\s]+)`},
+		},
+		{
+			ID: "dify", Name: "Dify", Category: CategoryApp,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "dify/"}},
+				{Header: &HeaderMatchSpec{Name: "x-title", Equals: "dify"}},
+				{Header: &HeaderMatchSpec{Name: "http-referer", Contains: "dify.ai"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^dify/([^\s]+)`},
+		},
+
+		// ── Crabbro Internal ───────────────────────────────────────────────────
 		{
 			ID: "crabbro", Name: "Crabbro", Category: CategoryInternal,
 			Match: MatchSpec{Any: []ClauseSpec{
@@ -702,14 +1068,40 @@ func compiledBuiltins() []compiledRule {
 			}},
 			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^crabbro(?:-[a-z0-9-]+)?/([^\s]+)`},
 		},
+	}
 
-		// Generic SDK & HTTP clients (fallback when no product signature matches).
+	// Evaluated only after product rules AND X-Title / X-OpenRouter-Title fallback.
+	fallbackSpecs := []RuleSpec{
+		// ── AI Frameworks & SDKs ───────────────────────────────────────────────
+		{
+			ID: "vercel-ai-sdk", Name: "Vercel AI SDK", Category: CategorySDK,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "ai-sdk/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)ai-sdk/([^\s]+)`},
+		},
+		{
+			ID: "litellm", Name: "LiteLLM", Category: CategorySDK,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "litellm/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)litellm/([^\s]+)`},
+		},
+		{
+			ID: "langchain", Name: "LangChain", Category: CategorySDK,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "langchain"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)langchain[^/]*/([^\s]+)`},
+		},
 		{
 			ID: "openai-sdk", Name: "OpenAI SDK", Category: CategorySDK,
 			Match: MatchSpec{Any: []ClauseSpec{
 				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "openai/"}},
 				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "openai-python/"}},
 				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "openai-go/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "openai-java/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "openai-dotnet/"}},
 			}},
 			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^openai(?:-[a-z]+)?(?:/[a-z]+)?[\s/]+([0-9][^\s]*)`},
 		},
@@ -718,10 +1110,22 @@ func compiledBuiltins() []compiledRule {
 			Match: MatchSpec{Any: []ClauseSpec{
 				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "anthropic/"}},
 				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "anthropic-python/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "anthropic-go/"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "anthropic-typescript/"}},
 				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "anthropic-sdk"}},
 			}},
-			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^anthropic(?:-[a-z]+)?[\s/]+([0-9][^\s]*)`},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^anthropic(?:-[a-z]+)?(?:/[a-z]+)?[\s/]+([0-9][^\s]*)`},
 		},
+		{
+			ID: "google-genai-sdk", Name: "Google GenAI SDK", Category: CategorySDK,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "google-genai"}},
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "google-generative-ai"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)google-(?:genai|generative-ai)[^/]*/([0-9][^\s]*)`},
+		},
+
+		// ── CLI & HTTP Transport Fallbacks ─────────────────────────────────────
 		{
 			ID: "fx", Name: "fx", Category: CategoryCLI,
 			Match: MatchSpec{Any: []ClauseSpec{
@@ -737,6 +1141,13 @@ func compiledBuiltins() []compiledRule {
 			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^curl/([^\s]+)`},
 		},
 		{
+			ID: "httpie", Name: "HTTPie", Category: CategoryHTTP,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "httpie/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^httpie/([^\s]+)`},
+		},
+		{
 			ID: "ureq", Name: "ureq", Category: CategoryHTTP,
 			Match: MatchSpec{Any: []ClauseSpec{
 				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "ureq/"}},
@@ -749,6 +1160,27 @@ func compiledBuiltins() []compiledRule {
 				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "python-httpx/"}},
 			}},
 			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^python-httpx/([^\s]+)`},
+		},
+		{
+			ID: "python-requests", Name: "Python Requests", Category: CategoryHTTP,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "python-requests/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^python-requests/([^\s]+)`},
+		},
+		{
+			ID: "aiohttp", Name: "aiohttp", Category: CategoryHTTP,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Contains: "aiohttp/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)aiohttp/([^\s]+)`},
+		},
+		{
+			ID: "axios", Name: "Axios", Category: CategoryHTTP,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "axios/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^axios/([^\s]+)`},
 		},
 		{
 			ID: "node-fetch", Name: "Node.js", Category: CategoryHTTP,
@@ -766,15 +1198,21 @@ func compiledBuiltins() []compiledRule {
 			}},
 			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^go-http-client/([^\s]+)`},
 		},
+		{
+			ID: "reqwest", Name: "reqwest", Category: CategoryHTTP,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "reqwest/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^reqwest/([^\s]+)`},
+		},
+		{
+			ID: "okhttp", Name: "OkHttp", Category: CategoryHTTP,
+			Match: MatchSpec{Any: []ClauseSpec{
+				{Header: &HeaderMatchSpec{Name: "user-agent", Prefix: "okhttp/"}},
+			}},
+			VersionFrom: &VersionFromSpec{Header: "user-agent", Regex: `(?i)^okhttp/([^\s]+)`},
+		},
 	}
 
-	out := make([]compiledRule, 0, len(specs))
-	for i, spec := range specs {
-		cr, diags := compileRule("builtin", fmt.Sprintf("$.builtins[%d]", i), spec, SourceBuiltin)
-		if len(diags) > 0 {
-			panic(fmt.Sprintf("invalid builtin client rule %q: %+v", spec.ID, diags))
-		}
-		out = append(out, cr)
-	}
-	return out
+	return compileRuleList("products", productSpecs), compileRuleList("fallbacks", fallbackSpecs)
 }
