@@ -360,4 +360,15 @@ func TestSIWCBodyPromotesInstructionsAndInjectsPromptCacheKey(t *testing.T) {
 	if err := json.Unmarshal(out2, &doc2); err != nil || doc2["prompt_cache_key"] != "caller-key" {
 		t.Fatalf("explicit prompt_cache_key overwritten: %s", out2)
 	}
+
+	// siwcAuthenticator.Prepare must also inject the session_id HTTP header for SIWC sticky cache routing.
+	req := httptest.NewRequest(http.MethodPost, "https://api.openai.com/v1/responses", nil)
+	req.Header.Set("X-Claude-Code-Session-Id", "claude-sess-xyz")
+	auth := &siwcAuthenticator{sessionKey: "claude-sess-xyz", value: "tok"}
+	if _, err := auth.Prepare(req, raw); err != nil {
+		t.Fatalf("Prepare err = %v", err)
+	}
+	if got := req.Header.Get("session_id"); got != "claude-sess-xyz" {
+		t.Fatalf("session_id header = %q, want claude-sess-xyz", got)
+	}
 }

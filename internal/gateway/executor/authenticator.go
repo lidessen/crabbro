@@ -87,6 +87,9 @@ func (a *siwcAuthenticator) Prepare(req *http.Request, body []byte) ([]byte, err
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	req.ContentLength = int64(len(body))
 	req.Header = scrub.StripAuthHeaders(req.Header)
+	if key := codec.NormalizePromptCacheKey(sessionKey); key != "" && strings.TrimSpace(req.Header.Get("session_id")) == "" {
+		req.Header.Set("session_id", key)
+	}
 	req.Header.Set("Authorization", "Bearer "+a.value)
 	return body, nil
 }
