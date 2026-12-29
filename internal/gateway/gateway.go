@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -41,6 +42,7 @@ type Options struct {
 	ListenAddr     string
 	Token          string
 	TrustedProxies []string // IPs/CIDRs allowed to supply X-Forwarded-For / X-Real-IP
+	NoAuthCIDRs    []string // Client IPs/CIDRs allowed tokenless access (e.g. local container bridge)
 	CaptureMode    string   // preview | metadata-only | off
 	MaxRequestBody int64
 	UsageRetention time.Duration
@@ -53,6 +55,7 @@ type Gateway struct {
 	ListenAddr     string
 	Token          string
 	trustedProxies *reqattr.TrustedProxies
+	noAuthCIDRs    *reqattr.TrustedProxies
 	Providers      *provider.Registry
 	Config         *config.Store
 	Ledger         *ledger.Store
@@ -101,6 +104,10 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 	if err != nil {
 		return nil, fmt.Errorf("invalid gateway trusted_proxies: %w", err)
 	}
+	noAuthCIDRs, err := reqattr.ParseTrustedProxies(opt.NoAuthCIDRs)
+	if err != nil {
+		return nil, fmt.Errorf("invalid gateway no_auth_cidrs: %w", err)
+	}
 
 	reg := opt.Providers
 	if reg == nil {
@@ -132,6 +139,7 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 		ListenAddr:     opt.ListenAddr,
 		Token:          opt.Token,
 		trustedProxies: trustedProxies,
+		noAuthCIDRs:    noAuthCIDRs,
 		Providers:      reg,
 		Config:         cfg,
 		Ledger:         ldg,
@@ -332,9 +340,9 @@ func (g *Gateway) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if isLoopbackRequest(r) {
+	if isLoopbackRequest(r) || g.isNoAuthRequest(r) {
 		// Reject explicitly-minted cb_gw_ tokens that are unknown/revoked even on
-		// loopback, while allowing tokenless and dummy-key local SDK calls.
+		// loopback or no-auth CIDRs, while allowing tokenless and dummy-key calls.
 		for _, tok := range presented {
 			if strings.HasPrefix(tok, ledger.GatewayTokenPrefix) {
 				writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid gateway token")
@@ -364,6 +372,26 @@ func isLoopbackRequest(r *http.Request) bool {
 	v, ok := attrs.Lookup("is_loopback")
 	loopback, _ := v.(bool)
 	return ok && loopback
+}
+
+func (g *Gateway) isNoAuthRequest(r *http.Request) bool {
+	if g == nil || g.noAuthCIDRs == nil || r == nil {
+		return false
+	}
+	attrs := reqattr.FromContext(r.Context())
+	if attrs == nil {
+		return false
+	}
+	v, ok := attrs.Lookup("client_ip")
+	if !ok {
+		return false
+	}
+	ipStr, _ := v.(string)
+	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+	if err != nil {
+		return false
+	}
+	return g.noAuthCIDRs.Contains(addr)
 }
 
 func (g *Gateway) serveIngress(w http.ResponseWriter, r *http.Request) {

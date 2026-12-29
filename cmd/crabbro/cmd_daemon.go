@@ -132,6 +132,7 @@ func daemonStartArgs(cfg *clientConfig, args []string) ([]string, error) {
 	gatewayAddr := fs.String("gateway-addr", shared.DefaultGatewayAddr, "Gateway listen address ('off' disables)")
 	gatewayToken := fs.String("gateway-token", "", "Gateway bearer/API token (required for non-loopback listen)")
 	gatewayTrustedProxies := fs.String("gateway-trusted-proxies", "", "Comma-separated trusted proxy IPs/CIDRs for gateway client IP extraction")
+	gatewayNoAuthCIDRs := fs.String("gateway-no-auth-cidrs", "", "Comma-separated client IPs/CIDRs allowed tokenless gateway access")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
@@ -157,6 +158,8 @@ func daemonStartArgs(cfg *clientConfig, args []string) ([]string, error) {
 			}
 		case "gateway-trusted-proxies":
 			argv = append(argv, "--gateway-trusted-proxies", *gatewayTrustedProxies)
+		case "gateway-no-auth-cidrs":
+			argv = append(argv, "--gateway-no-auth-cidrs", *gatewayNoAuthCIDRs)
 		}
 	})
 	return argv, nil

@@ -71,6 +71,7 @@ func run() error {
 	gatewayAddr := flag.String("gateway-addr", shared.DefaultGatewayAddr, "Listen address for the multi-protocol LLM/Decision gateway ('off' disables)")
 	gatewayToken := flag.String("gateway-token", "", "Bearer/API token for gateway requests (required when binding non-loopback)")
 	gatewayTrustedProxies := flag.String("gateway-trusted-proxies", "", "Comma-separated trusted proxy IPs/CIDRs for gateway client IP extraction")
+	gatewayNoAuthCIDRs := flag.String("gateway-no-auth-cidrs", "", "Comma-separated client IPs/CIDRs allowed tokenless gateway access")
 	gatewayCapture := flag.String("gateway-capture", "preview", "Gateway exchange capture mode: preview, metadata-only, or off")
 	gatewayMaxBody := flag.Int64("gateway-max-request-body", shared.DefaultMaxGatewayRequestBody, "Maximum gateway request body size in bytes")
 	gatewayUsageRetention := flag.Duration("gateway-usage-retention", shared.DefaultGatewayUsageRetention, "How long to retain gateway usage records")
@@ -91,6 +92,7 @@ func run() error {
 		gatewayAddr:           *gatewayAddr,
 		gatewayToken:          *gatewayToken,
 		gatewayTrustedProxies: *gatewayTrustedProxies,
+		gatewayNoAuthCIDRs:    *gatewayNoAuthCIDRs,
 		gatewayCapture:        *gatewayCapture,
 		gatewayMaxBody:        *gatewayMaxBody,
 		gatewayUsageRetention: *gatewayUsageRetention,
@@ -231,6 +233,7 @@ func run() error {
 		options: gateway.Options{
 			Token:          startup.GatewayToken,
 			TrustedProxies: cfgVals.GatewayTrustedProxies,
+			NoAuthCIDRs:    cfgVals.GatewayNoAuthCIDRs,
 			CaptureMode:    cfgVals.GatewayCaptureMode,
 			MaxRequestBody: cfgVals.GatewayMaxRequestBody,
 			UsageRetention: cfgVals.GatewayUsageRetention,
@@ -587,7 +590,7 @@ func (c *gatewayController) Start(ctx context.Context, req api.GatewayStartReque
 
 // ApplySettings applies gateway-reload scalar settings atomically with rollback.
 // If listenAddr is "off"/"disabled", the running gateway is stopped cleanly.
-func (c *gatewayController) ApplySettings(ctx context.Context, listenAddr string, trustedProxies []string, captureMode string, maxBody int64, listenTouched bool) error {
+func (c *gatewayController) ApplySettings(ctx context.Context, listenAddr string, trustedProxies, noAuthCIDRs []string, captureMode string, maxBody int64, listenTouched bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -596,6 +599,7 @@ func (c *gatewayController) ApplySettings(ctx context.Context, listenAddr string
 	if isGatewayDisabledAddr(listenAddr) {
 		c.addr = listenAddr
 		c.options.TrustedProxies = append([]string(nil), trustedProxies...)
+		c.options.NoAuthCIDRs = append([]string(nil), noAuthCIDRs...)
 		c.options.CaptureMode = captureMode
 		c.options.MaxRequestBody = maxBody
 		if c.gw != nil {
@@ -617,6 +621,7 @@ func (c *gatewayController) ApplySettings(ctx context.Context, listenAddr string
 	if c.gw == nil && !listenTouched {
 		c.addr = listenAddr
 		c.options.TrustedProxies = append([]string(nil), trustedProxies...)
+		c.options.NoAuthCIDRs = append([]string(nil), noAuthCIDRs...)
 		c.options.CaptureMode = captureMode
 		c.options.MaxRequestBody = maxBody
 		return nil
@@ -652,6 +657,7 @@ func (c *gatewayController) ApplySettings(ctx context.Context, listenAddr string
 
 	nextOpts := c.options
 	nextOpts.TrustedProxies = append([]string(nil), trustedProxies...)
+	nextOpts.NoAuthCIDRs = append([]string(nil), noAuthCIDRs...)
 	nextOpts.CaptureMode = captureMode
 	nextOpts.MaxRequestBody = maxBody
 

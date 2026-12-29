@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,6 +57,7 @@ const (
 	KeyMITMDeny              = "mitm.deny"
 	KeyGatewayListenAddr     = "gateway.listen_addr"
 	KeyGatewayTrustedProxies = "gateway.trusted_proxies"
+	KeyGatewayNoAuthCIDRs    = "gateway.no_auth_cidrs"
 	KeyGatewayCaptureMode    = "gateway.capture_mode"
 	KeyGatewayMaxRequestBody = "gateway.max_request_body"
 	KeyGatewayUsageRetention = "gateway.usage_retention"
@@ -96,6 +98,7 @@ type MITMFile struct {
 type GatewayFile struct {
 	ListenAddr     *string   `yaml:"listen_addr,omitempty" json:"listen_addr,omitempty"`
 	TrustedProxies *[]string `yaml:"trusted_proxies,omitempty" json:"trusted_proxies,omitempty"`
+	NoAuthCIDRs    *[]string `yaml:"no_auth_cidrs,omitempty" json:"no_auth_cidrs,omitempty"`
 	CaptureMode    *string   `yaml:"capture_mode,omitempty" json:"capture_mode,omitempty"`
 	MaxRequestBody *int64    `yaml:"max_request_body,omitempty" json:"max_request_body,omitempty"`
 	UsageRetention *string   `yaml:"usage_retention,omitempty" json:"usage_retention,omitempty"`
@@ -114,6 +117,7 @@ type Values struct {
 	MITMDeny              []string
 	GatewayListenAddr     string
 	GatewayTrustedProxies []string
+	GatewayNoAuthCIDRs    []string
 	GatewayCaptureMode    string
 	GatewayMaxRequestBody int64
 	GatewayUsageRetention time.Duration
@@ -133,6 +137,7 @@ func DefaultValues() Values {
 		MITMDeny:              []string{},
 		GatewayListenAddr:     shared.DefaultGatewayAddr,
 		GatewayTrustedProxies: []string{},
+		GatewayNoAuthCIDRs:    []string{},
 		GatewayCaptureMode:    "preview",
 		GatewayMaxRequestBody: shared.DefaultMaxGatewayRequestBody,
 		GatewayUsageRetention: shared.DefaultGatewayUsageRetention,
@@ -159,6 +164,7 @@ var keySpecs = []KeySpec{
 	{Key: KeyMITMDeny, Type: "string_list", ApplyMode: ApplyLive, Description: "Denied domain/IP patterns for HTTPS MITM"},
 	{Key: KeyGatewayListenAddr, Type: "string", ApplyMode: ApplyGatewayReload, Description: "Gateway listen address (0.0.0.0:23881 for LAN, off to disable)"},
 	{Key: KeyGatewayTrustedProxies, Type: "string_list", ApplyMode: ApplyGatewayReload, Description: "Trusted proxy IPs/CIDRs for client IP extraction"},
+	{Key: KeyGatewayNoAuthCIDRs, Type: "string_list", ApplyMode: ApplyGatewayReload, Description: "Client IPs/CIDRs allowed tokenless gateway access (e.g. local container bridge 172.17.0.0/16)"},
 	{Key: KeyGatewayCaptureMode, Type: "string", ApplyMode: ApplyGatewayReload, Description: "Gateway exchange capture mode (preview, metadata-only, off)"},
 	{Key: KeyGatewayMaxRequestBody, Type: "int", ApplyMode: ApplyGatewayReload, Description: "Maximum gateway request body size in bytes"},
 	{Key: KeyGatewayUsageRetention, Type: "duration", ApplyMode: ApplyRestartRequired, Description: "Retention window for gateway usage.db accounting"},
@@ -360,7 +366,8 @@ func pruneEmptySections(doc *File) {
 		doc.MITM = nil
 	}
 	if doc.Gateway != nil && doc.Gateway.ListenAddr == nil && doc.Gateway.TrustedProxies == nil &&
-		doc.Gateway.CaptureMode == nil && doc.Gateway.MaxRequestBody == nil && doc.Gateway.UsageRetention == nil {
+		doc.Gateway.NoAuthCIDRs == nil && doc.Gateway.CaptureMode == nil &&
+		doc.Gateway.MaxRequestBody == nil && doc.Gateway.UsageRetention == nil {
 		doc.Gateway = nil
 	}
 }
@@ -435,6 +442,13 @@ func ValidateFile(doc *File) error {
 			}
 			*doc.Gateway.TrustedProxies = cleaned
 		}
+		if doc.Gateway.NoAuthCIDRs != nil {
+			cleaned := cleanStringList(*doc.Gateway.NoAuthCIDRs)
+			if err := validateNoAuthCIDRs(cleaned); err != nil {
+				return fmt.Errorf("%s: %w", KeyGatewayNoAuthCIDRs, err)
+			}
+			*doc.Gateway.NoAuthCIDRs = cleaned
+		}
 		if doc.Gateway.CaptureMode != nil {
 			m := strings.ToLower(strings.TrimSpace(*doc.Gateway.CaptureMode))
 			switch m {
@@ -507,6 +521,24 @@ func cleanStringList(raw []string) []string {
 		}
 	}
 	return out
+}
+
+func validateNoAuthCIDRs(entries []string) error {
+	if _, err := reqattr.ParseTrustedProxies(entries); err != nil {
+		return err
+	}
+	for _, s := range entries {
+		if strings.Contains(s, "/") {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return fmt.Errorf("invalid CIDR %q: %w", s, err)
+			}
+			if p.Bits() == 0 {
+				return fmt.Errorf("wildcard CIDR %q is not allowed in %s", s, KeyGatewayNoAuthCIDRs)
+			}
+		}
+	}
+	return nil
 }
 
 func parsePositiveDuration(raw string) (time.Duration, error) {
@@ -634,6 +666,10 @@ func Resolve(loaded Loaded, flagOverrides map[string]any) Resolved {
 			vals.GatewayTrustedProxies = nonNilSlice(*doc.Gateway.TrustedProxies)
 			metas[KeyGatewayTrustedProxies] = meta{saved: slices.Clone(vals.GatewayTrustedProxies), source: SourceFile}
 		}
+		if doc.Gateway.NoAuthCIDRs != nil {
+			vals.GatewayNoAuthCIDRs = nonNilSlice(*doc.Gateway.NoAuthCIDRs)
+			metas[KeyGatewayNoAuthCIDRs] = meta{saved: slices.Clone(vals.GatewayNoAuthCIDRs), source: SourceFile}
+		}
 		if doc.Gateway.CaptureMode != nil {
 			vals.GatewayCaptureMode = *doc.Gateway.CaptureMode
 			metas[KeyGatewayCaptureMode] = meta{saved: vals.GatewayCaptureMode, source: SourceFile}
@@ -703,6 +739,10 @@ func Resolve(loaded Loaded, flagOverrides map[string]any) Resolved {
 			if s, ok := v.([]string); ok {
 				vals.GatewayTrustedProxies = nonNilSlice(s)
 			}
+		case KeyGatewayNoAuthCIDRs:
+			if s, ok := v.([]string); ok {
+				vals.GatewayNoAuthCIDRs = nonNilSlice(s)
+			}
 		case KeyGatewayCaptureMode:
 			if s, ok := v.(string); ok {
 				vals.GatewayCaptureMode = s
@@ -769,6 +809,8 @@ func valueForKey(v Values, key string) any {
 		return v.GatewayListenAddr
 	case KeyGatewayTrustedProxies:
 		return nonNilSlice(v.GatewayTrustedProxies)
+	case KeyGatewayNoAuthCIDRs:
+		return nonNilSlice(v.GatewayNoAuthCIDRs)
 	case KeyGatewayCaptureMode:
 		return v.GatewayCaptureMode
 	case KeyGatewayMaxRequestBody:
@@ -918,6 +960,10 @@ func cloneFile(doc File) File {
 		if g.TrustedProxies != nil {
 			cp := slices.Clone(*g.TrustedProxies)
 			g.TrustedProxies = &cp
+		}
+		if g.NoAuthCIDRs != nil {
+			cp := slices.Clone(*g.NoAuthCIDRs)
+			g.NoAuthCIDRs = &cp
 		}
 		if g.CaptureMode != nil {
 			s := *g.CaptureMode
@@ -1100,6 +1146,21 @@ func setField(doc *File, key string, val any) error {
 			doc.Gateway = &GatewayFile{}
 		}
 		doc.Gateway.TrustedProxies = &list
+	case KeyGatewayNoAuthCIDRs:
+		if val == nil {
+			if doc.Gateway != nil {
+				doc.Gateway.NoAuthCIDRs = nil
+			}
+			return nil
+		}
+		list, err := asStringList(key, val)
+		if err != nil {
+			return err
+		}
+		if doc.Gateway == nil {
+			doc.Gateway = &GatewayFile{}
+		}
+		doc.Gateway.NoAuthCIDRs = &list
 	case KeyGatewayCaptureMode:
 		if val == nil {
 			if doc.Gateway != nil {

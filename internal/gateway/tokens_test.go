@@ -281,3 +281,47 @@ func TestGatewayScopedTokensAuthRoutingModelsAndLimits(t *testing.T) {
 		t.Fatalf("persisted token limit after restart = %d (%s), want 429", rec.Code, rec.Body.String())
 	}
 }
+
+func TestGatewayNoAuthCIDRs(t *testing.T) {
+	gw, _, _, root := setupScopedTokenGateway(t, "0.0.0.0:23881", "master-secret")
+	_ = gw.Stop()
+
+	gw2, err := New(Options{
+		ListenAddr:  "0.0.0.0:23881",
+		Token:       "master-secret",
+		NoAuthCIDRs: []string{"172.17.0.0/16", "10.88.0.2"},
+		RootDir:     filepath.Join(root, "gateway"),
+	}, secret.New(filepath.Join(root, "secrets")), nil)
+	if err != nil {
+		t.Fatalf("New gw2: %v", err)
+	}
+	defer func() { _ = gw2.Stop() }()
+
+	// Whitelisted container bridge IP works without a token or with a dummy key.
+	if rec := doGatewayChat(gw2, "172.17.0.5:54321", "", "plan-a/m1"); rec.Code != http.StatusOK {
+		t.Fatalf("whitelisted CIDR tokenless = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if rec := doGatewayChat(gw2, "10.88.0.2:54321", "sk-dummy", "plan-b/m2"); rec.Code != http.StatusOK {
+		t.Fatalf("whitelisted single IP dummy key = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+
+	// Non-whitelisted LAN IP still requires authentication.
+	if rec := doGatewayChat(gw2, "192.168.50.20:54321", "", "plan-a/m1"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("non-whitelisted LAN IP = %d, want 401", rec.Code)
+	}
+
+	// Spoofed X-Forwarded-For from non-trusted LAN IP cannot bypass auth via no_auth_cidrs.
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.RemoteAddr = "192.168.50.20:54321"
+	req.Header.Set("X-Forwarded-For", "172.17.0.5")
+	spoofRec := httptest.NewRecorder()
+	gw2.ServeHTTP(spoofRec, req)
+	if spoofRec.Code != http.StatusUnauthorized {
+		t.Fatalf("spoofed X-Forwarded-For to whitelisted CIDR = %d, want 401", spoofRec.Code)
+	}
+
+	// Explicitly presented revoked/unknown cb_gw_ token still fails closed even from whitelisted CIDR.
+	if rec := doGatewayChat(gw2, "172.17.0.5:54321", "cb_gw_000000000000000000000000000000000000000000000000", "plan-a/m1"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked cb_gw_ token from whitelisted CIDR = %d, want 401", rec.Code)
+	}
+}

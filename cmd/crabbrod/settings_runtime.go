@@ -30,6 +30,7 @@ type daemonFlagValues struct {
 	gatewayAddr           string
 	gatewayToken          string
 	gatewayTrustedProxies string
+	gatewayNoAuthCIDRs    string
 	gatewayCapture        string
 	gatewayMaxBody        int64
 	gatewayUsageRetention time.Duration
@@ -87,6 +88,8 @@ func resolveDaemonStartup(flags *flag.FlagSet, homeDir string, fv daemonFlagValu
 				tokenExplicit = true
 			case "gateway-trusted-proxies":
 				overrides[settings.KeyGatewayTrustedProxies] = splitGatewayList(fv.gatewayTrustedProxies)
+			case "gateway-no-auth-cidrs":
+				overrides[settings.KeyGatewayNoAuthCIDRs] = splitGatewayList(fv.gatewayNoAuthCIDRs)
 			case "gateway-capture":
 				overrides[settings.KeyGatewayCaptureMode] = strings.TrimSpace(fv.gatewayCapture)
 			case "gateway-max-request-body":
@@ -221,6 +224,7 @@ func (s *settingsController) Patch(ctx context.Context, patch map[string]any) (s
 			ctx,
 			nextVals.GatewayListenAddr,
 			nextVals.GatewayTrustedProxies,
+			nextVals.GatewayNoAuthCIDRs,
 			nextVals.GatewayCaptureMode,
 			nextVals.GatewayMaxRequestBody,
 			listenTouched,
