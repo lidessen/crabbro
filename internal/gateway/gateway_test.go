@@ -448,8 +448,103 @@ targets:
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		s := string(b)
-		if !strings.Contains(s, `"plan-one/m-one"`) || strings.Contains(s, `"disabled/m-three"`) || strings.Contains(s, `"restricted/m-two"`) != tc.hasRestricted || !strings.Contains(s, `"crabbro_kind":"direct"`) {
+		if !strings.Contains(s, `"plan-one/m-one"`) || strings.Contains(s, `"disabled/m-three"`) || strings.Contains(s, `"restricted/m-two"`) != tc.hasRestricted || !strings.Contains(s, `"crabbro_kind":"direct"`) || !strings.Contains(s, `"created":0`) {
 			t.Fatalf("%s: %s", tc.path, s)
 		}
+	}
+}
+
+func TestModelsFilteringSecretsAndCreatedField(t *testing.T) {
+	dir := t.TempDir()
+	sec := secret.New(filepath.Join(dir, "secrets"))
+	if err := sec.Set("present_key", "secret-val"); err != nil {
+		t.Fatal(err)
+	}
+	gw, err := New(Options{ListenAddr: "127.0.0.1:0", RootDir: filepath.Join(dir, "gateway")}, sec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Stop()
+
+	plans := map[string]string{
+		"gen-ready": `version: 1
+id: gen-ready
+credential: present_key
+endpoints:
+  openai-responses: {baseUrl: "https://example.test/v1"}
+models:
+  gen-model: {}
+`,
+		"gen-missing-secret": `version: 1
+id: gen-missing-secret
+credential: missing_key
+endpoints:
+  openai-responses: {baseUrl: "https://example.test/v1"}
+models:
+  ghost-model: {}
+`,
+		"dec-ready": `version: 1
+id: dec-ready
+credential: present_key
+endpoints:
+  openai-decisions: {baseUrl: "https://example.test/v1"}
+models:
+  dec-model: {}
+`,
+	}
+	for id, body := range plans {
+		if err := gw.Config.Draft(config.KindPlan, id, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		if err := gw.Config.Commit(config.KindPlan, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	decRoute := `version: 1
+id: decision-route
+family: decision
+match:
+  protocols: [openai-decisions]
+  models: [dec-alias]
+targets:
+  - {plan: dec-ready, model: dec-model, endpointProtocol: openai-decisions}
+`
+	if err := gw.Config.Draft(config.KindRoute, "decision-route", []byte(decRoute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Config.Commit(config.KindRoute, "decision-route"); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(path string) (int, string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec.Code, rec.Body.String()
+	}
+
+	// Default /v1/models returns generative only, includes created, excludes missing-secret plans and decision models.
+	code, body := get("/v1/models")
+	if code != http.StatusOK || !strings.Contains(body, `"gen-ready/gen-model"`) || !strings.Contains(body, `"created":0`) ||
+		strings.Contains(body, `"gen-missing-secret/ghost-model"`) || strings.Contains(body, `"dec-ready/dec-model"`) || strings.Contains(body, `"decision-route"`) {
+		t.Fatalf("default /v1/models (%d): %s", code, body)
+	}
+
+	// ?family=decision returns only decision entries.
+	code, body = get("/v1/models?family=decision")
+	if code != http.StatusOK || !strings.Contains(body, `"dec-ready/dec-model"`) || !strings.Contains(body, `"decision-route"`) || strings.Contains(body, `"gen-ready/gen-model"`) {
+		t.Fatalf("decision /v1/models (%d): %s", code, body)
+	}
+
+	// ?family=all returns both families (still excluding missing-secret plans).
+	code, body = get("/v1/models?family=all")
+	if code != http.StatusOK || !strings.Contains(body, `"gen-ready/gen-model"`) || !strings.Contains(body, `"dec-ready/dec-model"`) || strings.Contains(body, `"gen-missing-secret/ghost-model"`) {
+		t.Fatalf("all /v1/models (%d): %s", code, body)
+	}
+
+	// Invalid family rejected with 400.
+	code, _ = get("/v1/models?family=bogus")
+	if code != http.StatusBadRequest {
+		t.Fatalf("invalid family status = %d, want 400", code)
 	}
 }

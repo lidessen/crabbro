@@ -331,7 +331,7 @@ func (g *Gateway) serveIngress(w http.ResponseWriter, r *http.Request) {
 
 	snap := g.Config.Snapshot()
 	if ingress.Action == "models" {
-		g.serveModels(w, snap, ingress.Profile)
+		g.serveModels(w, r, snap, ingress.Profile)
 		return
 	}
 	handler := advisor.Handler{Executor: g.Executor, Token: g.Token, MaxBody: g.maxBody}
@@ -356,16 +356,41 @@ func (g *Gateway) checkAuth(r *http.Request) bool {
 	return false
 }
 
-func (g *Gateway) serveModels(w http.ResponseWriter, snap *config.Snapshot, profile string) {
+func (g *Gateway) serveModels(w http.ResponseWriter, r *http.Request, snap *config.Snapshot, profile string) {
+	familyFilter := config.FamilyGenerative
+	if r != nil && r.URL != nil {
+		switch raw := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("family"))); raw {
+		case "", config.FamilyGenerative:
+			familyFilter = config.FamilyGenerative
+		case config.FamilyDecision:
+			familyFilter = config.FamilyDecision
+		case "all":
+			familyFilter = "all"
+		default:
+			writeJSONError(w, http.StatusBadRequest, "invalid_request_error", "family must be generative, decision, or all")
+			return
+		}
+	}
+	matchesFamily := func(family string) bool {
+		return familyFilter == "all" || family == familyFilter
+	}
+
 	items := map[string]map[string]any{}
 	add := func(id, owner, kind, family string) {
-		if id == "" || strings.ContainsAny(id, "*?") {
+		if id == "" || strings.ContainsAny(id, "*?") || !matchesFamily(family) {
 			return
 		}
 		if _, ok := items[id]; ok {
 			return
 		}
-		items[id] = map[string]any{"id": id, "object": "model", "owned_by": owner, "crabbro_kind": kind, "family": family}
+		items[id] = map[string]any{
+			"id":           id,
+			"object":       "model",
+			"created":      int64(0),
+			"owned_by":     owner,
+			"crabbro_kind": kind,
+			"family":       family,
+		}
 	}
 	if snap != nil {
 		for _, rt := range snap.Routes {
@@ -391,6 +416,9 @@ func (g *Gateway) serveModels(w http.ResponseWriter, snap *config.Snapshot, prof
 		}
 		for _, plan := range snap.AllPlans {
 			if !plan.DirectEnabled() || !plan.AllowsDirectProfile(profile) {
+				continue
+			}
+			if g.Secrets != nil && !planHasSecret(plan, g.Secrets) {
 				continue
 			}
 			for model, ms := range plan.Models {
