@@ -6,12 +6,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/lidessen/crabbro/internal/gateway/clientid"
 	"github.com/lidessen/crabbro/internal/shared"
 	_ "modernc.org/sqlite"
 )
@@ -195,6 +197,25 @@ func listMetadata(r *shared.Request) *shared.Request {
 			ClientID:      a.ClientID,
 			ClientName:    a.ClientName,
 			ClientVersion: a.ClientVersion,
+		}
+	} else if r.Kind == "gateway" && len(r.RequestHeaders) > 0 {
+		// Read-only fallback for legacy gateway rows recorded before client
+		// attribution was persisted: derive client display metadata on load
+		// without rewriting history.db.
+		h := make(http.Header, len(r.RequestHeaders))
+		for k, v := range r.RequestHeaders {
+			h.Set(k, v)
+		}
+		if id := clientid.DefaultResolver().Resolve(clientid.Input{Headers: h}); id.ID != "" && id.ID != clientid.UnknownID {
+			m.Attribution = &shared.Attribution{
+				SourceID:      id.ID,
+				App:           id.Name,
+				Kind:          id.Category,
+				Confidence:    id.Source,
+				ClientID:      id.ID,
+				ClientName:    id.Name,
+				ClientVersion: id.Version,
+			}
 		}
 	}
 	if g := r.Gateway; g != nil {

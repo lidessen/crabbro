@@ -46,9 +46,12 @@ func cmdRequestsList(cfg *clientConfig, args []string) error {
 	typ := fs.String("type", "", "Filter by resource type (xhr, script, image, ...)")
 	initiator := fs.String("initiator", "", "Filter by initiator URL")
 	kind := fs.String("kind", "", "Filter by data plane (proxy, gateway)")
+	clientFilter := fs.String("client", "", "Filter by client ID or name")
 	all := fs.Bool("all", false, "Include exchanges hidden by the current scope")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	path := "/v1/requests"
 	params := []string{}
@@ -87,6 +90,9 @@ func cmdRequestsList(cfg *clientConfig, args []string) error {
 	}
 	if *kind != "" {
 		params = append(params, "kind="+*kind)
+	}
+	if *clientFilter != "" {
+		params = append(params, "client="+*clientFilter)
 	}
 	if *all {
 		params = append(params, "all=1")

@@ -515,12 +515,13 @@ function PricingDisclosure() {
     <details class="gw-usage-disclosure">
       <summary>API-equivalent methodology &amp; rate sources · as of {pricingAsOf}</summary>
       <p>
-        Estimates use fixed public direct standard API rates (USD per 1M tokens) matched by exact model ID;
+        Estimates use explicitly configured model pricing from gateway config when present, falling back to
+        fixed public direct standard API rates (USD per 1M tokens) matched by exact model ID;
         unknown models are Unpriced. Subscription and token-pack plans are valued at API-equivalent rates,
         not actual billing. Excludes cloud provider markups, batch discounts, long-context surcharges, and tool fees.
         OpenAI inputTokens already excludes cached reads and outputTokens includes reasoning tokens;
         Claude output tokens include reasoning tokens; Claude 5-minute cache writes assume a 1.25× input price.
-        Rates as of {pricingAsOf}.
+        Public reference rates as of {pricingAsOf}.
       </p>
       <p>
         Sources: {pricingSources.map((source, index) => (
@@ -910,8 +911,8 @@ export function GatewayUsage({ data, actions, busy }: {
                     ) : (
                       <SearchBox
                         querySignal={usageQuery}
-                        placeholder={perspective === "clients" ? "Filter clients, plans, or models…" : "Filter plans or models…"}
-                        ariaLabel={perspective === "clients" ? "Filter clients, plans, or models" : "Filter plans or models"}
+                        placeholder={perspective === "clients" ? "Filter clients…" : "Filter plans or models…"}
+                        ariaLabel={perspective === "clients" ? "Filter clients" : "Filter plans or models"}
                       />
                     )}
                     <div class="gw-usage-seg" role="group" aria-label="Primary dimension">

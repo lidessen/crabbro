@@ -243,6 +243,7 @@ type RequestQuery struct {
 	Since     string
 	SinceTime string
 	Kind      string
+	Client    string
 	Method    string
 	Host      string
 	Path      string
@@ -266,6 +267,7 @@ func (q RequestQuery) values() url.Values {
 	set("since", q.Since)
 	set("sinceTime", q.SinceTime)
 	set("kind", q.Kind)
+	set("client", q.Client)
 	set("method", q.Method)
 	set("host", q.Host)
 	set("path", q.Path)
