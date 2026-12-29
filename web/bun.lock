@@ -6,8 +6,8 @@
       "name": "crabbro-web",
       "dependencies": {
         "meowcss": "0.3.0-alpha.6",
-        "meowjsx": "0.3.0-alpha.7",
-        "meowtail": "0.4.0-alpha.18",
+        "meowjsx": "0.3.0-alpha.9",
+        "meowtail": "0.4.0-alpha.20",
       },
       "devDependencies": {
         "typescript": "^7.1.2",
@@ -182,9 +182,9 @@
 
     "meowcss": ["meowcss@0.3.0-alpha.6", "", { "peerDependencies": { "meowjsx": "^0.3.0-alpha.5" }, "optionalPeers": ["meowjsx"] }, "sha512-wjFMZe/7FZbw1ecBsg6ik65S69dgnlLuBSncqwQpEHqQarmnD7dsnV+0BKUSw+2sCg6i3AqaLVLIrv+kGxrYRQ=="],
 
-    "meowjsx": ["meowjsx@0.3.0-alpha.7", "", {}, "sha512-aI00T3nWYElEbyJZBZbV/solpf4mOTPtMnU5xLADHara4amFH2k7p25+JCQh+OVqOU4ARuTc7ea7LJswAZV2wA=="],
+    "meowjsx": ["meowjsx@0.3.0-alpha.9", "", {}, "sha512-GohsmXwaiNYByp0p9h4wipLP3p4Ko3tMrQW6Rp8zYVyaeOkTWrDTZh3emsqcCThqHrzJB3TJyOS2gh3pyF4mwA=="],
 
-    "meowtail": ["meowtail@0.4.0-alpha.18", "", { "dependencies": { "@floating-ui/dom": "^1.8.0", "@shikijs/langs": "4.6.1", "clsx": "2.1.1", "lucide": "1.59.0", "marked": "18.0.12", "pele": "1.13.0", "shiki": "4.6.1", "tailwind-merge": "3.7.1", "tailwindcss": "4.3.5" }, "peerDependencies": { "meowcss": "^0.3.0-alpha.6", "meowjsx": "^0.3.0-alpha.5" } }, "sha512-qczc6XOAixIT5cbXsS7XcytE9a16scriYKKKylT0uSUDxjs/zxgOiEQLqvqi/XBfwRiIWtG6ZQNuQu+SylWm2g=="],
+    "meowtail": ["meowtail@0.4.0-alpha.20", "", { "dependencies": { "@floating-ui/dom": "^1.8.0", "@shikijs/langs": "4.6.1", "clsx": "2.1.1", "lucide": "1.59.0", "marked": "18.0.12", "pele": "1.13.0", "shiki": "4.6.1", "tailwind-merge": "3.7.1", "tailwindcss": "4.3.5" }, "peerDependencies": { "meowcss": "^0.3.0-alpha.6", "meowjsx": "^0.3.0-alpha.5" } }, "sha512-7QLpHDqOuAAH12Ee+0cJg88eY7IHTPD3LiyxtZ5tgpNVl1TD+g280TaU/VRK0jiH6IXwj2xaKNA8FZ4vF4LTUA=="],
 
     "micromark-util-character": ["micromark-util-character@2.1.1", "", { "dependencies": { "micromark-util-symbol": "^2.0.0", "micromark-util-types": "^2.0.0" } }, "sha512-wv8tdUTJ3thSFFFJKtpYKOYiGP2+v96Hvk4Tu8KpCAsTMs6yi+nVmGh1syvSCsaxz45J6Jbw+9DD6g97+NV67Q=="],
 

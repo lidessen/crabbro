@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createRuntime } from "meowjsx";
+import { createRenderer, createRuntime, type RenderStrategy } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
-import { emptySnapshot, searchQuery, selectedRequestId, snapshot, theme } from "../src/data";
+import { emptySnapshot, searchQuery, selectedRequestId, snapshot, theme, type Request } from "../src/data";
 import { Shell, detectHostChrome } from "../src/blocks/shell";
 import { GatewayView } from "../src/blocks/gateway-view";
 import {
@@ -11,6 +11,7 @@ import {
   askOpenSignal,
   buildTimelineNodes,
   handleListKeyDown,
+  inspectionOpen,
   isReferenceMode,
   nextSelectedId,
   recordingErrorSignal,
@@ -531,5 +532,273 @@ describe("Ask agent privacy, click-to-filter, and keyboard navigation", () => {
     // Unrelated key does not prevent default
     expect(handleListKeyDown(makeEvent("Enter"))).toBeUndefined();
     expect(prevented).toBe(5);
+  });
+});
+
+interface TestDomNode {
+  kind: "element" | "text" | "marker";
+  tag?: string;
+  text?: string;
+  props: Record<string, unknown>;
+  parent: TestDomNode | null;
+  children: TestDomNode[];
+}
+
+function createTestDomRenderer() {
+  const strategy: RenderStrategy<TestDomNode> = {
+    createText: value => ({ kind: "text", text: value, props: {}, parent: null, children: [] }),
+    setText(node, value) {
+      node.text = value;
+    },
+    createElement: tag => ({ kind: "element", tag, props: {}, parent: null, children: [] }),
+    createMarker: kind => ({ kind: "marker", text: kind, props: {}, parent: null, children: [] }),
+    getNextSibling(node) {
+      if (!node.parent) return null;
+      const idx = node.parent.children.indexOf(node);
+      return idx >= 0 && idx + 1 < node.parent.children.length ? node.parent.children[idx + 1] : null;
+    },
+    insert(parent, node, before) {
+      if (node.parent) {
+        const oldIdx = node.parent.children.indexOf(node);
+        if (oldIdx >= 0) node.parent.children.splice(oldIdx, 1);
+      }
+      node.parent = parent;
+      if (before) {
+        const idx = parent.children.indexOf(before);
+        if (idx >= 0) {
+          parent.children.splice(idx, 0, node);
+          return;
+        }
+      }
+      parent.children.push(node);
+    },
+    remove(node) {
+      if (!node.parent) return;
+      const idx = node.parent.children.indexOf(node);
+      if (idx >= 0) node.parent.children.splice(idx, 1);
+      node.parent = null;
+    },
+    setProperty(node, name, value) {
+      node.props[name] = value;
+    },
+  };
+  const runtime = createRuntime();
+  return createRenderer(strategy, {
+    invokeComponent: (component, props, contextScope) =>
+      runtime.targetHooks.invokeComponent(component, props, contextScope),
+    transformVNode: vnode => runtime.targetHooks.transformVNode(vnode),
+    replacementFor: vnode => runtime.targetHooks.replacementFor(vnode),
+  });
+}
+
+function findTestNodes(root: TestDomNode, match: (node: TestDomNode) => boolean): TestDomNode[] {
+  const out: TestDomNode[] = [];
+  const walk = (node: TestDomNode) => {
+    if (match(node)) out.push(node);
+    for (const child of node.children) walk(child);
+  };
+  walk(root);
+  return out;
+}
+
+function collectTestText(node: TestDomNode): string {
+  if (node.kind === "text") return node.text ?? "";
+  return node.children.map(collectTestText).join("");
+}
+
+function makeLiveRequest(id: string, startedAt: string, path = `/v1/${id}`): Request {
+  return {
+    id,
+    method: "POST",
+    url: `https://api.example.test${path}`,
+    status: 200,
+    startedAt,
+    durationMs: 140,
+    kind: "gateway",
+    sourceId: "cli",
+  };
+}
+
+describe("live requests ordering, refresh stability, and lazy detail rendering", () => {
+  test("sorts live requests newest-first even when backend returns chronological ASC order", () => {
+    snapshot.value = {
+      ...emptySnapshot,
+      connected: true,
+      requests: [
+        makeLiveRequest("req_oldest", "2026-12-23T12:00:01Z"),
+        makeLiveRequest("req_middle", "2026-12-23T12:00:05Z"),
+        makeLiveRequest("req_newest", "2026-12-23T12:00:10Z"),
+      ],
+    };
+
+    expect(visibleRows.value.map(r => r.id)).toEqual(["req_newest", "req_middle", "req_oldest"]);
+    expect(selectedRow.value?.id).toBe("req_newest");
+
+    // Equal timestamps preserve reverse input order (later chronological entry first)
+    snapshot.value = {
+      ...emptySnapshot,
+      connected: true,
+      requests: [
+        makeLiveRequest("req_tie_1", "2026-12-23T12:00:10Z"),
+        makeLiveRequest("req_tie_2", "2026-12-23T12:00:10Z"),
+      ],
+    };
+    expect(visibleRows.value.map(r => r.id)).toEqual(["req_tie_2", "req_tie_1"]);
+  });
+
+  test("5s snapshot refreshes keep Inspector, open Captured request detail, and existing row DOM nodes mounted", async () => {
+    let resolveDetail!: (value: unknown) => void;
+    installMockMyGo(method => {
+      if (method === "Bridge.GetRequest") {
+        return new Promise(resolve => {
+          resolveDetail = resolve;
+        });
+      }
+      return Promise.reject(new Error(`unexpected ${method}`));
+    });
+
+    const req1 = makeLiveRequest("req_1", "2026-12-23T12:00:01Z");
+    const req2 = makeLiveRequest("req_2", "2026-12-23T12:00:05Z");
+    snapshot.value = {
+      ...emptySnapshot,
+      connected: true,
+      requests: [req1, req2],
+    };
+
+    const domRenderer = createTestDomRenderer();
+    const container: TestDomNode = { kind: "element", tag: "div", props: {}, parent: null, children: [] };
+    const mounted = domRenderer.render(RequestsView(), container);
+    try {
+      await Promise.resolve();
+      expect(selectedRow.value?.id).toBe("req_2");
+
+      // Select req_1 and open Captured request detail BEFORE detail resolves
+      const selectPending = selectRequest("req_1");
+      await Promise.resolve();
+      const detailPaneBefore = findTestNodes(container, n => n.tag === "main" && n.props.class === "detail-pane")[0];
+      const inspectionBefore = findTestNodes(container, n => n.tag === "details" && n.props.class === "inspection")[0];
+      const row1Before = findTestNodes(container, n => n.tag === "button" && n.props["data-id"] === "req_1")[0];
+      const row2Before = findTestNodes(container, n => n.tag === "button" && n.props["data-id"] === "req_2")[0];
+      const impulsesBefore = findTestNodes(container, n => n.tag === "button" && String(n.props.class ?? "").includes("impulse"));
+
+      expect(detailPaneBefore).toBeDefined();
+      expect(inspectionBefore).toBeDefined();
+      expect(row1Before).toBeDefined();
+      expect(row2Before).toBeDefined();
+      expect(impulsesBefore.length).toBe(2);
+
+      // Simulate user opening <details class="inspection">
+      inspectionOpen.value = true;
+      await Promise.resolve();
+      expect(inspectionBefore.props.open).toBe(true);
+
+      // Detail resolves asynchronously: must NOT remount <details class="inspection">
+      resolveDetail({
+        request: { id: "req_1", method: "POST", status: 200 },
+        body: '{"prompt":"hello"}',
+        responseBody: '{"ok":true}',
+      });
+      await selectPending;
+      await Promise.resolve();
+
+      const inspectionAfterDetail = findTestNodes(container, n => n.tag === "details" && n.props.class === "inspection")[0];
+      expect(inspectionAfterDetail).toBe(inspectionBefore);
+      expect(inspectionAfterDetail.props.open).toBe(true);
+      const preAfterDetail = findTestNodes(inspectionAfterDetail, n => n.tag === "pre")[0];
+      expect(preAfterDetail).toBeDefined();
+      expect(collectTestText(preAfterDetail)).toContain('"id": "req_1"');
+
+      // 5s background refresh arrives with a brand-new req_3 at the top and fresh copies of req_1/req_2
+      const req3 = makeLiveRequest("req_3", "2026-12-23T12:00:12Z");
+      snapshot.value = {
+        ...emptySnapshot,
+        connected: true,
+        requests: [{ ...req1 }, { ...req2 }, req3],
+      };
+      await Promise.resolve();
+
+      const rowsAfter = findTestNodes(container, n => n.tag === "button" && typeof n.props["data-id"] === "string");
+      expect(rowsAfter.map(n => n.props["data-id"])).toEqual(["req_3", "req_2", "req_1"]);
+      expect(rowsAfter[1]).toBe(row2Before);
+      expect(rowsAfter[2]).toBe(row1Before);
+
+      // Inspector, <details class="inspection">, and <pre> must stay mounted and open without interruption
+      const detailPaneAfter = findTestNodes(container, n => n.tag === "main" && n.props.class === "detail-pane")[0];
+      const inspectionAfterRefresh = findTestNodes(container, n => n.tag === "details" && n.props.class === "inspection")[0];
+      const preAfterRefresh = findTestNodes(inspectionAfterRefresh, n => n.tag === "pre")[0];
+      expect(detailPaneAfter).toBe(detailPaneBefore);
+      expect(inspectionAfterRefresh).toBe(inspectionBefore);
+      expect(inspectionAfterRefresh.props.open).toBe(true);
+      expect(preAfterRefresh).toBe(preAfterDetail);
+      expect(selectedRow.value?.id).toBe("req_1");
+
+      // Idle 5s poll with identical requests preserves exact visibleRows array reference
+      const rowsRefBeforeIdle = visibleRows.value;
+      snapshot.value = {
+        ...emptySnapshot,
+        connected: true,
+        requests: [{ ...req1 }, { ...req2 }, { ...req3 }],
+      };
+      expect(visibleRows.value).toBe(rowsRefBeforeIdle);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  test("defers Captured request detail payload serialization until opened and truncates huge payloads cleanly", async () => {
+    const hugeBody = "x".repeat(150_000);
+    installMockMyGo(async method => {
+      if (method === "Bridge.GetRequest") {
+        return {
+          request: { id: "req_huge", payload: hugeBody },
+          body: hugeBody,
+          responseBody: "",
+        };
+      }
+      throw new Error(`unexpected ${method}`);
+    });
+
+    snapshot.value = {
+      ...emptySnapshot,
+      connected: true,
+      requests: [makeLiveRequest("req_huge", "2026-12-23T12:00:01Z")],
+    };
+    await selectRequest("req_huge");
+
+    // Collapsed by default: no <pre> payload rendered
+    expect(inspectionOpen.value).toBe(false);
+    const closedHtml = renderer.renderToHtml(RequestsView());
+    expect(closedHtml).toContain('class="inspection"');
+    expect(closedHtml).not.toContain("<pre>");
+
+    // Once opened: renders truncated preview + expand button
+    inspectionOpen.value = true;
+    const openHtml = renderer.renderToHtml(RequestsView());
+    expect(openHtml).toContain("<pre>");
+    expect(openHtml).toContain("… (truncated)");
+    expect(openHtml).toContain("Show full payload");
+  });
+
+  test("refreshRecording skips spurious signal writes when recording state is unchanged", async () => {
+    installMockMyGo(async method => {
+      if (method === "Bridge.RecordingState") {
+        return JSON.stringify({ recording: true, id: "ses_same" });
+      }
+      throw new Error(`unexpected ${method}`);
+    });
+
+    await refreshRecording();
+    expect(recordingSignal.value).toEqual({ recording: true, id: "ses_same" });
+
+    let notifications = 0;
+    const unsub = recordingSignal.subscribe(() => {
+      notifications += 1;
+    });
+    try {
+      await refreshRecording();
+      expect(notifications).toBe(0);
+    } finally {
+      unsub();
+    }
   });
 });

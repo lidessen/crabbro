@@ -1,5 +1,6 @@
-import { derived, mapSignal, signal } from "meowjsx/signal";
-import { searchQuery, selectedRequestId, snapshot, activeView } from "../data";
+import { keyed } from "meowjsx";
+import { derived, mapSignal, signal, type ReadableSignal } from "meowjsx/signal";
+import { searchQuery, selectedRequestId, snapshot, activeView, type Request } from "../data";
 import {
   getRequest,
   recordingState,
@@ -32,7 +33,11 @@ const detail = signal<{ id: string; value?: RequestDetail; error?: string }>({ i
 export const askOpenSignal = signal(false);
 const copyState = signal<"idle" | "copied" | "fallback">("idle");
 const copyStatus = signal("");
+export const inspectionOpen = signal(false);
 const inspectionTab = signal("Overview");
+const inspectionFullPayload = signal(false);
+const MAX_INSPECTION_PREVIEW_CHARS = 120_000;
+const formattedDetailCache = new WeakMap<RequestDetail, Map<string, string>>();
 interface ReplayOutcome {
   requestId: string;
   selectionRevision: number;
@@ -73,9 +78,107 @@ if (import.meta.env.DEV && typeof location !== "undefined" && new URLSearchParam
   });
 }
 
+interface CachedTrafficRow {
+  sig: string;
+  traffic: Traffic;
+}
+
+let trafficRowCache = new Map<string, CachedTrafficRow>();
+let previousLiveRows: Traffic[] = [];
+let previousVisibleRows: Traffic[] = [];
+let cachedDetailedTraffic: {
+  id: string;
+  sig: string;
+  detailRef: RequestDetail;
+  traffic: Traffic;
+} | null = null;
+
+function requestSummarySignature(r: Request): string {
+  const offload = r.offloadAttempts?.length
+    ? r.offloadAttempts.map(a => `${a.ruleId ?? ""}:${a.outcome ?? ""}`).join(",")
+    : "";
+  const attempts = r.gatewayTrace?.attempts?.length
+    ? r.gatewayTrace.attempts
+        .map(a => `${a.plan}:${a.model ?? ""}:${a.status ?? ""}:${a.latencyMs ?? ""}:${a.errorKind ?? ""}`)
+        .join(",")
+    : "";
+  return [
+    r.id,
+    r.method,
+    r.url,
+    r.status,
+    r.startedAt,
+    r.durationMs,
+    r.kind,
+    r.sourceId ?? "",
+    r.gatewayRoute ?? "",
+    r.gatewayPlan ?? "",
+    r.gatewayModel ?? "",
+    r.gatewayTrace?.routeId ?? "",
+    r.gatewayTrace?.chosenPlan ?? "",
+    r.gatewayTrace?.chosenModel ?? "",
+    offload,
+    attempts,
+  ].join("\u001f");
+}
+
+function buildLiveRows(items: readonly Request[]): Traffic[] {
+  const nextCache = new Map<string, CachedTrafficRow>();
+  const ordered: Traffic[] = [];
+  // Iterate from newest to oldest so ties preserve reverse chronological ASC order.
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const req = items[i];
+    if (nextCache.has(req.id)) continue;
+    const sig = requestSummarySignature(req);
+    const cached = trafficRowCache.get(req.id);
+    const traffic = cached && cached.sig === sig ? cached.traffic : trafficFromRequest(req);
+    nextCache.set(req.id, { sig, traffic });
+    ordered.push(traffic);
+  }
+  trafficRowCache = nextCache;
+
+  ordered.sort((a, b) => {
+    const aTime = a.timestamp;
+    const bTime = b.timestamp;
+    const aValid = aTime !== undefined && Number.isFinite(aTime);
+    const bValid = bTime !== undefined && Number.isFinite(bTime);
+    if (aValid && bValid && bTime !== aTime) return bTime - aTime;
+    return 0;
+  });
+
+  if (
+    ordered.length === previousLiveRows.length &&
+    ordered.every((item, index) => Object.is(item, previousLiveRows[index]))
+  ) {
+    return previousLiveRows;
+  }
+  previousLiveRows = ordered;
+  return ordered;
+}
+
+function getDetailedTraffic(original: Request, detailValue: RequestDetail): Traffic {
+  const sig = requestSummarySignature(original);
+  if (
+    cachedDetailedTraffic &&
+    cachedDetailedTraffic.id === original.id &&
+    cachedDetailedTraffic.sig === sig &&
+    cachedDetailedTraffic.detailRef === detailValue
+  ) {
+    return cachedDetailedTraffic.traffic;
+  }
+  const traffic = trafficFromRequest(original, detailValue);
+  cachedDetailedTraffic = {
+    id: original.id,
+    sig,
+    detailRef: detailValue,
+    traffic,
+  };
+  return traffic;
+}
+
 const rows = derived<Traffic[]>(() => {
   if (referenceMode.value) return referenceData.value ?? [];
-  return snapshot.value.requests.map(r => trafficFromRequest(r));
+  return buildLiveRows(snapshot.value.requests);
 });
 
 export function matchesTrafficFilter(r: Traffic, filter: FilterKey, query: string): boolean {
@@ -91,14 +194,27 @@ export function matchesTrafficFilter(r: Traffic, filter: FilterKey, query: strin
 export const visibleRows = derived<Traffic[]>(() => {
   const filter = activeFilter.value;
   const query = searchQuery.value;
-  return rows.value.filter(r => matchesTrafficFilter(r, filter, query));
+  const next = rows.value.filter(r => matchesTrafficFilter(r, filter, query));
+  if (
+    next.length === previousVisibleRows.length &&
+    next.every((item, index) => Object.is(item, previousVisibleRows[index]))
+  ) {
+    return previousVisibleRows;
+  }
+  previousVisibleRows = next;
+  return next;
 });
+
+const hasVisibleRows = derived(() => visibleRows.value.length > 0);
+const isConnected = derived(() => snapshot.value.connected);
+const isConnectedOrReference = derived(() => snapshot.value.connected || isReferenceMode());
 
 export const selectedRow = derived<Traffic | undefined>(
   () => visibleRows.value.find(r => r.id === selectedRequestId.value) ?? visibleRows.value[0],
 );
 
 const selectedId = derived(() => selectedRow.value?.id ?? "");
+const selectedTime = derived(() => selectedRow.value?.time ?? "—");
 
 const visibleReplayResult = derived(() => {
   const outcome = replayOutcome.value;
@@ -135,6 +251,8 @@ function noteSelectionChange(nextId: string): boolean {
   activeSelectionId = nextId;
   selectionRevision.value += 1;
   replayOutcome.value = null;
+  inspectionOpen.value = false;
+  inspectionFullPayload.value = false;
   return true;
 }
 
@@ -264,12 +382,21 @@ export async function refreshRecording() {
   try {
     const current = await recordingState();
     if (rev !== recordingRevision || isReferenceMode()) return;
-    recordingSignal.value = current;
-    recordingErrorSignal.value = "";
+    const prev = recordingSignal.value;
+    if (!prev || prev.recording !== current.recording || prev.id !== current.id) {
+      recordingSignal.value = current;
+    }
+    if (recordingErrorSignal.value !== "") {
+      recordingErrorSignal.value = "";
+    }
   } catch {
     if (rev !== recordingRevision || isReferenceMode()) return;
-    recordingSignal.value = undefined;
-    recordingErrorSignal.value = "Recording state unavailable";
+    if (recordingSignal.value !== undefined) {
+      recordingSignal.value = undefined;
+    }
+    if (recordingErrorSignal.value !== "Recording state unavailable") {
+      recordingErrorSignal.value = "Recording state unavailable";
+    }
   }
 }
 
@@ -307,6 +434,9 @@ export function resetWorkbenchState() {
   selectedRequestId.value = "";
   searchOpenSignal.value = false;
   askOpenSignal.value = false;
+  inspectionOpen.value = false;
+  inspectionTab.value = "Overview";
+  inspectionFullPayload.value = false;
   recordingSignal.value = undefined;
   referenceRecordingSignal.value = true;
   recordingBusy.value = false;
@@ -318,6 +448,13 @@ export function resetWorkbenchState() {
   pendingReplayOps.value = new Map();
   referenceMode.value = false;
   referenceData.value = undefined;
+  trafficRowCache = new Map();
+  previousLiveRows = [];
+  previousVisibleRows = [];
+  cachedDetailedTraffic = null;
+  previousRailTicks = [];
+  previousRailItems = [];
+  previousRailItemMap = new Map();
   detailRevision += 1;
   recordingRevision += 1;
   resetCopy();
@@ -432,10 +569,52 @@ function parseClockMs(r: Traffic): number {
   return (h * 3600 + m * 60 + s) * 1000;
 }
 
-function Rail({ items, selected }: { items: Traffic[]; selected?: Traffic }) {
-  const times = items.map(parseClockMs).filter(Number.isFinite);
-  const end = times.length ? Math.ceil(Math.max(...times) / 30_000) * 30_000 : 0;
-  const start = Math.min(end - 240_000, ...times);
+interface RailItem {
+  readonly id: string;
+  readonly left: string;
+  readonly tone: string;
+  readonly time: string;
+  readonly client: string;
+  readonly path: string;
+  readonly finalCode: number;
+  readonly proxy: boolean;
+  readonly gateway: boolean;
+}
+
+const RAIL_RATIOS = [0.125, 0.375, 0.625, 0.875] as const;
+let previousRailTicks: readonly string[] = [];
+let previousRailItems: readonly RailItem[] = [];
+let previousRailItemMap = new Map<string, RailItem>();
+
+function sameRailItem(a: RailItem, b: RailItem): boolean {
+  return (
+    a.id === b.id &&
+    a.left === b.left &&
+    a.tone === b.tone &&
+    a.time === b.time &&
+    a.client === b.client &&
+    a.path === b.path &&
+    a.finalCode === b.finalCode &&
+    a.proxy === b.proxy &&
+    a.gateway === b.gateway
+  );
+}
+
+const railModel = derived(() => {
+  const source = visibleRows.value;
+  const timed: { row: Traffic; ms: number }[] = [];
+  let maxMs = Number.NEGATIVE_INFINITY;
+  let minMs = Number.POSITIVE_INFINITY;
+  for (const row of source) {
+    const ms = parseClockMs(row);
+    if (!Number.isFinite(ms)) continue;
+    timed.push({ row, ms });
+    if (ms > maxMs) maxMs = ms;
+    if (ms < minMs) minMs = ms;
+  }
+
+  const end = timed.length ? Math.ceil(maxMs / 30_000) * 30_000 : 0;
+  const start = timed.length ? Math.min(end - 240_000, minMs) : end - 240_000;
   const span = Math.max(end - start, 1);
   const formatTick = (t: number) =>
     new Date(t).toLocaleTimeString("en-GB", {
@@ -444,12 +623,88 @@ function Rail({ items, selected }: { items: Traffic[]; selected?: Traffic }) {
       ...(end < 86_400_000 ? { timeZone: "UTC" } : {}),
     });
 
+  const nextTicks = RAIL_RATIOS.map(ratio => (timed.length ? formatTick(start + span * ratio) : "—"));
+  const ticks =
+    nextTicks.length === previousRailTicks.length &&
+    nextTicks.every((t, i) => t === previousRailTicks[i])
+      ? previousRailTicks
+      : (previousRailTicks = nextTicks);
+
+  const nextItemMap = new Map<string, RailItem>();
+  const nextItems: RailItem[] = [];
+  for (const { row, ms } of timed) {
+    const candidate: RailItem = {
+      id: row.id,
+      left: `${((ms - start) / span) * 100}%`,
+      tone: row.tone,
+      time: row.time,
+      client: row.client,
+      path: row.path,
+      finalCode: row.finalCode,
+      proxy: row.proxy,
+      gateway: row.gateway,
+    };
+    const prev = previousRailItemMap.get(row.id);
+    const stable = prev && sameRailItem(prev, candidate) ? prev : candidate;
+    nextItemMap.set(row.id, stable);
+    nextItems.push(stable);
+  }
+  previousRailItemMap = nextItemMap;
+
+  const items =
+    nextItems.length === previousRailItems.length &&
+    nextItems.every((item, i) => Object.is(item, previousRailItems[i]))
+      ? previousRailItems
+      : (previousRailItems = nextItems);
+
+  return { ticks, items };
+});
+
+const railTicks = derived(() => railModel.value.ticks);
+const railItems = derived(() => railModel.value.items);
+
+function RailImpulse({ item }: { item: ReadableSignal<RailItem> }) {
+  const id = item.value.id;
+  const isSelected = derived(() => selectedId.value === id);
+  const lanes = derived(() => {
+    const current = item.value;
+    return `${current.proxy ? "1" : "0"}${current.gateway ? "1" : "0"}`;
+  });
+
+  return (
+    <button
+      type="button"
+      class={mapSignal(item, current => (current.tone === "error" ? "impulse error" : "impulse"))}
+      style={{ left: mapSignal(item, current => current.left) }}
+      title={mapSignal(item, current => `${current.time} · ${current.client} · ${current.finalCode}`)}
+      aria-label={mapSignal(item, current => `${current.time} ${current.client} ${current.path}`)}
+      aria-pressed={mapSignal(isSelected, ariaBool)}
+      onClick={() => {
+        void selectRequest(id);
+        requestAnimationFrame(() => {
+          const row = document.querySelector<HTMLElement>(".traffic-row.is-selected");
+          row?.focus({ preventScroll: true });
+          row?.scrollIntoView({ block: "nearest" });
+        });
+      }}
+    >
+      {mapSignal(lanes, flags => (
+        <>
+          {flags[0] === "1" && <i />}
+          {flags[1] === "1" && <i class="g" />}
+        </>
+      ))}
+    </button>
+  );
+}
+
+function Rail() {
   return (
     <div class="ruler" aria-label="Request timeline">
       <div class="lane-names">
         <span>Selected</span>
         <span class="mono" id="cb-time">
-          {selected?.time ?? "—"}
+          {selectedTime}
         </span>
         <span>Proxy</span>
         <small>:23880</small>
@@ -458,34 +713,10 @@ function Rail({ items, selected }: { items: Traffic[]; selected?: Traffic }) {
       </div>
       <div class="scale">
         <div class="ticks">
-          {[0.125, 0.375, 0.625, 0.875].map(ratio => (
-            <span>{times.length ? formatTick(start + span * ratio) : "—"}</span>
-          ))}
+          {mapSignal(railTicks, ticks => ticks.map(tick => <span>{tick}</span>))}
         </div>
         <div id="cb-events">
-          {items
-            .filter(r => Number.isFinite(parseClockMs(r)))
-            .map(r => (
-              <button
-                type="button"
-                class={r.tone === "error" ? "impulse error" : "impulse"}
-                style={{ left: `${((parseClockMs(r) - start) / span) * 100}%` }}
-                title={`${r.time} · ${r.client} · ${r.finalCode}`}
-                aria-label={`${r.time} ${r.client} ${r.path}`}
-                aria-pressed={ariaBool(r.id === selected?.id)}
-                onClick={() => {
-                  void selectRequest(r.id);
-                  requestAnimationFrame(() => {
-                    const row = document.querySelector<HTMLElement>(".traffic-row.is-selected");
-                    row?.focus({ preventScroll: true });
-                    row?.scrollIntoView({ block: "nearest" });
-                  });
-                }}
-              >
-                {r.proxy && <i />}
-                {r.gateway && <i class="g" />}
-              </button>
-            ))}
+          {keyed(railItems, item => item.id, item => <RailImpulse item={item} />)}
         </div>
       </div>
     </div>
@@ -536,273 +767,406 @@ export function buildTimelineNodes(r: Traffic): TimelineNode[] {
   return nodes;
 }
 
-function Inspector({ r }: { r: Traffic }) {
+function formatInspectionPayload(value: RequestDetail, tab: string): string {
+  let perDetail = formattedDetailCache.get(value);
+  if (!perDetail) {
+    perDetail = new Map();
+    formattedDetailCache.set(value, perDetail);
+  }
+  const cached = perDetail.get(tab);
+  if (cached !== undefined) return cached;
+
+  const payload =
+    tab === "Headers"
+      ? {
+          request: value.request.requestHeaders,
+          response: value.request.responseHeaders,
+          headers: value.headers,
+        }
+      : tab === "Body"
+        ? { request: value.body, response: value.responseBody }
+        : tab === "Gateway trace"
+          ? value.request.gateway
+          : value.request;
+  const formatted = JSON.stringify(payload, null, 2) ?? "Unavailable";
+  perDetail.set(tab, formatted);
+  return formatted;
+}
+
+function InspectorHead({ r }: { r: Traffic }) {
+  return (
+    <div class="detail-head">
+      <div class="detail-heading">
+        <h2 class="detail-title" id="pearl-detail-title">
+          {r.method} {r.path}
+        </h2>
+        <div class="detail-meta">
+          <code id="pearl-detail-id">{r.id}</code>
+          <span class="meta-sep" aria-hidden="true">
+            ·
+          </span>
+          <span id="pearl-detail-client">{r.client}</span>
+          <span class="meta-sep" aria-hidden="true">
+            ·
+          </span>
+          <span id="pearl-detail-time" class="mono">
+            {r.time}
+          </span>
+        </div>
+      </div>
+      <div class={`detail-verdict ${r.tone === "error" ? "is-error" : "is-good"}`} id="pearl-detail-verdict">
+        <span class="verdict-dot" aria-hidden="true" />
+        <span id="pearl-detail-verdict-text">{r.verdict}</span>
+        <span class="verdict-code" id="pearl-detail-code">
+          {r.finalCode || "—"}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function InspectorOverview({ r }: { r: Traffic }) {
   const nodes = buildTimelineNodes(r);
   const attemptsLabel = `${r.hops.length} ${r.hops.length === 1 ? "attempt" : "attempts"}`;
   const waterfallAria = r.hops.length
     ? `${r.hops.map(h => `${h.name} ${h.code ?? ""} took ${duration(h.ms)}`).join(", then ")}. Total ${seconds(r.totalMs)}.`
     : `Total ${seconds(r.totalMs)}.`;
+
+  return (
+    <>
+      <section class="hero" aria-label="Latency summary">
+        <div class="hero-total">
+          <div class="section-label">Total latency</div>
+          <div class="hero-readout">
+            <span class="hero-value" id="pearl-hero-value">
+              {(r.totalMs / 1000).toFixed(2)}
+            </span>
+            <span class="hero-unit">s</span>
+          </div>
+          <div class="hero-note" id="pearl-hero-note">
+            {r.heroNote}
+          </div>
+        </div>
+
+        <figure class="waterfall" id="pearl-waterfall" aria-label="Timing waterfall">
+          <figcaption class="wf-head">
+            <span class="section-label">Timing waterfall</span>
+            <span class="wf-total" id="pearl-wf-total">
+              {`0 → ${seconds(r.totalMs)}`}
+            </span>
+          </figcaption>
+          <div class="wf-track" id="pearl-wf-track" role="img" aria-label={waterfallAria}>
+            {r.hops
+              .filter(h => h.ms !== undefined)
+              .map(h => (
+                <span class={`wf-seg ${h.ok ? "is-ok" : "is-fail"}`} style={{ flex: `${h.ms} 1 0` }} />
+              ))}
+          </div>
+          <div class="wf-axis" aria-hidden="true">
+            <span>0 ms</span>
+            <span>{seconds(r.totalMs)}</span>
+          </div>
+          <div class="wf-legend" id="pearl-wf-legend">
+            {r.hops.length ? (
+              r.hops.map(h => (
+                <span class="wf-key">
+                  <span class={`wf-swatch ${h.ok ? "is-ok" : "is-fail"}`} aria-hidden="true" />
+                  <span class="wf-key-name">
+                    {[h.name, h.code].filter(Boolean).join(" ")}
+                  </span>
+                  <span class="wf-key-ms">{duration(h.ms)}</span>
+                </span>
+              ))
+            ) : (
+              <span class="section-meta">No attempt timing reported</span>
+            )}
+          </div>
+        </figure>
+      </section>
+
+      <section class="timeline-section" aria-labelledby="pearl-timeline-label">
+        <div class="section-head">
+          <h3 class="section-label" id="pearl-timeline-label">
+            Execution timeline
+          </h3>
+          <span class="section-meta" id="pearl-timeline-meta">
+            {nodes.length} nodes · {attemptsLabel}
+          </span>
+        </div>
+        <ol class="timeline" id="pearl-timeline">
+          {nodes.map(node => (
+            <li class={`tl-node is-${node.kind}`}>
+              <span class="tl-mark" aria-hidden="true" />
+              <span class="tl-name">{node.name}</span>
+              <span class="tl-detail" title={node.detail}>
+                {node.detail}
+              </span>
+              {node.meta ? <span class="tl-meta">{node.meta}</span> : null}
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section class="evidence-section" aria-labelledby="pearl-evidence-label">
+        <div class="section-head">
+          <h3 class="section-label" id="pearl-evidence-label">
+            Evidence
+          </h3>
+          {r.evidenceMeta ? <span class="section-meta">{r.evidenceMeta}</span> : null}
+        </div>
+        <dl class="evidence" id="pearl-evidence">
+          <div class="ev-row">
+            <dt>Summary</dt>
+            <dd>{r.summary}</dd>
+          </div>
+          <div class={`ev-row${r.error ? " is-error-row" : ""}`}>
+            <dt>Error</dt>
+            <dd class={r.error ? "ev-error" : "ev-none"}>{r.error ?? r.noErrorText ?? "No error reported"}</dd>
+          </div>
+          <div class="ev-row">
+            <dt>Metadata</dt>
+            <dd>
+              <div class="ev-headers">
+                {r.headers.map(header => (
+                  <span class="ev-pair">
+                    <span class="ev-key">{header.k}</span>
+                    <span class="ev-colon">:</span>
+                    <span class="ev-val">{header.v}</span>
+                  </span>
+                ))}
+              </div>
+            </dd>
+          </div>
+        </dl>
+      </section>
+    </>
+  );
+}
+
+function CapturedDetail({ requestId }: { requestId: string }) {
+  const replayDisabled = derived(() => !isConnected.value || pendingReplayOps.value.has(requestId));
+  const detailForRequest = derived(() => {
+    const d = detail.value;
+    return d.id === requestId ? d : undefined;
+  });
+  const openBodyState = derived(() => {
+    if (!inspectionOpen.value) return { open: false as const };
+    const d = detailForRequest.value;
+    if (!d) return { open: true as const, kind: "unavailable" as const };
+    if (d.error) return { open: true as const, kind: "error" as const, error: d.error };
+    if (!d.value) return { open: true as const, kind: "unavailable" as const };
+    const tab = inspectionTab.value;
+    const fullText = formatInspectionPayload(d.value, tab);
+    const showFull = inspectionFullPayload.value || fullText.length <= MAX_INSPECTION_PREVIEW_CHARS;
+    return {
+      open: true as const,
+      kind: "payload" as const,
+      text: showFull ? fullText : `${fullText.slice(0, MAX_INSPECTION_PREVIEW_CHARS)}\n… (truncated)`,
+      truncated: !showFull,
+      totalChars: fullText.length,
+    };
+  });
+
+  return (
+    <details
+      class="inspection"
+      open={inspectionOpen}
+      onToggle={(e: Event) => {
+        const isOpen = (e.currentTarget as HTMLDetailsElement).open;
+        if (inspectionOpen.value !== isOpen) {
+          inspectionOpen.value = isOpen;
+        }
+        if (isOpen && !selectedRequestId.value) {
+          selectedRequestId.value = requestId;
+        }
+      }}
+    >
+      <summary>Captured request detail</summary>
+      <div class="tabs">
+        {["Overview", "Headers", "Body", "Gateway trace"].map(tab => (
+          <button
+            type="button"
+            aria-pressed={mapSignal(inspectionTab, current => ariaBool(current === tab))}
+            onClick={() => {
+              if (inspectionTab.value !== tab) {
+                inspectionFullPayload.value = false;
+                inspectionTab.value = tab;
+              }
+            }}
+          >
+            {tab}
+          </button>
+        ))}
+      </div>
+      {mapSignal(openBodyState, state => {
+        if (!state.open) return null;
+        if (state.kind === "error") return <p>{state.error}</p>;
+        if (state.kind === "unavailable") return <p>Details unavailable</p>;
+        return (
+          <>
+            <pre>{state.text}</pre>
+            {state.truncated && (
+              <button
+                type="button"
+                class="inspection-expand"
+                onClick={() => {
+                  inspectionFullPayload.value = true;
+                }}
+              >
+                {`Show full payload (${Math.round(state.totalChars / 1024)} KB)`}
+              </button>
+            )}
+          </>
+        );
+      })}
+      {mapSignal(replayDisabled, disabled => (
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => replaySelectedRequest(requestId)}
+        >
+          <Icon name="replay" /> Replay
+        </button>
+      ))}
+      <p role="status">
+        {mapSignal(visibleReplayResult, text => (requestId === selectedId.value ? text : ""))}
+      </p>
+    </details>
+  );
+}
+
+function InspectorAsk({ r }: { r: Traffic }) {
+  return (
+    <>
+      {mapSignal(askOpenSignal, open => (
+        <section class={open ? "ask is-open" : "ask"} id="pearl-ask" aria-label="Investigation draft">
+          <button
+            type="button"
+            class="ask-toggle"
+            id="pearl-ask-toggle"
+            aria-expanded={ariaBool(open)}
+            aria-controls="pearl-ask-panel"
+            onClick={() => {
+              const next = !askOpenSignal.value;
+              askOpenSignal.value = next;
+              if (next && typeof requestAnimationFrame === "function" && typeof document !== "undefined") {
+                requestAnimationFrame(() => {
+                  document.getElementById("pearl-ask")?.scrollIntoView({ block: "nearest" });
+                });
+              }
+            }}
+          >
+            <Icon name="terminal" />
+            <span class="ask-title">Ask agent</span>
+            <span class="ask-hint">Draft a read-only investigation</span>
+            <Icon name="chevron" class="ask-chev" />
+          </button>
+          {open && (
+            <div class="ask-panel" id="pearl-ask-panel">
+              <div class="ask-panel-head">
+                <span class="ask-panel-label">Investigation draft</span>
+                {mapSignal(copyState, state => (
+                  <button
+                    type="button"
+                    class={`copy-btn${state === "copied" ? " is-copied" : state === "fallback" ? " is-fallback" : ""}`}
+                    id="pearl-copy-btn"
+                    onClick={() => void handleCopyDraft(r)}
+                  >
+                    <Icon name="copy" class="copy-ico" />
+                    <Icon name="check" class="check-ico" />
+                    <span id="pearl-copy-label">
+                      {state === "copied" ? "Copied" : state === "fallback" ? "Selected" : "Copy"}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <p class="ask-draft" id="pearl-ask-draft">
+                {buildInvestigationDraft(r)}
+              </p>
+              {mapSignal(copyState, state => (
+                <div
+                  class={`copy-status${state === "fallback" ? " is-error" : ""}`}
+                  id="pearl-copy-status"
+                  role="status"
+                  aria-live="polite"
+                >
+                  {copyStatus}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ))}
+    </>
+  );
+}
+
+function Inspector({ requestId }: { requestId: string }) {
   const showCapturedDetail = !isReferenceMode();
+  const activeTraffic = derived<Traffic | undefined>(() => {
+    const row = visibleRows.value.find(item => item.id === requestId);
+    if (!row) return undefined;
+    if (isReferenceMode()) return row;
+    const d = detail.value;
+    if (d.id !== requestId || !d.value) return row;
+    const original = snapshot.value.requests.find(item => item.id === requestId);
+    if (!original) return row;
+    return getDetailedTraffic(original, d.value);
+  });
 
   return (
     <main class="detail-pane" aria-labelledby="pearl-detail-title">
-      <div class="detail-head">
-        <div class="detail-heading">
-          <h2 class="detail-title" id="pearl-detail-title">
-            {r.method} {r.path}
-          </h2>
-          <div class="detail-meta">
-            <code id="pearl-detail-id">{r.id}</code>
-            <span class="meta-sep" aria-hidden="true">
-              ·
-            </span>
-            <span id="pearl-detail-client">{r.client}</span>
-            <span class="meta-sep" aria-hidden="true">
-              ·
-            </span>
-            <span id="pearl-detail-time" class="mono">
-              {r.time}
-            </span>
-          </div>
-        </div>
-        <div class={`detail-verdict ${r.tone === "error" ? "is-error" : "is-good"}`} id="pearl-detail-verdict">
-          <span class="verdict-dot" aria-hidden="true" />
-          <span id="pearl-detail-verdict-text">{r.verdict}</span>
-          <span class="verdict-code" id="pearl-detail-code">
-            {r.finalCode || "—"}
-          </span>
-        </div>
-      </div>
-
+      {mapSignal(activeTraffic, r => (r ? <InspectorHead r={r} /> : null))}
       <div class="detail-body" id="pearl-detail-body">
-        <section class="hero" aria-label="Latency summary">
-          <div class="hero-total">
-            <div class="section-label">Total latency</div>
-            <div class="hero-readout">
-              <span class="hero-value" id="pearl-hero-value">
-                {(r.totalMs / 1000).toFixed(2)}
-              </span>
-              <span class="hero-unit">s</span>
-            </div>
-            <div class="hero-note" id="pearl-hero-note">
-              {r.heroNote}
-            </div>
-          </div>
-
-          <figure class="waterfall" id="pearl-waterfall" aria-label="Timing waterfall">
-            <figcaption class="wf-head">
-              <span class="section-label">Timing waterfall</span>
-              <span class="wf-total" id="pearl-wf-total">
-                {`0 → ${seconds(r.totalMs)}`}
-              </span>
-            </figcaption>
-            <div class="wf-track" id="pearl-wf-track" role="img" aria-label={waterfallAria}>
-              {r.hops
-                .filter(h => h.ms !== undefined)
-                .map(h => (
-                  <span class={`wf-seg ${h.ok ? "is-ok" : "is-fail"}`} style={{ flex: `${h.ms} 1 0` }} />
-                ))}
-            </div>
-            <div class="wf-axis" aria-hidden="true">
-              <span>0 ms</span>
-              <span>{seconds(r.totalMs)}</span>
-            </div>
-            <div class="wf-legend" id="pearl-wf-legend">
-              {r.hops.length ? (
-                r.hops.map(h => (
-                  <span class="wf-key">
-                    <span class={`wf-swatch ${h.ok ? "is-ok" : "is-fail"}`} aria-hidden="true" />
-                    <span class="wf-key-name">
-                      {[h.name, h.code].filter(Boolean).join(" ")}
-                    </span>
-                    <span class="wf-key-ms">{duration(h.ms)}</span>
-                  </span>
-                ))
-              ) : (
-                <span class="section-meta">No attempt timing reported</span>
-              )}
-            </div>
-          </figure>
-        </section>
-
-        <section class="timeline-section" aria-labelledby="pearl-timeline-label">
-          <div class="section-head">
-            <h3 class="section-label" id="pearl-timeline-label">
-              Execution timeline
-            </h3>
-            <span class="section-meta" id="pearl-timeline-meta">
-              {nodes.length} nodes · {attemptsLabel}
-            </span>
-          </div>
-          <ol class="timeline" id="pearl-timeline">
-            {nodes.map(node => (
-              <li class={`tl-node is-${node.kind}`}>
-                <span class="tl-mark" aria-hidden="true" />
-                <span class="tl-name">{node.name}</span>
-                <span class="tl-detail" title={node.detail}>
-                  {node.detail}
-                </span>
-                {node.meta ? <span class="tl-meta">{node.meta}</span> : null}
-              </li>
-            ))}
-          </ol>
-        </section>
-
-        <section class="evidence-section" aria-labelledby="pearl-evidence-label">
-          <div class="section-head">
-            <h3 class="section-label" id="pearl-evidence-label">
-              Evidence
-            </h3>
-            {r.evidenceMeta ? <span class="section-meta">{r.evidenceMeta}</span> : null}
-          </div>
-          <dl class="evidence" id="pearl-evidence">
-            <div class="ev-row">
-              <dt>Summary</dt>
-              <dd>{r.summary}</dd>
-            </div>
-            <div class={`ev-row${r.error ? " is-error-row" : ""}`}>
-              <dt>Error</dt>
-              <dd class={r.error ? "ev-error" : "ev-none"}>{r.error ?? r.noErrorText ?? "No error reported"}</dd>
-            </div>
-            <div class="ev-row">
-              <dt>Metadata</dt>
-              <dd>
-                <div class="ev-headers">
-                  {r.headers.map(header => (
-                    <span class="ev-pair">
-                      <span class="ev-key">{header.k}</span>
-                      <span class="ev-colon">:</span>
-                      <span class="ev-val">{header.v}</span>
-                    </span>
-                  ))}
-                </div>
-              </dd>
-            </div>
-          </dl>
-        </section>
-
-        {showCapturedDetail &&
-          mapSignal(detail, d =>
-            d.id === r.id ? (
-              <details class="inspection">
-                <summary>Captured request detail</summary>
-                <div class="tabs">
-                  {["Overview", "Headers", "Body", "Gateway trace"].map(tab => (
-                    <button
-                      type="button"
-                      aria-pressed={mapSignal(inspectionTab, current => ariaBool(current === tab))}
-                      onClick={() => {
-                        inspectionTab.value = tab;
-                      }}
-                    >
-                      {tab}
-                    </button>
-                  ))}
-                </div>
-                {d.error ? (
-                  <p>{d.error}</p>
-                ) : d.value ? (
-                  mapSignal(inspectionTab, tab => (
-                    <pre>
-                      {JSON.stringify(
-                        tab === "Headers"
-                          ? {
-                              request: d.value?.request.requestHeaders,
-                              response: d.value?.request.responseHeaders,
-                              headers: d.value?.headers,
-                            }
-                          : tab === "Body"
-                            ? { request: d.value?.body, response: d.value?.responseBody }
-                            : tab === "Gateway trace"
-                              ? d.value?.request.gateway
-                              : d.value?.request,
-                        null,
-                        2,
-                      ) ?? "Unavailable"}
-                    </pre>
-                  ))
-                ) : (
-                  <p>Details unavailable</p>
-                )}
-                {mapSignal(snapshot, s =>
-                  mapSignal(pendingReplayOps, pending => (
-                    <button
-                      type="button"
-                      disabled={!s.connected || pending.has(r.id)}
-                      onClick={() => replaySelectedRequest(r.id)}
-                    >
-                      <Icon name="replay" /> Replay
-                    </button>
-                  )),
-                )}
-                <p role="status">
-                  {mapSignal(visibleReplayResult, text => (r.id === selectedId.value ? text : ""))}
-                </p>
-              </details>
-            ) : null,
-          )}
-
-        {mapSignal(askOpenSignal, open => (
-          <section class={open ? "ask is-open" : "ask"} id="pearl-ask" aria-label="Investigation draft">
-            <button
-              type="button"
-              class="ask-toggle"
-              id="pearl-ask-toggle"
-              aria-expanded={ariaBool(open)}
-              aria-controls="pearl-ask-panel"
-              onClick={() => {
-                const next = !askOpenSignal.value;
-                askOpenSignal.value = next;
-                if (next && typeof requestAnimationFrame === "function" && typeof document !== "undefined") {
-                  requestAnimationFrame(() => {
-                    document.getElementById("pearl-ask")?.scrollIntoView({ block: "nearest" });
-                  });
-                }
-              }}
-            >
-              <Icon name="terminal" />
-              <span class="ask-title">Ask agent</span>
-              <span class="ask-hint">Draft a read-only investigation</span>
-              <Icon name="chevron" class="ask-chev" />
-            </button>
-            {open && (
-              <div class="ask-panel" id="pearl-ask-panel">
-                <div class="ask-panel-head">
-                  <span class="ask-panel-label">Investigation draft</span>
-                  {mapSignal(copyState, state => (
-                    <button
-                      type="button"
-                      class={`copy-btn${state === "copied" ? " is-copied" : state === "fallback" ? " is-fallback" : ""}`}
-                      id="pearl-copy-btn"
-                      onClick={() => void handleCopyDraft(r)}
-                    >
-                      <Icon name="copy" class="copy-ico" />
-                      <Icon name="check" class="check-ico" />
-                      <span id="pearl-copy-label">
-                        {state === "copied" ? "Copied" : state === "fallback" ? "Selected" : "Copy"}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                <p class="ask-draft" id="pearl-ask-draft">
-                  {buildInvestigationDraft(r)}
-                </p>
-                {mapSignal(copyState, state => (
-                  <div
-                    class={`copy-status${state === "fallback" ? " is-error" : ""}`}
-                    id="pearl-copy-status"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    {copyStatus}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        ))}
+        {mapSignal(activeTraffic, r => (r ? <InspectorOverview r={r} /> : null))}
+        {showCapturedDetail && <CapturedDetail requestId={requestId} />}
+        {mapSignal(activeTraffic, r => (r ? <InspectorAsk r={r} /> : null))}
       </div>
     </main>
+  );
+}
+
+function TrafficRow({ row }: { row: ReadableSignal<Traffic> }) {
+  const id = row.value.id;
+  const isSelected = derived(() => selectedId.value === id);
+  const iconName = derived(() => row.value.icon);
+
+  return (
+    <button
+      type="button"
+      class={mapSignal(isSelected, sel => `traffic-row${sel ? " is-selected" : ""}`)}
+      role="option"
+      data-id={id}
+      aria-selected={mapSignal(isSelected, ariaBool)}
+      tabIndex={mapSignal(isSelected, sel => (sel ? 0 : -1))}
+      onClick={(e: MouseEvent) => {
+        (e.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
+        void selectRequest(id);
+      }}
+    >
+      <span class="row-icon" aria-hidden="true">
+        {mapSignal(iconName, name => <Icon name={name} />)}
+      </span>
+      <span class="row-copy">
+        <span class="row-title">
+          <span class="row-method">{mapSignal(row, r => r.method)}</span>
+          {mapSignal(row, r => r.path)}
+        </span>
+        <span class="row-sub">
+          {mapSignal(row, r => r.client)}
+          <span class="row-sep">·</span>
+          {mapSignal(row, r => sourceLabel(r))}
+        </span>
+      </span>
+      <span class="row-result">
+        <span class="row-latency">{mapSignal(row, r => seconds(r.totalMs))}</span>
+        <span class={mapSignal(row, r => `row-state ${r.tone === "error" ? "is-error" : "is-ok"}`)}>
+          <span class="state-dot" aria-hidden="true" />
+          {mapSignal(row, r => r.verdict)}
+          <span class="state-code">{mapSignal(row, r => r.finalCode || "—")}</span>
+        </span>
+      </span>
+    </button>
   );
 }
 
@@ -811,9 +1175,7 @@ export function RequestsView() {
 
   return (
     <>
-      {mapSignal(visibleRows, shown =>
-        mapSignal(selectedRow, r => <Rail items={shown} selected={r} />),
-      )}
+      <Rail />
       <div class="app">
         <section class="traffic-pane" aria-label="Traffic requests pane">
           <nav class="source-nav" aria-label="Traffic source">
@@ -881,51 +1243,13 @@ export function RequestsView() {
               handleListKeyDown(e);
             }}
           >
-            {mapSignal(visibleRows, shown =>
-              shown.length ? (
-                shown.map(r => (
-                  <button
-                    type="button"
-                    class={mapSignal(selectedId, id => `traffic-row${r.id === id ? " is-selected" : ""}`)}
-                    role="option"
-                    data-id={r.id}
-                    aria-selected={mapSignal(selectedId, id => ariaBool(r.id === id))}
-                    tabIndex={mapSignal(selectedId, id => (r.id === id ? 0 : -1))}
-                    onClick={(e: MouseEvent) => {
-                      (e.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
-                      void selectRequest(r.id);
-                    }}
-                  >
-                    <span class="row-icon" aria-hidden="true">
-                      <Icon name={r.icon} />
-                    </span>
-                    <span class="row-copy">
-                      <span class="row-title">
-                        <span class="row-method">{r.method}</span>
-                        {r.path}
-                      </span>
-                      <span class="row-sub">
-                        {r.client}
-                        <span class="row-sep">·</span>
-                        {sourceLabel(r)}
-                      </span>
-                    </span>
-                    <span class="row-result">
-                      <span class="row-latency">{seconds(r.totalMs)}</span>
-                      <span class={`row-state ${r.tone === "error" ? "is-error" : "is-ok"}`}>
-                        <span class="state-dot" aria-hidden="true" />
-                        {r.verdict}
-                        <span class="state-code">{r.finalCode || "—"}</span>
-                      </span>
-                    </span>
-                  </button>
-                ))
+            {mapSignal(hasVisibleRows, hasRows =>
+              hasRows ? (
+                keyed(visibleRows, r => r.id, row => <TrafficRow row={row} />)
               ) : (
                 <p class="empty">
-                  {mapSignal(snapshot, s =>
-                    s.connected || isReferenceMode()
-                      ? "No matching requests"
-                      : "Offline · no captured requests",
+                  {mapSignal(isConnectedOrReference, ready =>
+                    ready ? "No matching requests" : "Offline · no captured requests",
                   )}
                 </p>
               ),
@@ -948,16 +1272,9 @@ export function RequestsView() {
           </div>
         </section>
 
-        {mapSignal(selectedRow, r =>
-          r ? (
-            mapSignal(detail, d => {
-              const original = isReferenceMode()
-                ? undefined
-                : snapshot.value.requests.find(item => item.id === r.id);
-              const active =
-                original && d.id === r.id && d.value ? trafficFromRequest(original, d.value) : r;
-              return <Inspector r={active} />;
-            })
+        {mapSignal(selectedId, id =>
+          id ? (
+            <Inspector requestId={id} />
           ) : (
             <main class="detail-pane">
               <p class="empty">Select a request to inspect it.</p>
