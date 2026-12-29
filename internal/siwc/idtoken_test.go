@@ -195,6 +195,30 @@ func TestVerifiedSessionAndExchangeRefresh(t *testing.T) {
 			t.Fatal("accepted unusable session")
 		}
 	}
+
+	// Stored ID token with elapsed exp remains valid for VerifiedStoredIDToken
+	// and VerifiedSession after a refresh that omits id_token, while strict
+	// VerifyIDToken still rejects it.
+	expiredClaims := validClaims(base)
+	expiredClaims["exp"] = time.Now().Add(-time.Hour).Unix()
+	expiredIDToken := signedToken(t, "ES256", "key", private, expiredClaims)
+	if _, err := c.VerifyIDToken(context.Background(), d, expiredIDToken, "client", ""); err == nil {
+		t.Fatal("strict VerifyIDToken accepted expired token")
+	}
+	if id, err := c.VerifyStoredIDToken(context.Background(), d, expiredIDToken, "client"); err != nil || id.Subject != "subject" {
+		t.Fatalf("VerifyStoredIDToken rejected signed expired token: %v", err)
+	}
+	returnedID = ""
+	expiredOld := tokens
+	expiredOld.IDToken = expiredIDToken
+	expiredOld.ExpiresAt = time.Now().Add(-time.Hour)
+	refreshedNoID, err := c.Refresh(context.Background(), d, expiredOld)
+	if err != nil {
+		t.Fatalf("Refresh omitting id_token failed: %v", err)
+	}
+	if _, err := c.VerifiedSession(context.Background(), d, refreshedNoID); err != nil {
+		t.Fatalf("VerifiedSession rejected refreshed session with carried-over expired id_token: %v", err)
+	}
 }
 
 func TestDiscoveryRevalidatedAndResponseBounded(t *testing.T) {

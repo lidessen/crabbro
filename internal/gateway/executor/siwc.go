@@ -66,7 +66,9 @@ func (e *Executor) refreshSIWCSession(ctx context.Context, d siwc.Discovery, sto
 	}
 
 	// Bind the refreshed credentials to the account in the stored session.
-	identity, err := e.SIWCClient.VerifyIDToken(ctx, d, tokens.IDToken, tokens.ClientID, "")
+	// Stored ID tokens typically share the access token's 1h expiry, so verify
+	// cryptographic signature and claims while allowing expiry on the old token.
+	identity, err := e.SIWCClient.VerifyStoredIDToken(ctx, d, tokens.IDToken, tokens.ClientID)
 	if err != nil || !tokens.GrantedDirect() || !strings.EqualFold(tokens.TokenType, "Bearer") {
 		return tokens, false, errors.New("SIWC verification failed")
 	}

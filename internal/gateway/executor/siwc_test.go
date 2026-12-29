@@ -60,6 +60,9 @@ func TestSIWCVerifiedExecution(t *testing.T) {
 	claims, _ := json.Marshal(map[string]any{"iss": issuer, "aud": "client", "sub": "subject", "exp": time.Now().Add(time.Hour).Unix()})
 	signed := b64(h) + "." + b64(claims)
 	idToken := signed + "." + b64(ed25519.Sign(private, []byte(signed)))
+	expiredClaims, _ := json.Marshal(map[string]any{"iss": issuer, "aud": "client", "sub": "subject", "exp": time.Now().Add(-time.Hour).Unix()})
+	expiredSigned := b64(h) + "." + b64(expiredClaims)
+	expiredIDToken := expiredSigned + "." + b64(ed25519.Sign(private, []byte(expiredSigned)))
 	old := siwc.Tokens{AccessToken: "old-access-token", RefreshToken: "old-refresh-token", IDToken: idToken, TokenType: "Bearer", Scope: siwc.DirectScope, ClientID: "client", ExpiresAt: time.Now().Add(time.Hour)}
 	for _, tc := range []struct {
 		name                                      string
@@ -75,6 +78,7 @@ func TestSIWCVerifiedExecution(t *testing.T) {
 			}
 			if tc.expired {
 				tokens.ExpiresAt = time.Now().Add(-time.Minute)
+				tokens.IDToken = expiredIDToken
 			}
 			if err := (siwc.Store{Secrets: secrets}).Save("session", tokens); err != nil {
 				t.Fatal(err)
@@ -124,10 +128,10 @@ func TestSIWCVerifiedExecution(t *testing.T) {
 					}
 				}
 				if (tc.refresh && calls == 1) || tc.reject {
-					return &http.Response{StatusCode: 401, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("old-access-token old-refresh-token new-access-token new-refresh-token " + idToken))}, nil
+					return &http.Response{StatusCode: 401, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("old-access-token old-refresh-token new-access-token new-refresh-token " + tokens.IDToken))}, nil
 				}
 				// Exercise all individual credentials, including rotated values, in output.
-				body := `data: {"type":"response.completed","response":{"id":"old-access-token old-refresh-token new-access-token new-refresh-token ` + idToken + `","object":"response","output":[]}}` + "\n\n"
+				body := `data: {"type":"response.completed","response":{"id":"old-access-token old-refresh-token new-access-token new-refresh-token ` + tokens.IDToken + `","object":"response","output":[]}}` + "\n\n"
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 			}
 			endpoint := &config.EndpointSpec{
@@ -160,7 +164,7 @@ func TestSIWCVerifiedExecution(t *testing.T) {
 				if result.committed || result.status != 401 {
 					t.Fatalf("expected rejected request: %+v", result)
 				}
-				for _, v := range append(siwc.ScrubValues(&old), "new-access-token", "new-refresh-token") {
+				for _, v := range append(siwc.ScrubValues(&tokens), "new-access-token", "new-refresh-token") {
 					if strings.Contains(string(result.errBody)+result.errMsg+fmt.Sprint(attempts), v) {
 						t.Fatal("credential leaked in error")
 					}
@@ -179,7 +183,7 @@ func TestSIWCVerifiedExecution(t *testing.T) {
 			if calls != wantCalls || refreshes != wantRefresh {
 				t.Fatalf("calls=%d refreshes=%d", calls, refreshes)
 			}
-			for _, sensitive := range siwc.ScrubValues(&old) {
+			for _, sensitive := range siwc.ScrubValues(&tokens) {
 				if strings.Contains(output.Body.String(), sensitive) {
 					t.Fatal("credential leaked")
 				}

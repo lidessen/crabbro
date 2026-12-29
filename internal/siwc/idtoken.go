@@ -39,13 +39,16 @@ func (Session) String() string   { return "[SIWC session redacted]" }
 func (Session) GoString() string { return "[SIWC session redacted]" }
 
 // VerifiedSession validates stored credentials before returning a bearer token.
-// It fails closed if the stored ID token has expired, even after a refresh that
-// did not return a replacement ID token.
+// The access token must be unexpired and carry the required direct scope; the
+// stored ID token must pass JWKS signature, issuer, audience, and subject
+// validation, allowing an expired authentication timestamp because OIDC refresh
+// responses may omit a replacement ID token (freshly returned ID tokens are
+// still checked for expiry during Exchange and Refresh).
 func (c Client) VerifiedSession(ctx context.Context, d Discovery, tokens Tokens) (Session, error) {
 	if tokens.AccessToken == "" || !strings.EqualFold(tokens.TokenType, "Bearer") || !tokens.ExpiresAt.After(time.Now()) || !tokens.GrantedDirect() {
 		return Session{}, errors.New("SIWC session is not usable")
 	}
-	identity, err := c.VerifyIDToken(ctx, d, tokens.IDToken, tokens.ClientID, "")
+	identity, err := c.VerifyStoredIDToken(ctx, d, tokens.IDToken, tokens.ClientID)
 	if err != nil {
 		return Session{}, err
 	}
@@ -189,9 +192,22 @@ func findKey(keys jwks, kid, alg string) (any, error) {
 	return match.publicKey(alg)
 }
 
-// VerifyIDToken checks the signature and OIDC claims. A nonempty expectedNonce
-// requires an exact nonce match; pass an empty nonce for refresh or stored tokens.
+// VerifyIDToken checks the signature and OIDC claims including expiry. A
+// nonempty expectedNonce requires an exact nonce match; pass an empty nonce
+// for refresh responses.
 func (c Client) VerifyIDToken(ctx context.Context, d Discovery, raw, clientID, expectedNonce string) (Identity, error) {
+	return c.verifyIDToken(ctx, d, raw, clientID, expectedNonce, false)
+}
+
+// VerifyStoredIDToken checks the JWKS signature, issuer, audience, subject,
+// and not-before claims of a previously stored ID token while allowing its exp
+// claim to have elapsed. Used when reading the bound account identity from an
+// expired session prior to refresh or after a refresh that omitted id_token.
+func (c Client) VerifyStoredIDToken(ctx context.Context, d Discovery, raw, clientID string) (Identity, error) {
+	return c.verifyIDToken(ctx, d, raw, clientID, "", true)
+}
+
+func (c Client) verifyIDToken(ctx context.Context, d Discovery, raw, clientID, expectedNonce string, allowExpired bool) (Identity, error) {
 	bad := errors.New("invalid SIWC ID token")
 	if err := c.validateDiscovery(d); err != nil {
 		return Identity{}, err
@@ -286,7 +302,7 @@ func (c Client) VerifyIDToken(ctx context.Context, d Discovery, raw, clientID, e
 		return Identity{}, bad
 	}
 	now := time.Now()
-	if !now.Before(time.Unix(*claims.Expiry, 0).Add(tokenClockSkew)) || (claims.NotBefore != nil && now.Add(tokenClockSkew).Before(time.Unix(*claims.NotBefore, 0))) {
+	if (!allowExpired && !now.Before(time.Unix(*claims.Expiry, 0).Add(tokenClockSkew))) || (claims.NotBefore != nil && now.Add(tokenClockSkew).Before(time.Unix(*claims.NotBefore, 0))) {
 		return Identity{}, bad
 	}
 	if expectedNonce != "" && subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(expectedNonce)) != 1 {
