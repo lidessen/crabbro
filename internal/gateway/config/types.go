@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lidessen/crabbro/internal/gateway/clientid"
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/transform"
@@ -773,13 +774,22 @@ func (t Target) IsEnabled() bool {
 // Snapshot is an immutable, validated view of all loaded gateway plans and routes.
 type Snapshot struct {
 	Generation    uint64
-	Plans         map[string]*Plan // enabled plans
-	AllPlans      map[string]*Plan // all parsed plans (enabled and disabled)
-	Routes        []*Route         // enabled routes sorted ascending by Priority, ID
-	AllRoutes     []*Route         // all parsed routes
-	ModelsCatalog *ModelCatalog    // optional declarative models.yaml catalog
-	Policies      *PolicySet       // optional declarative policies.yaml policies
+	Plans         map[string]*Plan   // enabled plans
+	AllPlans      map[string]*Plan   // all parsed plans (enabled and disabled)
+	Routes        []*Route           // enabled routes sorted ascending by Priority, ID
+	AllRoutes     []*Route           // all parsed routes
+	ModelsCatalog *ModelCatalog      // optional declarative models.yaml catalog
+	Policies      *PolicySet         // optional declarative policies.yaml policies
+	Clients       *clientid.Resolver // optional declarative clients.yaml + built-ins
 	Diagnostics   []shared.Diagnostic
+}
+
+// EffectiveClients returns the snapshot's client resolver or the built-in default.
+func (s *Snapshot) EffectiveClients() *clientid.Resolver {
+	if s != nil && s.Clients != nil {
+		return s.Clients
+	}
+	return clientid.DefaultResolver()
 }
 
 // FileStatus reports live/draft status and diagnostics for one gateway config file.

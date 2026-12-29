@@ -107,18 +107,21 @@ type WebSocketMessage struct {
 
 // Attribution identifies where a captured exchange came from.
 type Attribution struct {
-	SourceID     string `json:"sourceId,omitempty"`
-	PageID       string `json:"pageId,omitempty"`
-	InitiatorURL string `json:"initiatorUrl,omitempty"`
-	ResourceType string `json:"resourceType,omitempty"`
-	Confidence   string `json:"confidence,omitempty"`
-	App          string `json:"app,omitempty"`
-	PID          int    `json:"pid,omitempty"`
-	HelperPID    int    `json:"helperPid,omitempty"`
-	Executable   string `json:"executable,omitempty"`
-	Kind         string `json:"kind,omitempty"`
-	Origin       string `json:"origin,omitempty"`
-	PageURL      string `json:"pageUrl,omitempty"`
+	SourceID      string `json:"sourceId,omitempty"`
+	PageID        string `json:"pageId,omitempty"`
+	InitiatorURL  string `json:"initiatorUrl,omitempty"`
+	ResourceType  string `json:"resourceType,omitempty"`
+	Confidence    string `json:"confidence,omitempty"`
+	App           string `json:"app,omitempty"`
+	ClientID      string `json:"clientId,omitempty"`
+	ClientName    string `json:"clientName,omitempty"`
+	ClientVersion string `json:"clientVersion,omitempty"`
+	PID           int    `json:"pid,omitempty"`
+	HelperPID     int    `json:"helperPid,omitempty"`
+	Executable    string `json:"executable,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	Origin        string `json:"origin,omitempty"`
+	PageURL       string `json:"pageUrl,omitempty"`
 }
 
 // HeaderField is one header name and every value received for it, in order.

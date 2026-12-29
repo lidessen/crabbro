@@ -264,7 +264,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 				var refusalErr *ir.DecisionRefusalError
 				if errors.As(err, &refusalErr) {
 					_, usage := e.recordDecisionRefusal(
-						cand, sel.Route.ID, "", respBytes,
+						clientIDFromContext(ctx), cand, sel.Route.ID, "", respBytes,
 						latMs, latMs, &accountedAttempts, &attempts, scrubVals, refusalErr,
 					)
 					if rec != nil {

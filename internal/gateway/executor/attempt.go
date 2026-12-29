@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lidessen/crabbro/internal/gateway/clientid"
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/ir"
@@ -187,6 +188,7 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	upReq.Header = r.Header.Clone()
 	stripProxyHopHeaders(upReq.Header)
 	upReq.Header.Del(router.UrgencyHeader)
+	upReq.Header.Del(clientid.HeaderClient)
 	if needBridge {
 		stripSourceProtocolHeaders(upReq.Header, ingress.Protocol, cand.EndpointProto)
 	}
@@ -344,7 +346,7 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 	}
 	if err != nil {
 		fc := ClassifyHTTPFailure(0, []byte(secret.ScrubText(err.Error(), scrubVals...)), nil, cand.Plan.ID, e.health(), cand.CredentialRef)
-		e.applyFailure(cand, fc, ttftMs, sel.Route.ID, sel.Signals.SessionKey, 0, accountedAttempts)
+		e.applyFailureForClient(clientIDFromContext(r.Context()), cand, fc, ttftMs, sel.Route.ID, sel.Signals.SessionKey, 0, accountedAttempts, shared.TokenUsage{})
 		*attempts = append(*attempts, shared.GatewayAttempt{
 			Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,
 			Model:           cand.Target.Model,
@@ -385,7 +387,7 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 		if readErr != nil {
 			latMs := time.Since(attStart).Milliseconds()
 			fc := planUnavailableFailure("upstream server error (502)")
-			e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts)
+			e.applyFailureForClient(clientIDFromContext(r.Context()), cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts, shared.TokenUsage{})
 			*attempts = append(*attempts, shared.GatewayAttempt{
 				Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,
 				Model:           cand.Target.Model,
@@ -402,7 +404,7 @@ func (e *Executor) executeRoundTrip(a *candidateAttempt) *attemptOutcome {
 		usage := extractErrorBodyUsage(cand.EndpointProto, resp.Header.Get("Content-Type"), errBody)
 		fc := ClassifyHTTPFailure(resp.StatusCode, errBody, resp.Header, cand.Plan.ID, e.health(), cand.CredentialRef)
 		a.retry.noteQuotaFailure(cand, fc)
-		epoch := e.applyFailureWithUsage(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, resp.StatusCode, accountedAttempts, usage)
+		epoch := e.applyFailureForClient(clientIDFromContext(r.Context()), cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, resp.StatusCode, accountedAttempts, usage)
 
 		ctxMin := 0
 		if fc.ContextOnly && cand.ModelSpec != nil && cand.ModelSpec.HasKnownContextWindow() {
@@ -446,7 +448,7 @@ func (e *Executor) handleSSEAttempt(a *candidateAttempt) attemptOutcome {
 		resp.Body.Close()
 		latMs := time.Since(attStart).Milliseconds()
 		usage := extractSSEUsage(cand.EndpointProto, peeked)
-		e.recordFailureLedger(cand, sel.Route.ID, sel.Signals.SessionKey, statusClientClosedRequest, clientCanceled, latMs, usage, time.Now().UTC(), accountedAttempts)
+		e.recordFailureLedgerForClient(clientIDFromContext(r.Context()), cand, sel.Route.ID, sel.Signals.SessionKey, statusClientClosedRequest, clientCanceled, latMs, usage, time.Now().UTC(), accountedAttempts)
 		*attempts = append(*attempts, shared.GatewayAttempt{
 			Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,
 			Model:     cand.Target.Model,
@@ -469,7 +471,7 @@ func (e *Executor) handleSSEAttempt(a *candidateAttempt) attemptOutcome {
 		fc := classifySSEFailure(sseErrCode, sseErrMsg, resp.Header, cand.Plan.ID, e.health(), cand.CredentialRef)
 		a.retry.noteQuotaFailure(cand, fc)
 		status := sseFailureStatus(fc.Kind)
-		e.applyFailureWithUsage(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, status, accountedAttempts, usage)
+		e.applyFailureForClient(clientIDFromContext(r.Context()), cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, status, accountedAttempts, usage)
 		ctxMin := 0
 		if fc.ContextOnly && cand.ModelSpec != nil && cand.ModelSpec.HasKnownContextWindow() {
 			ctxMin = cand.ModelSpec.ContextWindow
@@ -517,7 +519,7 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 			return attemptOutcome{}
 		}
 		fc := ClassifyHTTPFailure(http.StatusBadGateway, []byte(readErr.Error()), nil, cand.Plan.ID, e.health(), cand.CredentialRef)
-		e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts)
+		e.applyFailureForClient(clientIDFromContext(r.Context()), cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts, shared.TokenUsage{})
 		*attempts = append(*attempts, shared.GatewayAttempt{
 			Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,
 			Model:           cand.Target.Model,
@@ -556,7 +558,7 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 		if decErr != nil {
 			msg := secret.ScrubText(decErr.Error(), scrubVals...)
 			fc := ClassifyHTTPFailure(http.StatusBadGateway, []byte(msg), nil, cand.Plan.ID, e.health(), cand.CredentialRef)
-			e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts)
+			e.applyFailureForClient(clientIDFromContext(r.Context()), cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts, shared.TokenUsage{})
 			*attempts = append(*attempts, shared.GatewayAttempt{Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef, Model: cand.Target.Model, Protocol: cand.EndpointProto, Status: http.StatusBadGateway, ErrorKind: fc.Kind, ErrorMessage: msg, LatencyMs: latMs})
 			return attemptOutcome{retryable: true, errMsg: msg}
 		}
@@ -570,7 +572,7 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 				return e.finishDecisionRefusal(a, latMs, respBytes, refusalErr)
 			}
 			fc := ClassifyHTTPFailure(http.StatusBadGateway, []byte(trErr.Error()), nil, cand.Plan.ID, e.health(), cand.CredentialRef)
-			e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts)
+			e.applyFailureForClient(clientIDFromContext(r.Context()), cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts, shared.TokenUsage{})
 			*attempts = append(*attempts, shared.GatewayAttempt{
 				Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,
 				Model:        cand.Target.Model,
@@ -586,7 +588,7 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 
 	if !ingress.Stream && ingress.Family == config.FamilyGenerative && ingress.Action != "count_tokens" {
 		if fc, failed := classifyGenerationResponse(ingress.Protocol, outBody); failed {
-			e.applyFailure(cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts)
+			e.applyFailureForClient(clientIDFromContext(r.Context()), cand, fc, latMs, sel.Route.ID, sel.Signals.SessionKey, http.StatusBadGateway, accountedAttempts, shared.TokenUsage{})
 			*attempts = append(*attempts, shared.GatewayAttempt{
 				Plan: cand.Plan.ID, CredentialRef: cand.CredentialRef,
 				Model: cand.Target.Model, Protocol: cand.EndpointProto,
@@ -628,7 +630,7 @@ func (e *Executor) finishJSONAttempt(a *candidateAttempt) attemptOutcome {
 }
 
 func (e *Executor) recordDecisionRefusal(
-	cand router.Candidate, routeID, sessionKey string, respBytes []byte,
+	clientID string, cand router.Candidate, routeID, sessionKey string, respBytes []byte,
 	latMs, ttftMs int64, accountedAttempts *int, attempts *[]shared.GatewayAttempt,
 	scrubVals []string, refusalErr *ir.DecisionRefusalError,
 ) (string, shared.TokenUsage) {
@@ -652,6 +654,7 @@ func (e *Executor) recordDecisionRefusal(
 			Protocol:         cand.EndpointProto,
 			RouteID:          routeID,
 			SessionKey:       sessionKey,
+			ClientID:         clientID,
 			Status:           http.StatusUnprocessableEntity,
 			ErrorKind:        ErrKindDecisionRefusal,
 			InputTokens:      usage.InputTokens,
@@ -670,7 +673,7 @@ func (e *Executor) recordDecisionRefusal(
 
 func (e *Executor) finishDecisionRefusal(a *candidateAttempt, latMs int64, respBytes []byte, refusalErr *ir.DecisionRefusalError) attemptOutcome {
 	msg, usage := e.recordDecisionRefusal(
-		a.cand, a.sel.Route.ID, a.sel.Signals.SessionKey, respBytes,
+		clientIDFromContext(a.r.Context()), a.cand, a.sel.Route.ID, a.sel.Signals.SessionKey, respBytes,
 		latMs, a.ttftMs, a.accountedAttempts, a.attempts, a.scrubVals, refusalErr,
 	)
 	payload, _ := json.Marshal(map[string]any{

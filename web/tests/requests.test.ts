@@ -801,4 +801,23 @@ describe("live requests ordering, refresh stability, and lazy detail rendering",
       unsub();
     }
   });
+
+  test("trafficFromRequest surfaces parsed clientName and clientVersion in list and evidence metadata", () => {
+    const row = trafficFromRequest({
+      id: "req_client_1",
+      method: "POST",
+      url: "http://127.0.0.1:23881/v1/messages",
+      status: 200,
+      startedAt: "2026-12-23T12:00:00Z",
+      durationMs: 250,
+      kind: "gateway",
+      sourceId: "claude-code",
+      clientId: "claude-code",
+      clientName: "Claude Code",
+      clientVersion: "2.1.358",
+      gatewayRoute: "coding-main",
+    });
+    expect(row.client).toBe("Claude Code");
+    expect(row.headers).toContainEqual({ k: "client", v: "Claude Code 2.1.358" });
+  });
 });

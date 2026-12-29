@@ -44,6 +44,9 @@ type RequestSummary struct {
 	ResourceType               string             `json:"resourceType,omitempty"`
 	InitiatorURL               string             `json:"initiatorUrl,omitempty"`
 	SourceID                   string             `json:"sourceId,omitempty"`
+	ClientID                   string             `json:"clientId,omitempty"`
+	ClientName                 string             `json:"clientName,omitempty"`
+	ClientVersion              string             `json:"clientVersion,omitempty"`
 	GatewayPlan                string             `json:"gatewayPlan,omitempty"`
 	GatewayModel               string             `json:"gatewayModel,omitempty"`
 	GatewayRoute               string             `json:"gatewayRoute,omitempty"`

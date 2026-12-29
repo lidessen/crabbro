@@ -35,7 +35,13 @@ export const setRuleEnabled = (id:string, enabled:boolean) => withBridge(p => p.
 export const replayRequest = (id:string) => withBridge(p => p.replayRequest(id), () => call<unknown>("ReplayRequest",id));
 
 export interface RequestDetail {
-  request: { gateway?: GatewayTraceView; attribution?: { app?: string }; failureStage?: string; requestHeaders?: object; responseHeaders?: object };
+  request: {
+    gateway?: GatewayTraceView;
+    attribution?: { app?: string; clientId?: string; clientName?: string; clientVersion?: string };
+    failureStage?: string;
+    requestHeaders?: object;
+    responseHeaders?: object;
+  };
   headers?: object;
   body?: string;
   responseBody?: string;

@@ -948,6 +948,12 @@ func (g *Gateway) Routes() shared.GatewayRouteListResponse {
 
 // Usage returns aggregated token and request statistics from usage.db.
 func (g *Gateway) Usage(window, planFilter string) (shared.GatewayUsageResponse, error) {
+	return g.UsageFiltered(window, planFilter, "")
+}
+
+// UsageFiltered returns aggregated token and request statistics optionally
+// filtered by plan and/or client_id.
+func (g *Gateway) UsageFiltered(window, planFilter, clientFilter string) (shared.GatewayUsageResponse, error) {
 	if window == "" {
 		window = "24h"
 	}
@@ -957,9 +963,9 @@ func (g *Gateway) Usage(window, planFilter string) (shared.GatewayUsageResponse,
 	}
 	until := time.Now().UTC()
 	since := until.Add(-dur)
-	resp, err := g.Ledger.Aggregate(window, since, until, planFilter)
+	resp, err := g.Ledger.AggregateFiltered(window, since, until, planFilter, clientFilter)
 	if err == nil {
-		g.attachUsagePricing(&resp)
+		g.enrichUsageResponse(&resp)
 	}
 	return resp, err
 }
@@ -967,6 +973,12 @@ func (g *Gateway) Usage(window, planFilter string) (shared.GatewayUsageResponse,
 // UsageWithTrend returns usage totals together with equal-width trend buckets
 // for supported overview windows (1h, 24h, 7d).
 func (g *Gateway) UsageWithTrend(window, planFilter string) (shared.GatewayUsageResponse, error) {
+	return g.UsageWithTrendFiltered(window, planFilter, "")
+}
+
+// UsageWithTrendFiltered returns usage totals with trend buckets optionally
+// filtered by plan and/or client_id.
+func (g *Gateway) UsageWithTrendFiltered(window, planFilter, clientFilter string) (shared.GatewayUsageResponse, error) {
 	if window == "" {
 		window = "24h"
 	}
@@ -976,23 +988,22 @@ func (g *Gateway) UsageWithTrend(window, planFilter string) (shared.GatewayUsage
 	// Advance by one millisecond so rows recorded at the current millisecond fall
 	// inside the half-open [since, until) window.
 	until := time.Now().UTC().Truncate(time.Millisecond).Add(time.Millisecond)
-	resp, err := g.Ledger.AggregateWithTrend(window, until, planFilter)
+	resp, err := g.Ledger.AggregateWithTrendFiltered(window, until, planFilter, clientFilter)
 	if err == nil || len(resp.Buckets) > 0 {
-		g.attachUsagePricing(&resp)
+		g.enrichUsageResponse(&resp)
 	}
 	return resp, err
 }
 
-func (g *Gateway) attachUsagePricing(resp *shared.GatewayUsageResponse) {
-	if g == nil || g.Config == nil || resp == nil || len(resp.Buckets) == 0 {
+func (g *Gateway) enrichUsageResponse(resp *shared.GatewayUsageResponse) {
+	if g == nil || g.Config == nil || resp == nil {
 		return
 	}
 	snap := g.Config.Snapshot()
 	if snap == nil {
 		return
 	}
-	for i := range resp.Buckets {
-		b := &resp.Buckets[i]
+	applyBucketPricing := func(b *shared.GatewayUsageBucket) {
 		plan := snap.AllPlans[b.Plan]
 		var modelSpec *config.ModelSpec
 		if plan != nil {
@@ -1000,7 +1011,7 @@ func (g *Gateway) attachUsagePricing(resp *shared.GatewayUsageResponse) {
 		}
 		pricing := config.ConfiguredModelPricing(modelSpec, plan)
 		if pricing == nil {
-			continue
+			return
 		}
 		usd := pricing.Cost(shared.TokenUsage{
 			InputTokens:      b.InputTokens,
@@ -1011,6 +1022,15 @@ func (g *Gateway) attachUsagePricing(resp *shared.GatewayUsageResponse) {
 		})
 		b.EstCostUSD = &usd
 		b.CostBasis = formatConfiguredPricingBasis(plan, b.Model, pricing)
+	}
+	for i := range resp.Buckets {
+		applyBucketPricing(&resp.Buckets[i])
+	}
+	clients := snap.EffectiveClients()
+	for i := range resp.ClientBuckets {
+		b := &resp.ClientBuckets[i]
+		b.ClientName = clients.DisplayName(b.Client)
+		applyBucketPricing(b)
 	}
 }
 

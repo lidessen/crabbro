@@ -439,6 +439,7 @@ func filterRequests(all []*shared.Request, q map[string]string) ([]*shared.Reque
 	tag := q["tag"]
 	session := q["session"]
 	kindFilter := strings.ToLower(q["kind"])
+	clientFilter := strings.ToLower(strings.TrimSpace(q["client"]))
 	out := make([]*shared.Request, 0, len(all))
 	for _, req := range all {
 		if kindFilter != "" {
@@ -447,6 +448,20 @@ func filterRequests(all []*shared.Request, q map[string]string) ([]*shared.Reque
 				k = "proxy"
 			}
 			if !strings.EqualFold(k, kindFilter) {
+				continue
+			}
+		}
+		if clientFilter != "" {
+			matchedClient := false
+			if a := req.Attribution; a != nil {
+				for _, cand := range []string{a.ClientID, a.ClientName, a.App, a.SourceID} {
+					if cand != "" && strings.Contains(strings.ToLower(cand), clientFilter) {
+						matchedClient = true
+						break
+					}
+				}
+			}
+			if !matchedClient {
 				continue
 			}
 		}

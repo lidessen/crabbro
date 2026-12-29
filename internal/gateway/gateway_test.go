@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	"github.com/lidessen/crabbro/internal/ring"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/session"
+	"github.com/lidessen/crabbro/internal/shared"
 )
 
 func TestFastPathPassthrough429AndFake200SSEPeekFailover(t *testing.T) {
@@ -634,5 +636,116 @@ policies:
 	}
 	if code := callFromLAN(gw2); code != http.StatusTooManyRequests {
 		t.Fatalf("post-restart LAN request status = %d, want 429", code)
+	}
+}
+
+func TestGatewayClientAttributionUsageAndPricing(t *testing.T) {
+	dir := t.TempDir()
+	sec := secret.New(filepath.Join(dir, "secrets"))
+	if err := sec.Set("k", "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+
+	var sawClientHeader string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if v := r.Header.Get("X-Crabbro-Client"); v != "" {
+			sawClientHeader = v
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":500000,"output_tokens":100000}}`)
+	}))
+	defer up.Close()
+
+	gwDir := filepath.Join(dir, "gateway")
+	if err := os.MkdirAll(gwDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clientsYAML := `version: 1
+clients:
+  - id: workcells
+    name: Workcells
+    category: agent
+    match:
+      any:
+        - header: { name: x-workcells-cell, present: true }
+`
+	if err := os.WriteFile(filepath.Join(gwDir, "clients.yaml"), []byte(clientsYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gw, err := New(Options{ListenAddr: "127.0.0.1:0", RootDir: gwDir}, sec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Stop()
+
+	planYAML := fmt.Sprintf(`version: 1
+id: priced-plan
+credential: k
+endpoints:
+  anthropic: {baseUrl: %q}
+models:
+  gpt-6.2-sol:
+    pricing:
+      inputPerMillion: 2.0
+      outputPerMillion: 10.0
+      cacheReadPerMillion: 0.1
+`, up.URL)
+	if err := gw.Config.Draft(config.KindPlan, "priced-plan", []byte(planYAML)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Config.Commit(config.KindPlan, "priced-plan"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Built-in client detection (Claude Code).
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"priced-plan/gpt-6.2-sol","max_tokens":32,"messages":[{"role":"user","content":"hi"}]}`))
+	req1.Header.Set("User-Agent", "claude-cli/2.1.358 (external, sdk-cli)")
+	rec1 := httptest.NewRecorder()
+	gw.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("claude request status = %d", rec1.Code)
+	}
+
+	// 2. Explicit X-Crabbro-Client header (must be stripped upstream and attributed).
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"priced-plan/gpt-6.2-sol","max_tokens":32,"messages":[{"role":"user","content":"hi"}]}`))
+	req2.Header.Set("X-Crabbro-Client", "workcells/1.2.0")
+	req2.Header.Set("User-Agent", "curl/8.7.1")
+	rec2 := httptest.NewRecorder()
+	gw.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("workcells request status = %d", rec2.Code)
+	}
+	if sawClientHeader != "" {
+		t.Fatalf("X-Crabbro-Client leaked upstream: %q", sawClientHeader)
+	}
+
+	usage, err := gw.Usage("24h", "")
+	if err != nil {
+		t.Fatalf("Usage err = %v", err)
+	}
+	if len(usage.Buckets) != 1 || usage.Buckets[0].EstCostUSD == nil || *usage.Buckets[0].EstCostUSD < 3.99 {
+		t.Fatalf("expected configured EstCostUSD ~= $4.00 across 2 calls, got %+v", usage.Buckets)
+	}
+	if len(usage.ClientBuckets) != 2 {
+		t.Fatalf("expected 2 client buckets, got %+v", usage.ClientBuckets)
+	}
+	byClient := map[string]shared.GatewayUsageBucket{}
+	for _, cb := range usage.ClientBuckets {
+		byClient[cb.Client] = cb
+	}
+	if got := byClient["claude-code"]; got.ClientName != "Claude Code" || got.Requests != 1 || got.EstCostUSD == nil || *got.EstCostUSD < 1.99 {
+		t.Fatalf("unexpected claude-code bucket: %+v", got)
+	}
+	if got := byClient["workcells"]; got.ClientName != "Workcells" || got.Requests != 1 || got.EstCostUSD == nil || *got.EstCostUSD < 1.99 {
+		t.Fatalf("unexpected workcells bucket: %+v", got)
+	}
+
+	filtered, err := gw.UsageFiltered("24h", "", "claude-code")
+	if err != nil {
+		t.Fatalf("UsageFiltered err = %v", err)
+	}
+	if filtered.Totals.Requests != 1 || len(filtered.ClientBuckets) != 1 || filtered.ClientBuckets[0].Client != "claude-code" {
+		t.Fatalf("UsageFiltered(claude-code) = %+v", filtered)
 	}
 }

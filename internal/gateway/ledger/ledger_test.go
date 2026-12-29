@@ -538,7 +538,7 @@ func TestAggregateWithTrendPartialFailure(t *testing.T) {
 	defer tx.Rollback()
 
 	trendBoom := errors.New("trend sql failed")
-	resp, err := aggregateWithTrend(tx, spec, "1h", start, end, "", func(rowQueryer, TrendWindow, int64, int64, string) (*api.GatewayUsageTrend, error) {
+	resp, err := aggregateWithTrend(tx, spec, "1h", start, end, "", "", func(rowQueryer, TrendWindow, int64, int64, string, string) (*api.GatewayUsageTrend, error) {
 		return nil, trendBoom
 	})
 	if !errors.Is(err, ErrTrendUnavailable) || !errors.Is(err, trendBoom) {

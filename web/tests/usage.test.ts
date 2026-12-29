@@ -1018,3 +1018,45 @@ test("Gateway Usage resolves official built-in plan names, multi-subscription su
     expect(modelPairDetailHtml).toContain("commandcode-work");
   });
 });
+
+test("Gateway Usage Clients perspective groups by client, drills into plan/model pairs, and shows Client metadata", () => {
+  const clientBuckets: UsageBucketView[] = [
+    {
+      plan: "openai", model: "gpt-6.2-sol", client: "claude-code", clientName: "Claude Code",
+      requests: 80, errors: 1, inputTokens: 100_000, outputTokens: 20_000, cacheReadTokens: 500_000,
+      totalTokens: 620_000, estCostUsd: 0.45, costBasis: "openai · gpt-6.2-sol · 2 / 0.1 / 10 per 1M",
+    },
+    {
+      plan: "zcode", model: "glm-5.4", client: "claude-code", clientName: "Claude Code",
+      requests: 20, errors: 0, inputTokens: 50_000, outputTokens: 10_000, cacheReadTokens: 100_000,
+      totalTokens: 160_000,
+    },
+    {
+      plan: "chatgpt-oauth", model: "gpt-6.2-sol", client: "pi", clientName: "Pi",
+      requests: 15, errors: 0, inputTokens: 40_000, outputTokens: 5_000, cacheReadTokens: 80_000,
+      totalTokens: 125_000, estCostUsd: 0.14, costBasis: "openai · gpt-6.2-sol · 2 / 0.1 / 10 per 1M",
+    },
+  ];
+
+  withUsage(usageSnapshot({ clientBuckets }), () => {
+    buttonByText(GatewayView(callbacks), "Clients", "gw-usage-seg-btn")?.props?.onClick?.({} as MouseEvent);
+    const clientTree = GatewayView(callbacks);
+    const rows = breakdownRows(clientTree);
+    expect(rows.map(rowPrimary)).toEqual(["Claude Code", "Pi"]);
+    expect(collectText(rows[0])).toContain("2 plans · 2 models");
+    expect(collectText(rows[1])).toContain("chatgpt-oauth · gpt-6.2-sol");
+
+    // Drill into Claude Code -> lists Plan · Model rows
+    rows[0]?.props?.onClick?.({} as MouseEvent);
+    const drillTree = GatewayView(callbacks);
+    const drillRows = breakdownRows(drillTree);
+    expect(drillRows.map(rowPrimary)).toEqual(["OpenAI · gpt-6.2-sol", "Zcode · glm-5.4"]);
+
+    // Open detail view for first pair -> displays Client metadata
+    drillRows[0]?.props?.onClick?.({} as MouseEvent);
+    const detailHtml = renderer.renderToHtml(GatewayView(callbacks));
+    expect(detailHtml).toContain("Client");
+    expect(detailHtml).toContain("Claude Code (claude-code)");
+    expect(detailHtml).toContain("$0.45");
+  });
+});

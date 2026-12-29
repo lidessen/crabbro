@@ -32,6 +32,7 @@ type UsageEntry struct {
 	Protocol         string
 	RouteID          string
 	SessionKey       string
+	ClientID         string
 	Status           int
 	ErrorKind        string
 	InputTokens      int64
@@ -98,6 +99,7 @@ CREATE TABLE IF NOT EXISTS gateway_usage (
   protocol           TEXT NOT NULL,
   route_id           TEXT NOT NULL,
   session_key        TEXT NOT NULL,
+  client_id          TEXT NOT NULL DEFAULT '',
   status             INTEGER NOT NULL,
   error_kind         TEXT NOT NULL DEFAULT '',
   input_tokens       INTEGER NOT NULL DEFAULT 0,
@@ -121,7 +123,7 @@ CREATE INDEX IF NOT EXISTS idx_gw_usage_ts ON gateway_usage(ts);
 	if err != nil {
 		return err
 	}
-	hasRetry, hasGen := false, false
+	hasRetry, hasGen, hasClient := false, false, false
 	for rows.Next() {
 		var cid, notNull, primaryKey int
 		var name, columnType string
@@ -132,6 +134,7 @@ CREATE INDEX IF NOT EXISTS idx_gw_usage_ts ON gateway_usage(ts);
 		}
 		hasRetry = hasRetry || name == "is_retry"
 		hasGen = hasGen || name == "gen_ms"
+		hasClient = hasClient || name == "client_id"
 	}
 	err = rows.Err()
 	rows.Close()
@@ -144,8 +147,16 @@ CREATE INDEX IF NOT EXISTS idx_gw_usage_ts ON gateway_usage(ts);
 		}
 	}
 	if !hasGen {
-		_, err = s.db.Exec(`ALTER TABLE gateway_usage ADD COLUMN gen_ms INTEGER NOT NULL DEFAULT 0`)
+		if _, err = s.db.Exec(`ALTER TABLE gateway_usage ADD COLUMN gen_ms INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
 	}
+	if !hasClient {
+		if _, err = s.db.Exec(`ALTER TABLE gateway_usage ADD COLUMN client_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	_, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_gw_usage_client_ts ON gateway_usage(client_id, ts)`)
 	return err
 }
 
@@ -169,11 +180,11 @@ func (s *Store) Record(e UsageEntry) error {
 	ts := e.Timestamp.UTC().UnixMilli()
 	_, err := s.db.Exec(`
 INSERT INTO gateway_usage (
-  ts, plan_id, model, protocol, route_id, session_key, status, error_kind,
+  ts, plan_id, model, protocol, route_id, session_key, client_id, status, error_kind,
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
   ttft_ms, duration_ms, gen_ms, is_retry
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ts, e.PlanID, e.Model, e.Protocol, e.RouteID, e.SessionKey, e.Status, e.ErrorKind,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ts, e.PlanID, e.Model, e.Protocol, e.RouteID, e.SessionKey, e.ClientID, e.Status, e.ErrorKind,
 		e.InputTokens, e.OutputTokens, e.CacheReadTokens, e.CacheWriteTokens, e.ReasoningTokens, e.TotalTokens,
 		e.TTFTMs, e.DurationMs, e.GenMs, e.IsRetry,
 	)
@@ -283,10 +294,16 @@ type rowQueryer interface {
 	Query(query string, args ...any) (*sql.Rows, error)
 }
 
-type trendQueryFunc func(rowQueryer, TrendWindow, int64, int64, string) (*shared.GatewayUsageTrend, error)
+type trendQueryFunc func(rowQueryer, TrendWindow, int64, int64, string, string) (*shared.GatewayUsageTrend, error)
 
 // Aggregate summarizes gateway accounting over [since, until] optionally filtered by plan.
 func (s *Store) Aggregate(window string, since, until time.Time, planFilter string) (shared.GatewayUsageResponse, error) {
+	return s.AggregateFiltered(window, since, until, planFilter, "")
+}
+
+// AggregateFiltered summarizes gateway accounting over [since, until] optionally
+// filtered by plan and/or client_id.
+func (s *Store) AggregateFiltered(window string, since, until time.Time, planFilter, clientFilter string) (shared.GatewayUsageResponse, error) {
 	if s == nil || s.db == nil {
 		return shared.GatewayUsageResponse{
 			Window:  window,
@@ -295,7 +312,7 @@ func (s *Store) Aggregate(window string, since, until time.Time, planFilter stri
 			Buckets: []shared.GatewayUsageBucket{},
 		}, nil
 	}
-	return aggregateRows(s.db, window, since, until, false, planFilter)
+	return aggregateRows(s.db, window, since, until, false, planFilter, clientFilter)
 }
 
 // AggregateWithTrend summarizes gateway accounting over [until-window, until)
@@ -304,6 +321,12 @@ func (s *Store) Aggregate(window string, since, until time.Time, planFilter stri
 // populated summary is returned with Trend nil and an error wrapping
 // ErrTrendUnavailable.
 func (s *Store) AggregateWithTrend(window string, until time.Time, planFilter string) (shared.GatewayUsageResponse, error) {
+	return s.AggregateWithTrendFiltered(window, until, planFilter, "")
+}
+
+// AggregateWithTrendFiltered summarizes gateway accounting with trend buckets
+// optionally filtered by plan and/or client_id.
+func (s *Store) AggregateWithTrendFiltered(window string, until time.Time, planFilter, clientFilter string) (shared.GatewayUsageResponse, error) {
 	spec, ok := LookupTrendWindow(window)
 	if !ok {
 		return shared.GatewayUsageResponse{}, fmt.Errorf("trend is not supported for window %q", window)
@@ -331,15 +354,15 @@ func (s *Store) AggregateWithTrend(window string, until time.Time, planFilter st
 	}
 	defer tx.Rollback()
 
-	return aggregateWithTrend(tx, spec, window, since, end, planFilter, queryTrend)
+	return aggregateWithTrend(tx, spec, window, since, end, planFilter, clientFilter, queryTrend)
 }
 
-func aggregateWithTrend(q rowQueryer, spec TrendWindow, window string, since, end time.Time, planFilter string, trendFn trendQueryFunc) (shared.GatewayUsageResponse, error) {
-	resp, err := aggregateRows(q, window, since, end, true, planFilter)
+func aggregateWithTrend(q rowQueryer, spec TrendWindow, window string, since, end time.Time, planFilter, clientFilter string, trendFn trendQueryFunc) (shared.GatewayUsageResponse, error) {
+	resp, err := aggregateRows(q, window, since, end, true, planFilter, clientFilter)
 	if err != nil {
 		return resp, err
 	}
-	trend, err := trendFn(q, spec, since.UTC().UnixMilli(), end.UTC().UnixMilli(), planFilter)
+	trend, err := trendFn(q, spec, since.UTC().UnixMilli(), end.UTC().UnixMilli(), planFilter, clientFilter)
 	if err != nil {
 		resp.Trend = nil
 		return resp, fmt.Errorf("%w: %w", ErrTrendUnavailable, err)
@@ -348,7 +371,7 @@ func aggregateWithTrend(q rowQueryer, spec TrendWindow, window string, since, en
 	return resp, nil
 }
 
-func queryTrend(q rowQueryer, spec TrendWindow, startMs, endMs int64, planFilter string) (*shared.GatewayUsageTrend, error) {
+func queryTrend(q rowQueryer, spec TrendWindow, startMs, endMs int64, planFilter, clientFilter string) (*shared.GatewayUsageTrend, error) {
 	stepMs := spec.Step.Milliseconds()
 	windowMs := int64(spec.Buckets) * stepMs
 	prevStartMs := startMs - windowMs
@@ -367,6 +390,14 @@ WHERE ts >= ? AND ts < ?`
 	if planFilter != "" {
 		query += ` AND plan_id = ?`
 		args = append(args, planFilter)
+	}
+	if clientFilter != "" {
+		if clientFilter == "unknown" {
+			query += ` AND (client_id = '' OR client_id = 'unknown')`
+		} else {
+			query += ` AND client_id = ?`
+			args = append(args, clientFilter)
+		}
 	}
 	query += ` GROUP BY bucket_idx`
 
@@ -411,7 +442,7 @@ WHERE ts >= ? AND ts < ?`
 	return trend, nil
 }
 
-func aggregateRows(queryer rowQueryer, window string, since, until time.Time, exclusiveUntil bool, planFilter string) (shared.GatewayUsageResponse, error) {
+func aggregateRows(queryer rowQueryer, window string, since, until time.Time, exclusiveUntil bool, planFilter, clientFilter string) (shared.GatewayUsageResponse, error) {
 	resp := shared.GatewayUsageResponse{
 		Window:  window,
 		Since:   since.UTC(),
@@ -424,6 +455,20 @@ func aggregateRows(queryer rowQueryer, window string, since, until time.Time, ex
 	upperOp := "<="
 	if exclusiveUntil {
 		upperOp = "<"
+	}
+	whereClause := `WHERE ts >= ? AND ts ` + upperOp + ` ?`
+	baseArgs := []any{since.UTC().UnixMilli(), until.UTC().UnixMilli()}
+	if planFilter != "" {
+		whereClause += ` AND plan_id = ?`
+		baseArgs = append(baseArgs, planFilter)
+	}
+	if clientFilter != "" {
+		if clientFilter == "unknown" {
+			whereClause += ` AND (client_id = '' OR client_id = 'unknown')`
+		} else {
+			whereClause += ` AND client_id = ?`
+			baseArgs = append(baseArgs, clientFilter)
+		}
 	}
 	q := `
 SELECT
@@ -448,15 +493,9 @@ SELECT
   COALESCE(SUM(CASE WHEN gen_ms > 0 AND (output_tokens + CASE WHEN protocol = 'gemini' THEN reasoning_tokens ELSE 0 END) > 0 AND status >= 200 AND status < 300 AND error_kind = ''
     THEN gen_ms ELSE 0 END), 0)
 FROM gateway_usage
-WHERE ts >= ? AND ts ` + upperOp + ` ?`
-	args := []any{since.UTC().UnixMilli(), until.UTC().UnixMilli()}
-	if planFilter != "" {
-		q += ` AND plan_id = ?`
-		args = append(args, planFilter)
-	}
-	q += ` GROUP BY plan_id, model`
+` + whereClause + ` GROUP BY plan_id, model`
 
-	rows, err := queryer.Query(q, args...)
+	rows, err := queryer.Query(q, baseArgs...)
 	if err != nil {
 		return resp, err
 	}
@@ -529,7 +568,87 @@ WHERE ts >= ? AND ts ` + upperOp + ` ?`
 	if denom := resp.Totals.InputTokens + resp.Totals.CacheReadTokens; denom > 0 {
 		resp.Totals.CacheHitRatio = float64(resp.Totals.CacheReadTokens) / float64(denom)
 	}
+	clientBuckets, err := aggregateClientRows(queryer, whereClause, baseArgs)
+	if err != nil {
+		return resp, err
+	}
+	if len(clientBuckets) > 0 {
+		resp.ClientBuckets = clientBuckets
+	}
 	return resp, nil
+}
+
+func aggregateClientRows(queryer rowQueryer, whereClause string, baseArgs []any) ([]shared.GatewayUsageBucket, error) {
+	q := `
+SELECT
+  CASE WHEN client_id = '' THEN 'unknown' ELSE client_id END AS client_key,
+  plan_id,
+  model,
+  SUM(CASE WHEN is_retry = 0 THEN 1 ELSE 0 END),
+  SUM(CASE WHEN is_retry != 0 THEN 1 ELSE 0 END),
+  SUM(CASE WHEN status >= 400 OR error_kind != '' THEN 1 ELSE 0 END),
+  COALESCE(SUM(input_tokens), 0),
+  COALESCE(SUM(output_tokens), 0),
+  COALESCE(SUM(cache_read_tokens), 0),
+  COALESCE(SUM(cache_write_tokens), 0),
+  COALESCE(SUM(reasoning_tokens), 0),
+  COALESCE(SUM(total_tokens), 0),
+  COALESCE(AVG(NULLIF(ttft_ms, 0)), 0),
+  COALESCE(AVG(NULLIF(duration_ms, 0)), 0),
+  COUNT(NULLIF(ttft_ms, 0)),
+  COUNT(NULLIF(duration_ms, 0)),
+  COALESCE(SUM(CASE WHEN gen_ms > 0 AND (output_tokens + CASE WHEN protocol = 'gemini' THEN reasoning_tokens ELSE 0 END) > 0 AND status >= 200 AND status < 300 AND error_kind = ''
+    THEN output_tokens + CASE WHEN protocol = 'gemini' THEN reasoning_tokens ELSE 0 END ELSE 0 END), 0),
+  COALESCE(SUM(CASE WHEN gen_ms > 0 AND (output_tokens + CASE WHEN protocol = 'gemini' THEN reasoning_tokens ELSE 0 END) > 0 AND status >= 200 AND status < 300 AND error_kind = ''
+    THEN gen_ms ELSE 0 END), 0)
+FROM gateway_usage
+` + whereClause + ` GROUP BY client_key, plan_id, model`
+
+	rows, err := queryer.Query(q, baseArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var buckets []shared.GatewayUsageBucket
+	for rows.Next() {
+		var b shared.GatewayUsageBucket
+		var bucketTTFTSamples, bucketDurationSamples, bucketGenTokens, bucketGenMillis int64
+		if err := rows.Scan(
+			&b.Client, &b.Plan, &b.Model, &b.Requests, &b.Retries, &b.Errors,
+			&b.InputTokens, &b.OutputTokens, &b.CacheReadTokens, &b.CacheWriteTokens,
+			&b.ReasoningTokens, &b.TotalTokens, &b.AvgTTFTMs, &b.AvgDurationMs, &bucketTTFTSamples, &bucketDurationSamples, &bucketGenTokens, &bucketGenMillis,
+		); err != nil {
+			return nil, err
+		}
+		if bucketGenMillis > 0 {
+			b.AvgTokensPerSec = float64(bucketGenTokens) * 1000 / float64(bucketGenMillis)
+		}
+		b.TTFTSamples = bucketTTFTSamples
+		b.DurationSamples = bucketDurationSamples
+		b.GenTokens = bucketGenTokens
+		b.GenMs = bucketGenMillis
+		if denom := b.InputTokens + b.CacheReadTokens; denom > 0 {
+			b.CacheHitRatio = float64(b.CacheReadTokens) / float64(denom)
+		}
+		buckets = append(buckets, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(buckets, func(i, j int) bool {
+		if buckets[i].TotalTokens != buckets[j].TotalTokens {
+			return buckets[i].TotalTokens > buckets[j].TotalTokens
+		}
+		if buckets[i].Client != buckets[j].Client {
+			return buckets[i].Client < buckets[j].Client
+		}
+		if buckets[i].Plan != buckets[j].Plan {
+			return buckets[i].Plan < buckets[j].Plan
+		}
+		return buckets[i].Model < buckets[j].Model
+	})
+	return buckets, nil
 }
 
 // Prune removes accounting rows older than Retention.

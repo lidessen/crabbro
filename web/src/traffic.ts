@@ -79,13 +79,27 @@ export function trafficFromRequest(r: Request, detail?: RequestDetail): Traffic 
   const failed = r.status >= 400;
   const recovered = !failed && r.status > 0 && hops.length > 1 && hops.some(h => !h.ok);
   const route = trace?.routeId ?? r.gatewayRoute ?? "";
+  const timestamp = Date.parse(r.startedAt);
+  const clientName =
+    detail?.request.attribution?.clientName ||
+    r.clientName ||
+    detail?.request.attribution?.app ||
+    r.clientId ||
+    r.sourceId ||
+    host ||
+    "Unknown source";
+  const clientVersion = detail?.request.attribution?.clientVersion || r.clientVersion || "";
+  const clientMeta =
+    detail?.request.attribution?.clientName || r.clientName || detail?.request.attribution?.clientId || r.clientId
+      ? [clientName, clientVersion].filter(Boolean).join(" ")
+      : "";
   const headers = [
+    { k: "client", v: clientMeta },
     { k: "route", v: route },
     { k: "plan", v: trace?.chosenPlan ?? r.gatewayPlan ?? "" },
     { k: "model", v: trace?.chosenModel ?? r.gatewayModel ?? "" },
   ].filter(h => h.v);
-  const timestamp = Date.parse(r.startedAt);
-  const client = detail?.request.attribution?.app || r.sourceId || host || "Unknown source";
+  const client = clientName;
   const offloadSummary = (r.offloadAttempts ?? [])
     .map(a => [a.ruleId, a.outcome].filter(Boolean).join(" · "))
     .filter(Boolean)

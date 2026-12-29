@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/lidessen/crabbro/internal/configstage"
+	"github.com/lidessen/crabbro/internal/gateway/clientid"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/shared"
 )
@@ -28,6 +29,7 @@ type Store struct {
 	lastValidPlans    map[string]*Plan
 	lastValidRoutes   map[string]*Route
 	lastValidPolicies *PolicySet
+	lastValidClients  *clientid.Resolver
 	snap              atomic.Pointer[Snapshot]
 }
 
@@ -306,6 +308,17 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 		}
 	}
 
+	nextClients, clDiags, clOK := clientid.LoadFile(s.RootDir)
+	diags = append(diags, clDiags...)
+	if !clOK {
+		complete = false
+		if s.lastValidClients != nil {
+			nextClients = s.lastValidClients
+		} else {
+			nextClients = clientid.DefaultResolver()
+		}
+	}
+
 	crossDiags := ValidateCrossFile(nextPlans, nextRoutes)
 	if len(crossDiags) > 0 {
 		complete = false
@@ -325,6 +338,7 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 	s.lastValidPlans = nextPlans
 	s.lastValidRoutes = nextRoutes
 	s.lastValidPolicies = nextPolicies
+	s.lastValidClients = nextClients
 	s.gen++
 
 	enabledPlans := make(map[string]*Plan, len(nextPlans))
@@ -356,6 +370,7 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 		AllRoutes:     allRoutes,
 		ModelsCatalog: nextCatalog,
 		Policies:      nextPolicies,
+		Clients:       nextClients,
 		Diagnostics:   append([]shared.Diagnostic(nil), diags...),
 	}
 	s.snap.Store(snap)

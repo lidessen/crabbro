@@ -129,6 +129,7 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		fs := flag.NewFlagSet("gateway usage", flag.ContinueOnError)
 		window := fs.String("window", "24h", "Rolling duration window (e.g. 1h, 24h, 7d)")
 		plan := fs.String("plan", "", "Filter by plan ID")
+		clientID := fs.String("client", "", "Filter by client ID (e.g. claude-code, pi, codex)")
 		pretty := fs.Bool("pretty", false, "Human-readable output")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -137,6 +138,9 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		q.Set("window", *window)
 		if *plan != "" {
 			q.Set("plan", *plan)
+		}
+		if *clientID != "" {
+			q.Set("client", *clientID)
 		}
 		path := "/v1/gateway/usage?" + q.Encode()
 		if !*pretty {
@@ -157,6 +161,17 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		for _, b := range out.Buckets {
 			fmt.Printf("  %-18s %-24s requests=%d errors=%d retries=%d tokens=%d hit=%.0f%% ttft=%.0fms duration=%.0fms tok_per_sec=%s\n",
 				b.Plan, b.Model, b.Requests, b.Errors, b.Retries, b.TotalTokens, b.CacheHitRatio*100, b.AvgTTFTMs, b.AvgDurationMs, gatewayTokensPerSec(b.AvgTokensPerSec))
+		}
+		if len(out.ClientBuckets) > 0 {
+			fmt.Println("clients:")
+			for _, b := range out.ClientBuckets {
+				label := b.ClientName
+				if label == "" {
+					label = b.Client
+				}
+				fmt.Printf("  %-16s %-16s %-22s requests=%d tokens=%d hit=%.0f%%\n",
+					label, b.Plan, b.Model, b.Requests, b.TotalTokens, b.CacheHitRatio*100)
+			}
 		}
 		return nil
 	case "cooldown-clear":

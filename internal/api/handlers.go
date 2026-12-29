@@ -181,6 +181,7 @@ func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 		"type":      q.Get("type"),
 		"initiator": q.Get("initiator"),
 		"kind":      q.Get("kind"),
+		"client":    q.Get("client"),
 	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, shared.ErrCodeBadRequest, "invalid filter",
@@ -238,6 +239,12 @@ func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 			sum.ResourceType = req.Attribution.ResourceType
 			sum.InitiatorURL = req.Attribution.InitiatorURL
 			sum.SourceID = req.Attribution.SourceID
+			sum.ClientID = req.Attribution.ClientID
+			sum.ClientName = req.Attribution.ClientName
+			if sum.ClientName == "" {
+				sum.ClientName = req.Attribution.App
+			}
+			sum.ClientVersion = req.Attribution.ClientVersion
 		}
 		if req.Gateway != nil {
 			sum.GatewayPlan = req.Gateway.ChosenPlan

@@ -390,9 +390,11 @@ type GatewayRouteListResponse struct {
 // AvgTokensPerSec is the generation-time-weighted rate of successful streaming
 // attempts with output usage and a measurable time after stream commit.
 type GatewayUsageBucket struct {
-	Plan             string  `json:"plan"`
-	Model            string  `json:"model"`
-	Requests         int64   `json:"requests"`
+	Plan             string   `json:"plan"`
+	Model            string   `json:"model"`
+	Client           string   `json:"client,omitempty"`
+	ClientName       string   `json:"clientName,omitempty"`
+	Requests         int64    `json:"requests"`
 	Retries          int64   `json:"retries,omitempty"`
 	Errors           int64   `json:"errors"`
 	InputTokens      int64   `json:"inputTokens"`
@@ -432,12 +434,13 @@ type GatewayUsageTrend struct {
 
 // GatewayUsageResponse is returned by GET /v1/gateway/usage.
 type GatewayUsageResponse struct {
-	Window  string               `json:"window"`
-	Since   time.Time            `json:"since"`
-	Until   time.Time            `json:"until"`
-	Totals  GatewayUsageBucket   `json:"totals"`
-	Buckets []GatewayUsageBucket `json:"buckets"`
-	Trend   *GatewayUsageTrend   `json:"trend,omitempty"`
+	Window        string               `json:"window"`
+	Since         time.Time            `json:"since"`
+	Until         time.Time            `json:"until"`
+	Totals        GatewayUsageBucket   `json:"totals"`
+	Buckets       []GatewayUsageBucket `json:"buckets"`
+	ClientBuckets []GatewayUsageBucket `json:"clientBuckets,omitempty"`
+	Trend         *GatewayUsageTrend   `json:"trend,omitempty"`
 }
 
 // GatewayPolicyUsageBucket reports one abstract (policy_id, bucket_key) bucket

@@ -38,6 +38,7 @@ type Attrs struct {
 	provider   string
 	apiKey     string
 	tokenID    string
+	clientID   string
 	headers    map[string]string // lowercase header name -> joined values
 }
 
@@ -69,6 +70,8 @@ func (a *Attrs) Lookup(field string) (any, bool) {
 		return a.apiKey, true
 	case "token_id":
 		return a.tokenID, true
+	case "client_id":
+		return a.clientID, true
 	}
 	if name, ok := strings.CutPrefix(field, "header."); ok {
 		name = strings.ToLower(strings.TrimSpace(name))
@@ -103,6 +106,17 @@ func (a *Attrs) WithTokenID(tokenID string) *Attrs {
 	return &cp
 }
 
+// WithClientID returns a shallow copy of a tagged with the resolved calling
+// client identifier (e.g. claude-code, pi, codex, workcells).
+func (a *Attrs) WithClientID(clientID string) *Attrs {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	cp.clientID = clientID
+	return &cp
+}
+
 // String returns a redacted debugging representation. api_key is never printed
 // in plaintext so formatting Attrs cannot leak credentials into logs.
 func (a *Attrs) String() string {
@@ -113,8 +127,8 @@ func (a *Attrs) String() string {
 	if a.apiKey != "" {
 		key = "<redacted>"
 	}
-	return fmt.Sprintf("reqattr.Attrs{client_ip:%q is_loopback:%t is_lan:%t is_external:%t route:%q model:%q provider:%q token_id:%q api_key:%s headers:%d}",
-		a.clientIP, a.isLoopback, a.isLAN, a.isExternal, a.route, a.model, a.provider, a.tokenID, key, len(a.headers))
+	return fmt.Sprintf("reqattr.Attrs{client_ip:%q is_loopback:%t is_lan:%t is_external:%t route:%q model:%q provider:%q token_id:%q client_id:%q api_key:%s headers:%d}",
+		a.clientIP, a.isLoopback, a.isLAN, a.isExternal, a.route, a.model, a.provider, a.tokenID, a.clientID, key, len(a.headers))
 }
 
 // TrustedProxies is a compiled set of trusted proxy IPs and CIDRs.

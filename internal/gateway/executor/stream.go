@@ -166,6 +166,7 @@ func (e *Executor) commitStream(
 				Protocol:         cand.EndpointProto,
 				RouteID:          sel.Route.ID,
 				SessionKey:       sel.Signals.SessionKey,
+				ClientID:         clientIDFromContext(r.Context()),
 				Status:           failureStatus,
 				ErrorKind:        failureStage,
 				InputTokens:      usage.InputTokens,

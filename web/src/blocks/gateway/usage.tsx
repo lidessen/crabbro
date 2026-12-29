@@ -340,10 +340,14 @@ function BreakdownPairRow({
   perspective: UsagePerspective;
   onSelect(pair: UsagePairItem): void;
 }) {
-  const showPlan = perspective === "models";
-  const label = showPlan ? pair.planLabel : pair.modelLabel;
+  const showPlan = perspective === "models" || perspective === "clients";
+  const label = perspective === "clients"
+    ? `${pair.planLabel} · ${pair.modelLabel}`
+    : showPlan
+      ? pair.planLabel
+      : pair.modelLabel;
   const labelTitle = showPlan && pair.hasDistinctRawPlan
-    ? formatPlanTitle(pair.planLabel, pair.rawPlan)
+    ? formatPlanTitle(label, pair.rawPlan)
     : label;
   const costTitle = pair.cost.status === "unpriced" ? pair.cost.basis : undefined;
 
@@ -481,6 +485,12 @@ function PairDetailView({ pair }: { pair: UsagePairItem }) {
       </dl>
 
       <div class="gw-usage-detail-basis">
+        {pair.bucket.client ? (
+          <span class="gw-usage-detail-meta">
+            <span class="gw-usage-detail-basis-label">Client</span>
+            <code class="gw-usage-raw-id">{pair.clientLabel}{pair.clientId !== "unknown" && pair.clientId.toLowerCase() !== pair.clientLabel.toLowerCase() ? ` (${pair.clientId})` : ""}</code>
+          </span>
+        ) : null}
         {pair.rawPlan ? (
           <span class="gw-usage-detail-meta">
             <span class="gw-usage-detail-basis-label">Plan ID</span>
@@ -581,6 +591,9 @@ export function GatewayUsage({ data, actions, busy }: {
           const usage = data.usage;
           const window = usage?.window || "";
           const buckets = usage?.buckets ?? [];
+          const activeBuckets = perspective === "clients"
+            ? (Array.isArray(usage?.clientBuckets) && usage.clientBuckets.length > 0 ? usage.clientBuckets : buckets)
+            : buckets;
           const totals = usage?.totals;
           const planById = new Map<string, PlanView>((data.plans ?? []).map(plan => [plan.id, plan]));
           const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
@@ -601,7 +614,7 @@ export function GatewayUsage({ data, actions, busy }: {
           const summaryCacheHit = cacheHitRate(optionalNumber(totals?.inputTokens), optionalNumber(totals?.cacheReadTokens));
           const summaryCacheRead = optionalNumber(totals?.cacheReadTokens);
 
-          const allUnfilteredGroups = buildUsageGroups(buckets, planById, "", perspective, "tokens", "desc").groups;
+          const allUnfilteredGroups = buildUsageGroups(activeBuckets, planById, "", perspective, "tokens", "desc").groups;
           const activeDrillGroup = drillGroupId
             ? (allUnfilteredGroups.find(g => g.id === drillGroupId) ?? null)
             : null;
@@ -609,7 +622,7 @@ export function GatewayUsage({ data, actions, busy }: {
             ? (allUnfilteredGroups.flatMap(g => g.children).find(p => p.id === detailPairId) ?? null)
             : null;
 
-          const rootLabel = perspective === "plans" ? "Plans" : "Models";
+          const rootLabel = perspective === "plans" ? "Plans" : perspective === "models" ? "Models" : "Clients";
 
           const handleRootSort = (key: UsageSortKey) => {
             if (usageSortKey.value === key) {
@@ -815,12 +828,20 @@ export function GatewayUsage({ data, actions, busy }: {
                             </button>
                             <span class="gw-usage-crumb-sep" aria-hidden="true">›</span>
                             <span class="gw-usage-crumb-current">
-                              {perspective === "plans" ? activeDetailPair.modelLabel : activeDetailPair.planLabel}
+                              {perspective === "plans"
+                                ? activeDetailPair.modelLabel
+                                : perspective === "models"
+                                  ? activeDetailPair.planLabel
+                                  : `${activeDetailPair.planLabel} · ${activeDetailPair.modelLabel}`}
                             </span>
                           </>
                         ) : (
                           <span class="gw-usage-crumb-current">
-                            {perspective === "plans" ? activeDetailPair.planLabel : activeDetailPair.modelLabel}
+                            {perspective === "plans"
+                              ? activeDetailPair.planLabel
+                              : perspective === "models"
+                                ? activeDetailPair.modelLabel
+                                : activeDetailPair.clientLabel}
                           </span>
                         )}
                       </nav>
@@ -863,7 +884,7 @@ export function GatewayUsage({ data, actions, busy }: {
                         <span class="gw-usage-count">
                           {mapSignal(usageQuery, query => {
                             const res = buildUsageGroups(
-                              buckets,
+                              activeBuckets,
                               planById,
                               query,
                               perspective,
@@ -883,14 +904,14 @@ export function GatewayUsage({ data, actions, busy }: {
                     {activeDetailPair ? null : activeDrillGroup ? (
                       <SearchBox
                         querySignal={usageDrillQuery}
-                        placeholder={perspective === "plans" ? "Filter models…" : "Filter plans…"}
-                        ariaLabel={perspective === "plans" ? "Filter models" : "Filter plans"}
+                        placeholder={perspective === "plans" ? "Filter models…" : perspective === "models" ? "Filter plans…" : "Filter plans or models…"}
+                        ariaLabel={perspective === "plans" ? "Filter models" : perspective === "models" ? "Filter plans" : "Filter plans or models"}
                       />
                     ) : (
                       <SearchBox
                         querySignal={usageQuery}
-                        placeholder="Filter plans or models…"
-                        ariaLabel="Filter plans or models"
+                        placeholder={perspective === "clients" ? "Filter clients, plans, or models…" : "Filter plans or models…"}
+                        ariaLabel={perspective === "clients" ? "Filter clients, plans, or models" : "Filter plans or models"}
                       />
                     )}
                     <div class="gw-usage-seg" role="group" aria-label="Primary dimension">
@@ -908,11 +929,18 @@ export function GatewayUsage({ data, actions, busy }: {
                         disabled={busy}
                         onClick={() => switchPerspective("models")}
                       >Models</button>
+                      <button
+                        type="button"
+                        class={`gw-usage-seg-btn${perspective === "clients" ? " is-selected" : ""}`}
+                        aria-pressed={perspective === "clients" ? "true" : "false"}
+                        disabled={busy}
+                        onClick={() => switchPerspective("clients")}
+                      >Clients</button>
                     </div>
                   </div>
                 </div>
 
-                {buckets.length === 0 ? (
+                {activeBuckets.length === 0 ? (
                   <p class="gw-empty">{emptyAnswer("Usage buckets", data.usageFreshness, gatewayOff)}</p>
                 ) : activeDetailPair ? (
                   <PairDetailView pair={activeDetailPair} />
@@ -944,10 +972,12 @@ export function GatewayUsage({ data, actions, busy }: {
                             role="table"
                             aria-label={perspective === "plans"
                               ? `Models for ${activeDrillGroup.primaryLabel}`
-                              : `Plans for ${activeDrillGroup.primaryLabel}`}
+                              : perspective === "models"
+                                ? `Plans for ${activeDrillGroup.primaryLabel}`
+                                : `Usage for ${activeDrillGroup.primaryLabel}`}
                           >
                             <BreakdownTableHead
-                              firstColumnLabel={perspective === "plans" ? "Model" : "Plan"}
+                              firstColumnLabel={perspective === "plans" ? "Model" : perspective === "models" ? "Plan" : "Plan · Model"}
                               sortKey={drillSortKey}
                               sortDir={drillSortDir}
                               onSort={handleDrillSort}
@@ -970,7 +1000,7 @@ export function GatewayUsage({ data, actions, busy }: {
                     mapSignal(usageSortDir, sortDir =>
                       mapSignal(usageQuery, query => {
                         const { groups } = buildUsageGroups(
-                          buckets,
+                          activeBuckets,
                           planById,
                           query,
                           perspective,
@@ -992,7 +1022,7 @@ export function GatewayUsage({ data, actions, busy }: {
                         return (
                           <div class="gw-usage-list" role="table" aria-label="Usage breakdown">
                             <BreakdownTableHead
-                              firstColumnLabel={perspective === "models" ? "Model" : "Plan"}
+                              firstColumnLabel={perspective === "models" ? "Model" : perspective === "clients" ? "Client" : "Plan"}
                               sortKey={sortKey}
                               sortDir={sortDir}
                               onSort={handleRootSort}

@@ -2,7 +2,7 @@ import type { PlanView, UsageBucketView } from "../../gateway-contract";
 import { matchProviderId, type PlanProviderId } from "./plan-provider";
 import { estimateCost, type CostEstimate } from "./usage-pricing";
 
-export type UsagePerspective = "plans" | "models";
+export type UsagePerspective = "plans" | "models" | "clients";
 export type UsageSortKey = "name" | "tokens" | "requests" | "speed" | "cache" | "cost";
 export type UsageSortDir = "asc" | "desc";
 
@@ -42,6 +42,8 @@ export interface UsagePairItem {
   readonly planLabel: string;
   readonly hasDistinctRawPlan: boolean;
   readonly modelLabel: string;
+  readonly clientId: string;
+  readonly clientLabel: string;
   readonly requests: number | null;
   readonly retries: number | null;
   readonly errors: number | null;
@@ -453,7 +455,12 @@ export function buildUsageGroups(
     const plan = rawPlan ? planById.get(rawPlan) : undefined;
     const planLabel = disambiguatedLabelFor(rawPlan);
     const modelLabel = normalizeLabel(bucket?.model, "Unknown model");
-    const baseId = `${rawPlan || "unknown-plan"}::${modelLabel}`;
+    const rawClient = typeof bucket?.client === "string" ? bucket.client.trim() : "";
+    const clientId = rawClient || "unknown";
+    const clientLabel = normalizeLabel(bucket?.clientName, rawClient ? rawClient : "Unknown");
+    const baseId = rawClient
+      ? `${clientId}::${rawPlan || "unknown-plan"}::${modelLabel}`
+      : `${rawPlan || "unknown-plan"}::${modelLabel}`;
     const seen = seenPairCounts.get(baseId) ?? 0;
     seenPairCounts.set(baseId, seen + 1);
     const id = seen === 0 ? baseId : `${baseId}::${seen}`;
@@ -468,6 +475,8 @@ export function buildUsageGroups(
       planLabel,
       hasDistinctRawPlan: rawPlan !== "" && rawPlan !== planLabel,
       modelLabel,
+      clientId,
+      clientLabel,
       requests: optionalNumber(bucket?.requests),
       retries: optionalNumber(bucket?.retries),
       errors: optionalNumber(bucket?.errors),
@@ -487,7 +496,11 @@ export function buildUsageGroups(
   });
 
   const groupKeyFor = (pair: UsagePairItem) =>
-    perspective === "plans" ? pair.rawPlan : pair.modelLabel;
+    perspective === "plans"
+      ? pair.rawPlan
+      : perspective === "models"
+        ? pair.modelLabel
+        : pair.clientId;
 
   const allGroupKeys = new Set<string>(pairs.map(groupKeyFor));
   const totalGroupCount = allGroupKeys.size;
@@ -498,7 +511,9 @@ export function buildUsageGroups(
       pair.rawPlan.toLowerCase().includes(normalizedQuery) ||
       pair.planLabel.toLowerCase().includes(normalizedQuery) ||
       (pair.plan?.name?.toLowerCase().includes(normalizedQuery) ?? false) ||
-      pair.modelLabel.toLowerCase().includes(normalizedQuery),
+      pair.modelLabel.toLowerCase().includes(normalizedQuery) ||
+      pair.clientId.toLowerCase().includes(normalizedQuery) ||
+      pair.clientLabel.toLowerCase().includes(normalizedQuery),
     );
 
   const grouped = new Map<string, UsagePairItem[]>();
@@ -517,7 +532,7 @@ export function buildUsageGroups(
     const sortedChildren = [...children].sort((a, b) =>
       compareSortableItems(
         {
-          name: perspective === "plans" ? a.modelLabel : a.planLabel,
+          name: perspective === "plans" ? a.modelLabel : perspective === "models" ? a.planLabel : `${a.planLabel} · ${a.modelLabel}`,
           secondaryName: perspective === "plans" ? a.rawPlan : a.modelLabel,
           id: a.id,
           totalTokens: a.totalTokens,
@@ -527,7 +542,7 @@ export function buildUsageGroups(
           costUsd: a.cost.usd,
         },
         {
-          name: perspective === "plans" ? b.modelLabel : b.planLabel,
+          name: perspective === "plans" ? b.modelLabel : perspective === "models" ? b.planLabel : `${b.planLabel} · ${b.modelLabel}`,
           secondaryName: perspective === "plans" ? b.rawPlan : b.modelLabel,
           id: b.id,
           totalTokens: b.totalTokens,
@@ -549,19 +564,44 @@ export function buildUsageGroups(
     const cacheReadTokens = sumOptionalValues(sortedChildren.map(c => c.cacheReadTokens));
     const share = totalWindowTokens > 0 && totalTokens !== null ? totalTokens / totalWindowTokens : 0;
 
-    const primaryLabel = perspective === "plans" ? first.planLabel : first.modelLabel;
-    const secondaryLabel = perspective === "plans"
-      ? (sortedChildren.length === 1 ? first.modelLabel : `${sortedChildren.length} models`)
-      : (sortedChildren.length === 1 ? first.planLabel : `${sortedChildren.length} plans`);
+    let primaryLabel: string;
+    let secondaryLabel: string;
+    let groupId: string;
+    let rawIdHint: string | null = null;
+    if (perspective === "plans") {
+      primaryLabel = first.planLabel;
+      secondaryLabel = sortedChildren.length === 1 ? first.modelLabel : `${sortedChildren.length} models`;
+      groupId = `plan:${key || "unknown-plan"}`;
+      rawIdHint = first.hasDistinctRawPlan ? first.rawPlan : null;
+    } else if (perspective === "models") {
+      primaryLabel = first.modelLabel;
+      secondaryLabel = sortedChildren.length === 1 ? first.planLabel : `${sortedChildren.length} plans`;
+      groupId = `model:${key}`;
+    } else {
+      primaryLabel = first.clientLabel;
+      const distinctPlans = new Set(sortedChildren.map(c => c.rawPlan || c.planLabel)).size;
+      const distinctModels = new Set(sortedChildren.map(c => c.modelLabel)).size;
+      if (sortedChildren.length === 1) {
+        secondaryLabel = `${first.planLabel} · ${first.modelLabel}`;
+      } else {
+        const planPart = `${distinctPlans} ${distinctPlans === 1 ? "plan" : "plans"}`;
+        const modelPart = `${distinctModels} ${distinctModels === 1 ? "model" : "models"}`;
+        secondaryLabel = `${planPart} · ${modelPart}`;
+      }
+      groupId = `client:${key || "unknown"}`;
+      if (first.clientId && first.clientId !== "unknown" && first.clientId.toLowerCase() !== first.clientLabel.toLowerCase()) {
+        rawIdHint = first.clientId;
+      }
+    }
 
     groups.push({
-      id: perspective === "plans" ? `plan:${key || "unknown-plan"}` : `model:${key}`,
+      id: groupId,
       perspective,
       rawPlan: perspective === "plans" ? first.rawPlan : "",
       plan: perspective === "plans" ? first.plan : undefined,
       primaryLabel,
       secondaryLabel,
-      rawIdHint: perspective === "plans" && first.hasDistinctRawPlan ? first.rawPlan : null,
+      rawIdHint,
       requests,
       totalTokens,
       share,
@@ -627,17 +667,24 @@ export function filterAndSortDrilldownPairs(
     : group.children.filter(pair =>
       perspective === "plans"
         ? pair.modelLabel.toLowerCase().includes(normalizedQuery)
-        : (
-          pair.rawPlan.toLowerCase().includes(normalizedQuery) ||
-          pair.planLabel.toLowerCase().includes(normalizedQuery) ||
-          (pair.plan?.name?.toLowerCase().includes(normalizedQuery) ?? false)
-        ),
+        : perspective === "models"
+          ? (
+            pair.rawPlan.toLowerCase().includes(normalizedQuery) ||
+            pair.planLabel.toLowerCase().includes(normalizedQuery) ||
+            (pair.plan?.name?.toLowerCase().includes(normalizedQuery) ?? false)
+          )
+          : (
+            pair.rawPlan.toLowerCase().includes(normalizedQuery) ||
+            pair.planLabel.toLowerCase().includes(normalizedQuery) ||
+            (pair.plan?.name?.toLowerCase().includes(normalizedQuery) ?? false) ||
+            pair.modelLabel.toLowerCase().includes(normalizedQuery)
+          ),
     );
 
   const pairs = [...matching].sort((a, b) =>
     compareSortableItems(
       {
-        name: perspective === "plans" ? a.modelLabel : a.planLabel,
+        name: perspective === "plans" ? a.modelLabel : perspective === "models" ? a.planLabel : `${a.planLabel} · ${a.modelLabel}`,
         secondaryName: perspective === "plans" ? a.rawPlan : a.modelLabel,
         id: a.id,
         totalTokens: a.totalTokens,
@@ -647,7 +694,7 @@ export function filterAndSortDrilldownPairs(
         costUsd: a.cost.usd,
       },
       {
-        name: perspective === "plans" ? b.modelLabel : b.planLabel,
+        name: perspective === "plans" ? b.modelLabel : perspective === "models" ? b.planLabel : `${b.planLabel} · ${b.modelLabel}`,
         secondaryName: perspective === "plans" ? b.rawPlan : b.modelLabel,
         id: b.id,
         totalTokens: b.totalTokens,

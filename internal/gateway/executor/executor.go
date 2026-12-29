@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lidessen/crabbro/internal/capture"
+	"github.com/lidessen/crabbro/internal/gateway/clientid"
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/ir"
@@ -116,8 +117,29 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	sig.NeedAdvisorOutputLimit = ingress.AdvisorMaxTokens != nil && *ingress.AdvisorMaxTokens == 0
 	sig.Access = config.AccessScopeFromContext(r.Context())
 
+	// Resolve client attribution early so policies, request history, and usage
+	// ledger all share one consistent ClientIdentity.
+	attrs := reqattr.FromContext(r.Context())
+	var tokenID string
+	if attrs != nil {
+		if v, ok := attrs.Lookup("token_id"); ok {
+			tokenID, _ = v.(string)
+		}
+	}
+	client := snap.EffectiveClients().Resolve(clientid.Input{
+		Headers:  r.Header,
+		TokenID:  tokenID,
+		Profile:  ingress.Profile,
+		Protocol: ingress.Protocol,
+	})
+	if attrs == nil {
+		attrs = reqattr.Extract(r, nil)
+	}
+	attrs = attrs.WithClientID(client.ID)
+	r = r.WithContext(reqattr.WithContext(r.Context(), attrs))
+
 	// Start capture record early (without secrets) if capture is enabled.
-	rec := e.startRecord(r, snap, ingress, sig, rawBody, started)
+	rec := e.startRecord(r, snap, ingress, sig, client, rawBody, started)
 
 	sel, err := e.Router.Select(r.Context(), snap, sig)
 	if r.Context().Err() != nil {
@@ -172,7 +194,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 			rec.Gateway.TurnPhase = sig.TurnPhase
 			rec.Gateway.SessionKey = scrubbedSession
 		}
-		e.recordRouterRejection(routeID, ingress.RequestedModel, ingress.Protocol, scrubbedSession, status, errKind, started)
+		e.recordRouterRejectionForClient(client.ID, routeID, ingress.RequestedModel, ingress.Protocol, scrubbedSession, status, errKind, started)
 		if contextErr != nil {
 			e.writeContextWindowError(w, rec, ingress.Protocol, contextErr, started)
 			return
@@ -200,7 +222,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		rec.Gateway.RouteDecision = sel.Decision.Wire()
 	}
 
-	attrs := reqattr.FromContext(r.Context())
+	attrs = reqattr.FromContext(r.Context())
 	if attrs != nil {
 		attrs = attrs.WithRouteMeta(sel.Route.ID, ingress.RequestedModel, "")
 		r = r.WithContext(reqattr.WithContext(r.Context(), attrs))
@@ -312,7 +334,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	}
 	if len(attempts) == 0 {
 		shared.ReportOffloadFailure(r.Context(), shared.OffloadRoutingUnavailable)
-		e.recordRouterRejection(sel.Route.ID, ingress.RequestedModel, ingress.Protocol, sel.Signals.SessionKey, http.StatusBadGateway, "gateway_routing_error", started)
+		e.recordRouterRejectionForClient(client.ID, sel.Route.ID, ingress.RequestedModel, ingress.Protocol, sel.Signals.SessionKey, http.StatusBadGateway, "gateway_routing_error", started)
 	} else if offloadAttemptsIndicateUpstreamUnavailable(attempts) {
 		shared.ReportOffloadFailure(r.Context(), shared.OffloadUpstreamUnavailable)
 	}

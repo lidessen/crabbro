@@ -185,7 +185,17 @@ func listMetadata(r *shared.Request) *shared.Request {
 		WebSocketMessages: r.WebSocketMessages, WebSocketMessagesTruncated: r.WebSocketMessagesTruncated,
 	}
 	if a := r.Attribution; a != nil {
-		m.Attribution = &shared.Attribution{ResourceType: a.ResourceType, InitiatorURL: a.InitiatorURL, SourceID: a.SourceID}
+		m.Attribution = &shared.Attribution{
+			ResourceType:  a.ResourceType,
+			InitiatorURL:  a.InitiatorURL,
+			SourceID:      a.SourceID,
+			App:           a.App,
+			Kind:          a.Kind,
+			Confidence:    a.Confidence,
+			ClientID:      a.ClientID,
+			ClientName:    a.ClientName,
+			ClientVersion: a.ClientVersion,
+		}
 	}
 	if g := r.Gateway; g != nil {
 		m.Gateway = &shared.GatewayTrace{ChosenPlan: g.ChosenPlan, ChosenModel: g.ChosenModel, RouteID: g.RouteID}

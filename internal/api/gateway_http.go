@@ -240,6 +240,7 @@ func (s *Server) handleGatewayUsage(w http.ResponseWriter, r *http.Request) {
 		window = "24h"
 	}
 	plan := r.URL.Query().Get("plan")
+	client := r.URL.Query().Get("client")
 	includeTrend := hasQueryInclude(r.URL.Query().Get("include"), "trend")
 	gw := s.currentGateway()
 	if gw == nil {
@@ -254,9 +255,9 @@ func (s *Server) handleGatewayUsage(w http.ResponseWriter, r *http.Request) {
 		err  error
 	)
 	if includeTrend {
-		resp, err = gw.UsageWithTrend(window, plan)
+		resp, err = gw.UsageWithTrendFiltered(window, plan, client)
 	} else {
-		resp, err = gw.Usage(window, plan)
+		resp, err = gw.UsageFiltered(window, plan, client)
 	}
 	writeGatewayUsage(w, window, includeTrend, resp, err)
 }

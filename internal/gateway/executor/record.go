@@ -11,9 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lidessen/crabbro/internal/gateway/clientid"
 	"github.com/lidessen/crabbro/internal/gateway/codec"
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/ledger"
+	"github.com/lidessen/crabbro/internal/gateway/reqattr"
 	"github.com/lidessen/crabbro/internal/gateway/router"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
@@ -26,11 +28,28 @@ func (e *Executor) health() *router.HealthStore {
 	return e.Router.Health
 }
 
+func clientIDFromContext(ctx context.Context) string {
+	attrs := reqattr.FromContext(ctx)
+	if attrs == nil {
+		return ""
+	}
+	if v, ok := attrs.Lookup("client_id"); ok {
+		if id, ok := v.(string); ok {
+			return id
+		}
+	}
+	return ""
+}
+
 func (e *Executor) applyFailure(cand router.Candidate, fc FailureClass, latencyMs int64, routeID, sessionKey string, status int, accountedAttempts *int) router.ModelEpoch {
-	return e.applyFailureWithUsage(cand, fc, latencyMs, routeID, sessionKey, status, accountedAttempts, shared.TokenUsage{})
+	return e.applyFailureForClient("", cand, fc, latencyMs, routeID, sessionKey, status, accountedAttempts, shared.TokenUsage{})
 }
 
 func (e *Executor) applyFailureWithUsage(cand router.Candidate, fc FailureClass, latencyMs int64, routeID, sessionKey string, status int, accountedAttempts *int, usage shared.TokenUsage) router.ModelEpoch {
+	return e.applyFailureForClient("", cand, fc, latencyMs, routeID, sessionKey, status, accountedAttempts, usage)
+}
+
+func (e *Executor) applyFailureForClient(clientID string, cand router.Candidate, fc FailureClass, latencyMs int64, routeID, sessionKey string, status int, accountedAttempts *int, usage shared.TokenUsage) router.ModelEpoch {
 	var epoch router.ModelEpoch
 	now := time.Now().UTC()
 	if e.health() != nil {
@@ -40,7 +59,7 @@ func (e *Executor) applyFailureWithUsage(cand router.Candidate, fc FailureClass,
 		}, now)
 	}
 	e.applyCooldown(cand, fc, now)
-	e.recordFailureLedger(cand, routeID, sessionKey, status, fc.Kind, latencyMs, usage, now, accountedAttempts)
+	e.recordFailureLedgerForClient(clientID, cand, routeID, sessionKey, status, fc.Kind, latencyMs, usage, now, accountedAttempts)
 	return epoch
 }
 
@@ -69,6 +88,10 @@ func (e *Executor) applyCooldown(cand router.Candidate, fc FailureClass, now tim
 }
 
 func (e *Executor) recordRouterRejection(routeID, requestedModel, proto, sessionKey string, status int, errKind string, started time.Time) {
+	e.recordRouterRejectionForClient("", routeID, requestedModel, proto, sessionKey, status, errKind, started)
+}
+
+func (e *Executor) recordRouterRejectionForClient(clientID, routeID, requestedModel, proto, sessionKey string, status int, errKind string, started time.Time) {
 	if e == nil || e.Ledger == nil {
 		return
 	}
@@ -83,6 +106,7 @@ func (e *Executor) recordRouterRejection(routeID, requestedModel, proto, session
 		Protocol:   proto,
 		RouteID:    routeID,
 		SessionKey: sessionKey,
+		ClientID:   clientID,
 		Status:     status,
 		ErrorKind:  errKind,
 		DurationMs: time.Since(started).Milliseconds(),
@@ -90,6 +114,10 @@ func (e *Executor) recordRouterRejection(routeID, requestedModel, proto, session
 }
 
 func (e *Executor) recordFailureLedger(cand router.Candidate, routeID, sessionKey string, status int, errorKind string, latencyMs int64, usage shared.TokenUsage, now time.Time, accountedAttempts *int) {
+	e.recordFailureLedgerForClient("", cand, routeID, sessionKey, status, errorKind, latencyMs, usage, now, accountedAttempts)
+}
+
+func (e *Executor) recordFailureLedgerForClient(clientID string, cand router.Candidate, routeID, sessionKey string, status int, errorKind string, latencyMs int64, usage shared.TokenUsage, now time.Time, accountedAttempts *int) {
 	if e.Ledger != nil {
 		_ = e.Ledger.Record(ledger.UsageEntry{
 			Timestamp:        now,
@@ -98,6 +126,7 @@ func (e *Executor) recordFailureLedger(cand router.Candidate, routeID, sessionKe
 			Protocol:         cand.EndpointProto,
 			RouteID:          routeID,
 			SessionKey:       sessionKey,
+			ClientID:         clientID,
 			Status:           status,
 			ErrorKind:        errorKind,
 			InputTokens:      usage.InputTokens,
@@ -144,6 +173,7 @@ func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, can
 			Protocol:         cand.EndpointProto,
 			RouteID:          sel.Route.ID,
 			SessionKey:       sel.Signals.SessionKey,
+			ClientID:         clientIDFromContext(ctx),
 			Status:           200,
 			InputTokens:      usage.InputTokens,
 			OutputTokens:     usage.OutputTokens,
@@ -178,7 +208,7 @@ func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, can
 	}
 }
 
-func (e *Executor) startRecord(r *http.Request, snap *config.Snapshot, ingress codec.IngressInfo, sig router.Signals, rawBody []byte, started time.Time) *shared.Request {
+func (e *Executor) startRecord(r *http.Request, snap *config.Snapshot, ingress codec.IngressInfo, sig router.Signals, client clientid.Identity, rawBody []byte, started time.Time) *shared.Request {
 	if e.Sink == nil || e.CaptureMode == CaptureOff {
 		return nil
 	}
@@ -192,6 +222,18 @@ func (e *Executor) startRecord(r *http.Request, snap *config.Snapshot, ingress c
 	if parsed != nil && parsed.Path != "" {
 		path = parsed.Path
 	}
+	var attribution *shared.Attribution
+	if client.ID != "" {
+		attribution = &shared.Attribution{
+			SourceID:      client.ID,
+			App:           client.Name,
+			Kind:          client.Category,
+			Confidence:    client.Source,
+			ClientID:      client.ID,
+			ClientName:    client.Name,
+			ClientVersion: client.Version,
+		}
+	}
 	rec := &shared.Request{
 		StartedAt:         started,
 		Kind:              "gateway",
@@ -204,6 +246,7 @@ func (e *Executor) startRecord(r *http.Request, snap *config.Snapshot, ingress c
 		OriginalURL:       scrubbedURL,
 		EffectiveURL:      scrubbedURL,
 		ClientAddr:        r.RemoteAddr,
+		Attribution:       attribution,
 		RequestHeaders:    flatHdrs,
 		RequestHeaderList: hdrList,
 		RequestBodyBytes:  int64(len(rawBody)),
@@ -449,7 +492,7 @@ func setTraceHeaders(h http.Header, routeID string, cand router.Candidate, attem
 }
 
 func stripProxyHopHeaders(h http.Header) {
-	for _, k := range []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade"} {
+	for _, k := range []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade", clientid.HeaderClient} {
 		h.Del(k)
 	}
 }

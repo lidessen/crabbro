@@ -141,6 +141,9 @@ export interface GatewayTraceView {
 
 export interface ExchangeView {
   sourceId?: string;
+  clientId?: string;
+  clientName?: string;
+  clientVersion?: string;
   gatewayRoute?: string;
   gatewayPlan?: string;
   gatewayModel?: string;
@@ -172,6 +175,8 @@ export interface UsageTrend {
 export interface UsageBucketView {
   plan: string;
   model: string;
+  client?: string;
+  clientName?: string;
   requests: number;
   errors: number;
   retries?: number;
@@ -204,6 +209,7 @@ export interface GatewaySnapshot {
     window: string;
     totals: UsageBucketView;
     buckets: readonly UsageBucketView[] | null;
+    clientBuckets?: readonly UsageBucketView[] | null;
     trend?: UsageTrend;
   };
   usageFreshness: Freshness;
