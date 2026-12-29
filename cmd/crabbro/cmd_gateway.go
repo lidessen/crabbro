@@ -30,12 +30,14 @@ func splitTrustedProxies(raw string) []string {
 
 func cmdGateway(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro gateway <start|stop|status|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>")
+		return fmt.Errorf("usage: crabbro gateway <start|stop|status|lan|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>")
 	}
 	switch args[0] {
 	case "help", "--help", "-h":
-		fmt.Println("usage: crabbro gateway <start|stop|status|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>")
+		fmt.Println("usage: crabbro gateway <start|stop|status|lan|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>")
 		return nil
+	case "lan":
+		return gatewayLANCmd(cfg, args[1:])
 	case "token", "tokens":
 		return gatewayTokensCmd(cfg, args[1:])
 	case "offload":
@@ -50,9 +52,12 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		fs := flag.NewFlagSet("gateway "+args[0], flag.ContinueOnError)
 		pretty := fs.Bool("pretty", false, "Human-readable output")
 		var addr, trustedProxies *string
+		var restart, save *bool
 		if args[0] == "start" {
 			addr = fs.String("addr", "", "Gateway listen address")
 			trustedProxies = fs.String("trusted-proxies", "", "Comma-separated trusted proxy IPs/CIDRs")
+			restart = fs.Bool("restart", false, "Restart the gateway listener if already running")
+			save = fs.Bool("save", false, "Persist listenAddr and trustedProxies to ~/.crabbro/gateway/server.yaml")
 		}
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -62,10 +67,21 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		}
 		var body io.Reader
 		if addr != nil {
+			var tp []string
+			fs.Visit(func(f *flag.Flag) {
+				if f.Name == "trusted-proxies" {
+					tp = splitTrustedProxies(*trustedProxies)
+					if tp == nil {
+						tp = []string{}
+					}
+				}
+			})
 			encoded, err := json.Marshal(struct {
 				ListenAddr     string   `json:"listenAddr"`
 				TrustedProxies []string `json:"trustedProxies,omitempty"`
-			}{ListenAddr: *addr, TrustedProxies: splitTrustedProxies(*trustedProxies)})
+				Restart        bool     `json:"restart,omitempty"`
+				Persist        bool     `json:"persist,omitempty"`
+			}{ListenAddr: *addr, TrustedProxies: tp, Restart: *restart, Persist: *save})
 			if err != nil {
 				return err
 			}

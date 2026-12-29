@@ -29,7 +29,9 @@ import (
 	"github.com/lidessen/crabbro/internal/fixture"
 	"github.com/lidessen/crabbro/internal/gateway"
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/ir"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
+	"github.com/lidessen/crabbro/internal/gateway/reqattr"
 	"github.com/lidessen/crabbro/internal/history"
 	"github.com/lidessen/crabbro/internal/inspect"
 	"github.com/lidessen/crabbro/internal/mitm"
@@ -207,14 +209,20 @@ func run() error {
 
 	bridge := &offloadBridge{}
 	pxy.GatewayOffloader = bridge
-	gwCtrl := &gatewayController{addr: strings.TrimSpace(*gatewayAddr), bridge: bridge, api: apiSrv, providers: providerRegistry,
+	gatewayRoot := filepath.Join(homeDir, "gateway")
+	gwStartup, err := resolveGatewayStartup(flag.CommandLine, homeDir, gatewayRoot, *gatewayAddr, *gatewayToken, *gatewayTrustedProxies)
+	if err != nil {
+		pxy.Stop()
+		return fmt.Errorf("loading gateway startup config: %w", err)
+	}
+	gwCtrl := &gatewayController{addr: gwStartup.Addr, bridge: bridge, api: apiSrv, providers: providerRegistry,
 		options: gateway.Options{
-			Token:          *gatewayToken,
-			TrustedProxies: splitGatewayList(*gatewayTrustedProxies),
+			Token:          gwStartup.Token,
+			TrustedProxies: gwStartup.TrustedProxies,
 			CaptureMode:    *gatewayCapture,
 			MaxRequestBody: *gatewayMaxBody,
 			UsageRetention: *gatewayUsageRetention,
-			RootDir:        filepath.Join(homeDir, "gateway"),
+			RootDir:        gatewayRoot,
 		},
 		secrets: secretStore, sink: sink, rules: ruleStore,
 	}
@@ -247,7 +255,7 @@ func run() error {
 			return fmt.Errorf("starting gateway: %w", err)
 		}
 		gw := bridge.ptr.Load()
-		decClient := decision.New(gw, "decision")
+		decClient := decision.New(bridge, "decision")
 		apiSrv.Decision = decClient
 		if pluginMgr != nil {
 			pluginMgr.Decision = decClient
@@ -395,6 +403,19 @@ func (b *offloadBridge) MaxRequestBody() int64 {
 	}
 	return shared.DefaultMaxGatewayRequestBody
 }
+func (b *offloadBridge) InvokeDecision(ctx context.Context, routeID string, req *ir.DecisionRequest) (*ir.DecisionResponse, error) {
+	gw := b.ptr.Load()
+	if gw == nil {
+		return nil, fmt.Errorf("gateway unavailable")
+	}
+	return gw.InvokeDecision(ctx, routeID, req)
+}
+func (b *offloadBridge) DecisionStatus(routeID string) (bool, string, string, string) {
+	if gw := b.ptr.Load(); gw != nil {
+		return gw.DecisionStatus(routeID)
+	}
+	return false, "", "", ""
+}
 
 type gatewayController struct {
 	rules         *rule.RuleStore
@@ -438,7 +459,7 @@ func (c *gatewayController) Start(ctx context.Context, req api.GatewayStartReque
 	if err := ctx.Err(); err != nil {
 		return shared.GatewayStatusResponse{}, err
 	}
-	if c.gw != nil {
+	if c.gw != nil && !req.Restart {
 		return shared.GatewayStatusResponse{}, api.ErrGatewayRunning
 	}
 	addr := strings.TrimSpace(req.ListenAddr)
@@ -461,29 +482,74 @@ func (c *gatewayController) Start(ctx context.Context, req api.GatewayStartReque
 	default:
 		return shared.GatewayStatusResponse{}, fmt.Errorf("invalid gateway capture mode %q", c.options.CaptureMode)
 	}
-	opts := c.options
-	opts.ListenAddr = addr
+	trustedProxies := c.options.TrustedProxies
 	if req.TrustedProxies != nil {
-		opts.TrustedProxies = req.TrustedProxies
+		trustedProxies = req.TrustedProxies
 	}
-	opts.Providers = c.providers
-	opts.OnConfigChange = c.syncOffloadRules
-	opts.DeferInitialConfigChange = true
-	gw, err := gateway.New(opts, c.secrets, c.sink)
+	if _, err := reqattr.ParseTrustedProxies(trustedProxies); err != nil {
+		return shared.GatewayStatusResponse{}, fmt.Errorf("invalid gateway trusted_proxies: %w", err)
+	}
+
+	prevGW := c.gw
+	prevAddr := c.addr
+	prevTrusted := c.options.TrustedProxies
+	if prevGW != nil {
+		c.gw = nil
+		c.bridge.ptr.Store(nil)
+		c.api.SetGateway(nil)
+		_ = prevGW.Stop()
+	}
+
+	startWith := func(listenAddr string, proxies []string) (*gateway.Gateway, error) {
+		opts := c.options
+		opts.ListenAddr = listenAddr
+		opts.TrustedProxies = proxies
+		opts.Providers = c.providers
+		opts.OnConfigChange = c.syncOffloadRules
+		opts.DeferInitialConfigChange = true
+		gw, err := gateway.New(opts, c.secrets, c.sink)
+		if err != nil {
+			return nil, err
+		}
+		if err := gw.Start(); err != nil {
+			_ = gw.Stop()
+			return nil, err
+		}
+		return gw, nil
+	}
+
+	gw, err := startWith(addr, trustedProxies)
 	if err != nil {
+		if prevGW != nil {
+			// Roll back so a failed hot-restart never leaves the gateway down.
+			if restored, rErr := startWith(prevAddr, prevTrusted); rErr == nil {
+				c.gw = restored
+				c.addr = prevAddr
+				c.options.TrustedProxies = prevTrusted
+				c.bridge.ptr.Store(restored)
+				c.api.SetGateway(restored)
+				c.syncOffloadRulesFor(restored, restored.Config.Snapshot())
+			}
+		}
 		return shared.GatewayStatusResponse{}, err
 	}
-	if err := gw.Start(); err != nil {
-		_ = gw.Stop()
-		return shared.GatewayStatusResponse{}, err
-	}
+
 	c.gw = gw
 	c.addr = addr
+	c.options.TrustedProxies = append([]string(nil), trustedProxies...)
 	c.bridge.ptr.Store(gw)
 	c.api.SetGateway(gw)
 	c.syncOffloadRulesFor(gw, gw.Config.Snapshot())
 	if c.reloadPending.Swap(false) {
 		gw.Reload()
+	}
+	if req.Persist {
+		if err := config.SaveServerConfig(c.options.RootDir, config.ServerConfig{
+			ListenAddr:     addr,
+			TrustedProxies: c.options.TrustedProxies,
+		}); err != nil {
+			return gw.Status(), fmt.Errorf("gateway started on %s, but saving %s failed: %w", gw.Addr(), config.ServerConfigFile, err)
+		}
 	}
 	return gw.Status(), nil
 }

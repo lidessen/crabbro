@@ -456,10 +456,12 @@ var ErrInvalidGatewayAddress = errors.New("invalid gateway listen address")
 
 // GatewayStartRequest is the /v1/gateway/start payload. The gateway bearer
 // token is always inherited from the daemon's --gateway-token configuration
-// and is never supplied over the control API.
+// (or ~/.crabbro/gateway.token) and is never supplied over the control API.
 type GatewayStartRequest struct {
 	ListenAddr     string   `json:"listenAddr"`
 	TrustedProxies []string `json:"trustedProxies,omitempty"`
+	Restart        bool     `json:"restart,omitempty"`
+	Persist        bool     `json:"persist,omitempty"`
 }
 
 func (s *Server) handleGatewayStart(w http.ResponseWriter, r *http.Request) {

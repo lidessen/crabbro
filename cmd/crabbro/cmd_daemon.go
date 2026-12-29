@@ -136,19 +136,20 @@ func daemonStartArgs(cfg *clientConfig, args []string) ([]string, error) {
 		return nil, err
 	}
 	argv := []string{"--proxy-addr", *proxyAddr, "--uds-path", cfg.UDS, "--tcp-addr", cfg.TCP}
-	if *gatewayAddr != "" && *gatewayAddr != shared.DefaultGatewayAddr {
-		argv = append(argv, "--gateway-addr", *gatewayAddr)
-	}
-	if *gatewayToken != "" {
-		argv = append(argv, "--gateway-token", *gatewayToken)
-	}
-	if *gatewayTrustedProxies != "" {
-		argv = append(argv, "--gateway-trusted-proxies", *gatewayTrustedProxies)
-	}
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "mitm", "mitm-allow", "mitm-deny":
 			argv = append(argv, "--"+f.Name+"="+f.Value.String())
+		case "gateway-addr":
+			if *gatewayAddr != "" {
+				argv = append(argv, "--gateway-addr", *gatewayAddr)
+			}
+		case "gateway-token":
+			if *gatewayToken != "" {
+				argv = append(argv, "--gateway-token", *gatewayToken)
+			}
+		case "gateway-trusted-proxies":
+			argv = append(argv, "--gateway-trusted-proxies", *gatewayTrustedProxies)
 		}
 	})
 	return argv, nil
