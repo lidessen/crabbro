@@ -52,6 +52,10 @@ type Signals struct {
 
 	// A local Advisor without a caller budget needs a model limit for Anthropic.
 	NeedAdvisorOutputLimit bool
+
+	// Access restricts direct plans and routes when authenticated with a scoped
+	// gateway token. Nil means unrestricted access.
+	Access *config.AccessScope
 }
 
 // withUrgency preserves literal plan/model addresses and reserves the suffix

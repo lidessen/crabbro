@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS gateway_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_gw_usage_plan_ts ON gateway_usage(plan_id, ts);
 CREATE INDEX IF NOT EXISTS idx_gw_usage_ts ON gateway_usage(ts);
-` + resetHistorySchema + policyUsageSchema)
+` + resetHistorySchema + policyUsageSchema + gatewayTokensSchema)
 	if err != nil {
 		return err
 	}

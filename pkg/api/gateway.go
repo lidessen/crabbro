@@ -553,3 +553,87 @@ type GatewayResetGuard struct {
 type GatewayResetGuardsResponse struct {
 	Guards []GatewayResetGuard `json:"guards"`
 }
+
+// GatewayTokenLimit defines one inline quota or budget limit attached to a
+// named gateway access token.
+type GatewayTokenLimit struct {
+	Metric     string  `json:"metric"`
+	Amount     float64 `json:"amount"`
+	Window     string  `json:"window"`
+	WindowMode string  `json:"windowMode,omitempty"`
+	Action     string  `json:"action,omitempty"`
+}
+
+// GatewayTokenLimitUsage reports live metered consumption for one inline limit
+// on a named gateway access token.
+type GatewayTokenLimitUsage struct {
+	Metric     string  `json:"metric"`
+	Window     string  `json:"window"`
+	WindowMode string  `json:"windowMode"`
+	Action     string  `json:"action"`
+	Used       float64 `json:"used"`
+	Limit      float64 `json:"limit"`
+	Remaining  float64 `json:"remaining"`
+	Status     string  `json:"status"`
+}
+
+// GatewayTokenSummary is the sanitized Control API representation of one named
+// gateway access token. Plaintext secrets and hashes are never returned here.
+type GatewayTokenSummary struct {
+	ID          string                   `json:"id"`
+	Description string                   `json:"description,omitempty"`
+	Prefix      string                   `json:"prefix"`
+	Enabled     bool                     `json:"enabled"`
+	Expired     bool                     `json:"expired"`
+	AllowAll    bool                     `json:"allowAll"`
+	AllowPlans  []string                 `json:"allowPlans,omitempty"`
+	AllowRoutes []string                 `json:"allowRoutes,omitempty"`
+	Limits      []GatewayTokenLimit      `json:"limits,omitempty"`
+	Usage       []GatewayTokenLimitUsage `json:"usage,omitempty"`
+	ExpiresAt   *time.Time               `json:"expiresAt,omitempty"`
+	CreatedAt   time.Time                `json:"createdAt"`
+	UpdatedAt   time.Time                `json:"updatedAt"`
+	LastUsedAt  *time.Time               `json:"lastUsedAt,omitempty"`
+	LastUsedIP  string                   `json:"lastUsedIp,omitempty"`
+}
+
+// GatewayTokenListResponse is returned by GET /v1/gateway/tokens.
+type GatewayTokenListResponse struct {
+	Tokens []GatewayTokenSummary `json:"tokens"`
+}
+
+// GatewayTokenCreateRequest is the body for POST /v1/gateway/tokens.
+type GatewayTokenCreateRequest struct {
+	ID          string              `json:"id"`
+	Description string              `json:"description,omitempty"`
+	AllowAll    bool                `json:"allowAll,omitempty"`
+	AllowPlans  []string            `json:"allowPlans,omitempty"`
+	AllowRoutes []string            `json:"allowRoutes,omitempty"`
+	Limits      []GatewayTokenLimit `json:"limits,omitempty"`
+	ExpiresAt   string              `json:"expiresAt,omitempty"`
+	ExpiresIn   string              `json:"expiresIn,omitempty"`
+}
+
+// GatewayTokenUpdateRequest is the body for PATCH /v1/gateway/tokens/{id}.
+type GatewayTokenUpdateRequest struct {
+	Description *string              `json:"description,omitempty"`
+	AllowAll    *bool                `json:"allowAll,omitempty"`
+	AllowPlans  *[]string            `json:"allowPlans,omitempty"`
+	AllowRoutes *[]string            `json:"allowRoutes,omitempty"`
+	Limits      *[]GatewayTokenLimit `json:"limits,omitempty"`
+	ExpiresAt   *string              `json:"expiresAt,omitempty"`
+	ExpiresIn   *string              `json:"expiresIn,omitempty"`
+	ClearExpiry bool                 `json:"clearExpiry,omitempty"`
+}
+
+// GatewayTokenToggleRequest is the body for POST /v1/gateway/tokens/{id}/toggle.
+type GatewayTokenToggleRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+// GatewayTokenSecretResponse is returned once by token creation and rotation.
+// The plaintext secret is never persisted on disk and cannot be retrieved again.
+type GatewayTokenSecretResponse struct {
+	Token  GatewayTokenSummary `json:"token"`
+	Secret string              `json:"secret"`
+}

@@ -30,12 +30,14 @@ func splitTrustedProxies(raw string) []string {
 
 func cmdGateway(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro gateway <start|stop|status|plans|providers|auth|routes|quotas|usage|why|cooldown-clear|preview|reload|client-env|offload>")
+		return fmt.Errorf("usage: crabbro gateway <start|stop|status|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>")
 	}
 	switch args[0] {
 	case "help", "--help", "-h":
-		fmt.Println("usage: crabbro gateway <start|stop|status|plans|providers|auth|routes|quotas|usage|why|cooldown-clear|preview|reload|client-env|offload>")
+		fmt.Println("usage: crabbro gateway <start|stop|status|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>")
 		return nil
+	case "token", "tokens":
+		return gatewayTokensCmd(cfg, args[1:])
 	case "offload":
 		return gatewayOffload(cfg, args[1:])
 	case "client-env":

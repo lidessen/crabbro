@@ -97,8 +97,16 @@ type (
 	GatewayProviderStatus       = api.GatewayProviderStatus
 	GatewayProviderListResponse = api.GatewayProviderListResponse
 	PlanAutoResetSpec           = api.PlanAutoResetSpec
-	GatewayQuotaResetRequest  = api.GatewayQuotaResetRequest
-	GatewayQuotaResetResponse = api.GatewayQuotaResetResponse
+	GatewayQuotaResetRequest     = api.GatewayQuotaResetRequest
+	GatewayQuotaResetResponse    = api.GatewayQuotaResetResponse
+	GatewayTokenLimit            = api.GatewayTokenLimit
+	GatewayTokenLimitUsage       = api.GatewayTokenLimitUsage
+	GatewayTokenSummary          = api.GatewayTokenSummary
+	GatewayTokenListResponse     = api.GatewayTokenListResponse
+	GatewayTokenCreateRequest    = api.GatewayTokenCreateRequest
+	GatewayTokenUpdateRequest    = api.GatewayTokenUpdateRequest
+	GatewayTokenToggleRequest    = api.GatewayTokenToggleRequest
+	GatewayTokenSecretResponse   = api.GatewayTokenSecretResponse
 )
 
 const (

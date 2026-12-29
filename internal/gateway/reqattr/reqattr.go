@@ -37,6 +37,7 @@ type Attrs struct {
 	model      string
 	provider   string
 	apiKey     string
+	tokenID    string
 	headers    map[string]string // lowercase header name -> joined values
 }
 
@@ -44,7 +45,7 @@ var _ FieldLookup = (*Attrs)(nil)
 
 // Lookup resolves a standardized request attribute. Supported fields:
 // client_ip, is_loopback, is_lan, is_external, route, model, provider, api_key,
-// and header.<lowercase-name>. Unknown fields return (nil, false).
+// token_id, and header.<lowercase-name>. Unknown fields return (nil, false).
 func (a *Attrs) Lookup(field string) (any, bool) {
 	if a == nil {
 		return nil, false
@@ -66,6 +67,8 @@ func (a *Attrs) Lookup(field string) (any, bool) {
 		return a.provider, true
 	case "api_key":
 		return a.apiKey, true
+	case "token_id":
+		return a.tokenID, true
 	}
 	if name, ok := strings.CutPrefix(field, "header."); ok {
 		name = strings.ToLower(strings.TrimSpace(name))
@@ -89,6 +92,17 @@ func (a *Attrs) WithRouteMeta(route, model, provider string) *Attrs {
 	return &cp
 }
 
+// WithTokenID returns a shallow copy of a tagged with the authenticated gateway
+// token's public identifier (never the secret credential).
+func (a *Attrs) WithTokenID(tokenID string) *Attrs {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	cp.tokenID = tokenID
+	return &cp
+}
+
 // String returns a redacted debugging representation. api_key is never printed
 // in plaintext so formatting Attrs cannot leak credentials into logs.
 func (a *Attrs) String() string {
@@ -99,8 +113,8 @@ func (a *Attrs) String() string {
 	if a.apiKey != "" {
 		key = "<redacted>"
 	}
-	return fmt.Sprintf("reqattr.Attrs{client_ip:%q is_loopback:%t is_lan:%t is_external:%t route:%q model:%q provider:%q api_key:%s headers:%d}",
-		a.clientIP, a.isLoopback, a.isLAN, a.isExternal, a.route, a.model, a.provider, key, len(a.headers))
+	return fmt.Sprintf("reqattr.Attrs{client_ip:%q is_loopback:%t is_lan:%t is_external:%t route:%q model:%q provider:%q token_id:%q api_key:%s headers:%d}",
+		a.clientIP, a.isLoopback, a.isLAN, a.isExternal, a.route, a.model, a.provider, a.tokenID, key, len(a.headers))
 }
 
 // TrustedProxies is a compiled set of trusted proxy IPs and CIDRs.

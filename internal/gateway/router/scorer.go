@@ -75,6 +75,7 @@ const (
 	rejectKindRateLimitCooldown
 	rejectKindUnavailable
 	rejectKindContextWindow
+	rejectKindAccessDenied
 	rejectKindOther
 )
 
@@ -171,6 +172,29 @@ const (
 func isEmergencyFallbackTarget(tgt config.Target) bool {
 	return tgt.Priority >= emergencyFallbackPriority
 }
+
+// ErrAccessDenied indicates the authenticated gateway token is not permitted to
+// access the requested plan or route.
+var ErrAccessDenied = errors.New("gateway token does not allow access to requested resource")
+
+// AccessDeniedError describes a token-scope authorization failure during routing.
+type AccessDeniedError struct {
+	Kind   string // "plan" | "route"
+	Target string
+}
+
+func (e *AccessDeniedError) Error() string {
+	if e == nil {
+		return ErrAccessDenied.Error()
+	}
+	if e.Kind != "" && e.Target != "" {
+		return fmt.Sprintf("gateway token does not allow access to %s %q", e.Kind, e.Target)
+	}
+	return ErrAccessDenied.Error()
+}
+
+// Unwrap supports errors.Is(err, ErrAccessDenied).
+func (e *AccessDeniedError) Unwrap() error { return ErrAccessDenied }
 
 // ErrWebSearchUnsupported indicates the route has no configured candidate
 // that can execute the Anthropic server tool.
@@ -352,6 +376,9 @@ func (r *Router) ResolveRoute(snap *config.Snapshot, sig Signals) (*config.Route
 		if snap != nil {
 			for _, rt := range snap.Routes {
 				if rt.IsEnabled() && rt.ID == sig.RouteOverride {
+					if sig.Access != nil && !sig.Access.AllowsRoute(rt.ID) {
+						return nil, "", &AccessDeniedError{Kind: "route", Target: rt.ID}
+					}
 					return rt, ResolutionOverride, nil
 				}
 			}
@@ -370,6 +397,7 @@ func (r *Router) ResolveRoute(snap *config.Snapshot, sig Signals) (*config.Route
 			return rt.IsEnabled() && matchListOrEmpty(rt.Match.Profiles, sig.Profile) &&
 				matchListOrEmpty(rt.Match.Protocols, sig.Protocol) && matchListOrEmpty(rt.Match.Operations, sig.Operation)
 		}
+		deniedExplicitRoute := ""
 		for _, operationSpecific := range []bool{true, false} {
 			for _, rt := range routes {
 				if (len(rt.Match.Operations) > 0) != operationSpecific || !matches(rt) {
@@ -377,13 +405,25 @@ func (r *Router) ResolveRoute(snap *config.Snapshot, sig Signals) (*config.Route
 				}
 				for _, pat := range rt.Match.Models {
 					if pat != "*" && matchModelAny([]string{pat}, sig.RequestedModel) {
+						if sig.Access != nil && !sig.Access.AllowsRoute(rt.ID) {
+							if deniedExplicitRoute == "" {
+								deniedExplicitRoute = rt.ID
+							}
+							break
+						}
 						return rt, ResolutionExplicit, nil
 					}
 				}
 			}
 		}
+		if deniedExplicitRoute != "" {
+			return nil, "", &AccessDeniedError{Kind: "route", Target: deniedExplicitRoute}
+		}
 		if id, raw, ok := strings.Cut(sig.RequestedModel, "/"); ok {
 			if p := snap.AllPlans[id]; p != nil {
+				if sig.Access != nil && !sig.Access.AllowsDirectPlan(p.ID) {
+					return nil, "", &AccessDeniedError{Kind: "plan", Target: p.ID}
+				}
 				if !p.IsEnabled() {
 					return nil, "", fmt.Errorf("direct plan %q is disabled", id)
 				}
@@ -420,12 +460,22 @@ func (r *Router) ResolveRoute(snap *config.Snapshot, sig Signals) (*config.Route
 				return rt, ResolutionDirect, nil
 			}
 		}
+		deniedFallbackRoute := ""
 		for _, operationSpecific := range []bool{true, false} {
 			for _, rt := range routes {
 				if (len(rt.Match.Operations) > 0) == operationSpecific && matches(rt) && (len(rt.Match.Models) == 0 || containsStr(rt.Match.Models, "*")) {
+					if sig.Access != nil && !sig.Access.AllowsRoute(rt.ID) {
+						if deniedFallbackRoute == "" {
+							deniedFallbackRoute = rt.ID
+						}
+						continue
+					}
 					return rt, ResolutionFallback, nil
 				}
 			}
+		}
+		if deniedFallbackRoute != "" {
+			return nil, "", &AccessDeniedError{Kind: "route", Target: deniedFallbackRoute}
 		}
 	}
 	return nil, "", fmt.Errorf("no enabled gateway route matches profile=%q protocol=%q model=%q", sig.Profile, sig.Protocol, sig.RequestedModel)
@@ -585,7 +635,9 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 	}
 	if len(eligible) == 0 {
 		selectionErr := fmt.Errorf("no eligible targets for route %q", rt.ID)
-		if sig.Operation == "count_tokens" && !slices.ContainsFunc(evaluated, func(c Candidate) bool {
+		if accessErr := accessDeniedSelectionError(rt.ID, evaluated); accessErr != nil {
+			selectionErr = accessErr
+		} else if sig.Operation == "count_tokens" && !slices.ContainsFunc(evaluated, func(c Candidate) bool {
 			return c.EndpointProto == config.ProtocolAnthropic && c.ModelSpec.AllowsCountTokens()
 		}) {
 			selectionErr = fmt.Errorf("%w on route %q", ErrCountTokensUnsupported, rt.ID)
@@ -899,9 +951,30 @@ func contextWindowSelectionError(routeID string, evaluated []Candidate) *Context
 	}
 }
 
+// accessDeniedSelectionError reports a pure token-scope rejection when at least
+// one enabled target exists on the route and every enabled target was excluded
+// by the caller's token AccessScope.
+func accessDeniedSelectionError(routeID string, evaluated []Candidate) *AccessDeniedError {
+	enabled := 0
+	for i := range evaluated {
+		if evaluated[i].rejectKind == rejectKindDisabled {
+			continue
+		}
+		enabled++
+		if evaluated[i].rejectKind != rejectKindAccessDenied {
+			return nil
+		}
+	}
+	if enabled == 0 {
+		return nil
+	}
+	return &AccessDeniedError{Kind: "route", Target: routeID}
+}
+
 func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, allowSoftExhausted bool, eligMemo map[eligibilityKey]eligibilityResult) []Candidate {
 	weights := effectiveWeights(rt.Policy)
 	out := make([]Candidate, 0, len(rt.Targets))
+	isDirectRoute := strings.HasPrefix(rt.ID, "direct:")
 
 	for _, tgt := range rt.Targets {
 		cand := Candidate{Target: tgt}
@@ -919,6 +992,18 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 			continue
 		}
 		cand.Plan = plan
+		if sig.Access != nil {
+			allowed := sig.Access.AllowsRouteTargetPlan(plan.ID)
+			if isDirectRoute {
+				allowed = sig.Access.AllowsDirectPlan(plan.ID)
+			}
+			if !allowed {
+				cand.RejectReason = "plan not allowed by token"
+				cand.rejectKind = rejectKindAccessDenied
+				out = append(out, cand)
+				continue
+			}
+		}
 
 		ms := plan.Models[tgt.Model]
 		if ms == nil {

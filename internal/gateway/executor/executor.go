@@ -82,6 +82,11 @@ type Executor struct {
 	// Policy evaluates declarative pre-check and post-settle rules. Nil or an
 	// empty policy snapshot has no effect on request flow.
 	Policy *policy.Engine
+
+	// PolicySource optionally resolves the effective PolicySet for a request
+	// (e.g. merging declarative policies.yaml with token-scoped limits).
+	// When nil, snap.Policies is used directly.
+	PolicySource func(*config.Snapshot) *config.PolicySet
 }
 
 // New constructs an Executor with sane defaults.
@@ -109,6 +114,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	sig.RouteOverride = ingress.RouteOverride
 	sig.Operation = ingress.Action
 	sig.NeedAdvisorOutputLimit = ingress.AdvisorMaxTokens != nil && *ingress.AdvisorMaxTokens == 0
+	sig.Access = config.AccessScopeFromContext(r.Context())
 
 	// Start capture record early (without secrets) if capture is enabled.
 	rec := e.startRecord(r, snap, ingress, sig, rawBody, started)
@@ -127,7 +133,10 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		errKind := "gateway_routing_error"
 		var contextErr *router.ContextWindowError
 		var rateLimitErr *router.RateLimitError
-		if errors.As(err, &contextErr) {
+		if errors.Is(err, router.ErrAccessDenied) {
+			status = http.StatusForbidden
+			errKind = "permission_denied"
+		} else if errors.As(err, &contextErr) {
 			status = http.StatusBadRequest
 			errKind = ErrKindContextOverflow
 		} else if errors.As(err, &rateLimitErr) {
@@ -197,7 +206,11 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		r = r.WithContext(reqattr.WithContext(r.Context(), attrs))
 	}
 	if e.Policy != nil {
-		adm := e.Policy.PreCheck(r.Context(), snap.Policies, attrs)
+		effectivePolicies := snap.Policies
+		if e.PolicySource != nil {
+			effectivePolicies = e.PolicySource(snap)
+		}
+		adm := e.Policy.PreCheck(r.Context(), effectivePolicies, attrs)
 		if r.Context().Err() != nil {
 			e.finalizeCanceledRequest(rec, nil, started)
 			return

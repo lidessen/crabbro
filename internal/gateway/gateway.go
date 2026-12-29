@@ -3,7 +3,6 @@ package gateway
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/capture"
@@ -64,6 +64,11 @@ type Gateway struct {
 	Executor       *executor.Executor
 	Policy         *policy.Engine
 	Sink           capture.ExchangeSink
+
+	tokenState        atomic.Pointer[tokenSnapshot]
+	effectivePolicies atomic.Pointer[config.PolicySet]
+	touchMu           sync.Mutex
+	lastTouch         map[string]tokenTouchState
 
 	maxBody        int64
 	server         *http.Server
@@ -164,16 +169,16 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 		gw.Quotas.AutoResetAsync(func() map[string]*config.Plan { return gw.Config.Snapshot().AllPlans }, planID, true)
 	}
 	cfg.OnChange = func(snap *config.Snapshot) {
-		if gw != nil && gw.Policy != nil {
-			gw.Policy.Sync(snap.Policies)
+		if gw != nil {
+			gw.syncEffectivePolicies(snap.Policies)
 		}
 		if opt.OnConfigChange != nil {
 			opt.OnConfigChange(snap)
 		}
 		if sink != nil {
 			policyCount := 0
-			if snap.Policies != nil {
-				policyCount = len(snap.Policies.All())
+			if ep := gw.EffectivePolicies(); ep != nil {
+				policyCount = len(ep.All())
 			}
 			sink.Emit(shared.EventGatewayConfigChanged, "", map[string]any{
 				"generation": snap.Generation,
@@ -183,7 +188,13 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 			})
 		}
 	}
-	policyEngine.Sync(cfg.Snapshot().Policies)
+	exec.PolicySource = func(_ *config.Snapshot) *config.PolicySet {
+		return gw.EffectivePolicies()
+	}
+	if err := gw.refreshTokens(); err != nil {
+		_ = ldg.Close()
+		return nil, err
+	}
 	if !opt.DeferInitialConfigChange && opt.OnConfigChange != nil {
 		opt.OnConfigChange(cfg.Snapshot())
 	}
@@ -199,10 +210,11 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 	return gw, nil
 }
 
-// Start starts the gateway HTTP listener. Non-loopback binds require Token.
+// Start starts the gateway HTTP listener. Non-loopback binds require either a
+// master --gateway-token or at least one active named gateway token.
 func (g *Gateway) Start() error {
-	if !isLoopbackListen(g.ListenAddr) && strings.TrimSpace(g.Token) == "" {
-		return fmt.Errorf("non-loopback gateway listener %q requires --gateway-token", g.ListenAddr)
+	if !isLoopbackListen(g.ListenAddr) && strings.TrimSpace(g.Token) == "" && !g.hasActiveNamedTokens() {
+		return fmt.Errorf("non-loopback gateway listener %q requires --gateway-token or at least one enabled gateway token", g.ListenAddr)
 	}
 	var err error
 	g.startOnce.Do(func() {
@@ -286,7 +298,54 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
-	if g.Token != "" && !isLoopbackRequest(r) && !g.checkAuth(r) {
+	presented := extractPresentedTokens(r)
+	for _, tok := range presented {
+		if rec, ok := g.lookupNamedToken(tok); ok {
+			if !rec.Enabled {
+				writeJSONError(w, http.StatusUnauthorized, "unauthorized", "gateway token is disabled")
+				return
+			}
+			now := time.Now().UTC()
+			if rec.IsExpired(now) {
+				writeJSONError(w, http.StatusUnauthorized, "unauthorized", "gateway token has expired")
+				return
+			}
+			ctx := config.WithAccessScope(r.Context(), rec.AccessScope())
+			clientIP := ""
+			if attrs := reqattr.FromContext(ctx); attrs != nil {
+				if ipVal, ok := attrs.Lookup("client_ip"); ok {
+					clientIP, _ = ipVal.(string)
+				}
+				ctx = reqattr.WithContext(ctx, attrs.WithTokenID(rec.ID))
+			}
+			r = r.WithContext(ctx)
+			g.touchTokenUsageAsync(rec.ID, clientIP, now)
+			g.serveIngress(w, r)
+			return
+		}
+	}
+
+	for _, tok := range presented {
+		if g.matchesMasterToken(tok) {
+			g.serveIngress(w, r)
+			return
+		}
+	}
+
+	if isLoopbackRequest(r) {
+		// Reject explicitly-minted cb_gw_ tokens that are unknown/revoked even on
+		// loopback, while allowing tokenless and dummy-key local SDK calls.
+		for _, tok := range presented {
+			if strings.HasPrefix(tok, ledger.GatewayTokenPrefix) {
+				writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid gateway token")
+				return
+			}
+		}
+		g.serveIngress(w, r)
+		return
+	}
+
+	if !isLoopbackListen(g.ListenAddr) || g.Token != "" || g.hasAnyNamedTokens() {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid gateway token")
 		return
 	}
@@ -341,21 +400,6 @@ func (g *Gateway) serveIngress(w http.ResponseWriter, r *http.Request) {
 	g.Executor.ServeHTTP(w, r, snap, ingress, body)
 }
 
-func (g *Gateway) checkAuth(r *http.Request) bool {
-	if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
-		tok := strings.TrimSpace(auth[len("bearer "):])
-		if subtle.ConstantTimeCompare([]byte(tok), []byte(g.Token)) == 1 {
-			return true
-		}
-	}
-	for _, h := range []string{r.Header.Get("x-api-key"), r.Header.Get("x-goog-api-key"), r.URL.Query().Get("key")} {
-		if h != "" && subtle.ConstantTimeCompare([]byte(h), []byte(g.Token)) == 1 {
-			return true
-		}
-	}
-	return false
-}
-
 func (g *Gateway) serveModels(w http.ResponseWriter, r *http.Request, snap *config.Snapshot, profile string) {
 	familyFilter := config.FamilyGenerative
 	if r != nil && r.URL != nil {
@@ -393,9 +437,30 @@ func (g *Gateway) serveModels(w http.ResponseWriter, r *http.Request, snap *conf
 		}
 	}
 	if snap != nil {
+		var access *config.AccessScope
+		if r != nil {
+			access = config.AccessScopeFromContext(r.Context())
+		}
 		for _, rt := range snap.Routes {
 			if !rt.IsEnabled() {
 				continue
+			}
+			if access != nil {
+				if !access.AllowsRoute(rt.ID) {
+					continue
+				}
+				if !access.IsUnrestricted() && len(access.AllowPlans) > 0 {
+					hasAllowedTarget := false
+					for _, tgt := range rt.Targets {
+						if tgt.IsEnabled() && access.AllowsRouteTargetPlan(tgt.Plan) {
+							hasAllowedTarget = true
+							break
+						}
+					}
+					if !hasAllowedTarget {
+						continue
+					}
+				}
 			}
 			if len(rt.Match.Profiles) > 0 {
 				found := false
@@ -416,6 +481,9 @@ func (g *Gateway) serveModels(w http.ResponseWriter, r *http.Request, snap *conf
 		}
 		for _, plan := range snap.AllPlans {
 			if !plan.DirectEnabled() || !plan.AllowsDirectProfile(profile) {
+				continue
+			}
+			if access != nil && !access.AllowsDirectPlan(plan.ID) {
 				continue
 			}
 			if g.Secrets != nil && !planHasSecret(plan, g.Secrets) {
@@ -885,7 +953,7 @@ func (g *Gateway) PolicyUsage() shared.GatewayPolicyUsageResponse {
 	if g == nil || g.Policy == nil || g.Config == nil {
 		return out
 	}
-	set := g.Config.Snapshot().Policies
+	set := g.EffectivePolicies()
 	for _, snap := range g.Policy.Usage(set, time.Now().UTC()) {
 		out.Buckets = append(out.Buckets, shared.GatewayPolicyUsageBucket{
 			PolicyID:       snap.PolicyID,
