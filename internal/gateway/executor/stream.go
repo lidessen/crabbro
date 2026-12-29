@@ -180,7 +180,7 @@ func (e *Executor) commitStream(
 			})
 		}
 		if e.Policy != nil {
-			e.Policy.Settle(r.Context(), usage)
+			e.Policy.SettleWithPricing(r.Context(), usage, config.ResolveModelPricing(cand.ModelSpec, cand.Plan))
 		}
 		e.finalizeRecord(rec, cand, attempts, usage, http.StatusOK, w.Header(), preview.Bytes(), needBridge, scrubVals, exStarted, failureStage)
 		return

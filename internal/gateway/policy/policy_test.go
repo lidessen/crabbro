@@ -472,3 +472,127 @@ policies:
 		t.Fatalf("token count = %v, want %d", tokens, workers*perWorker)
 	}
 }
+
+type memPolicyStore struct {
+	mu   sync.Mutex
+	rows []UsageRecord
+}
+
+func (m *memPolicyStore) RecordPolicyUsage(rec UsageRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rows = append(m.rows, rec)
+	return nil
+}
+
+func (m *memPolicyStore) LoadPolicyUsage(policyID, fingerprint string, since time.Time) ([]UsageRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []UsageRecord
+	for _, r := range m.rows {
+		if r.PolicyID == policyID && r.Fingerprint == fingerprint && !r.At.Before(since) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (m *memPolicyStore) ReconcilePolicyUsage(keep map[string]string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := m.rows[:0]
+	for _, r := range m.rows {
+		if fp, ok := keep[r.PolicyID]; ok && fp == r.Fingerprint {
+			next = append(next, r)
+		}
+	}
+	m.rows = next
+	return nil
+}
+
+func (m *memPolicyStore) PrunePolicyUsage(before time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := m.rows[:0]
+	for _, r := range m.rows {
+		if !r.At.Before(before) {
+			next = append(next, r)
+		}
+	}
+	m.rows = next
+	return nil
+}
+
+func TestSettleWithPricingAndPersistence(t *testing.T) {
+	start := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	clock := newFakeClock(start)
+	store := &memPolicyStore{}
+	eng1 := newEngineWithStore(store, clock.Now, clock.Sleep)
+	set := mustPolicySet(t, `version: 1
+policies:
+  - id: auto-cost
+    group_by: [client_ip]
+    limit: {metric: cost_usd, amount: 0.5, window: 1d, action: reject}
+  - id: override-cost
+    group_by: [client_ip]
+    limit: {metric: cost_usd, amount: 10, window: 1d, action: reject}
+    pricing: {input_per_million: 20, output_per_million: 40}
+  - id: req-cap
+    group_by: [client_ip]
+    limit: {metric: requests, amount: 2, window: 1d, action: reject}
+`)
+	eng1.Sync(set)
+	attrs := mapAttrs{"client_ip": "192.168.50.10"}
+
+	// Settle with model pricing: 100k input @ $2/M ($0.20) + 50k output @ $10/M ($0.50) = $0.70.
+	adm := eng1.PreCheck(context.Background(), set, attrs)
+	if !adm.Allowed {
+		t.Fatalf("first call rejected: %+v", adm)
+	}
+	eng1.SettleWithPricing(WithAdmission(context.Background(), adm), shared.TokenUsage{InputTokens: 100_000, OutputTokens: 50_000}, &config.TokenPricing{
+		InputPerMillion:  2.0,
+		OutputPerMillion: 10.0,
+	})
+
+	// Simulate daemon restart: fresh Engine sharing the same persistent store.
+	eng2 := newEngineWithStore(store, clock.Now, clock.Sleep)
+	eng2.Sync(set)
+	usage := eng2.Usage(set, clock.Now())
+	got := map[string]float64{}
+	for _, u := range usage {
+		got[u.PolicyID] = u.Used
+	}
+	if math.Abs(got["auto-cost"]-0.70) > 1e-9 {
+		t.Fatalf("auto-cost after restart = %v, want 0.70", got["auto-cost"])
+	}
+	// override-cost uses explicit pricing: 100k * 20/1M ($2) + 50k * 40/1M ($2) = $4.00.
+	if math.Abs(got["override-cost"]-4.0) > 1e-9 {
+		t.Fatalf("override-cost after restart = %v, want 4.0", got["override-cost"])
+	}
+	if got["req-cap"] != 1 {
+		t.Fatalf("req-cap after restart = %v, want 1", got["req-cap"])
+	}
+	// Re-syncing unchanged set must NOT duplicate persisted entries.
+	eng2.Sync(set)
+	for _, u := range eng2.Usage(set, clock.Now()) {
+		if u.PolicyID == "req-cap" && u.Used != 1 {
+			t.Fatalf("second Sync duplicated persisted usage: %v", u.Used)
+		}
+	}
+	// Next request from same IP must be rejected by persisted auto-cost ($0.70 >= $0.50).
+	if next := eng2.PreCheck(context.Background(), set, attrs); next.Allowed || next.PolicyID != "auto-cost" {
+		t.Fatalf("expected post-restart reject from auto-cost, got %+v", next)
+	}
+
+	// Changing window reconciles persisted rows cleanly.
+	setChanged := mustPolicySet(t, `version: 1
+policies:
+  - id: auto-cost
+    group_by: [client_ip]
+    limit: {metric: cost_usd, amount: 0.5, window: 1h, action: reject}
+`)
+	eng2.Sync(setChanged)
+	if len(store.rows) != 0 {
+		t.Fatalf("expected stale persisted rows to be reconciled, got %+v", store.rows)
+	}
+}

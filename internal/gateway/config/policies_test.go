@@ -111,10 +111,11 @@ policies:
   - id: bad-metric
     limit: {metric: bytes, amount: 1, window: 1m, action: reject}
 `,
-		"cost without pricing": `version: 1
+		"cost with zero pricing": `version: 1
 policies:
   - id: bad-cost
     limit: {metric: cost_usd, amount: 1, window: 1m, action: reject}
+    pricing: {input_per_million: 0}
 `,
 		"non-integer requests": `version: 1
 policies:
@@ -147,6 +148,36 @@ policies:
 				t.Fatalf("expected diagnostics for %s", name)
 			}
 		})
+	}
+
+	// cost_usd without explicit pricing is valid and uses automatic model pricing.
+	autoCost := `version: 1
+policies:
+  - id: auto-cost
+    group_by: [client_ip]
+    limit: {metric: cost_usd, amount: 2.0, window: 1d, action: reject}
+`
+	if set, diags := ValidatePoliciesBytes(PoliciesFile, []byte(autoCost)); len(diags) != 0 || set.Lookup("auto-cost").Pricing != nil {
+		t.Fatalf("expected cost_usd without pricing to validate cleanly, diags=%+v", diags)
+	}
+}
+
+func TestResolveModelPricingFallbackChain(t *testing.T) {
+	modelPricing := &TokenPricing{InputPerMillion: 2.0, OutputPerMillion: 10.0}
+	windowPricing := &TokenPricing{InputPerMillion: 0.5, OutputPerMillion: 1.5}
+	plan := &Plan{Limits: LimitsSpec{Windows: []WindowSpec{{Duration: "1d", Pricing: windowPricing}}}}
+
+	if got := ResolveModelPricing(&ModelSpec{Pricing: modelPricing, Tier: TierFast}, plan); got != modelPricing {
+		t.Fatalf("expected explicit model pricing, got %+v", got)
+	}
+	if got := ResolveModelPricing(&ModelSpec{Tier: TierFast}, plan); got != windowPricing {
+		t.Fatalf("expected plan window pricing, got %+v", got)
+	}
+	if got := ResolveModelPricing(&ModelSpec{Tier: TierFrontier}, &Plan{}); got.InputPerMillion != 3.0 || got.OutputPerMillion != 15.0 {
+		t.Fatalf("expected frontier default pricing, got %+v", got)
+	}
+	if got := ResolveModelPricing(&ModelSpec{Tier: TierFast}, &Plan{}); got.InputPerMillion != 0.25 || got.OutputPerMillion != 1.0 {
+		t.Fatalf("expected fast default pricing, got %+v", got)
 	}
 }
 

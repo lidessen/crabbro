@@ -421,6 +421,58 @@ func (p *TokenPricing) HasPositiveRate() bool {
 		p.ReasoningPerMillion > 0
 }
 
+// DefaultTierPricing returns conservative built-in USD reference rates per
+// million tokens when a model has no explicit pricing metadata configured.
+func DefaultTierPricing(tier string) *TokenPricing {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case TierFrontier:
+		return &TokenPricing{
+			InputPerMillion:      3.0,
+			OutputPerMillion:     15.0,
+			CacheReadPerMillion:  0.3,
+			CacheWritePerMillion: 3.75,
+			ReasoningPerMillion:  15.0,
+		}
+	case TierFast:
+		return &TokenPricing{
+			InputPerMillion:      0.25,
+			OutputPerMillion:     1.0,
+			CacheReadPerMillion:  0.025,
+			CacheWritePerMillion: 0.3,
+			ReasoningPerMillion:  1.0,
+		}
+	default:
+		return &TokenPricing{
+			InputPerMillion:      1.0,
+			OutputPerMillion:     4.0,
+			CacheReadPerMillion:  0.1,
+			CacheWritePerMillion: 1.25,
+			ReasoningPerMillion:  4.0,
+		}
+	}
+}
+
+// ResolveModelPricing returns the effective USD pricing table for one served
+// model/plan pair: explicit model pricing, then plan window pricing, then
+// built-in tier reference pricing.
+func ResolveModelPricing(model *ModelSpec, plan *Plan) *TokenPricing {
+	if model != nil && model.Pricing != nil && model.Pricing.HasPositiveRate() {
+		return model.Pricing
+	}
+	if plan != nil {
+		for _, w := range plan.Limits.Windows {
+			if w.Pricing != nil && w.Pricing.HasPositiveRate() {
+				return w.Pricing
+			}
+		}
+	}
+	tier := TierStrong
+	if model != nil {
+		tier = model.EffectiveTier()
+	}
+	return DefaultTierPricing(tier)
+}
+
 // Clone returns a shallow copy of p, or nil when p is nil.
 func (p *TokenPricing) Clone() *TokenPricing {
 	if p == nil {

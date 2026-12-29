@@ -66,24 +66,38 @@ type bucketState struct {
 	entries     []usageEntry
 }
 
-// Engine owns atomic in-memory bucket metering for declarative policies. All
-// state is keyed only by abstract (policy_id, bucket_key) dimensions.
+// Engine owns atomic bucket metering for declarative policies, optionally
+// backed by a persistent Store so counters survive daemon restarts. All state
+// is keyed only by abstract (policy_id, bucket_key) dimensions.
 type Engine struct {
 	mu      sync.Mutex
 	buckets map[bucketStateKey]*bucketState
+	loaded  map[string]string // policyID -> hydrated fingerprint
+	store   Store
 
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) error
 }
 
-// NewEngine constructs an Engine using the wall clock.
+// NewEngine constructs an in-memory Engine using the wall clock.
 func NewEngine() *Engine {
-	return newEngine(time.Now, sleepContext)
+	return newEngineWithStore(nil, time.Now, sleepContext)
+}
+
+// NewEngineWithStore constructs an Engine backed by store for restart durability.
+func NewEngineWithStore(store Store) *Engine {
+	return newEngineWithStore(store, time.Now, sleepContext)
 }
 
 func newEngine(now func() time.Time, sleep func(context.Context, time.Duration) error) *Engine {
+	return newEngineWithStore(nil, now, sleep)
+}
+
+func newEngineWithStore(store Store, now func() time.Time, sleep func(context.Context, time.Duration) error) *Engine {
 	return &Engine{
 		buckets: map[bucketStateKey]*bucketState{},
+		loaded:  map[string]string{},
+		store:   store,
 		now:     now,
 		sleep:   sleep,
 	}
@@ -150,9 +164,9 @@ func (e *Engine) PreCheck(ctx context.Context, set *config.PolicySet, attrs Attr
 
 func (e *Engine) tryPreCheck(set *config.PolicySet, attrs AttrLookup) (*Admission, time.Duration) {
 	now := e.now().UTC()
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	var toPersist []UsageRecord
 
+	e.mu.Lock()
 	type pendingBucket struct {
 		policy *config.Policy
 		key    string
@@ -175,6 +189,7 @@ func (e *Engine) tryPreCheck(set *config.PolicySet, attrs AttrLookup) (*Admissio
 			switch p.Limit.Action {
 			case config.PolicyActionReject:
 				w := e.throttleWaitLocked(p, key, fp, now)
+				e.mu.Unlock()
 				return rejectAdmission(p, used, effective, active, w), 0
 			case config.PolicyActionThrottle:
 				w := e.throttleWaitLocked(p, key, fp, now)
@@ -182,6 +197,7 @@ func (e *Engine) tryPreCheck(set *config.PolicySet, attrs AttrLookup) (*Admissio
 					w = time.Millisecond
 				}
 				if w > p.ThrottleMaxWait() {
+					e.mu.Unlock()
 					return rejectAdmission(p, used, effective, active, w), 0
 				}
 				if w > maxWait {
@@ -214,6 +230,7 @@ func (e *Engine) tryPreCheck(set *config.PolicySet, attrs AttrLookup) (*Admissio
 		}
 	}
 	if maxWait > 0 {
+		e.mu.Unlock()
 		return nil, maxWait
 	}
 	for _, pd := range pending {
@@ -222,6 +239,20 @@ func (e *Engine) tryPreCheck(set *config.PolicySet, attrs AttrLookup) (*Admissio
 		}
 		st := e.stateForWriteLocked(pd.policy.ID, pd.key, pd.fp, pd.policy.WindowDuration(), pd.policy.EffectiveWindowMode(), now)
 		st.entries = append(st.entries, usageEntry{at: now, requests: 1})
+		if e.store != nil {
+			toPersist = append(toPersist, UsageRecord{
+				At:          now,
+				PolicyID:    pd.policy.ID,
+				BucketKey:   pd.key,
+				Fingerprint: pd.fp,
+				Requests:    1,
+			})
+		}
+	}
+	e.mu.Unlock()
+
+	for _, rec := range toPersist {
+		_ = e.store.RecordPolicyUsage(rec)
 	}
 	return &Admission{Allowed: true, Warnings: warnings, settlements: settlements}, 0
 }
@@ -242,6 +273,13 @@ func rejectAdmission(p *config.Policy, used, effective float64, active int, retr
 // Settle applies real token and computed cost_usd usage for the buckets
 // recorded at pre-check. Duplicate settle calls for one admission are no-ops.
 func (e *Engine) Settle(ctx context.Context, usage shared.TokenUsage) {
+	e.SettleWithPricing(ctx, usage, nil)
+}
+
+// SettleWithPricing applies real token and computed cost_usd usage using the
+// policy's explicit pricing override when set, otherwise falling back to
+// modelPricing and finally built-in tier reference pricing.
+func (e *Engine) SettleWithPricing(ctx context.Context, usage shared.TokenUsage, modelPricing *config.TokenPricing) {
 	adm := AdmissionFromContext(ctx)
 	if e == nil || adm == nil || len(adm.settlements) == 0 {
 		return
@@ -251,8 +289,9 @@ func (e *Engine) Settle(ctx context.Context, usage shared.TokenUsage) {
 	}
 	now := e.now().UTC()
 	tokens := usage.Total()
+	var toPersist []UsageRecord
+
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	for _, ref := range adm.settlements {
 		var tokenDelta int64
 		var costDelta float64
@@ -260,7 +299,14 @@ func (e *Engine) Settle(ctx context.Context, usage shared.TokenUsage) {
 		case config.PolicyMetricTokens:
 			tokenDelta = tokens
 		case config.PolicyMetricCostUSD:
-			costDelta = ref.pricing.Cost(usage)
+			switch {
+			case ref.pricing != nil:
+				costDelta = ref.pricing.Cost(usage)
+			case modelPricing != nil && modelPricing.HasPositiveRate():
+				costDelta = modelPricing.Cost(usage)
+			default:
+				costDelta = config.DefaultTierPricing(config.TierStrong).Cost(usage)
+			}
 		default:
 			continue
 		}
@@ -269,16 +315,33 @@ func (e *Engine) Settle(ctx context.Context, usage shared.TokenUsage) {
 		}
 		st := e.stateForWriteLocked(ref.policyID, ref.bucketKey, ref.fingerprint, ref.window, ref.windowMode, now)
 		st.entries = append(st.entries, usageEntry{at: now, tokens: float64(tokenDelta), cost: costDelta})
+		if e.store != nil {
+			toPersist = append(toPersist, UsageRecord{
+				At:          now,
+				PolicyID:    ref.policyID,
+				BucketKey:   ref.bucketKey,
+				Fingerprint: ref.fingerprint,
+				Tokens:      float64(tokenDelta),
+				CostUSD:     costDelta,
+			})
+		}
+	}
+	e.mu.Unlock()
+
+	for _, rec := range toPersist {
+		_ = e.store.RecordPolicyUsage(rec)
 	}
 }
 
 // Sync reconciles meter state with a new policy snapshot. Counts for unchanged
 // (policy_id, window) pairs are preserved; removed policies or changed window
-// definitions are dropped.
+// definitions are dropped. When backed by a persistent Store, active windows
+// for newly synced policies are hydrated from disk.
 func (e *Engine) Sync(set *config.PolicySet) {
 	if e == nil {
 		return
 	}
+	now := e.now().UTC()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	keep := map[string]string{}
@@ -292,6 +355,44 @@ func (e *Engine) Sync(set *config.PolicySet) {
 		if !ok || st.fingerprint != fp {
 			delete(e.buckets, key)
 		}
+	}
+	for id, fp := range e.loaded {
+		if wantFP, ok := keep[id]; !ok || wantFP != fp {
+			delete(e.loaded, id)
+		}
+	}
+	if e.store == nil {
+		return
+	}
+	_ = e.store.ReconcilePolicyUsage(keep)
+	if set == nil {
+		return
+	}
+	for _, p := range set.All() {
+		fp := keep[p.ID]
+		if e.loaded[p.ID] == fp {
+			continue
+		}
+		window := p.WindowDuration()
+		mode := p.EffectiveWindowMode()
+		since := now.Add(-window)
+		if mode == config.PolicyWindowFixed && window > 0 {
+			since = now.Truncate(window)
+		}
+		records, err := e.store.LoadPolicyUsage(p.ID, fp, since)
+		if err != nil {
+			continue
+		}
+		for _, rec := range records {
+			st := e.stateForWriteLocked(p.ID, rec.BucketKey, fp, window, mode, now)
+			st.entries = append(st.entries, usageEntry{
+				at:       rec.At,
+				requests: rec.Requests,
+				tokens:   rec.Tokens,
+				cost:     rec.CostUSD,
+			})
+		}
+		e.loaded[p.ID] = fp
 	}
 }
 

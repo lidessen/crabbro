@@ -548,3 +548,91 @@ targets:
 		t.Fatalf("invalid family status = %d, want 400", code)
 	}
 }
+
+func TestGatewayPolicyPersistsAcrossRestartAndAutoPrices(t *testing.T) {
+	dir := t.TempDir()
+	sec := secret.New(filepath.Join(dir, "secrets"))
+	if err := sec.Set("k", "test-key"); err != nil {
+		t.Fatal(err)
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":500000,"output_tokens":100000}}`)
+	}))
+	defer up.Close()
+
+	gwDir := filepath.Join(dir, "gateway")
+	newGW := func() *Gateway {
+		t.Helper()
+		gw, err := New(Options{ListenAddr: "127.0.0.1:0", RootDir: gwDir}, sec, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gw
+	}
+
+	gw1 := newGW()
+	planYAML := fmt.Sprintf(`version: 1
+id: priced-plan
+credential: k
+endpoints:
+  anthropic: {baseUrl: %q}
+models:
+  priced-model:
+    pricing:
+      inputPerMillion: 2.0
+      outputPerMillion: 10.0
+`, up.URL)
+	if err := gw1.Config.Draft(config.KindPlan, "priced-plan", []byte(planYAML)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw1.Config.Commit(config.KindPlan, "priced-plan"); err != nil {
+		t.Fatal(err)
+	}
+	// Policy uses cost_usd WITHOUT explicit pricing: 500k input @ $2/M ($1) + 100k output @ $10/M ($1) = $2.00 per call.
+	policyYAML := `version: 1
+policies:
+  - id: lan-cost-cap
+    match: [{field: is_lan, op: bool, value: true}]
+    group_by: [client_ip]
+    limit:
+      metric: cost_usd
+      amount: 1.5
+      window: 1d
+      action: reject
+`
+	if err := gw1.Config.Draft(config.KindPolicy, config.PoliciesID, []byte(policyYAML)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw1.Config.Commit(config.KindPolicy, config.PoliciesID); err != nil {
+		t.Fatal(err)
+	}
+
+	callFromLAN := func(gw *Gateway) int {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"priced-plan/priced-model","max_tokens":32,"messages":[{"role":"user","content":"hi"}]}`))
+		req.RemoteAddr = "192.168.50.88:50000"
+		rec := httptest.NewRecorder()
+		gw.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// First request succeeds and settles $2.00 into SQLite usage.db via automatic model pricing.
+	if code := callFromLAN(gw1); code != http.StatusOK {
+		t.Fatalf("first LAN request status = %d, want 200", code)
+	}
+	if err := gw1.Stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restart a fresh Gateway on the same RootDir: persisted $2.00 >= $1.50 must still reject the same LAN IP.
+	gw2 := newGW()
+	defer gw2.Stop()
+	usage := gw2.PolicyUsage()
+	if len(usage.Buckets) != 1 || usage.Buckets[0].PolicyID != "lan-cost-cap" || usage.Buckets[0].Used < 1.99 {
+		t.Fatalf("persisted policy usage after restart = %+v", usage.Buckets)
+	}
+	if code := callFromLAN(gw2); code != http.StatusTooManyRequests {
+		t.Fatalf("post-restart LAN request status = %d, want 429", code)
+	}
+}

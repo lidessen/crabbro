@@ -429,9 +429,6 @@ func validatePolicyLimit(filename, prefix string, p *Policy) []shared.Diagnostic
 		diags = append(diags, shared.Diagnostic{File: filename, Path: prefix + ".warn_header", Message: "warn_header cannot be blank"})
 	}
 	pricingPath := prefix[:strings.LastIndex(prefix, ".")] + ".pricing"
-	if l.Metric == PolicyMetricCostUSD && p.Pricing == nil {
-		diags = append(diags, shared.Diagnostic{File: filename, Path: pricingPath, Message: "cost_usd limit requires pricing"})
-	}
 	if p.Pricing != nil {
 		rates := []float64{
 			p.Pricing.InputPerMillion, p.Pricing.OutputPerMillion,

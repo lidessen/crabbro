@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS gateway_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_gw_usage_plan_ts ON gateway_usage(plan_id, ts);
 CREATE INDEX IF NOT EXISTS idx_gw_usage_ts ON gateway_usage(ts);
-` + resetHistorySchema)
+` + resetHistorySchema + policyUsageSchema)
 	if err != nil {
 		return err
 	}
@@ -537,11 +537,13 @@ func (s *Store) Prune() (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
 	}
-	cutoff := time.Now().UTC().Add(-s.Retention).UnixMilli()
+	cutoffTime := time.Now().UTC().Add(-s.Retention)
+	cutoff := cutoffTime.UnixMilli()
 	res, err := s.db.Exec(`DELETE FROM gateway_usage WHERE ts < ?`, cutoff)
 	if err != nil {
 		return 0, err
 	}
+	_, _ = s.db.Exec(`DELETE FROM policy_usage WHERE ts_ns < ?`, cutoffTime.UnixNano())
 	n, _ := res.RowsAffected()
 	return n, nil
 }

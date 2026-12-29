@@ -120,7 +120,7 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 	exec.Bridge = codec.NewBridge()
 	exec.CaptureMode = opt.CaptureMode
 	exec.MaxRequestBody = opt.MaxRequestBody
-	policyEngine := policy.NewEngine()
+	policyEngine := policy.NewEngineWithStore(ledgerPolicyStore{ldg})
 	exec.Policy = policyEngine
 
 	gw := &Gateway{
@@ -908,6 +908,50 @@ func (g *Gateway) PolicyUsage() shared.GatewayPolicyUsageResponse {
 // Preview runs router candidate selection without sending upstream bytes.
 func (g *Gateway) Preview(ctx context.Context, req shared.GatewayPreviewRequest) shared.GatewayPreviewResponse {
 	return g.Router.Preview(ctx, g.Config.Snapshot(), req)
+}
+
+type ledgerPolicyStore struct {
+	store *ledger.Store
+}
+
+func (l ledgerPolicyStore) RecordPolicyUsage(rec policy.UsageRecord) error {
+	return l.store.RecordPolicyUsage(ledger.PolicyUsageRow{
+		At:          rec.At,
+		PolicyID:    rec.PolicyID,
+		BucketKey:   rec.BucketKey,
+		Fingerprint: rec.Fingerprint,
+		Requests:    rec.Requests,
+		Tokens:      rec.Tokens,
+		CostUSD:     rec.CostUSD,
+	})
+}
+
+func (l ledgerPolicyStore) LoadPolicyUsage(policyID, fingerprint string, since time.Time) ([]policy.UsageRecord, error) {
+	rows, err := l.store.LoadPolicyUsage(policyID, fingerprint, since)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]policy.UsageRecord, len(rows))
+	for i, r := range rows {
+		out[i] = policy.UsageRecord{
+			At:          r.At,
+			PolicyID:    r.PolicyID,
+			BucketKey:   r.BucketKey,
+			Fingerprint: r.Fingerprint,
+			Requests:    r.Requests,
+			Tokens:      r.Tokens,
+			CostUSD:     r.CostUSD,
+		}
+	}
+	return out, nil
+}
+
+func (l ledgerPolicyStore) ReconcilePolicyUsage(keep map[string]string) error {
+	return l.store.ReconcilePolicyUsage(keep)
+}
+
+func (l ledgerPolicyStore) PrunePolicyUsage(before time.Time) error {
+	return l.store.PrunePolicyUsage(before)
 }
 
 // Reload reloads plans and routes from disk.

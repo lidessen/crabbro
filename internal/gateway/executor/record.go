@@ -118,7 +118,7 @@ func (e *Executor) recordFailureLedger(cand router.Candidate, routeID, sessionKe
 func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, cand router.Candidate, usage shared.TokenUsage, ttftMs, totalMs, genMs int64, accountedAttempts *int, retry *attemptRetry) {
 	now := time.Now().UTC()
 	if e.Policy != nil {
-		e.Policy.Settle(ctx, usage)
+		e.Policy.SettleWithPricing(ctx, usage, config.ResolveModelPricing(cand.ModelSpec, cand.Plan))
 	}
 	// Keep token-count probes out of both live and replayed generation metrics.
 	if sel.Signals.Operation == "count_tokens" {
