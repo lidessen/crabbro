@@ -2,6 +2,8 @@
 package gateway
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -408,6 +410,16 @@ func (g *Gateway) serveIngress(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", fmt.Sprintf("request body exceeds %d bytes", g.maxBody))
 			return
 		}
+		var status int
+		body, status = decodeGzipRequestBody(r, body, g.maxBody)
+		if status == http.StatusRequestEntityTooLarge {
+			writeJSONError(w, status, "invalid_request_error", fmt.Sprintf("decompressed request body exceeds %d bytes", g.maxBody))
+			return
+		}
+		if status != 0 {
+			writeJSONError(w, status, "invalid_request_error", "invalid gzip request body")
+			return
+		}
 	}
 
 	ingress, err := codec.ParseIngress(r, body)
@@ -426,6 +438,35 @@ func (g *Gateway) serveIngress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.Executor.ServeHTTP(w, r, snap, ingress, body)
+}
+
+// decodeGzipRequestBody transparently decompresses a gzip-encoded request body.
+// It returns a non-zero HTTP status on failure and 0 when the body is ready to
+// use (including pass-through for absent or unsupported Content-Encoding).
+func decodeGzipRequestBody(r *http.Request, body []byte, maxBody int64) ([]byte, int) {
+	if r == nil || r.Header == nil {
+		return body, 0
+	}
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip") {
+		return body, 0
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, http.StatusBadRequest
+	}
+	defer zr.Close()
+	out, err := io.ReadAll(io.LimitReader(zr, maxBody+1))
+	if err != nil {
+		return nil, http.StatusBadRequest
+	}
+	if int64(len(out)) > maxBody {
+		return nil, http.StatusRequestEntityTooLarge
+	}
+	r.Header.Del("Content-Encoding")
+	r.Header.Del("Content-Length")
+	r.ContentLength = int64(len(out))
+	r.Body = io.NopCloser(bytes.NewReader(out))
+	return out, 0
 }
 
 func (g *Gateway) serveModels(w http.ResponseWriter, r *http.Request, snap *config.Snapshot, profile string) {
