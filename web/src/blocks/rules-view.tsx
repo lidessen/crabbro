@@ -1,5 +1,5 @@
 import { Callout, CalloutBody, CalloutTitle, Table, type TableColumn } from "meowtail/components";
-import { mapSignal, signal } from "meowjsx/signal";
+import { derived, signal } from "meowjsx/signal";
 import { setRuleEnabled } from "../bridge";
 import { snapshot, type OffloadRule, type Rule } from "../data";
 import {
@@ -46,8 +46,11 @@ export function resetRulesViewState() {
   statusFilter.value = "all";
 }
 
-function resolveRuleSource(rule: RuleRecord, offloads: OffloadRule[]): SourceInfo {
-  const raw = (rule.source ?? offloads.find(offload => offload.id === rule.id)?.source ?? "").trim();
+function resolveRuleSource(
+  rule: RuleRecord,
+  offloadById: ReadonlyMap<string, OffloadRule>,
+): SourceInfo {
+  const raw = (rule.source ?? offloadById.get(rule.id)?.source ?? "").trim();
   if (raw === "gateway-plan") {
     return { raw, label: "Gateway plan", managed: true, readOnlyLabel: "Read-only · Managed by plan" };
   }
@@ -65,7 +68,12 @@ function ruleTitle(rule: RuleRecord): string {
   return name || rule.id;
 }
 
-function filterRules(rules: RuleRecord[], offloads: OffloadRule[], search: string, status: RuleStatusFilter): RuleRecord[] {
+function filterRules(
+  rules: readonly RuleRecord[],
+  offloadById: ReadonlyMap<string, OffloadRule>,
+  search: string,
+  status: RuleStatusFilter,
+): RuleRecord[] {
   const needle = search.trim().toLowerCase();
   return [...rules]
     .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id))
@@ -73,7 +81,7 @@ function filterRules(rules: RuleRecord[], offloads: OffloadRule[], search: strin
       if (status === "enabled" && !rule.enabled) return false;
       if (status === "disabled" && rule.enabled) return false;
       if (!needle) return true;
-      const source = resolveRuleSource(rule, offloads);
+      const source = resolveRuleSource(rule, offloadById);
       return `${rule.name ?? ""} ${rule.id} ${source.label} ${source.raw}`.toLowerCase().includes(needle);
     });
 }
@@ -84,7 +92,8 @@ async function refreshRules(ruleToToggle?: RuleRecord) {
   if (ruleToToggle) {
     const current = snapshot.value;
     if (!current.connected || !current.rulesAvailable) return;
-    if (resolveRuleSource(ruleToToggle, current.offloads).managed) return;
+    const offloadById = new Map(current.offloads.map(o => [o.id, o]));
+    if (resolveRuleSource(ruleToToggle, offloadById).managed) return;
     ruleToken = tryStartRuleMutation(ruleToToggle.id);
     if (ruleToken === null) return;
   }
@@ -108,15 +117,80 @@ async function refreshRules(ruleToToggle?: RuleRecord) {
 }
 
 export function RulesView() {
+  const viewMode = derived(() => {
+    const data = snapshot.value;
+    if (!data.connected) return "offline";
+    if (!data.rulesAvailable) return "unavailable";
+    if (!data.rules.length) return "empty";
+    return "ready";
+  });
+
+  const indexed = derived(() => {
+    const data = snapshot.value;
+    const rules = data.rules as RuleRecord[];
+    const offloadById = new Map(data.offloads.map(o => [o.id, o]));
+    return { rules, offloadById };
+  });
+
+  const visibleRules = derived(() => {
+    const { rules, offloadById } = indexed.value;
+    return filterRules(rules, offloadById, query.value, statusFilter.value);
+  });
+
+  const hasVisibleRules = derived(() => visibleRules.value.length > 0);
+
+  const tableRows = derived(() => {
+    const { offloadById } = indexed.value;
+    return visibleRules.value.map(rule => {
+      const title = ruleTitle(rule);
+      const source = resolveRuleSource(rule, offloadById);
+      return {
+        id: rule.id,
+        cells: [
+          <div>
+            <span class="ops-rules-name">{title}</span>
+            {title !== rule.id && <span class="ops-rules-id">{rule.id}</span>}
+          </div>,
+          <span class="ops-state" data-enabled={String(rule.enabled)}>
+            {rule.enabled ? "Enabled" : "Disabled"}
+          </span>,
+          <span class="ops-rules-priority">{String(rule.priority)}</span>,
+          <span class="ops-rules-source">{source.label}</span>,
+          <div class="ops-rules-action">
+            {source.managed
+              ? <span class="ops-rules-readonly">{source.readOnlyLabel}</span>
+              : <button
+                  type="button"
+                  class="ops-button"
+                  disabled={derived(() => busy.value || pendingRuleIds.value.has(rule.id))}
+                  onClick={() => refreshRules(rule)}
+                >
+                  <Icon name="switch"/>{rule.enabled ? "Disable" : "Enable"}
+                </button>}
+          </div>,
+        ],
+      };
+    });
+  });
+
+  const countSummary = derived(() => {
+    const total = indexed.value.rules.length;
+    const visible = visibleRules.value.length;
+    const isFiltered = query.value.trim() !== "" || statusFilter.value !== "all";
+    return isFiltered
+      ? `${visible} of ${total} rules`
+      : `${total} ${total === 1 ? "rule" : "rules"}`;
+  });
+
   return <section class="ops-page ops-rules" aria-label="Rules">
     <header class="ops-header">
       <div class="ops-heading">
         <h1 class="ops-title"><ViewIcon view="rules"/>Rules</h1>
       </div>
       <div class="ops-actions">
-        {mapSignal(busy, pending => <button type="button" class="ops-button" disabled={pending} onClick={() => refreshRules()}>
+        <button type="button" class="ops-button" disabled={busy} onClick={() => refreshRules()}>
           <Icon name="replay"/>Refresh
-        </button>)}
+        </button>
         <a class="ops-button" href="#offload"><ViewIcon view="offload"/>Offload</a>
       </div>
     </header>
@@ -124,13 +198,13 @@ export function RulesView() {
       <CalloutTitle>Rule evaluation</CalloutTitle>
       <CalloutBody>Priority order, ownership source, and active state for proxy rules.</CalloutBody>
     </Callout>
-    {mapSignal(feedback, message => message && <p class="ops-message ops-error" role="alert">{message}</p>)}
-    {mapSignal(snapshot, data => {
-      if (!data.connected) return <p class="ops-empty" role="status">Offline · Connect to crabbrod to see rules.</p>;
-      if (!data.rulesAvailable) return <p class="ops-empty" role="status">Rules are unavailable. Refresh to try again.</p>;
-      if (!data.rules.length) return <p class="ops-empty" role="status">No rules reported.</p>;
+    {derived(() => (feedback.value ? <p class="ops-message ops-error" role="alert">{feedback.value}</p> : null))}
+    {derived(() => {
+      const mode = viewMode.value;
+      if (mode === "offline") return <p class="ops-empty" role="status">Offline · Connect to crabbrod to see rules.</p>;
+      if (mode === "unavailable") return <p class="ops-empty" role="status">Rules are unavailable. Refresh to try again.</p>;
+      if (mode === "empty") return <p class="ops-empty" role="status">No rules reported.</p>;
 
-      const rules = data.rules as RuleRecord[];
       return <>
         <div class="ops-rules-toolbar">
           <input
@@ -143,34 +217,24 @@ export function RulesView() {
               query.value = (event.target as HTMLInputElement).value;
             }}
           />
-          {mapSignal(statusFilter, currentStatus => (
-            <div class="ops-rules-filters" role="group" aria-label="Rule status filter">
-              {([
-                ["all", "All"],
-                ["enabled", "Enabled"],
-                ["disabled", "Disabled"],
-              ] as const).map(([value, label]) => (
-                <button
-                  type="button"
-                  class="ops-rules-filter"
-                  aria-pressed={currentStatus === value ? "true" : "false"}
-                  onClick={() => { statusFilter.value = value; }}
-                >{label}</button>
-              ))}
-            </div>
-          ))}
-          {mapSignal(query, q => mapSignal(statusFilter, currentStatus => {
-            const visible = filterRules(rules, data.offloads, q, currentStatus);
-            const isFiltered = q.trim() !== "" || currentStatus !== "all";
-            const summary = isFiltered
-              ? `${visible.length} of ${rules.length} rules`
-              : `${rules.length} ${rules.length === 1 ? "rule" : "rules"}`;
-            return <span class="ops-rules-count">{summary}</span>;
-          }))}
+          <div class="ops-rules-filters" role="group" aria-label="Rule status filter">
+            {([
+              ["all", "All"],
+              ["enabled", "Enabled"],
+              ["disabled", "Disabled"],
+            ] as const).map(([value, label]) => (
+              <button
+                type="button"
+                class="ops-rules-filter"
+                aria-pressed={derived(() => (statusFilter.value === value ? "true" : "false"))}
+                onClick={() => { statusFilter.value = value; }}
+              >{label}</button>
+            ))}
+          </div>
+          <span class="ops-rules-count">{countSummary}</span>
         </div>
-        {mapSignal(query, q => mapSignal(statusFilter, currentStatus => {
-          const visible = filterRules(rules, data.offloads, q, currentStatus);
-          if (!visible.length) {
+        {derived(() => {
+          if (!hasVisibleRules.value) {
             return <div class="ops-empty ops-rules-empty" role="status">
               <span>No rules match the current filter.</span>
               <button type="button" class="ops-button" onClick={() => {
@@ -184,40 +248,9 @@ export function RulesView() {
             aria-label="Rules"
             narrow="stack"
             columns={ruleColumns}
-            rows={visible.map(rule => {
-              const title = ruleTitle(rule);
-              const source = resolveRuleSource(rule, data.offloads);
-              return {
-                id: rule.id,
-                cells: [
-                  <div>
-                    <span class="ops-rules-name">{title}</span>
-                    {title !== rule.id && <span class="ops-rules-id">{rule.id}</span>}
-                  </div>,
-                  <span class="ops-state" data-enabled={String(rule.enabled)}>
-                    {rule.enabled ? "Enabled" : "Disabled"}
-                  </span>,
-                  <span class="ops-rules-priority">{String(rule.priority)}</span>,
-                  <span class="ops-rules-source">{source.label}</span>,
-                  <div class="ops-rules-action">
-                    {source.managed
-                      ? <span class="ops-rules-readonly">{source.readOnlyLabel}</span>
-                      : mapSignal(busy, pending => mapSignal(pendingRuleIds, pendingIds => (
-                          <button
-                            type="button"
-                            class="ops-button"
-                            disabled={pending || pendingIds.has(rule.id)}
-                            onClick={() => refreshRules(rule)}
-                          >
-                            <Icon name="switch"/>{rule.enabled ? "Disable" : "Enable"}
-                          </button>
-                        )))}
-                  </div>,
-                ],
-              };
-            })}
+            rows={tableRows}
           />;
-        }))}
+        })}
       </>;
     })}
   </section>;

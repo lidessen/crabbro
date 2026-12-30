@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRuntime, type VNode } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
-import { componentContent } from "./component-content";
+import { componentContent, snapshotVNode } from "./component-content";
 import { GatewayView } from "../src/blocks/gateway-view";
 import {
   emptyAnswer,
@@ -173,7 +173,8 @@ function findNodes(node: unknown, match: (vnode: VNode) => boolean): VNode[] {
       return;
     }
     if (typeof vnode.type === "string") {
-      if (match(vnode)) results.push(vnode);
+      const snap = snapshotVNode(vnode);
+      if (match(snap)) results.push(snap);
       visit(vnode.props?.children);
     }
   };

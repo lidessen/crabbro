@@ -1,6 +1,6 @@
 import { Icon } from "../workbench-icons";
 import { PlanIcon } from "./plan-icon";
-import { mapSignal, signal } from "meowjsx/signal";
+import { derived, mapSignal, signal, unwrap, type MaybeSignal } from "meowjsx/signal";
 import { theme } from "../../data";
 import {
   emptyAnswer,
@@ -1100,18 +1100,22 @@ function plansEmptyCopy(freshness: Freshness, gatewayOff: boolean): string {
   return "No plans listed.";
 }
 
-export function GatewayPlans({ data, actions, busy }: {
-  data: GatewaySnapshot;
+export function GatewayPlans({ data: dataInput, actions, busy: busyInput }: {
+  data: MaybeSignal<GatewaySnapshot>;
   actions: GatewayCallbacks;
-  busy: boolean;
+  busy: MaybeSignal<boolean>;
 }) {
-  const plansUnavailable = data.plansFreshness === "unknown";
-  const plans = plansUnavailable ? [] : (data.plans ?? []);
-  const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
-  const disabled = busy || data.plansFreshness !== "fresh" || data.statusFreshness !== "fresh" || gatewayOff;
+  const dataSig = derived(() => unwrap(dataInput));
+  const busySig = derived(() => unwrap(busyInput));
 
-  return mapSignal(selectedPlanId, id => {
-    const selected = plans.find(plan => plan.id === id) ?? plans[0] ?? null;
+  return derived(() => {
+    const data = dataSig.value;
+    const plansUnavailable = data.plansFreshness === "unknown";
+    const plans = plansUnavailable ? [] : (data.plans ?? []);
+    const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
+    const disabledSig = derived(() => busySig.value || data.plansFreshness !== "fresh" || data.statusFreshness !== "fresh" || gatewayOff);
+    const selectedPlanSig = derived(() => plans.find(plan => plan.id === selectedPlanId.value) ?? plans[0] ?? null);
+
     return (
       <div class="gw-plans">
         <aside class="gw-plans-list" aria-label="Plans">
@@ -1125,7 +1129,7 @@ export function GatewayPlans({ data, actions, busy }: {
             <button
               type="button"
               class="gw-btn"
-              disabled={disabled}
+              disabled={disabledSig}
               onClick={() => { void actions.onAction("refreshQuotas", undefined); }}
             >
               <Icon name="replay" />
@@ -1143,7 +1147,7 @@ export function GatewayPlans({ data, actions, busy }: {
                 const hasDual = paired.fiveHour !== null && paired.weekly !== null;
                 const primary = primaryQuotaWindow(plan);
                 const primaryWindow = primary.quotaWindow ?? plan.quotaWindows[0] ?? null;
-                const active = selected?.id === plan.id;
+                const isSelected = derived(() => selectedPlanSig.value?.id === plan.id);
                 const alertExtra = hasDual && paired.fiveHour && paired.weekly
                   ? findWorstExtraEntry(paired.fiveHour, paired.weekly, paired.extras)
                   : null;
@@ -1154,8 +1158,8 @@ export function GatewayPlans({ data, actions, busy }: {
                 return (
                   <button
                     type="button"
-                    class={`gw-plan-row${active ? " is-selected" : ""}`}
-                    aria-pressed={active ? "true" : "false"}
+                    class={derived(() => `gw-plan-row${isSelected.value ? " is-selected" : ""}`)}
+                    aria-pressed={derived(() => (isSelected.value ? "true" : "false"))}
                     key={plan.id}
                     onClick={() => {
                       if (selectedPlanId.value !== plan.id) clearResetPreview();
@@ -1245,11 +1249,14 @@ export function GatewayPlans({ data, actions, busy }: {
             </div>}
         </aside>
         <section class="gw-plans-detail" aria-label="Plan details">
-          {selected
-            ? <PlanDetail plan={selected} data={data} disabled={disabled} busy={busy} actions={actions} />
-            : <p class="gw-empty">
-              {emptyAnswer("Plans", data.plansFreshness, gatewayOff, "~/.crabbro/gateway/plans/")}
-            </p>}
+          {derived(() => {
+            const selected = selectedPlanSig.value;
+            return selected
+              ? <PlanDetail plan={selected} data={data} disabled={disabledSig.value} busy={busySig.value} actions={actions} />
+              : <p class="gw-empty">
+                {emptyAnswer("Plans", data.plansFreshness, gatewayOff, "~/.crabbro/gateway/plans/")}
+              </p>;
+          })}
         </section>
       </div>
     );

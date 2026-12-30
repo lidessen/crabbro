@@ -1,6 +1,6 @@
 import { unwrap } from "meowjsx/signal";
 import { Table, type TableProps } from "meowtail/components";
-import { componentContent } from "./component-content";
+import { componentContent, snapshotVNode } from "./component-content";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createRuntime, type VNode } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
@@ -82,7 +82,8 @@ function collectText(node: unknown): string {
 function findNodes(node: unknown, match: (vnode: VNode) => boolean): VNode[] {
   const results: VNode[] = [];
   visitNodes(node, vnode => {
-    if (match(vnode)) results.push(vnode);
+    const snap = typeof vnode.type === "string" ? snapshotVNode(vnode) : vnode;
+    if (match(snap)) results.push(snap);
   });
   return results;
 }

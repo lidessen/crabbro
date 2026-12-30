@@ -1,4 +1,4 @@
-import { mapSignal } from "meowjsx/signal";
+import { derived, unwrap, type MaybeSignal } from "meowjsx/signal";
 import { Icon } from "../workbench-icons";
 import {
   emptyAnswer,
@@ -214,321 +214,338 @@ function selectOverviewRoutes(routes: readonly RouteView[]): {
 }
 
 export function GatewayOverview({
-  data,
+  data: dataInput,
   actions,
-  busy,
+  busy: busyInput,
 }: {
-  data: GatewaySnapshot;
+  data: MaybeSignal<GatewaySnapshot>;
   actions: GatewayCallbacks;
-  busy: boolean;
+  busy: MaybeSignal<boolean>;
 }) {
-  const plans = data.plansFreshness === "unknown" ? [] : (data.plans ?? []);
-  const routes = data.routesFreshness === "unknown" ? [] : (data.routes ?? []);
-  const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
-  const statusKnown = data.statusFreshness !== "unknown";
-  const usageKnown = data.usageFreshness !== "unknown" && Boolean(data.usage.window);
-  const statusTone = !statusKnown ? "muted" : data.status.enabled ? "ok" : "muted";
-  const attention = buildAttentionSummary(data, plans);
-  const totals = data.usage.totals;
-  const enabledRoutesCount = routes.filter(r => r.enabled).length;
-  const { visible: visiblePlans, hiddenCount: hiddenPlanCount } = selectOverviewPlans(plans);
-  const { visible: visibleRoutes, hiddenCount: hiddenRouteCount } = selectOverviewRoutes(routes);
+  const dataSig = derived(() => unwrap(dataInput));
+  const busySig = derived(() => unwrap(busyInput));
 
   return (
     <div class="gw-overview">
-      <section class="gw-card gw-hero" aria-label="Gateway serving status">
-        <div class="gw-hero-status">
-          <div class="gw-status-line">
-            <span class={`gw-dot is-${statusTone}`} aria-hidden="true" />
-            <h2 class="gw-heading">
-              {!statusKnown
-                ? "Gateway status unknown"
-                : data.status.enabled
-                  ? "Serving"
-                  : "Disabled"}
-            </h2>
-            {statusKnown && data.status.listenAddr ? (
-              <code class="gw-listen">{data.status.listenAddr}</code>
-            ) : null}
-          </div>
-          {!statusKnown ? (
-            <p class="gw-subline">{emptyAnswer("Gateway status", "unknown")}</p>
-          ) : (
-            <p class="gw-subline">
-              {data.status.enabled
-                ? `${data.status.healthyPlans} of ${data.status.planCount} plans healthy · ${data.status.routeCount} ${data.status.routeCount === 1 ? "route" : "routes"}`
-                : "Gateway listener is stopped"}
-              {attention ? (
-                <>
-                  {" · "}
-                  <span class="gw-attention">{attention}</span>
-                </>
-              ) : null}
-            </p>
-          )}
-          <StaleNote freshness={data.statusFreshness} />
-        </div>
+      {derived(() => {
+        const data = dataSig.value;
+        const plans = data.plansFreshness === "unknown" ? [] : (data.plans ?? []);
+        const statusKnown = data.statusFreshness !== "unknown";
+        const statusTone = !statusKnown ? "muted" : data.status.enabled ? "ok" : "muted";
+        const attention = buildAttentionSummary(data, plans);
+        return (
+          <section class="gw-card gw-hero" aria-label="Gateway serving status">
+            <div class="gw-hero-status">
+              <div class="gw-status-line">
+                <span class={`gw-dot is-${statusTone}`} aria-hidden="true" />
+                <h2 class="gw-heading">
+                  {!statusKnown
+                    ? "Gateway status unknown"
+                    : data.status.enabled
+                      ? "Serving"
+                      : "Disabled"}
+                </h2>
+                {statusKnown && data.status.listenAddr ? (
+                  <code class="gw-listen">{data.status.listenAddr}</code>
+                ) : null}
+              </div>
+              {!statusKnown ? (
+                <p class="gw-subline">{emptyAnswer("Gateway status", "unknown")}</p>
+              ) : (
+                <p class="gw-subline">
+                  {data.status.enabled
+                    ? `${data.status.healthyPlans} of ${data.status.planCount} plans healthy · ${data.status.routeCount} ${data.status.routeCount === 1 ? "route" : "routes"}`
+                    : "Gateway listener is stopped"}
+                  {attention ? (
+                    <>
+                      {" · "}
+                      <span class="gw-attention">{attention}</span>
+                    </>
+                  ) : null}
+                </p>
+              )}
+              <StaleNote freshness={data.statusFreshness} />
+            </div>
 
-        <div class="gw-hero-actions">
-          <button
-            type="button"
-            class="gw-btn gw-btn-primary"
-            disabled={busy || data.statusFreshness !== "fresh"}
-            onClick={() => {
-              void actions.onAction(data.status.enabled ? "stop" : "start", undefined);
-            }}
-          >
-            <Icon name={data.status.enabled ? "stop" : "play"} />
-            <span>{data.status.enabled ? "Stop gateway" : "Start gateway"}</span>
-          </button>
-          <button
-            type="button"
-            class="gw-btn"
-            disabled={busy || data.statusFreshness !== "fresh" || !data.status.enabled}
-            onClick={() => {
-              void actions.onAction("reload", undefined);
-            }}
-          >
-            <Icon name="replay" />
-            <span>Reload configuration</span>
-          </button>
-        </div>
-      </section>
+            <div class="gw-hero-actions">
+              <button
+                type="button"
+                class="gw-btn gw-btn-primary"
+                disabled={derived(() => busySig.value || data.statusFreshness !== "fresh")}
+                onClick={() => {
+                  void actions.onAction(data.status.enabled ? "stop" : "start", undefined);
+                }}
+              >
+                <Icon name={data.status.enabled ? "stop" : "play"} />
+                <span>{data.status.enabled ? "Stop gateway" : "Start gateway"}</span>
+              </button>
+              <button
+                type="button"
+                class="gw-btn"
+                disabled={derived(() => busySig.value || data.statusFreshness !== "fresh" || !data.status.enabled)}
+                onClick={() => {
+                  void actions.onAction("reload", undefined);
+                }}
+              >
+                <Icon name="replay" />
+                <span>Reload configuration</span>
+              </button>
+            </div>
+          </section>
+        );
+      })}
 
       <div class="gw-overview-grid">
         <section class="gw-card gw-traffic-panel" aria-label="Traffic summary">
-          {mapSignal(usageWindow, selected => {
-            const windowMismatch = usageKnown && data.usage.window !== selected;
-            return (
-              <>
-                <div class="gw-section-bar gw-traffic-bar">
-                  <div class="gw-section-title-group">
-                    <span class="gw-section-label">Traffic</span>
-                  </div>
-                  <div class="gw-traffic-controls">
-                    <MetricToggle />
-                    <div class="gw-usage-windows" role="group" aria-label="Usage window">
-                      {usageWindows.map(range => (
-                        <button
-                          type="button"
-                          class={`gw-usage-window${selected === range ? " is-selected" : ""}`}
-                          aria-pressed={selected === range ? "true" : "false"}
-                          disabled={busy}
-                          key={range}
-                          onClick={() => {
-                            if (range === usageWindow.value) return;
-                            resetTrendInspection();
-                            usageWindow.value = range;
-                            void actions.onRefresh();
-                          }}
-                        >
-                          {range}
-                        </button>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      class="gw-link-btn"
-                      onClick={() => actions.onSelect("usage")}
-                    >
-                      <span>View usage</span>
-                      <Icon name="chevron-right" />
-                    </button>
-                  </div>
-                </div>
-
-                {windowMismatch || data.usageFreshness === "stale" ? (
-                  <div class="gw-traffic-notices">
-                    {windowMismatch ? (
-                      <p class="gw-usage-notice" role="status">
-                        Loading {selected} · showing the confirmed {data.usage.window} answer
-                      </p>
-                    ) : null}
-                    {data.usageFreshness === "stale" ? (
-                      <p class="gw-stale-note">Last successful answer · latest refresh failed</p>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {usageKnown ? (
-                  <>
-                    <UsageTrendChart
-                      window={data.usage.window}
-                      trend={data.usage.trend}
-                      usageFreshness={data.usageFreshness}
-                    />
-
-                    <dl class="gw-metrics-row gw-overview-metrics">
-                      <div class="gw-metric-cell">
-                        <dt>Requests</dt>
-                        <dd>{count.format(totals.requests)}</dd>
-                      </div>
-                      <div class="gw-metric-cell">
-                        <dt>Retries</dt>
-                        <dd>{count.format(totals.retries ?? 0)}</dd>
-                      </div>
-                      <div class="gw-metric-cell">
-                        <dt>Errors</dt>
-                        <dd class={totals.errors > 0 ? "is-error" : undefined}>{count.format(totals.errors)}</dd>
-                      </div>
-                      <div class="gw-metric-cell gw-metric-cell-tokens">
-                        <dt>Tokens</dt>
-                        <dd>
-                          <span>{count.format(totals.totalTokens)}</span>
-                          {totals.inputTokens > 0 || totals.outputTokens > 0 ? (
-                            <span class="gw-metric-sub">
-                              {`${compact.format(totals.inputTokens)}\u00A0in · ${compact.format(totals.outputTokens)}\u00A0out`}
-                            </span>
-                          ) : null}
-                        </dd>
-                      </div>
-                      <div class="gw-metric-cell">
-                        <dt>Cache hit rate</dt>
-                        <dd>{formatOverviewCacheHit(totals)}</dd>
-                      </div>
-                    </dl>
-                  </>
-                ) : (
-                  <div class="gw-traffic-empty">
-                    <p class="gw-empty">{emptyAnswer("Usage", data.usageFreshness, gatewayOff)}</p>
-                  </div>
-                )}
-              </>
-            );
-          })}
-        </section>
-
-        <aside class="gw-runtime-rail" aria-label="Plans and routes status">
-          <section class="gw-pane" aria-label="Plan health overview">
-            <div class="gw-pane-head">
-              <div class="gw-pane-title-wrap">
-                <h3 class="gw-heading">Plan Health</h3>
-                {data.statusFreshness !== "unknown" && plans.length > 0 ? (
-                  <span class="gw-pane-meta">
-                    {data.status.healthyPlans}/{data.status.planCount} healthy
-                  </span>
-                ) : null}
+          <div class="gw-section-bar gw-traffic-bar">
+            <div class="gw-section-title-group">
+              <span class="gw-section-label">Traffic</span>
+            </div>
+            <div class="gw-traffic-controls">
+              <MetricToggle />
+              <div class="gw-usage-windows" role="group" aria-label="Usage window">
+                {usageWindows.map(range => (
+                  <button
+                    type="button"
+                    class={derived(() => `gw-usage-window${usageWindow.value === range ? " is-selected" : ""}`)}
+                    aria-pressed={derived(() => (usageWindow.value === range ? "true" : "false"))}
+                    disabled={busySig}
+                    key={range}
+                    onClick={() => {
+                      if (range === usageWindow.value) return;
+                      resetTrendInspection();
+                      usageWindow.value = range;
+                      void actions.onRefresh();
+                    }}
+                  >
+                    {range}
+                  </button>
+                ))}
               </div>
               <button
                 type="button"
                 class="gw-link-btn"
-                onClick={() => actions.onSelect("plans")}
+                onClick={() => actions.onSelect("usage")}
               >
-                <span>Plans &amp; Quotas</span>
+                <span>View usage</span>
                 <Icon name="chevron-right" />
               </button>
             </div>
-            {data.plansFreshness === "stale" ? (
-              <div class="gw-pane-stale">
-                <StaleNote freshness={data.plansFreshness} />
+          </div>
+
+          {derived(() => {
+            const data = dataSig.value;
+            const selected = usageWindow.value;
+            const usageKnown = data.usageFreshness !== "unknown" && Boolean(data.usage.window);
+            const windowMismatch = usageKnown && data.usage.window !== selected;
+            if (!windowMismatch && data.usageFreshness !== "stale") return null;
+            return (
+              <div class="gw-traffic-notices">
+                {windowMismatch ? (
+                  <p class="gw-usage-notice" role="status">
+                    Loading {selected} · showing the confirmed {data.usage.window} answer
+                  </p>
+                ) : null}
+                {data.usageFreshness === "stale" ? (
+                  <p class="gw-stale-note">Last successful answer · latest refresh failed</p>
+                ) : null}
               </div>
-            ) : null}
-            {plans.length === 0 ? (
-              <p class="gw-empty">
-                {emptyAnswer("Plans", data.plansFreshness, gatewayOff, "~/.crabbro/gateway/plans/")}
-              </p>
+            );
+          })}
+
+          {derived(() => {
+            const data = dataSig.value;
+            const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
+            const usageKnown = data.usageFreshness !== "unknown" && Boolean(data.usage.window);
+            const totals = data.usage.totals;
+            return usageKnown ? (
+              <>
+                <UsageTrendChart
+                  window={data.usage.window}
+                  trend={data.usage.trend}
+                  usageFreshness={data.usageFreshness}
+                />
+
+                <dl class="gw-metrics-row gw-overview-metrics">
+                  <div class="gw-metric-cell">
+                    <dt>Requests</dt>
+                    <dd>{count.format(totals.requests)}</dd>
+                  </div>
+                  <div class="gw-metric-cell">
+                    <dt>Retries</dt>
+                    <dd>{count.format(totals.retries ?? 0)}</dd>
+                  </div>
+                  <div class="gw-metric-cell">
+                    <dt>Errors</dt>
+                    <dd class={totals.errors > 0 ? "is-error" : undefined}>{count.format(totals.errors)}</dd>
+                  </div>
+                  <div class="gw-metric-cell gw-metric-cell-tokens">
+                    <dt>Tokens</dt>
+                    <dd>
+                      <span>{count.format(totals.totalTokens)}</span>
+                      {totals.inputTokens > 0 || totals.outputTokens > 0 ? (
+                        <span class="gw-metric-sub">
+                          {`${compact.format(totals.inputTokens)}\u00A0in · ${compact.format(totals.outputTokens)}\u00A0out`}
+                        </span>
+                      ) : null}
+                    </dd>
+                  </div>
+                  <div class="gw-metric-cell">
+                    <dt>Cache hit rate</dt>
+                    <dd>{formatOverviewCacheHit(totals)}</dd>
+                  </div>
+                </dl>
+              </>
             ) : (
-              <div class="gw-list">
-                {visiblePlans.map(plan => {
-                  const detail = summarizePlanDetail(plan);
-                  const tone = planTone(plan.state);
-                  const flagged = planNeedsAttention(plan);
-                  return (
-                    <div class={`gw-row${flagged ? " is-attention" : ""}`} key={plan.id}>
-                      <div class="gw-row-main">
-                        <span class="gw-row-name gw-row-plan-name">
-                          <PlanIcon plan={plan} size={15} className="gw-overview-plan-icon" />
-                          <span>{plan.name}</span>
-                        </span>
-                        <span class={`gw-row-detail${detail.isError ? " is-error" : ""}`}>
-                          {detail.text}
-                        </span>
-                      </div>
-                      <span class={`gw-state${tone === "bad" ? " is-bad" : ""}`}>
-                        <span class={`gw-dot is-${tone}`} aria-hidden="true" />
-                        <span>{planLabels[plan.state]}</span>
+              <div class="gw-traffic-empty">
+                <p class="gw-empty">{emptyAnswer("Usage", data.usageFreshness, gatewayOff)}</p>
+              </div>
+            );
+          })}
+        </section>
+
+        {derived(() => {
+          const data = dataSig.value;
+          const plans = data.plansFreshness === "unknown" ? [] : (data.plans ?? []);
+          const routes = data.routesFreshness === "unknown" ? [] : (data.routes ?? []);
+          const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
+          const enabledRoutesCount = routes.filter(r => r.enabled).length;
+          const { visible: visiblePlans, hiddenCount: hiddenPlanCount } = selectOverviewPlans(plans);
+          const { visible: visibleRoutes, hiddenCount: hiddenRouteCount } = selectOverviewRoutes(routes);
+          return (
+            <aside class="gw-runtime-rail" aria-label="Plans and routes status">
+              <section class="gw-pane" aria-label="Plan health overview">
+                <div class="gw-pane-head">
+                  <div class="gw-pane-title-wrap">
+                    <h3 class="gw-heading">Plan Health</h3>
+                    {data.statusFreshness !== "unknown" && plans.length > 0 ? (
+                      <span class="gw-pane-meta">
+                        {data.status.healthyPlans}/{data.status.planCount} healthy
                       </span>
-                    </div>
-                  );
-                })}
-                {hiddenPlanCount > 0 ? (
+                    ) : null}
+                  </div>
                   <button
                     type="button"
-                    class="gw-more-row"
+                    class="gw-link-btn"
                     onClick={() => actions.onSelect("plans")}
                   >
-                    <span>
-                      +{hiddenPlanCount} more {hiddenPlanCount === 1 ? "plan" : "plans"}
-                    </span>
+                    <span>Plans &amp; Quotas</span>
                     <Icon name="chevron-right" />
                   </button>
-                ) : null}
-              </div>
-            )}
-          </section>
-
-          <section class="gw-pane" aria-label="Routes overview">
-            <div class="gw-pane-head">
-              <div class="gw-pane-title-wrap">
-                <h3 class="gw-heading">
-                  <button
-                    type="button"
-                    class="gw-pane-title-link"
-                    onClick={() => actions.onSelect("routes")}
-                  >
-                    <span>Routes</span>
-                    <Icon name="chevron-right" />
-                  </button>
-                </h3>
-                {routes.length > 0 ? (
-                  <span class="gw-pane-meta">
-                    {enabledRoutesCount}/{routes.length} enabled
-                  </span>
-                ) : null}
-              </div>
-            </div>
-            {data.routesFreshness === "stale" ? (
-              <div class="gw-pane-stale">
-                <StaleNote freshness={data.routesFreshness} />
-              </div>
-            ) : null}
-            {routes.length === 0 ? (
-              <p class="gw-empty">
-                {emptyAnswer("Routes", data.routesFreshness, gatewayOff, "~/.crabbro/gateway/routes/")}
-              </p>
-            ) : (
-              <div class="gw-list">
-                {visibleRoutes.map(route => (
-                  <div class="gw-row" key={route.id}>
-                    <div class="gw-row-main">
-                      <span class="gw-row-name">{route.name}</span>
-                      <span class="gw-row-detail">{summarizeRouteDetail(route)}</span>
-                    </div>
-                    <span class="gw-state">
-                      <span
-                        class={`gw-dot is-${route.enabled ? "ok" : "muted"}`}
-                        aria-hidden="true"
-                      />
-                      <span>{route.enabled ? "Enabled" : "Disabled"}</span>
-                    </span>
+                </div>
+                {data.plansFreshness === "stale" ? (
+                  <div class="gw-pane-stale">
+                    <StaleNote freshness={data.plansFreshness} />
                   </div>
-                ))}
-                {hiddenRouteCount > 0 ? (
-                  <button
-                    type="button"
-                    class="gw-more-row"
-                    onClick={() => actions.onSelect("routes")}
-                  >
-                    <span>
-                      +{hiddenRouteCount} more {hiddenRouteCount === 1 ? "route" : "routes"}
-                    </span>
-                    <Icon name="chevron-right" />
-                  </button>
                 ) : null}
-              </div>
-            )}
-          </section>
-        </aside>
+                {plans.length === 0 ? (
+                  <p class="gw-empty">
+                    {emptyAnswer("Plans", data.plansFreshness, gatewayOff, "~/.crabbro/gateway/plans/")}
+                  </p>
+                ) : (
+                  <div class="gw-list">
+                    {visiblePlans.map(plan => {
+                      const detail = summarizePlanDetail(plan);
+                      const tone = planTone(plan.state);
+                      const flagged = planNeedsAttention(plan);
+                      return (
+                        <div class={`gw-row${flagged ? " is-attention" : ""}`} key={plan.id}>
+                          <div class="gw-row-main">
+                            <span class="gw-row-name gw-row-plan-name">
+                              <PlanIcon plan={plan} size={15} className="gw-overview-plan-icon" />
+                              <span>{plan.name}</span>
+                            </span>
+                            <span class={`gw-row-detail${detail.isError ? " is-error" : ""}`}>
+                              {detail.text}
+                            </span>
+                          </div>
+                          <span class={`gw-state${tone === "bad" ? " is-bad" : ""}`}>
+                            <span class={`gw-dot is-${tone}`} aria-hidden="true" />
+                            <span>{planLabels[plan.state]}</span>
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {hiddenPlanCount > 0 ? (
+                      <button
+                        type="button"
+                        class="gw-more-row"
+                        onClick={() => actions.onSelect("plans")}
+                      >
+                        <span>
+                          +{hiddenPlanCount} more {hiddenPlanCount === 1 ? "plan" : "plans"}
+                        </span>
+                        <Icon name="chevron-right" />
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+              </section>
+
+              <section class="gw-pane" aria-label="Routes overview">
+                <div class="gw-pane-head">
+                  <div class="gw-pane-title-wrap">
+                    <h3 class="gw-heading">
+                      <button
+                        type="button"
+                        class="gw-pane-title-link"
+                        onClick={() => actions.onSelect("routes")}
+                      >
+                        <span>Routes</span>
+                        <Icon name="chevron-right" />
+                      </button>
+                    </h3>
+                    {routes.length > 0 ? (
+                      <span class="gw-pane-meta">
+                        {enabledRoutesCount}/{routes.length} enabled
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                {data.routesFreshness === "stale" ? (
+                  <div class="gw-pane-stale">
+                    <StaleNote freshness={data.routesFreshness} />
+                  </div>
+                ) : null}
+                {routes.length === 0 ? (
+                  <p class="gw-empty">
+                    {emptyAnswer("Routes", data.routesFreshness, gatewayOff, "~/.crabbro/gateway/routes/")}
+                  </p>
+                ) : (
+                  <div class="gw-list">
+                    {visibleRoutes.map(route => (
+                      <div class="gw-row" key={route.id}>
+                        <div class="gw-row-main">
+                          <span class="gw-row-name">{route.name}</span>
+                          <span class="gw-row-detail">{summarizeRouteDetail(route)}</span>
+                        </div>
+                        <span class="gw-state">
+                          <span
+                            class={`gw-dot is-${route.enabled ? "ok" : "muted"}`}
+                            aria-hidden="true"
+                          />
+                          <span>{route.enabled ? "Enabled" : "Disabled"}</span>
+                        </span>
+                      </div>
+                    ))}
+                    {hiddenRouteCount > 0 ? (
+                      <button
+                        type="button"
+                        class="gw-more-row"
+                        onClick={() => actions.onSelect("routes")}
+                      >
+                        <span>
+                          +{hiddenRouteCount} more {hiddenRouteCount === 1 ? "route" : "routes"}
+                        </span>
+                        <Icon name="chevron-right" />
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+              </section>
+            </aside>
+          );
+        })}
       </div>
     </div>
   );

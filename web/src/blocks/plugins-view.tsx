@@ -1538,196 +1538,242 @@ function OpenCodeAuthSection({
             <h4 class="ops-settings-section-title">Authorize account</h4>
           </div>
 
-          {mapSignal(authFlowSignal, flow => {
-            const active = flow && flow.providerId === provider.id ? flow : undefined;
+          {(() => {
+            let latestAuthFlow: AuthFlowState | undefined;
+            const authPanelKey = derived(() => {
+              const flow = authFlowSignal.value;
+              latestAuthFlow = flow;
+              if (!flow || flow.providerId !== provider.id) return "idle";
+              if (flow.stage === "disclosure") return `disclosure:${flow.methodIndex}`;
+              if (flow.stage === "pending") return `pending:${flow.sessionId}:${flow.method}`;
+              return `completed:${flow.result.planId ?? ""}:${flow.result.accountId ?? ""}`;
+            });
 
-            if (active?.stage === "disclosure") {
-              const selectedMethod = methods.find(method => method.index === active.methodIndex) ?? methods[0];
-              const trimmedPlan = active.planId.trim();
-              const hasExistingCredential = trimmedPlan
-                ? accounts.some(account => account.planId === trimmedPlan && (account.signedIn || Boolean(account.credentialRef)))
-                : accounts.some(account => account.signedIn || Boolean(account.credentialRef));
-              const isFirstAuth = !hasExistingCredential;
-              return (
-                <div class="ops-plugins-auth-panel" role="region" aria-label="Authorization risk disclosure">
-                  <p class="ops-plugins-auth-summary">
-                    Method: <strong>{selectedMethod?.label || `Method #${active.methodIndex}`}</strong>
-                    {" · "}Interface: <strong>{item.interfaceLabel}</strong>
-                    {" · "}Source: <strong>{item.sourceInfo.label}</strong>
-                    {" · "}Trust: <strong>{item.trustInfo.label}</strong>
-                  </p>
-                  <RiskDisclosureNotice context="auth" scope="auth" isFirstAuth={isFirstAuth} />
-                  <label class="ops-settings-field">
-                    <span class="ops-settings-field-label">Plan ID (optional)</span>
-                    <input
-                      name="authPlanId"
-                      type="text"
-                      autocomplete="off"
-                      spellcheck={false}
-                      placeholder={`e.g. ${provider.providerId || "provider"}-work`}
-                      value={active.planId}
-                      onInput={(event: Event) => {
-                        const value = (event.target as HTMLInputElement).value;
-                        const cur = authFlowSignal.value;
-                        if (cur?.stage === "disclosure" && cur.providerId === provider.id) {
-                          authFlowSignal.value = { ...cur, planId: value };
-                        }
-                      }}
-                    />
-                  </label>
-                  <label class="ops-plugins-check ops-plugins-trust-check">
-                    <input
-                      name="authRiskConfirm"
-                      type="checkbox"
-                      checked={active.riskConfirmed}
-                      onChange={(event: Event) => {
-                        const checked = (event.target as HTMLInputElement).checked;
-                        const cur = authFlowSignal.value;
-                        if (cur?.stage === "disclosure" && cur.providerId === provider.id) {
-                          authFlowSignal.value = { ...cur, riskConfirmed: checked };
-                        }
-                      }}
-                    />
-                    <span>
-                      I understand Crabbro supplies only the bound plan&apos;s OAuth credentials (1 plan = 1 account) without writing external configs, but the dedicated Bun subprocess runs as Crabbro&apos;s OS user (so trusted code can access files readable by that OS user), sees full prompts/tool calls/model responses for routed plans, and can make arbitrary direct outbound network connections.
-                    </span>
-                  </label>
-                  {mapSignal(feedbackSignal, fb =>
-                    fb?.inline && fb.error ? <p class="ops-settings-inline-error" role="alert">{fb.message}</p> : null,
-                  )}
-                  <div class="ops-settings-form-actions">
-                    <button
-                      type="button"
-                      class="ops-button"
-                      onClick={() => cancelActiveAuth(provider)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      class="ops-button ops-button-primary"
-                      disabled={derived(() => busySignal.value || !active.riskConfirmed || Boolean(active.starting))}
-                      onClick={() => startAuthorizedFlow(provider)}
-                    >
-                      {active.starting ? "Starting…" : "Start authorization"}
-                    </button>
+            return derived(() => {
+              const key = authPanelKey.value;
+              const active = latestAuthFlow && latestAuthFlow.providerId === provider.id
+                ? latestAuthFlow
+                : undefined;
+
+              if (key.startsWith("disclosure:") && active?.stage === "disclosure") {
+                const selectedMethod = methods.find(method => method.index === active.methodIndex) ?? methods[0];
+                const isFirstAuthSig = derived(() => {
+                  const cur = authFlowSignal.value;
+                  const trimmedPlan = cur?.stage === "disclosure" ? cur.planId.trim() : "";
+                  const hasExistingCredential = trimmedPlan
+                    ? accounts.some(account => account.planId === trimmedPlan && (account.signedIn || Boolean(account.credentialRef)))
+                    : accounts.some(account => account.signedIn || Boolean(account.credentialRef));
+                  return !hasExistingCredential;
+                });
+                const planIdSig = derived(() => {
+                  const cur = authFlowSignal.value;
+                  return cur?.stage === "disclosure" ? cur.planId : "";
+                });
+                const riskConfirmedSig = derived(() => {
+                  const cur = authFlowSignal.value;
+                  return cur?.stage === "disclosure" ? cur.riskConfirmed : false;
+                });
+                const startingSig = derived(() => {
+                  const cur = authFlowSignal.value;
+                  return cur?.stage === "disclosure" ? Boolean(cur.starting) : false;
+                });
+                return (
+                  <div class="ops-plugins-auth-panel" role="region" aria-label="Authorization risk disclosure">
+                    <p class="ops-plugins-auth-summary">
+                      Method: <strong>{selectedMethod?.label || `Method #${active.methodIndex}`}</strong>
+                      {" · "}Interface: <strong>{item.interfaceLabel}</strong>
+                      {" · "}Source: <strong>{item.sourceInfo.label}</strong>
+                      {" · "}Trust: <strong>{item.trustInfo.label}</strong>
+                    </p>
+                    {derived(() => <RiskDisclosureNotice context="auth" scope="auth" isFirstAuth={isFirstAuthSig.value} />)}
+                    <label class="ops-settings-field">
+                      <span class="ops-settings-field-label">Plan ID (optional)</span>
+                      <input
+                        name="authPlanId"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck={false}
+                        placeholder={`e.g. ${provider.providerId || "provider"}-work`}
+                        value={planIdSig}
+                        onInput={(event: Event) => {
+                          const value = (event.target as HTMLInputElement).value;
+                          const cur = authFlowSignal.value;
+                          if (cur?.stage === "disclosure" && cur.providerId === provider.id) {
+                            authFlowSignal.value = { ...cur, planId: value };
+                          }
+                        }}
+                      />
+                    </label>
+                    <label class="ops-plugins-check ops-plugins-trust-check">
+                      <input
+                        name="authRiskConfirm"
+                        type="checkbox"
+                        checked={riskConfirmedSig}
+                        onChange={(event: Event) => {
+                          const checked = (event.target as HTMLInputElement).checked;
+                          const cur = authFlowSignal.value;
+                          if (cur?.stage === "disclosure" && cur.providerId === provider.id) {
+                            authFlowSignal.value = { ...cur, riskConfirmed: checked };
+                          }
+                        }}
+                      />
+                      <span>
+                        I understand Crabbro supplies only the bound plan&apos;s OAuth credentials (1 plan = 1 account) without writing external configs, but the dedicated Bun subprocess runs as Crabbro&apos;s OS user (so trusted code can access files readable by that OS user), sees full prompts/tool calls/model responses for routed plans, and can make arbitrary direct outbound network connections.
+                      </span>
+                    </label>
+                    {mapSignal(feedbackSignal, fb =>
+                      fb?.inline && fb.error ? <p class="ops-settings-inline-error" role="alert">{fb.message}</p> : null,
+                    )}
+                    <div class="ops-settings-form-actions">
+                      <button
+                        type="button"
+                        class="ops-button"
+                        onClick={() => cancelActiveAuth(provider)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        class="ops-button ops-button-primary"
+                        disabled={derived(() => busySignal.value || !riskConfirmedSig.value || startingSig.value)}
+                        onClick={() => startAuthorizedFlow(provider)}
+                      >
+                        {derived(() => (startingSig.value ? "Starting…" : "Start authorization"))}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              );
-            }
+                );
+              }
 
-            if (active?.stage === "pending") {
-              const safeUrl = safeExternalAuthURL(active.url);
-              return (
-                <div class="ops-plugins-auth-panel" role="region" aria-label="Active authorization session">
-                  <p class="ops-plugins-auth-summary">
-                    {active.instructions || (active.method === "code"
-                      ? "Open the authorization URL and paste the redirect URL or code below."
-                      : "Open the authorization URL in your browser to finish signing in.")}
-                  </p>
-                  {safeUrl ? (
-                    <a
-                      class="ops-plugins-auth-url"
-                      href={safeUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <Icon name="globe" />{safeUrl}
-                    </a>
-                  ) : active.url ? (
-                    <code class="ops-daemon-code">{active.url}</code>
-                  ) : null}
+              if (key.startsWith("pending:") && active?.stage === "pending") {
+                const safeUrl = safeExternalAuthURL(active.url);
+                const codeInputSig = derived(() => {
+                  const cur = authFlowSignal.value;
+                  return cur?.stage === "pending" && cur.sessionId === active.sessionId ? cur.codeInput : "";
+                });
+                const waitingSig = derived(() => {
+                  const cur = authFlowSignal.value;
+                  return cur?.stage === "pending" && cur.sessionId === active.sessionId ? cur.waiting : false;
+                });
+                const cancellingSig = derived(() => {
+                  const cur = authFlowSignal.value;
+                  return cur?.stage === "pending" && cur.sessionId === active.sessionId ? Boolean(cur.cancelling) : false;
+                });
+                return (
+                  <div class="ops-plugins-auth-panel" role="region" aria-label="Active authorization session">
+                    <p class="ops-plugins-auth-summary">
+                      {active.instructions || (active.method === "code"
+                        ? "Open the authorization URL and paste the redirect URL or code below."
+                        : "Open the authorization URL in your browser to finish signing in.")}
+                    </p>
+                    {safeUrl ? (
+                      <a
+                        class="ops-plugins-auth-url"
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <Icon name="globe" />{safeUrl}
+                      </a>
+                    ) : active.url ? (
+                      <code class="ops-daemon-code">{active.url}</code>
+                    ) : null}
 
-                  {active.method === "code" ? (
-                    <form
-                      class="ops-settings-form"
-                      aria-label="Complete authorization code"
-                      onSubmit={(event: SubmitEvent) => {
-                        event.preventDefault();
-                        return runCompleteAuth(provider, active.sessionId, active.planId, active.codeInput);
-                      }}
-                    >
-                      <label class="ops-settings-field">
-                        <span class="ops-settings-field-label">Redirect URL or authorization code</span>
-                        <input
-                          name="authCode"
-                          type="text"
-                          autocomplete="off"
-                          spellcheck={false}
-                          placeholder="Paste redirect URL or code"
-                          value={active.codeInput}
-                          onInput={(event: Event) => {
-                            const value = (event.target as HTMLInputElement).value;
-                            const cur = authFlowSignal.value;
-                            if (cur?.stage === "pending" && cur.sessionId === active.sessionId) {
-                              authFlowSignal.value = { ...cur, codeInput: value };
-                            }
-                          }}
-                        />
-                      </label>
-                      {mapSignal(feedbackSignal, fb =>
-                        fb?.inline && fb.error ? <p class="ops-settings-inline-error" role="alert">{fb.message}</p> : null,
-                      )}
-                      <div class="ops-settings-form-actions">
-                        <button
-                          type="button"
-                          class="ops-button"
-                          disabled={Boolean(active.cancelling)}
-                          onClick={() => cancelActiveAuth(provider)}
-                        >
-                          {active.cancelling ? "Cancelling…" : "Cancel authorization"}
-                        </button>
-                        <button
-                          type="submit"
-                          class="ops-button ops-button-primary"
-                          disabled={active.waiting || Boolean(active.cancelling)}
-                        >
-                          {active.waiting ? "Completing…" : "Complete authorization"}
-                        </button>
-                      </div>
-                    </form>
-                  ) : (
-                    <>
-                      <p class="ops-plugins-waiting" role="status">
-                        {active.cancelling
-                          ? "Cancelling authorization…"
-                          : active.waiting
-                            ? "Waiting for browser callback…"
-                            : "Browser authorization paused."}
-                      </p>
-                      {mapSignal(feedbackSignal, fb =>
-                        fb?.inline && fb.error ? <p class="ops-settings-inline-error" role="alert">{fb.message}</p> : null,
-                      )}
-                      <div class="ops-settings-form-actions">
-                        <button
-                          type="button"
-                          class="ops-button"
-                          disabled={Boolean(active.cancelling)}
-                          onClick={() => cancelActiveAuth(provider)}
-                        >
-                          {active.cancelling ? "Cancelling…" : "Cancel authorization"}
-                        </button>
-                        {!active.waiting && !active.cancelling && (
+                    {active.method === "code" ? (
+                      <form
+                        class="ops-settings-form"
+                        aria-label="Complete authorization code"
+                        onSubmit={(event: SubmitEvent) => {
+                          event.preventDefault();
+                          const cur = authFlowSignal.value;
+                          const latestPlan = cur?.stage === "pending" ? cur.planId : active.planId;
+                          const latestCode = cur?.stage === "pending" ? cur.codeInput : active.codeInput;
+                          return runCompleteAuth(provider, active.sessionId, latestPlan, latestCode);
+                        }}
+                      >
+                        <label class="ops-settings-field">
+                          <span class="ops-settings-field-label">Redirect URL or authorization code</span>
+                          <input
+                            name="authCode"
+                            type="text"
+                            autocomplete="off"
+                            spellcheck={false}
+                            placeholder="Paste redirect URL or code"
+                            value={codeInputSig}
+                            onInput={(event: Event) => {
+                              const value = (event.target as HTMLInputElement).value;
+                              const cur = authFlowSignal.value;
+                              if (cur?.stage === "pending" && cur.sessionId === active.sessionId) {
+                                authFlowSignal.value = { ...cur, codeInput: value };
+                              }
+                            }}
+                          />
+                        </label>
+                        {mapSignal(feedbackSignal, fb =>
+                          fb?.inline && fb.error ? <p class="ops-settings-inline-error" role="alert">{fb.message}</p> : null,
+                        )}
+                        <div class="ops-settings-form-actions">
                           <button
                             type="button"
-                            class="ops-button ops-button-primary"
-                            onClick={() => runCompleteAuth(provider, active.sessionId, active.planId, undefined)}
+                            class="ops-button"
+                            disabled={cancellingSig}
+                            onClick={() => cancelActiveAuth(provider)}
                           >
-                            Retry waiting
+                            {derived(() => (cancellingSig.value ? "Cancelling…" : "Cancel authorization"))}
                           </button>
+                          <button
+                            type="submit"
+                            class="ops-button ops-button-primary"
+                            disabled={derived(() => waitingSig.value || cancellingSig.value)}
+                          >
+                            {derived(() => (waitingSig.value ? "Completing…" : "Complete authorization"))}
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <p class="ops-plugins-waiting" role="status">
+                          {derived(() => (
+                            cancellingSig.value
+                              ? "Cancelling authorization…"
+                              : waitingSig.value
+                                ? "Waiting for browser callback…"
+                                : "Browser authorization paused."
+                          ))}
+                        </p>
+                        {mapSignal(feedbackSignal, fb =>
+                          fb?.inline && fb.error ? <p class="ops-settings-inline-error" role="alert">{fb.message}</p> : null,
                         )}
-                      </div>
-                    </>
-                  )}
-                </div>
-              );
-            }
+                        <div class="ops-settings-form-actions">
+                          <button
+                            type="button"
+                            class="ops-button"
+                            disabled={cancellingSig}
+                            onClick={() => cancelActiveAuth(provider)}
+                          >
+                            {derived(() => (cancellingSig.value ? "Cancelling…" : "Cancel authorization"))}
+                          </button>
+                          {derived(() => (!waitingSig.value && !cancellingSig.value ? (
+                            <button
+                              type="button"
+                              class="ops-button ops-button-primary"
+                              onClick={() => runCompleteAuth(provider, active.sessionId, active.planId, undefined)}
+                            >
+                              Retry waiting
+                            </button>
+                          ) : null))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              }
 
-            if (active?.stage === "completed") {
-              const res = active.result;
-              return (
-                <div class="ops-plugins-auth-panel" role="status" aria-label="Authorization completed">
-                  <p class="ops-plugins-auth-summary">
+              if (key.startsWith("completed:") && active?.stage === "completed") {
+                const res = active.result;
+                return (
+                  <div class="ops-plugins-auth-panel" role="status" aria-label="Authorization completed">
+                    <p class="ops-plugins-auth-summary">
                     <strong>Authorized.</strong> Raw OAuth tokens remain inside crabbrod.
                   </p>
                   <dl class="ops-plugins-account-meta">
@@ -1794,7 +1840,8 @@ function OpenCodeAuthSection({
                 )}
               </div>
             );
-          })}
+            });
+          })()}
         </div>
       )}
     </section>

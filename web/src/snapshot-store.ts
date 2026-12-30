@@ -44,8 +44,10 @@ export async function refreshSnapshot(
     if (version !== snapshotVersion) {
       return { status: "stale", version };
     }
-    snapshot.value = data;
-    return { status: "applied", version, snapshot: data };
+    if (JSON.stringify(snapshot.value) !== JSON.stringify(data)) {
+      snapshot.value = data;
+    }
+    return { status: "applied", version, snapshot: snapshot.value };
   } catch (error) {
     if (version !== snapshotVersion) {
       return { status: "stale", version, error };

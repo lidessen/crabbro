@@ -1,4 +1,4 @@
-import { mapSignal, signal } from "meowjsx/signal";
+import { derived, signal, unwrap, type MaybeSignal } from "meowjsx/signal";
 import type { Freshness, UsagePoint, UsageTrend } from "../../gateway-contract";
 
 export type TrendMetric = "requests" | "totalTokens";
@@ -271,38 +271,42 @@ const PLOT_HEIGHT = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
 const BASELINE_Y = PAD_TOP + PLOT_HEIGHT;
 
 export function MetricToggle() {
-  return mapSignal(trendMetric, metric => (
+  return (
     <div class="gw-trend-metrics" role="group" aria-label="Trend metric">
       <button
         type="button"
-        class={`gw-trend-metric-btn${metric === "requests" ? " is-selected" : ""}`}
-        aria-pressed={metric === "requests" ? "true" : "false"}
+        class={derived(() => `gw-trend-metric-btn${trendMetric.value === "requests" ? " is-selected" : ""}`)}
+        aria-pressed={derived(() => (trendMetric.value === "requests" ? "true" : "false"))}
         onClick={() => setTrendMetric("requests")}
       >
         Requests
       </button>
       <button
         type="button"
-        class={`gw-trend-metric-btn${metric === "totalTokens" ? " is-selected" : ""}`}
-        aria-pressed={metric === "totalTokens" ? "true" : "false"}
+        class={derived(() => `gw-trend-metric-btn${trendMetric.value === "totalTokens" ? " is-selected" : ""}`)}
+        aria-pressed={derived(() => (trendMetric.value === "totalTokens" ? "true" : "false"))}
         onClick={() => setTrendMetric("totalTokens")}
       >
         Tokens
       </button>
     </div>
-  ));
+  );
 }
 
 export function UsageTrendChart({
-  window,
-  trend,
-  usageFreshness,
+  window: windowInput,
+  trend: trendInput,
+  usageFreshness: freshnessInput,
 }: {
-  window: string;
-  trend?: UsageTrend;
-  usageFreshness: Freshness;
+  window: MaybeSignal<string>;
+  trend?: MaybeSignal<UsageTrend | undefined>;
+  usageFreshness: MaybeSignal<Freshness>;
 }) {
-  return mapSignal(trendMetric, metric => {
+  return derived(() => {
+    const metric = trendMetric.value;
+    const window = unwrap(windowInput);
+    const trend = unwrap(trendInput);
+    const usageFreshness = unwrap(freshnessInput);
     const validated = validateUsageTrend(trend);
     const metricLabel = metric === "totalTokens" ? "tokens" : "requests";
     const metricUnit = metric === "totalTokens" ? "tok" : "req";
@@ -365,9 +369,9 @@ export function UsageTrendChart({
     const tickIndices = pickTickIndices(pointCount, 5);
     const gradientId = `gw-trend-fill-${metric}-${window}`;
 
+    let svgEl: Element | null = null;
     const setIndexFromClientX = (clientX: number, target: EventTarget | null) => {
-      if (!(target instanceof Element)) return;
-      const svg = target.querySelector("svg") ?? target.closest("svg");
+      const svg = svgEl ?? (target instanceof Element ? (target.querySelector("svg") ?? target.closest("svg")) : null);
       if (!svg) return;
       const rect = svg.getBoundingClientRect();
       if (rect.width <= 0) return;
@@ -411,6 +415,28 @@ export function UsageTrendChart({
       activeTrendIndex.value = nextIdx;
     };
 
+    const activeIdx = derived(() => {
+      const rawIdx = activeTrendIndex.value;
+      return rawIdx !== null && rawIdx >= 0 && rawIdx < pointCount ? rawIdx : null;
+    });
+    const activePlot = derived(() => {
+      const idx = activeIdx.value;
+      return idx !== null ? currentPoints[idx] : null;
+    });
+    const activePrevPlot = derived(() => {
+      const idx = activeIdx.value;
+      return idx !== null && previousPoints ? previousPoints[idx] : null;
+    });
+    const ariaValueNow = derived(() => activeIdx.value ?? Math.max(0, pointCount - 1));
+    const ariaValueText = derived(() => {
+      const idx = activeIdx.value;
+      const activePoint = idx !== null ? current[idx] : null;
+      const activePrev = idx !== null && previous ? previous[idx] : null;
+      return activePoint
+        ? `${formatBucketRange(startMs, stepMs, idx!, window)}: ${formatMetricFull(activePoint[metric], metric)}${activePrev ? `, previous ${formatMetricFull(activePrev[metric], metric)}` : ""}`
+        : `Showing ${pointCount} buckets for ${window}. Use left and right arrow keys to inspect.`;
+    });
+
     return (
       <div class={`gw-trend${usageFreshness === "stale" ? " is-stale" : ""}`}>
         <div class="gw-trend-summary">
@@ -443,20 +469,14 @@ export function UsageTrendChart({
           </div>
         </div>
 
-        {mapSignal(activeTrendIndex, rawIdx => {
-          const idx = rawIdx !== null && rawIdx >= 0 && rawIdx < pointCount ? rawIdx : null;
-          const activePoint = idx !== null ? current[idx] : null;
-          const activePrev = idx !== null && previous ? previous[idx] : null;
-          const activePlot = idx !== null ? currentPoints[idx] : null;
-          const activePrevPlot = idx !== null && previousPoints ? previousPoints[idx] : null;
-          const valueText = activePoint
-            ? `${formatBucketRange(startMs, stepMs, idx!, window)}: ${formatMetricFull(activePoint[metric], metric)}${activePrev ? `, previous ${formatMetricFull(activePrev[metric], metric)}` : ""}`
-            : `Showing ${pointCount} buckets for ${window}. Use left and right arrow keys to inspect.`;
-
-          return (
-            <div class="gw-trend-plot-wrap">
-              <div class="gw-trend-readout" aria-live="polite">
-                {activePoint && idx !== null ? (
+        <div class="gw-trend-plot-wrap">
+          <div class="gw-trend-readout" aria-live="polite">
+            {derived(() => {
+              const idx = activeIdx.value;
+              const activePoint = idx !== null ? current[idx] : null;
+              const activePrev = idx !== null && previous ? previous[idx] : null;
+              if (activePoint && idx !== null) {
+                return (
                   <>
                     <span class="gw-trend-readout-time">
                       {formatBucketRange(startMs, stepMs, idx, window)}
@@ -480,173 +500,180 @@ export function UsageTrendChart({
                       </span>
                     ) : null}
                   </>
-                ) : allZero ? (
-                  <span class="gw-trend-readout-hint">
-                    {`No ${metricLabel} recorded in this ${window} window`}
-                  </span>
-                ) : null}
-              </div>
+                );
+              }
+              return allZero ? (
+                <span class="gw-trend-readout-hint">
+                  {`No ${metricLabel} recorded in this ${window} window`}
+                </span>
+              ) : null;
+            })}
+          </div>
 
-              <div
-                class="gw-trend-surface"
-                role="slider"
-                tabIndex={0}
-                aria-label={`${metric === "totalTokens" ? "Tokens" : "Requests"} trend for ${window}`}
-                aria-description="Hover chart or use left and right arrow keys to inspect buckets."
-                aria-valuemin={0}
-                aria-valuemax={Math.max(0, pointCount - 1)}
-                aria-valuenow={idx ?? Math.max(0, pointCount - 1)}
-                aria-valuetext={valueText}
-                onKeyDown={handleKeyDown}
-                onPointerMove={(event: PointerEvent) => setIndexFromClientX(event.clientX, event.currentTarget)}
-                onMouseMove={(event: MouseEvent) => setIndexFromClientX(event.clientX, event.currentTarget)}
-                onPointerLeave={() => { activeTrendIndex.value = null; }}
-                onMouseLeave={() => { activeTrendIndex.value = null; }}
-                onBlur={() => { activeTrendIndex.value = null; }}
-              >
-                <svg
-                  class="gw-trend-svg"
-                  viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
-                  width="100%"
-                  role="presentation"
-                >
-                  <defs>
-                    <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stop-color="var(--aqua)" stop-opacity="0.2" />
-                      <stop offset="100%" stop-color="var(--aqua)" stop-opacity="0" />
-                    </linearGradient>
-                  </defs>
+          <div
+            class="gw-trend-surface"
+            role="slider"
+            tabIndex={0}
+            aria-label={`${metric === "totalTokens" ? "Tokens" : "Requests"} trend for ${window}`}
+            aria-description="Hover chart or use left and right arrow keys to inspect buckets."
+            aria-valuemin={0}
+            aria-valuemax={Math.max(0, pointCount - 1)}
+            aria-valuenow={ariaValueNow}
+            aria-valuetext={ariaValueText}
+            onKeyDown={handleKeyDown}
+            onPointerMove={(event: PointerEvent) => setIndexFromClientX(event.clientX, event.currentTarget)}
+            onPointerLeave={() => { activeTrendIndex.value = null; }}
+            onBlur={() => { activeTrendIndex.value = null; }}
+          >
+            <svg
+              class="gw-trend-svg"
+              viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
+              width="100%"
+              role="presentation"
+              ref={(el: Element) => {
+                svgEl = el;
+                return () => {
+                  if (svgEl === el) svgEl = null;
+                };
+              }}
+            >
+              <defs>
+                <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="var(--aqua)" stop-opacity="0.2" />
+                  <stop offset="100%" stop-color="var(--aqua)" stop-opacity="0" />
+                </linearGradient>
+              </defs>
 
-                  {gridTicks.map(tick => {
-                    const y = Math.round(yAt(tick) * 10) / 10;
-                    const isBase = tick === 0;
-                    return (
-                      <g key={tick}>
-                        <line
-                          class={`gw-trend-gridline${isBase ? " is-base" : ""}`}
-                          x1={PAD_LEFT}
-                          x2={CHART_WIDTH - PAD_RIGHT}
-                          y1={y}
-                          y2={y}
-                          vector-effect="non-scaling-stroke"
-                        />
-                        <text
-                          class="gw-trend-axis-label"
-                          x={PAD_LEFT - 10}
-                          y={y + 3.5}
-                          text-anchor="end"
-                        >
-                          {formatMetricCompact(Math.round(tick), metric)}
-                        </text>
-                      </g>
-                    );
-                  })}
-
-                  {tickIndices.map(tickIdx => {
-                    const x = Math.round(xAt(tickIdx) * 10) / 10;
-                    const anchor =
-                      tickIdx === 0
-                        ? "start"
-                        : tickIdx === pointCount - 1
-                          ? "end"
-                          : "middle";
-                    return (
-                      <text
-                        class="gw-trend-axis-label is-x"
-                        key={tickIdx}
-                        x={x}
-                        y={CHART_HEIGHT - 8}
-                        text-anchor={anchor}
-                      >
-                        {formatBucketTick(startMs, stepMs, tickIdx, window)}
-                      </text>
-                    );
-                  })}
-
-                  {!allZero && currentAreaPath ? (
-                    <path
-                      class="gw-trend-area"
-                      d={currentAreaPath}
-                      fill={`url(#${gradientId})`}
-                    />
-                  ) : null}
-
-                  {previousLinePath ? (
-                    <path
-                      class="gw-trend-line-prev"
-                      d={previousLinePath}
-                      fill="none"
-                      vector-effect="non-scaling-stroke"
-                    />
-                  ) : null}
-
-                  {currentLinePath ? (
-                    <path
-                      class="gw-trend-line-curr"
-                      d={currentLinePath}
-                      fill="none"
-                      vector-effect="non-scaling-stroke"
-                    />
-                  ) : null}
-
-                  {activePlot ? (
+              {gridTicks.map(tick => {
+                const y = Math.round(yAt(tick) * 10) / 10;
+                const isBase = tick === 0;
+                return (
+                  <g key={tick}>
                     <line
-                      class="gw-trend-cursor"
-                      x1={activePlot.x}
-                      x2={activePlot.x}
-                      y1={PAD_TOP}
-                      y2={BASELINE_Y}
+                      class={`gw-trend-gridline${isBase ? " is-base" : ""}`}
+                      x1={PAD_LEFT}
+                      x2={CHART_WIDTH - PAD_RIGHT}
+                      y1={y}
+                      y2={y}
                       vector-effect="non-scaling-stroke"
                     />
-                  ) : null}
+                    <text
+                      class="gw-trend-axis-label"
+                      x={PAD_LEFT - 10}
+                      y={y + 3.5}
+                      text-anchor="end"
+                    >
+                      {formatMetricCompact(Math.round(tick), metric)}
+                    </text>
+                  </g>
+                );
+              })}
 
-                  {activePrevPlot ? (
-                    <circle
-                      class="gw-trend-dot-prev"
-                      cx={activePrevPlot.x}
-                      cy={activePrevPlot.y}
-                      r="3"
-                    />
-                  ) : null}
+              {tickIndices.map(tickIdx => {
+                const x = Math.round(xAt(tickIdx) * 10) / 10;
+                const anchor =
+                  tickIdx === 0
+                    ? "start"
+                    : tickIdx === pointCount - 1
+                      ? "end"
+                      : "middle";
+                return (
+                  <text
+                    class="gw-trend-axis-label is-x"
+                    key={tickIdx}
+                    x={x}
+                    y={CHART_HEIGHT - 8}
+                    text-anchor={anchor}
+                  >
+                    {formatBucketTick(startMs, stepMs, tickIdx, window)}
+                  </text>
+                );
+              })}
 
-                  {endpoint && !allZero ? (
-                    <g class="gw-trend-endpoint" aria-hidden="true">
-                      <circle
-                        class="gw-trend-endpoint-glow"
-                        cx={endpoint.x}
-                        cy={endpoint.y}
-                        r="7.5"
-                      />
-                      <circle
-                        class="gw-trend-endpoint-core"
-                        cx={endpoint.x}
-                        cy={endpoint.y}
-                        r="2.75"
-                      />
-                    </g>
-                  ) : null}
+              {!allZero && currentAreaPath ? (
+                <path
+                  class="gw-trend-area"
+                  d={currentAreaPath}
+                  fill={`url(#${gradientId})`}
+                />
+              ) : null}
 
-                  {activePlot ? (
-                    <g class="gw-trend-active" aria-hidden="true">
-                      <circle
-                        class="gw-trend-active-halo"
-                        cx={activePlot.x}
-                        cy={activePlot.y}
-                        r="6.5"
-                      />
-                      <circle
-                        class="gw-trend-active-core"
-                        cx={activePlot.x}
-                        cy={activePlot.y}
-                        r="3"
-                      />
-                    </g>
-                  ) : null}
-                </svg>
-              </div>
-            </div>
-          );
-        })}
+              {previousLinePath ? (
+                <path
+                  class="gw-trend-line-prev"
+                  d={previousLinePath}
+                  fill="none"
+                  vector-effect="non-scaling-stroke"
+                />
+              ) : null}
+
+              {currentLinePath ? (
+                <path
+                  class="gw-trend-line-curr"
+                  d={currentLinePath}
+                  fill="none"
+                  vector-effect="non-scaling-stroke"
+                />
+              ) : null}
+
+              <line
+                class="gw-trend-cursor"
+                style={derived(() => (activePlot.value ? undefined : "display:none"))}
+                x1={derived(() => activePlot.value?.x ?? 0)}
+                x2={derived(() => activePlot.value?.x ?? 0)}
+                y1={PAD_TOP}
+                y2={BASELINE_Y}
+                vector-effect="non-scaling-stroke"
+              />
+
+              {previousPoints ? (
+                <circle
+                  class="gw-trend-dot-prev"
+                  style={derived(() => (activePrevPlot.value ? undefined : "display:none"))}
+                  cx={derived(() => activePrevPlot.value?.x ?? 0)}
+                  cy={derived(() => activePrevPlot.value?.y ?? 0)}
+                  r="3"
+                />
+              ) : null}
+
+              {endpoint && !allZero ? (
+                <g class="gw-trend-endpoint" aria-hidden="true">
+                  <circle
+                    class="gw-trend-endpoint-glow"
+                    cx={endpoint.x}
+                    cy={endpoint.y}
+                    r="7.5"
+                  />
+                  <circle
+                    class="gw-trend-endpoint-core"
+                    cx={endpoint.x}
+                    cy={endpoint.y}
+                    r="2.75"
+                  />
+                </g>
+              ) : null}
+
+              <g
+                class="gw-trend-active"
+                aria-hidden="true"
+                style={derived(() => (activePlot.value ? undefined : "display:none"))}
+              >
+                <circle
+                  class="gw-trend-active-halo"
+                  cx={derived(() => activePlot.value?.x ?? 0)}
+                  cy={derived(() => activePlot.value?.y ?? 0)}
+                  r="6.5"
+                />
+                <circle
+                  class="gw-trend-active-core"
+                  cx={derived(() => activePlot.value?.x ?? 0)}
+                  cy={derived(() => activePlot.value?.y ?? 0)}
+                  r="3"
+                />
+              </g>
+            </svg>
+          </div>
+        </div>
       </div>
     );
   });

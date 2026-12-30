@@ -326,5 +326,8 @@ export function mergeGateway(previous: GatewaySnapshot, next?: GatewaySnapshot):
     merged.resetGuards = next?.resetGuardsFreshness === "fresh" ? next.resetGuards : previous.resetGuards;
     merged.resetGuardsFreshness = next?.resetGuardsFreshness === "fresh" ? "fresh" : failed(previous.resetGuardsFreshness ?? "unknown");
   }
+  if (JSON.stringify(merged) === JSON.stringify(previous)) {
+    return previous;
+  }
   return merged;
 }

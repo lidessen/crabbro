@@ -11,3 +11,20 @@ export function componentContent(node: VNode): unknown {
   }
   return (node.type as (props?: unknown) => unknown)(node.props ?? {});
 }
+
+/** Resolve reactive Signal props on a VNode for static test tree assertions. */
+export function snapshotVNode(node: VNode): VNode {
+  if (!node.props) return node;
+  let changed = false;
+  const resolved: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(node.props)) {
+    if (key === "children" || typeof val === "function") {
+      resolved[key] = val;
+    } else {
+      const next = unwrap(val);
+      if (next !== val) changed = true;
+      resolved[key] = next;
+    }
+  }
+  return changed ? { ...node, props: resolved } : node;
+}

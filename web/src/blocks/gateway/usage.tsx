@@ -1,4 +1,4 @@
-import { mapSignal, signal } from "meowjsx/signal";
+import { derived, mapSignal, signal, unwrap, type MaybeSignal } from "meowjsx/signal";
 import "./usage.css";
 import {
   emptyAnswer,
@@ -580,472 +580,518 @@ function SearchBox({
   );
 }
 
-export function GatewayUsage({ data, actions, busy }: {
-  data: GatewaySnapshot;
+export function GatewayUsage({ data: dataInput, actions, busy: busyInput }: {
+  data: MaybeSignal<GatewaySnapshot>;
   actions: GatewayCallbacks;
-  busy: boolean;
+  busy: MaybeSignal<boolean>;
 }) {
-  return mapSignal(usageWindow, selected =>
-    mapSignal(usagePerspective, perspective =>
-      mapSignal(usageDrillGroup, drillGroupId =>
-        mapSignal(usageDetailPair, detailPairId => {
-          const usage = data.usage;
-          const window = usage?.window || "";
-          const buckets = usage?.buckets ?? [];
-          const activeBuckets = perspective === "clients"
-            ? (Array.isArray(usage?.clientBuckets) && usage.clientBuckets.length > 0 ? usage.clientBuckets : buckets)
-            : buckets;
-          const totals = usage?.totals;
-          const planById = new Map<string, PlanView>((data.plans ?? []).map(plan => [plan.id, plan]));
-          const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
+  const dataSig = derived(() => unwrap(dataInput));
+  const busySig = derived(() => unwrap(busyInput));
 
-          const estimates: CostEstimate[] = buckets.map(estimateCost);
-          const pricedSum = estimates.reduce((sum, e) => sum + (e.usd ?? 0), 0);
-          const hasPriced = estimates.some(e => e.status === "priced");
-          const coverage = costCoverage(estimates);
+  const usageState = derived(() => {
+    const data = dataSig.value;
+    const perspective = usagePerspective.value;
+    const usage = data.usage;
+    const window = usage?.window || "";
+    const buckets = usage?.buckets ?? [];
+    const activeBuckets = perspective === "clients"
+      ? (Array.isArray(usage?.clientBuckets) && usage.clientBuckets.length > 0 ? usage.clientBuckets : buckets)
+      : buckets;
+    const totals = usage?.totals;
+    const planById = new Map<string, PlanView>((data.plans ?? []).map(plan => [plan.id, plan]));
+    const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
 
-          const summaryTokens = optionalNumber(totals?.totalTokens);
-          const summaryInput = optionalNumber(totals?.inputTokens);
-          const summaryOutput = optionalNumber(totals?.outputTokens);
-          const summaryRequests = optionalNumber(totals?.requests);
-          const summaryRetries = optionalNumber(totals?.retries);
-          const summaryErrors = optionalNumber(totals?.errors);
-          const summarySpeed = optionalNumber(totals?.avgTokensPerSec);
-          const summaryTtft = optionalNumber(totals?.avgTtftMs);
-          const summaryCacheHit = cacheHitRate(optionalNumber(totals?.inputTokens), optionalNumber(totals?.cacheReadTokens));
-          const summaryCacheRead = optionalNumber(totals?.cacheReadTokens);
+    const estimates: CostEstimate[] = buckets.map(estimateCost);
+    const pricedSum = estimates.reduce((sum, e) => sum + (e.usd ?? 0), 0);
+    const hasPriced = estimates.some(e => e.status === "priced");
+    const coverage = costCoverage(estimates);
 
-          const allUnfilteredGroups = buildUsageGroups(activeBuckets, planById, "", perspective, "tokens", "desc").groups;
-          const activeDrillGroup = drillGroupId
-            ? (allUnfilteredGroups.find(g => g.id === drillGroupId) ?? null)
-            : null;
-          const activeDetailPair = detailPairId
-            ? (allUnfilteredGroups.flatMap(g => g.children).find(p => p.id === detailPairId) ?? null)
-            : null;
+    const allUnfilteredGroups = buildUsageGroups(activeBuckets, planById, "", perspective, "tokens", "desc").groups;
+    const rootLabel = perspective === "plans" ? "Plans" : perspective === "models" ? "Models" : "Clients";
 
-          const rootLabel = perspective === "plans" ? "Plans" : perspective === "models" ? "Models" : "Clients";
+    return {
+      data,
+      perspective,
+      usage,
+      window,
+      activeBuckets,
+      totals,
+      planById,
+      gatewayOff,
+      pricedSum,
+      hasPriced,
+      coverage,
+      allUnfilteredGroups,
+      rootLabel,
+    };
+  });
 
-          const handleRootSort = (key: UsageSortKey) => {
-            if (usageSortKey.value === key) {
-              usageSortDir.value = usageSortDir.value === "asc" ? "desc" : "asc";
-            } else {
-              usageSortKey.value = key;
-              usageSortDir.value = key === "name" ? "asc" : "desc";
-            }
+  const activeDrillGroupSig = derived(() => {
+    const drillGroupId = usageDrillGroup.value;
+    if (!drillGroupId) return null;
+    return usageState.value.allUnfilteredGroups.find(g => g.id === drillGroupId) ?? null;
+  });
+
+  const activeDetailPairSig = derived(() => {
+    const detailPairId = usageDetailPair.value;
+    if (!detailPairId) return null;
+    return usageState.value.allUnfilteredGroups.flatMap(g => g.children).find(p => p.id === detailPairId) ?? null;
+  });
+
+  const rootGroupResult = derived(() => {
+    const st = usageState.value;
+    return buildUsageGroups(
+      st.activeBuckets,
+      st.planById,
+      usageQuery.value,
+      st.perspective,
+      usageSortKey.value,
+      usageSortDir.value,
+    );
+  });
+
+  const drillPairResult = derived(() => {
+    const group = activeDrillGroupSig.value;
+    if (!group) return null;
+    return filterAndSortDrilldownPairs(
+      group,
+      usageDrillQuery.value,
+      usageDrillSortKey.value,
+      usageDrillSortDir.value,
+    );
+  });
+
+  const searchMode = derived(() => {
+    if (activeDetailPairSig.value) return "detail";
+    if (activeDrillGroupSig.value) return `drill:${usagePerspective.value}`;
+    return `root:${usagePerspective.value}`;
+  });
+
+  const handleRootSort = (key: UsageSortKey) => {
+    if (usageSortKey.value === key) {
+      usageSortDir.value = usageSortDir.value === "asc" ? "desc" : "asc";
+    } else {
+      usageSortKey.value = key;
+      usageSortDir.value = key === "name" ? "asc" : "desc";
+    }
+  };
+
+  const handleDrillSort = (key: UsageSortKey) => {
+    if (usageDrillSortKey.value === key) {
+      usageDrillSortDir.value = usageDrillSortDir.value === "asc" ? "desc" : "asc";
+    } else {
+      usageDrillSortKey.value = key;
+      usageDrillSortDir.value = key === "name" ? "asc" : "desc";
+    }
+  };
+
+  const openGroup = (group: UsageGroupItem, e: MouseEvent) => {
+    lastRootRowId = group.id;
+    captureRootScroll((e?.currentTarget as HTMLElement | null) ?? null);
+    if (group.children.length === 1) {
+      usageDrillGroup.value = null;
+      usageDetailPair.value = group.children[0].id;
+      return;
+    }
+    usageDetailPair.value = null;
+    usageDrillQuery.value = "";
+    usageDrillSortKey.value = usageSortKey.value;
+    usageDrillSortDir.value = usageSortDir.value;
+    usageDrillGroup.value = group.id;
+  };
+
+  const openPair = (pair: UsagePairItem) => {
+    lastDrillPairId = pair.id;
+    usageDetailPair.value = pair.id;
+  };
+
+  const goRoot = () => {
+    const focusId = lastRootRowId;
+    const scroll = savedRootScroll;
+    usageDetailPair.value = null;
+    usageDrillGroup.value = null;
+    usageDrillQuery.value = "";
+    restoreRowFocus("data-row-id", focusId, scroll);
+  };
+
+  const goDrilldown = () => {
+    const focusId = lastDrillPairId;
+    usageDetailPair.value = null;
+    restoreRowFocus("data-pair-id", focusId, null);
+  };
+
+  const stepBack = () => {
+    if (usageDetailPair.value !== null) {
+      if (usageDrillGroup.value !== null) {
+        goDrilldown();
+      } else {
+        goRoot();
+      }
+      return;
+    }
+    if (usageDrillGroup.value !== null) {
+      goRoot();
+    }
+  };
+
+  const switchPerspective = (next: UsagePerspective) => {
+    if (usagePerspective.value === next) return;
+    usagePerspective.value = next;
+    usageDrillGroup.value = null;
+    usageDrillQuery.value = "";
+    usageDetailPair.value = null;
+    lastRootRowId = null;
+    lastDrillPairId = null;
+    savedRootScroll = null;
+  };
+
+  return (
+    <div class="gw-usage gw-usage-layout">
+      <header class="gw-usage-header">
+        <div class="gw-usage-header-left">
+          <h2 class="gw-usage-title">Usage</h2>
+          <span class="gw-usage-health" aria-label="Requests, retries, and errors">
+            <span>Requests <strong>{derived(() => formatCount(optionalNumber(usageState.value.totals?.requests)))}</strong></span>
+            <span class="gw-usage-health-sep" aria-hidden="true">·</span>
+            <span>Retries <strong>{derived(() => formatCount(optionalNumber(usageState.value.totals?.retries)))}</strong></span>
+            <span class="gw-usage-health-sep" aria-hidden="true">·</span>
+            <span class={derived(() => {
+              const errors = optionalNumber(usageState.value.totals?.errors);
+              return errors !== null && errors > 0 ? "is-error" : undefined;
+            })}>
+              Errors <strong>{derived(() => formatCount(optionalNumber(usageState.value.totals?.errors)))}</strong>
+            </span>
+          </span>
+        </div>
+        <div class="gw-usage-windows" role="group" aria-label="Usage window">
+          {windows.map(range => (
+            <button
+              type="button"
+              class={derived(() => `gw-usage-window${usageWindow.value === range ? " is-selected" : ""}`)}
+              aria-pressed={derived(() => (usageWindow.value === range ? "true" : "false"))}
+              disabled={busySig}
+              key={range}
+              onClick={() => {
+                if (range === usageWindow.value) return;
+                usageWindow.value = range;
+                usageDrillGroup.value = null;
+                usageDrillQuery.value = "";
+                usageDetailPair.value = null;
+                lastRootRowId = null;
+                lastDrillPairId = null;
+                savedRootScroll = null;
+                void actions.onRefresh();
+              }}
+            >{range}</button>
+          ))}
+        </div>
+      </header>
+
+      {derived(() => <UsageNotices data={dataSig.value} selected={usageWindow.value} />)}
+
+      {derived(() => {
+        const st = usageState.value;
+        if (!st.window) return null;
+        const summaryTokens = optionalNumber(st.totals?.totalTokens);
+        const summaryInput = optionalNumber(st.totals?.inputTokens);
+        const summaryOutput = optionalNumber(st.totals?.outputTokens);
+        const summarySpeed = optionalNumber(st.totals?.avgTokensPerSec);
+        const summaryTtft = optionalNumber(st.totals?.avgTtftMs);
+        const summaryCacheHit = cacheHitRate(optionalNumber(st.totals?.inputTokens), optionalNumber(st.totals?.cacheReadTokens));
+        const summaryCacheRead = optionalNumber(st.totals?.cacheReadTokens);
+        return (
+          <dl class="gw-usage-totals" aria-label="Usage totals">
+            <div class="gw-usage-total">
+              <dt class="gw-usage-total-label">Total Tokens</dt>
+              <dd class="gw-usage-total-primary" title={formatCount(summaryTokens)}>
+                <span class="gw-usage-total-value">{formatCompactTokens(summaryTokens)}</span>
+                <TokenSparkline points={st.usage?.trend?.current} />
+              </dd>
+              <dd class="gw-usage-total-sub">
+                <span class="gw-usage-sub-label">In / Out</span>
+                <span class="gw-usage-sub-value">
+                  {formatCompactTokens(summaryInput)} / {formatCompactTokens(summaryOutput)}
+                </span>
+              </dd>
+            </div>
+
+            <div class="gw-usage-total">
+              <dt class="gw-usage-total-label">Generation Speed</dt>
+              <dd class="gw-usage-total-primary">
+                <span class="gw-usage-total-value">{formatSpeed(summarySpeed)}</span>
+              </dd>
+              <dd class="gw-usage-total-sub">
+                <span class="gw-usage-sub-label">TTFT</span>
+                <span class="gw-usage-sub-value">{formatDuration(summaryTtft)}</span>
+              </dd>
+            </div>
+
+            <div class="gw-usage-total">
+              <dt class="gw-usage-total-label">Cache Hit Rate</dt>
+              <dd class="gw-usage-total-primary">
+                <span class="gw-usage-total-value">{formatPercent(summaryCacheHit)}</span>
+              </dd>
+              <dd class="gw-usage-total-sub">
+                <span class="gw-usage-sub-label">Cache read</span>
+                <span class="gw-usage-sub-value" title={formatCount(summaryCacheRead)}>
+                  {formatCompactTokens(summaryCacheRead)}
+                </span>
+              </dd>
+            </div>
+
+            <div class="gw-usage-total">
+              <dt class="gw-usage-total-label">API-Equivalent</dt>
+              <dd class="gw-usage-total-primary">
+                <span class="gw-usage-total-value">{st.hasPriced ? formatUsd(st.pricedSum) : "—"}</span>
+              </dd>
+              <dd class="gw-usage-total-sub">
+                <span class="gw-usage-sub-label">Coverage</span>
+                <span class="gw-usage-sub-value">{st.coverage.label}</span>
+              </dd>
+            </div>
+          </dl>
+        );
+      })}
+
+      <section
+        class="gw-usage-breakdown"
+        aria-label="Usage breakdown"
+        ref={() => {
+          if (typeof globalThis.addEventListener !== "function") return;
+          const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key !== "Escape") return;
+            if (usageDetailPair.value === null && usageDrillGroup.value === null) return;
+            const active = typeof document !== "undefined" ? document.activeElement : null;
+            if (active instanceof HTMLInputElement && active.value !== "") return;
+            e.preventDefault();
+            stepBack();
           };
-
-          const handleDrillSort = (key: UsageSortKey) => {
-            if (usageDrillSortKey.value === key) {
-              usageDrillSortDir.value = usageDrillSortDir.value === "asc" ? "desc" : "asc";
-            } else {
-              usageDrillSortKey.value = key;
-              usageDrillSortDir.value = key === "name" ? "asc" : "desc";
-            }
-          };
-
-          const openGroup = (group: UsageGroupItem, e: MouseEvent) => {
-            lastRootRowId = group.id;
-            captureRootScroll((e?.currentTarget as HTMLElement | null) ?? null);
-            if (group.children.length === 1) {
-              usageDrillGroup.value = null;
-              usageDetailPair.value = group.children[0].id;
-              return;
-            }
-            usageDetailPair.value = null;
-            usageDrillQuery.value = "";
-            usageDrillSortKey.value = usageSortKey.value;
-            usageDrillSortDir.value = usageSortDir.value;
-            usageDrillGroup.value = group.id;
-          };
-
-          const openPair = (pair: UsagePairItem) => {
-            lastDrillPairId = pair.id;
-            usageDetailPair.value = pair.id;
-          };
-
-          const goRoot = () => {
-            const focusId = lastRootRowId;
-            const scroll = savedRootScroll;
-            usageDetailPair.value = null;
-            usageDrillGroup.value = null;
-            usageDrillQuery.value = "";
-            restoreRowFocus("data-row-id", focusId, scroll);
-          };
-
-          const goDrilldown = () => {
-            const focusId = lastDrillPairId;
-            usageDetailPair.value = null;
-            restoreRowFocus("data-pair-id", focusId, null);
-          };
-
-          const stepBack = () => {
-            if (usageDetailPair.value !== null) {
-              if (usageDrillGroup.value !== null) {
-                goDrilldown();
-              } else {
-                goRoot();
-              }
-              return;
-            }
-            if (usageDrillGroup.value !== null) {
-              goRoot();
-            }
-          };
-
-          const switchPerspective = (next: UsagePerspective) => {
-            if (usagePerspective.value === next) return;
-            usagePerspective.value = next;
-            usageDrillGroup.value = null;
-            usageDrillQuery.value = "";
-            usageDetailPair.value = null;
-            lastRootRowId = null;
-            lastDrillPairId = null;
-            savedRootScroll = null;
-          };
-
-          return (
-            <div class="gw-usage gw-usage-layout">
-              <header class="gw-usage-header">
-                <div class="gw-usage-header-left">
-                  <h2 class="gw-usage-title">Usage</h2>
-                  <span class="gw-usage-health" aria-label="Requests, retries, and errors">
-                    <span>Requests <strong>{formatCount(summaryRequests)}</strong></span>
-                    <span class="gw-usage-health-sep" aria-hidden="true">·</span>
-                    <span>Retries <strong>{formatCount(summaryRetries)}</strong></span>
-                    <span class="gw-usage-health-sep" aria-hidden="true">·</span>
-                    <span class={summaryErrors !== null && summaryErrors > 0 ? "is-error" : undefined}>
-                      Errors <strong>{formatCount(summaryErrors)}</strong>
-                    </span>
-                  </span>
-                </div>
-                <div class="gw-usage-windows" role="group" aria-label="Usage window">
-                  {windows.map(range => (
-                    <button
-                      type="button"
-                      class={`gw-usage-window${selected === range ? " is-selected" : ""}`}
-                      aria-pressed={selected === range ? "true" : "false"}
-                      disabled={busy}
-                      key={range}
-                      onClick={() => {
-                        if (range === usageWindow.value) return;
-                        usageWindow.value = range;
-                        usageDrillGroup.value = null;
-                        usageDrillQuery.value = "";
-                        usageDetailPair.value = null;
-                        lastRootRowId = null;
-                        lastDrillPairId = null;
-                        savedRootScroll = null;
-                        void actions.onRefresh();
-                      }}
-                    >{range}</button>
-                  ))}
-                </div>
-              </header>
-
-              <UsageNotices data={data} selected={selected} />
-
-              {window ? (
-                <dl class="gw-usage-totals" aria-label="Usage totals">
-                  <div class="gw-usage-total">
-                    <dt class="gw-usage-total-label">Total Tokens</dt>
-                    <dd class="gw-usage-total-primary" title={formatCount(summaryTokens)}>
-                      <span class="gw-usage-total-value">{formatCompactTokens(summaryTokens)}</span>
-                      <TokenSparkline points={usage?.trend?.current} />
-                    </dd>
-                    <dd class="gw-usage-total-sub">
-                      <span class="gw-usage-sub-label">In / Out</span>
-                      <span class="gw-usage-sub-value">
-                        {formatCompactTokens(summaryInput)} / {formatCompactTokens(summaryOutput)}
-                      </span>
-                    </dd>
-                  </div>
-
-                  <div class="gw-usage-total">
-                    <dt class="gw-usage-total-label">Generation Speed</dt>
-                    <dd class="gw-usage-total-primary">
-                      <span class="gw-usage-total-value">{formatSpeed(summarySpeed)}</span>
-                    </dd>
-                    <dd class="gw-usage-total-sub">
-                      <span class="gw-usage-sub-label">TTFT</span>
-                      <span class="gw-usage-sub-value">{formatDuration(summaryTtft)}</span>
-                    </dd>
-                  </div>
-
-                  <div class="gw-usage-total">
-                    <dt class="gw-usage-total-label">Cache Hit Rate</dt>
-                    <dd class="gw-usage-total-primary">
-                      <span class="gw-usage-total-value">{formatPercent(summaryCacheHit)}</span>
-                    </dd>
-                    <dd class="gw-usage-total-sub">
-                      <span class="gw-usage-sub-label">Cache read</span>
-                      <span class="gw-usage-sub-value" title={formatCount(summaryCacheRead)}>
-                        {formatCompactTokens(summaryCacheRead)}
-                      </span>
-                    </dd>
-                  </div>
-
-                  <div class="gw-usage-total">
-                    <dt class="gw-usage-total-label">API-Equivalent</dt>
-                    <dd class="gw-usage-total-primary">
-                      <span class="gw-usage-total-value">{hasPriced ? formatUsd(pricedSum) : "—"}</span>
-                    </dd>
-                    <dd class="gw-usage-total-sub">
-                      <span class="gw-usage-sub-label">Coverage</span>
-                      <span class="gw-usage-sub-value">{coverage.label}</span>
-                    </dd>
-                  </div>
-                </dl>
-              ) : null}
-
-              <section
-                class="gw-usage-breakdown"
-                aria-label="Usage breakdown"
-                ref={() => {
-                  if (typeof globalThis.addEventListener !== "function") return;
-                  const onKeyDown = (e: KeyboardEvent) => {
-                    if (e.key !== "Escape") return;
-                    if (usageDetailPair.value === null && usageDrillGroup.value === null) return;
-                    const active = typeof document !== "undefined" ? document.activeElement : null;
-                    if (active instanceof HTMLInputElement && active.value !== "") return;
-                    e.preventDefault();
-                    stepBack();
-                  };
-                  globalThis.addEventListener("keydown", onKeyDown);
-                  return () => globalThis.removeEventListener("keydown", onKeyDown);
-                }}
-              >
-                <div class="gw-usage-breakdown-bar">
-                  <div class="gw-usage-head-group">
-                    {activeDetailPair ? (
-                      <nav class="gw-usage-breadcrumb" aria-label="Breakdown navigation">
-                        <button type="button" class="gw-usage-crumb-btn" data-crumb="root" onClick={goRoot}>
-                          {rootLabel}
+          globalThis.addEventListener("keydown", onKeyDown);
+          return () => globalThis.removeEventListener("keydown", onKeyDown);
+        }}
+      >
+        <div class="gw-usage-breakdown-bar">
+          <div class="gw-usage-head-group">
+            {derived(() => {
+              const st = usageState.value;
+              const activeDetailPair = activeDetailPairSig.value;
+              const activeDrillGroup = activeDrillGroupSig.value;
+              if (activeDetailPair) {
+                return (
+                  <nav class="gw-usage-breadcrumb" aria-label="Breakdown navigation">
+                    <button type="button" class="gw-usage-crumb-btn" data-crumb="root" onClick={goRoot}>
+                      {st.rootLabel}
+                    </button>
+                    <span class="gw-usage-crumb-sep" aria-hidden="true">›</span>
+                    {activeDrillGroup ? (
+                      <>
+                        <button type="button" class="gw-usage-crumb-btn" data-crumb="group" onClick={goDrilldown}>
+                          {activeDrillGroup.primaryLabel}
                         </button>
                         <span class="gw-usage-crumb-sep" aria-hidden="true">›</span>
-                        {activeDrillGroup ? (
-                          <>
-                            <button type="button" class="gw-usage-crumb-btn" data-crumb="group" onClick={goDrilldown}>
-                              {activeDrillGroup.primaryLabel}
-                            </button>
-                            <span class="gw-usage-crumb-sep" aria-hidden="true">›</span>
-                            <span class="gw-usage-crumb-current">
-                              {perspective === "plans"
-                                ? activeDetailPair.modelLabel
-                                : perspective === "models"
-                                  ? activeDetailPair.planLabel
-                                  : `${activeDetailPair.planLabel} · ${activeDetailPair.modelLabel}`}
-                            </span>
-                          </>
-                        ) : (
-                          <span class="gw-usage-crumb-current">
-                            {perspective === "plans"
+                        <span class="gw-usage-crumb-current">
+                          {st.perspective === "plans"
+                            ? activeDetailPair.modelLabel
+                            : st.perspective === "models"
                               ? activeDetailPair.planLabel
-                              : perspective === "models"
-                                ? activeDetailPair.modelLabel
-                                : activeDetailPair.clientLabel}
-                          </span>
-                        )}
-                      </nav>
-                    ) : activeDrillGroup ? (
-                      <>
-                        <nav class="gw-usage-breadcrumb" aria-label="Breakdown navigation">
-                          <button type="button" class="gw-usage-crumb-btn" data-crumb="root" onClick={goRoot}>
-                            {rootLabel}
-                          </button>
-                          <span class="gw-usage-crumb-sep" aria-hidden="true">›</span>
-                          <span
-                            class="gw-usage-crumb-current"
-                            title={formatPlanTitle(activeDrillGroup.primaryLabel, activeDrillGroup.rawIdHint)}
-                          >
-                            {perspective === "plans" ? (
-                              <span class="gw-usage-crumb-icon" aria-hidden="true">
-                                <PlanIcon plan={activeDrillGroup.plan} id={activeDrillGroup.rawPlan || undefined} size={15} />
-                              </span>
-                            ) : null}
-                            <span>{activeDrillGroup.primaryLabel}</span>
-                          </span>
-                        </nav>
-                        <span class="gw-usage-count">
-                          {mapSignal(usageDrillQuery, query => {
-                            const res = filterAndSortDrilldownPairs(
-                              activeDrillGroup,
-                              query,
-                              usageDrillSortKey.value,
-                              usageDrillSortDir.value,
-                            );
-                            return query.trim() !== ""
-                              ? `${res.pairs.length} / ${res.totalPairCount}`
-                              : `${res.totalPairCount}`;
-                          })}
+                              : `${activeDetailPair.planLabel} · ${activeDetailPair.modelLabel}`}
                         </span>
                       </>
                     ) : (
-                      <>
-                        <h3 class="gw-usage-section-title">Breakdown</h3>
-                        <span class="gw-usage-count">
-                          {mapSignal(usageQuery, query => {
-                            const res = buildUsageGroups(
-                              activeBuckets,
-                              planById,
-                              query,
-                              perspective,
-                              usageSortKey.value,
-                              usageSortDir.value,
-                            );
-                            return query.trim() !== ""
-                              ? `${res.groups.length} / ${res.totalGroupCount}`
-                              : `${res.totalGroupCount}`;
-                          })}
-                        </span>
-                      </>
+                      <span class="gw-usage-crumb-current">
+                        {st.perspective === "plans"
+                          ? activeDetailPair.planLabel
+                          : st.perspective === "models"
+                            ? activeDetailPair.modelLabel
+                            : activeDetailPair.clientLabel}
+                      </span>
                     )}
-                  </div>
+                  </nav>
+                );
+              }
+              if (activeDrillGroup) {
+                return (
+                  <>
+                    <nav class="gw-usage-breadcrumb" aria-label="Breakdown navigation">
+                      <button type="button" class="gw-usage-crumb-btn" data-crumb="root" onClick={goRoot}>
+                        {st.rootLabel}
+                      </button>
+                      <span class="gw-usage-crumb-sep" aria-hidden="true">›</span>
+                      <span
+                        class="gw-usage-crumb-current"
+                        title={formatPlanTitle(activeDrillGroup.primaryLabel, activeDrillGroup.rawIdHint)}
+                      >
+                        {st.perspective === "plans" ? (
+                          <span class="gw-usage-crumb-icon" aria-hidden="true">
+                            <PlanIcon plan={activeDrillGroup.plan} id={activeDrillGroup.rawPlan || undefined} size={15} />
+                          </span>
+                        ) : null}
+                        <span>{activeDrillGroup.primaryLabel}</span>
+                      </span>
+                    </nav>
+                    <span class="gw-usage-count">
+                      {derived(() => {
+                        const res = drillPairResult.value;
+                        if (!res) return "";
+                        return usageDrillQuery.value.trim() !== ""
+                          ? `${res.pairs.length} / ${res.totalPairCount}`
+                          : `${res.totalPairCount}`;
+                      })}
+                    </span>
+                  </>
+                );
+              }
+              return (
+                <>
+                  <h3 class="gw-usage-section-title">Breakdown</h3>
+                  <span class="gw-usage-count">
+                    {derived(() => {
+                      const res = rootGroupResult.value;
+                      return usageQuery.value.trim() !== ""
+                        ? `${res.groups.length} / ${res.totalGroupCount}`
+                        : `${res.totalGroupCount}`;
+                    })}
+                  </span>
+                </>
+              );
+            })}
+          </div>
 
-                  <div class="gw-usage-head-controls">
-                    {activeDetailPair ? null : activeDrillGroup ? (
-                      <SearchBox
-                        querySignal={usageDrillQuery}
-                        placeholder={perspective === "plans" ? "Filter models…" : perspective === "models" ? "Filter plans…" : "Filter plans or models…"}
-                        ariaLabel={perspective === "plans" ? "Filter models" : perspective === "models" ? "Filter plans" : "Filter plans or models"}
-                      />
-                    ) : (
-                      <SearchBox
-                        querySignal={usageQuery}
-                        placeholder={perspective === "clients" ? "Filter clients…" : "Filter plans or models…"}
-                        ariaLabel={perspective === "clients" ? "Filter clients" : "Filter plans or models"}
-                      />
-                    )}
-                    <div class="gw-usage-seg" role="group" aria-label="Primary dimension">
-                      <button
-                        type="button"
-                        class={`gw-usage-seg-btn${perspective === "plans" ? " is-selected" : ""}`}
-                        aria-pressed={perspective === "plans" ? "true" : "false"}
-                        disabled={busy}
-                        onClick={() => switchPerspective("plans")}
-                      >Plans</button>
-                      <button
-                        type="button"
-                        class={`gw-usage-seg-btn${perspective === "models" ? " is-selected" : ""}`}
-                        aria-pressed={perspective === "models" ? "true" : "false"}
-                        disabled={busy}
-                        onClick={() => switchPerspective("models")}
-                      >Models</button>
-                      <button
-                        type="button"
-                        class={`gw-usage-seg-btn${perspective === "clients" ? " is-selected" : ""}`}
-                        aria-pressed={perspective === "clients" ? "true" : "false"}
-                        disabled={busy}
-                        onClick={() => switchPerspective("clients")}
-                      >Clients</button>
-                    </div>
-                  </div>
-                </div>
+          <div class="gw-usage-head-controls">
+            {derived(() => {
+              const mode = searchMode.value;
+              if (mode === "detail") return null;
+              if (mode.startsWith("drill:")) {
+                const perspective = usagePerspective.value;
+                return (
+                  <SearchBox
+                    querySignal={usageDrillQuery}
+                    placeholder={perspective === "plans" ? "Filter models…" : perspective === "models" ? "Filter plans…" : "Filter plans or models…"}
+                    ariaLabel={perspective === "plans" ? "Filter models" : perspective === "models" ? "Filter plans" : "Filter plans or models"}
+                  />
+                );
+              }
+              const perspective = usagePerspective.value;
+              return (
+                <SearchBox
+                  querySignal={usageQuery}
+                  placeholder={perspective === "clients" ? "Filter clients…" : "Filter plans or models…"}
+                  ariaLabel={perspective === "clients" ? "Filter clients" : "Filter plans or models"}
+                />
+              );
+            })}
+            <div class="gw-usage-seg" role="group" aria-label="Primary dimension">
+              <button
+                type="button"
+                class={derived(() => `gw-usage-seg-btn${usagePerspective.value === "plans" ? " is-selected" : ""}`)}
+                aria-pressed={derived(() => (usagePerspective.value === "plans" ? "true" : "false"))}
+                disabled={busySig}
+                onClick={() => switchPerspective("plans")}
+              >Plans</button>
+              <button
+                type="button"
+                class={derived(() => `gw-usage-seg-btn${usagePerspective.value === "models" ? " is-selected" : ""}`)}
+                aria-pressed={derived(() => (usagePerspective.value === "models" ? "true" : "false"))}
+                disabled={busySig}
+                onClick={() => switchPerspective("models")}
+              >Models</button>
+              <button
+                type="button"
+                class={derived(() => `gw-usage-seg-btn${usagePerspective.value === "clients" ? " is-selected" : ""}`)}
+                aria-pressed={derived(() => (usagePerspective.value === "clients" ? "true" : "false"))}
+                disabled={busySig}
+                onClick={() => switchPerspective("clients")}
+              >Clients</button>
+            </div>
+          </div>
+        </div>
 
-                {activeBuckets.length === 0 ? (
-                  <p class="gw-empty">{emptyAnswer("Usage buckets", data.usageFreshness, gatewayOff)}</p>
-                ) : activeDetailPair ? (
-                  <PairDetailView pair={activeDetailPair} />
-                ) : activeDrillGroup ? (
-                  mapSignal(usageDrillSortKey, drillSortKey =>
-                    mapSignal(usageDrillSortDir, drillSortDir =>
-                      mapSignal(usageDrillQuery, query => {
-                        const { pairs } = filterAndSortDrilldownPairs(
-                          activeDrillGroup,
-                          query,
-                          drillSortKey,
-                          drillSortDir,
-                        );
-                        if (pairs.length === 0) {
-                          return (
-                            <p class="gw-usage-empty-filter">
-                              No breakdown rows match “{query.trim()}”.{" "}
-                              <button
-                                type="button"
-                                class="gw-usage-filter-clear"
-                                onClick={() => { usageDrillQuery.value = ""; }}
-                              >Clear filter</button>
-                            </p>
-                          );
-                        }
-                        return (
-                          <div
-                            class="gw-usage-list"
-                            role="table"
-                            aria-label={perspective === "plans"
-                              ? `Models for ${activeDrillGroup.primaryLabel}`
-                              : perspective === "models"
-                                ? `Plans for ${activeDrillGroup.primaryLabel}`
-                                : `Usage for ${activeDrillGroup.primaryLabel}`}
-                          >
-                            <BreakdownTableHead
-                              firstColumnLabel={perspective === "plans" ? "Model" : perspective === "models" ? "Plan" : "Plan · Model"}
-                              sortKey={drillSortKey}
-                              sortDir={drillSortDir}
-                              onSort={handleDrillSort}
-                            />
-                            {pairs.map(pair => (
-                              <BreakdownPairRow
-                                key={pair.id}
-                                pair={pair}
-                                perspective={perspective}
-                                onSelect={openPair}
-                              />
-                            ))}
-                          </div>
-                        );
-                      }),
-                    ),
-                  )
-                ) : (
-                  mapSignal(usageSortKey, sortKey =>
-                    mapSignal(usageSortDir, sortDir =>
-                      mapSignal(usageQuery, query => {
-                        const { groups } = buildUsageGroups(
-                          activeBuckets,
-                          planById,
-                          query,
-                          perspective,
-                          sortKey,
-                          sortDir,
-                        );
-                        if (groups.length === 0) {
-                          return (
-                            <p class="gw-usage-empty-filter">
-                              No breakdown rows match “{query.trim()}”.{" "}
-                              <button
-                                type="button"
-                                class="gw-usage-filter-clear"
-                                onClick={() => { usageQuery.value = ""; }}
-                              >Clear filter</button>
-                            </p>
-                          );
-                        }
-                        return (
-                          <div class="gw-usage-list" role="table" aria-label="Usage breakdown">
-                            <BreakdownTableHead
-                              firstColumnLabel={perspective === "models" ? "Model" : perspective === "clients" ? "Client" : "Plan"}
-                              sortKey={sortKey}
-                              sortDir={sortDir}
-                              onSort={handleRootSort}
-                            />
-                            {groups.map(group => (
-                              <BreakdownGroupRow
-                                key={group.id}
-                                group={group}
-                                perspective={perspective}
-                                onSelect={openGroup}
-                              />
-                            ))}
-                          </div>
-                        );
-                      }),
-                    ),
-                  )
-                )}
-              </section>
-
-              <PricingDisclosure />
+        {derived(() => {
+          const st = usageState.value;
+          if (st.activeBuckets.length === 0) {
+            return <p class="gw-empty">{emptyAnswer("Usage buckets", st.data.usageFreshness, st.gatewayOff)}</p>;
+          }
+          const activeDetailPair = activeDetailPairSig.value;
+          if (activeDetailPair) {
+            return <PairDetailView pair={activeDetailPair} />;
+          }
+          const activeDrillGroup = activeDrillGroupSig.value;
+          if (activeDrillGroup) {
+            const res = drillPairResult.value!;
+            if (res.pairs.length === 0) {
+              return (
+                <p class="gw-usage-empty-filter">
+                  No breakdown rows match “{usageDrillQuery.value.trim()}”.{" "}
+                  <button
+                    type="button"
+                    class="gw-usage-filter-clear"
+                    onClick={() => { usageDrillQuery.value = ""; }}
+                  >Clear filter</button>
+                </p>
+              );
+            }
+            return (
+              <div
+                class="gw-usage-list"
+                role="table"
+                aria-label={st.perspective === "plans"
+                  ? `Models for ${activeDrillGroup.primaryLabel}`
+                  : st.perspective === "models"
+                    ? `Plans for ${activeDrillGroup.primaryLabel}`
+                    : `Usage for ${activeDrillGroup.primaryLabel}`}
+              >
+                <BreakdownTableHead
+                  firstColumnLabel={st.perspective === "plans" ? "Model" : st.perspective === "models" ? "Plan" : "Plan · Model"}
+                  sortKey={usageDrillSortKey.value}
+                  sortDir={usageDrillSortDir.value}
+                  onSort={handleDrillSort}
+                />
+                {res.pairs.map(pair => (
+                  <BreakdownPairRow
+                    key={pair.id}
+                    pair={pair}
+                    perspective={st.perspective}
+                    onSelect={openPair}
+                  />
+                ))}
+              </div>
+            );
+          }
+          const { groups } = rootGroupResult.value;
+          if (groups.length === 0) {
+            return (
+              <p class="gw-usage-empty-filter">
+                No breakdown rows match “{usageQuery.value.trim()}”.{" "}
+                <button
+                  type="button"
+                  class="gw-usage-filter-clear"
+                  onClick={() => { usageQuery.value = ""; }}
+                >Clear filter</button>
+              </p>
+            );
+          }
+          return (
+            <div class="gw-usage-list" role="table" aria-label="Usage breakdown">
+              <BreakdownTableHead
+                firstColumnLabel={st.perspective === "models" ? "Model" : st.perspective === "clients" ? "Client" : "Plan"}
+                sortKey={usageSortKey.value}
+                sortDir={usageSortDir.value}
+                onSort={handleRootSort}
+              />
+              {groups.map(group => (
+                <BreakdownGroupRow
+                  key={group.id}
+                  group={group}
+                  perspective={st.perspective}
+                  onSelect={openGroup}
+                />
+              ))}
             </div>
           );
-        }))));
+        })}
+      </section>
+
+      <PricingDisclosure />
+    </div>
+  );
 }

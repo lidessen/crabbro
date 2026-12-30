@@ -1,5 +1,5 @@
 import { Icon } from "./workbench-icons";
-import { mapSignal } from "meowjsx/signal";
+import { derived } from "meowjsx/signal";
 import { GatewayOverview } from "./gateway/overview";
 import { GatewayPlans } from "./gateway/plans";
 import { GatewayRoutes } from "./gateway/routes";
@@ -14,12 +14,12 @@ const sectionIcons = { overview: "server", plans: "sliders", routes: "route", us
 export function GatewayView(actions: GatewayCallbacks) {
   return <div class="gw-shell">
     <div class="gw-subnav">
-      {mapSignal(gatewaySection, section => <nav class="gw-nav" aria-label="Gateway sections">
+      <nav class="gw-nav" aria-label="Gateway sections">
         {gatewaySections.map(([id, label]) =>
           <a
             href={`#gateway/${id}`}
-            class={`gw-tab${section === id ? " is-active" : ""}`}
-            aria-current={section === id ? "page" : undefined}
+            class={derived(() => `gw-tab${gatewaySection.value === id ? " is-active" : ""}`)}
+            aria-current={derived(() => (gatewaySection.value === id ? "page" : undefined))}
             onClick={(event: MouseEvent) => {
               event.preventDefault();
               actions.onSelect(id);
@@ -28,29 +28,29 @@ export function GatewayView(actions: GatewayCallbacks) {
             <Icon name={sectionIcons[id]}/>
             <span>{label}</span>
           </a>)}
-      </nav>)}
+      </nav>
       <div class="gw-nav-actions">
-        {mapSignal(gatewayLoading, loading => <button
+        <button
           type="button"
           class="gw-btn"
-          disabled={loading}
+          disabled={gatewayLoading}
           onClick={() => { void actions.onRefresh(); }}
         >
           <Icon name="replay"/>
-          <span>{loading ? "Refreshing…" : "Refresh"}</span>
-        </button>)}
+          <span>{derived(() => (gatewayLoading.value ? "Refreshing…" : "Refresh"))}</span>
+        </button>
       </div>
     </div>
-    {mapSignal(gatewayFeedback, message => <div class="gw-feedback" role="status">{message}</div>)}
+    <div class="gw-feedback" role="status">{gatewayFeedback}</div>
     <div class="gw-body">
-      {mapSignal(gatewaySection, section => mapSignal(gatewayBusy, busy => mapSignal(gatewaySnapshot, data => {
-        switch (section) {
-          case "plans": return <GatewayPlans data={data} actions={actions} busy={busy}/>;
-          case "routes": return <GatewayRoutes data={data}/>;
-          case "usage": return <GatewayUsage data={data} actions={actions} busy={busy}/>;
-          default: return <GatewayOverview data={data} actions={actions} busy={busy}/>;
+      {derived(() => {
+        switch (gatewaySection.value) {
+          case "plans": return <GatewayPlans data={gatewaySnapshot} actions={actions} busy={gatewayBusy}/>;
+          case "routes": return <GatewayRoutes data={gatewaySnapshot}/>;
+          case "usage": return <GatewayUsage data={gatewaySnapshot} actions={actions} busy={gatewayBusy}/>;
+          default: return <GatewayOverview data={gatewaySnapshot} actions={actions} busy={gatewayBusy}/>;
         }
-      })))}
+      })}
     </div>
   </div>;
 }

@@ -1,5 +1,5 @@
 import { Icon } from "../workbench-icons";
-import { mapSignal, signal } from "meowjsx/signal";
+import { derived, signal, unwrap, type MaybeSignal } from "meowjsx/signal";
 import {
   emptyAnswer,
   type Freshness,
@@ -147,14 +147,17 @@ function routesEmptyCopy(freshness: Freshness, gatewayOff: boolean): string {
   return "No routes listed.";
 }
 
-export function GatewayRoutes({ data }: { data: GatewaySnapshot }) {
-  const routesUnavailable = data.routesFreshness === "unknown";
-  const routes = routesUnavailable ? [] : (data.routes ?? []);
-  const enabledCount = routes.filter(route => route.enabled).length;
-  const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
+export function GatewayRoutes({ data: dataInput }: { data: MaybeSignal<GatewaySnapshot> }) {
+  const dataSig = derived(() => unwrap(dataInput));
 
-  return mapSignal(selectedRouteId, id => {
-    const selected = routes.find(route => route.id === id) ?? routes[0] ?? null;
+  return derived(() => {
+    const data = dataSig.value;
+    const routesUnavailable = data.routesFreshness === "unknown";
+    const routes = routesUnavailable ? [] : (data.routes ?? []);
+    const enabledCount = routes.filter(route => route.enabled).length;
+    const gatewayOff = data.statusFreshness === "fresh" && !data.status.enabled;
+    const selectedRouteSig = derived(() => routes.find(route => route.id === selectedRouteId.value) ?? routes[0] ?? null);
+
     return (
       <div class="gw-routes">
         <aside class="gw-routes-list" aria-label="Routes">
@@ -177,13 +180,13 @@ export function GatewayRoutes({ data }: { data: GatewaySnapshot }) {
             ? <p class="gw-empty">{routesEmptyCopy(data.routesFreshness, gatewayOff)}</p>
             : <div class="gw-routes-rows">
               {routes.map(route => {
-                const active = selected?.id === route.id;
                 const targets = route.targets ?? [];
+                const isSelected = derived(() => selectedRouteSig.value?.id === route.id);
                 return (
                   <button
                     type="button"
-                    class={`gw-route-row${active ? " is-selected" : ""}${route.enabled ? "" : " is-disabled"}`}
-                    aria-expanded={id === route.id ? "true" : "false"}
+                    class={derived(() => `gw-route-row${isSelected.value ? " is-selected" : ""}${route.enabled ? "" : " is-disabled"}`)}
+                    aria-expanded={derived(() => (selectedRouteId.value === route.id ? "true" : "false"))}
                     aria-controls="gw-route-detail"
                     data-enabled={route.enabled ? "true" : "false"}
                     key={route.id}
@@ -213,11 +216,14 @@ export function GatewayRoutes({ data }: { data: GatewaySnapshot }) {
             </div>}
         </aside>
         <section class="gw-routes-detail" id="gw-route-detail" aria-label="Route details">
-          {selected
-            ? <RouteDetail route={selected} freshness={data.routesFreshness} gatewayOff={gatewayOff} />
-            : <p class="gw-empty">
-              {emptyAnswer("Routes", data.routesFreshness, gatewayOff, "~/.crabbro/gateway/routes/")}
-            </p>}
+          {derived(() => {
+            const selected = selectedRouteSig.value;
+            return selected
+              ? <RouteDetail route={selected} freshness={data.routesFreshness} gatewayOff={gatewayOff} />
+              : <p class="gw-empty">
+                {emptyAnswer("Routes", data.routesFreshness, gatewayOff, "~/.crabbro/gateway/routes/")}
+              </p>;
+          })}
         </section>
       </div>
     );
