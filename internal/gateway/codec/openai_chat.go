@@ -503,9 +503,14 @@ func (d *oaChatStreamDec) Feed(_, data string) ([]ir.StreamEvent, bool, error) {
 		Choices []struct {
 			Delta struct {
 				Content          string `json:"content"`
+				Refusal          string `json:"refusal"`
 				ReasoningContent string `json:"reasoning_content"`
 				Reasoning        string `json:"reasoning"`
-				ToolCalls        []struct {
+				FunctionCall     *struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function_call"`
+				ToolCalls []struct {
 					Index    int    `json:"index"`
 					ID       string `json:"id"`
 					Function struct {
@@ -545,6 +550,23 @@ func (d *oaChatStreamDec) Feed(_, data string) ([]ir.StreamEvent, bool, error) {
 		}
 		if ch.Delta.Content != "" {
 			evs = append(evs, ir.StreamEvent{Kind: ir.EventTextDelta, Text: ch.Delta.Content})
+		}
+		if ch.Delta.Refusal != "" {
+			evs = append(evs, ir.StreamEvent{Kind: ir.EventTextDelta, Text: ch.Delta.Refusal})
+		}
+		if fc := ch.Delta.FunctionCall; fc != nil {
+			if !d.toolSeen[0] {
+				d.toolSeen[0] = true
+				evs = append(evs, ir.StreamEvent{
+					Kind:     ir.EventToolCallStart,
+					Index:    0,
+					ToolID:   "call_0",
+					ToolName: fc.Name,
+				})
+			}
+			if fc.Arguments != "" {
+				evs = append(evs, ir.StreamEvent{Kind: ir.EventToolCallDelta, Index: 0, Text: fc.Arguments})
+			}
 		}
 		for _, tc := range ch.Delta.ToolCalls {
 			if !d.toolSeen[tc.Index] {

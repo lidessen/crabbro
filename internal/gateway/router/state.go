@@ -348,12 +348,15 @@ func NewWarmHealthStore(db *ledger.Store, now time.Time) *HealthStore {
 			continue
 		}
 		a := AttemptMetrics{
-			Failed:         e.ErrorKind != "" || e.Status < 200 || e.Status >= 300,
-			VendorRejected: e.Status == 400 && e.ErrorKind == "vendor_rejection",
-			LatencyMs:      e.DurationMs,
-			TTFTMs:         e.TTFTMs,
-			GenMs:          e.GenMs,
-			OutputTokens:   e.OutputTokens,
+			Failed:            e.ErrorKind != "" || e.Status < 200 || e.Status >= 300,
+			VendorRejected:    e.Status == 400 && e.ErrorKind == "vendor_rejection",
+			LatencyMs:         e.DurationMs,
+			TTFTMs:            e.TTFTMs,
+			GenMs:             e.GenMs,
+			OutputTokens:      e.OutputTokens,
+			ReasoningTokens:   e.ReasoningTokens,
+			ReasoningStreamed: e.ReasoningStreamed,
+			Protocol:          e.Protocol,
 		}
 		// The ledger has no credential identity. Preserve only a soft model
 		// penalty for the remainder of a forbidden key's ten-minute cooldown.
@@ -793,6 +796,11 @@ type AttemptMetrics struct {
 	Failed, VendorRejected                 bool
 	authUntil                              time.Time
 	LatencyMs, TTFTMs, GenMs, OutputTokens int64
+	// Protocol, ReasoningTokens and ReasoningStreamed feed the shared
+	// ledger.GenSpeedTokens numerator so live routing and usage stats agree.
+	Protocol          string
+	ReasoningTokens   int64
+	ReasoningStreamed bool
 }
 
 // RecordAttempt updates aggregate plan health and model telemetry atomically.
@@ -846,8 +854,11 @@ func (h *HealthStore) RecordAttemptWithEpoch(planID, model string, a AttemptMetr
 		if !a.Failed && a.TTFTMs > 0 {
 			m.ttft.observe(now, float64(a.TTFTMs), speedHalfLife, false)
 		}
-		if !a.Failed && a.OutputTokens >= 32 && a.GenMs > 0 {
-			m.speed.observe(now, float64(a.OutputTokens)*1000/float64(a.GenMs), speedHalfLife, false)
+		if !a.Failed {
+			genTokens := ledger.GenSpeedTokens(a.Protocol, a.OutputTokens, a.ReasoningTokens, a.ReasoningStreamed)
+			if ledger.SpeedEligible(genTokens, a.GenMs) {
+				m.speed.observe(now, float64(genTokens)*1000/float64(a.GenMs), speedHalfLife, false)
+			}
 		}
 		st.models[model] = m
 		epoch.Success = m.successSeq

@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS gateway_usage (
   protocol           TEXT NOT NULL,
   route_id           TEXT NOT NULL,
   session_key        TEXT NOT NULL,
+  client_id          TEXT NOT NULL DEFAULT '',
   status             INTEGER NOT NULL,
   error_kind         TEXT NOT NULL DEFAULT '',
   input_tokens       INTEGER NOT NULL DEFAULT 0,
@@ -130,7 +131,10 @@ CREATE TABLE IF NOT EXISTS gateway_usage (
   reasoning_tokens   INTEGER NOT NULL DEFAULT 0,
   total_tokens       INTEGER NOT NULL DEFAULT 0,
   ttft_ms            INTEGER NOT NULL DEFAULT 0,
-  duration_ms        INTEGER NOT NULL DEFAULT 0
+  duration_ms        INTEGER NOT NULL DEFAULT 0,
+  gen_ms             INTEGER NOT NULL DEFAULT 0,
+  is_retry           INTEGER NOT NULL DEFAULT 0,
+  reasoning_streamed INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE INDEX IF NOT EXISTS idx_gw_usage_plan_ts ON gateway_usage(plan_id, ts);
@@ -352,7 +356,9 @@ Score(c) =
 
 Requests default to `foreground`. Use `worker:background`, `advisor:background`, or `X-Crabbro-Urgency: background` for latency-insensitive work. The router strips the suffix from virtual names before matching and keeps literal `plan/model` addresses intact. Both urgency levels share the base route, tier, capability checks and cooldowns.
 
-Each plan and model has separate EWMAs for errors, positive TTFT in milliseconds, and output tokens per second. Only successful generations with at least 32 output tokens and positive generation time contribute throughput. The generation interval excludes retries and the first-token wait. Idle estimates decay toward 40 tok/s, 1000 ms and zero errors with a five-minute half-life. Their influence on ranking also fades. Plan health and cooldowns remain available separately.
+Each plan and model has separate EWMAs for errors, positive TTFT in milliseconds, and output tokens per second. Only successful generations with at least 32 generated tokens, at least 250 ms of generation time, and at most 1000 tok/s contribute throughput; shorter bursts and implausible rates are rejected so buffered flushes cannot pollute routing estimates, while normal high-speed models (several hundred tok/s) keep exact measurements. The generation interval starts at the first substantive downstream delta (text, thinking/reasoning, or tool call/input) and excludes retries and the first-token wait. All stream decoders — including OpenAI Responses custom tool calls (`custom_tool_call_input.delta`) and MCP/code-interpreter/tool deltas — emit canonical delta events, and the tap tracks whether a reasoning delta was actually streamed.
+
+The throughput numerator matches that interval: when reasoning deltas were streamed, generation time covers thinking plus visible output and the numerator keeps all generated tokens (OpenAI Chat/Responses and Anthropic report reasoning inside `output_tokens`; Gemini adds independent `thoughtsTokenCount` to `candidatesTokenCount`). When reasoning was hidden (no reasoning delta emitted, e.g. OpenAI `reasoning.summary=null`), thinking time belongs to TTFT and the numerator counts only visible output tokens (`output_tokens - reasoning_tokens` for inclusive protocols, `candidatesTokenCount` for Gemini). The ledger records `reasoning_streamed` and applies the same numerator and eligibility filter in SQL aggregation; legacy rows default to `reasoning_streamed = 1` so pre-migration full-token accounting is preserved. Idle estimates decay toward 40 tok/s, 1000 ms and zero errors with a five-minute half-life. Their influence on ranking also fades. Plan health and cooldowns remain available separately.
 
 At startup the gateway reads up to 512 attempts from the last 30 minutes of the usage ledger with a 35 ms query timeout. It replays them in completion order at their recorded timestamps, ignoring client cancellations and downstream stream errors. An empty or failed query leaves model health empty.
 

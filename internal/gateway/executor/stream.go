@@ -114,7 +114,9 @@ func (e *Executor) commitStream(
 		streamErr = errors.New(msg)
 	}
 
+	timed.tap.Finish()
 	finished := time.Now()
+	reasoningStreamed := timed.tap.SawReasoningDelta()
 	firstDelta := timed.firstDelta
 	if firstDelta.IsZero() {
 		firstDelta = finished
@@ -189,7 +191,7 @@ func (e *Executor) commitStream(
 		return
 	}
 
-	e.recordSuccess(r.Context(), sel, cand, usage, ttftMs, totalDur, genMs, accountedAttempts, retry)
+	e.recordSuccess(r.Context(), sel, cand, usage, ttftMs, totalDur, genMs, reasoningStreamed, accountedAttempts, retry)
 	e.finalizeRecord(rec, cand, attempts, usage, http.StatusOK, w.Header(), preview.Bytes(), needBridge, scrubVals, exStarted, "")
 }
 
@@ -287,11 +289,17 @@ func (s *streamTimingWriter) Write(p []byte) (int, error) {
 		err = io.ErrShortWrite
 	}
 	s.writeErr = err
-	if s.firstDelta.IsZero() && n > 0 {
-		written := time.Now()
-		_, _ = s.tap.Write(p[:n])
-		if s.tap.Found() {
-			s.firstDelta = written
+	if n > 0 {
+		if s.firstDelta.IsZero() {
+			written := time.Now()
+			_, _ = s.tap.Write(p[:n])
+			if s.tap.Found() {
+				s.firstDelta = written
+			}
+		} else {
+			// Keep observing the stream so SawReasoningDelta reflects whether
+			// thinking/reasoning deltas were actually emitted.
+			_, _ = s.tap.Write(p[:n])
 		}
 	}
 	return n, err

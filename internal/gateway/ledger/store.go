@@ -45,6 +45,11 @@ type UsageEntry struct {
 	DurationMs       int64
 	GenMs            int64
 	IsRetry          bool
+	// ReasoningStreamed records whether a thinking/reasoning delta was
+	// observed in the downstream stream (see GenSpeedTokens). Legacy rows
+	// predating the column default to true, preserving their prior full-token
+	// speed numerator.
+	ReasoningStreamed bool
 }
 
 // Store is the dedicated SQLite quota & usage ledger (~/.crabbro/gateway/usage.db).
@@ -111,7 +116,8 @@ CREATE TABLE IF NOT EXISTS gateway_usage (
   ttft_ms            INTEGER NOT NULL DEFAULT 0,
   duration_ms        INTEGER NOT NULL DEFAULT 0,
   gen_ms             INTEGER NOT NULL DEFAULT 0,
-  is_retry           INTEGER NOT NULL DEFAULT 0
+  is_retry           INTEGER NOT NULL DEFAULT 0,
+  reasoning_streamed INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_gw_usage_plan_ts ON gateway_usage(plan_id, ts);
 CREATE INDEX IF NOT EXISTS idx_gw_usage_ts ON gateway_usage(ts);
@@ -123,7 +129,7 @@ CREATE INDEX IF NOT EXISTS idx_gw_usage_ts ON gateway_usage(ts);
 	if err != nil {
 		return err
 	}
-	hasRetry, hasGen, hasClient := false, false, false
+	hasRetry, hasGen, hasClient, hasReasoningStreamed := false, false, false, false
 	for rows.Next() {
 		var cid, notNull, primaryKey int
 		var name, columnType string
@@ -135,6 +141,7 @@ CREATE INDEX IF NOT EXISTS idx_gw_usage_ts ON gateway_usage(ts);
 		hasRetry = hasRetry || name == "is_retry"
 		hasGen = hasGen || name == "gen_ms"
 		hasClient = hasClient || name == "client_id"
+		hasReasoningStreamed = hasReasoningStreamed || name == "reasoning_streamed"
 	}
 	err = rows.Err()
 	rows.Close()
@@ -153,6 +160,13 @@ CREATE INDEX IF NOT EXISTS idx_gw_usage_ts ON gateway_usage(ts);
 	}
 	if !hasClient {
 		if _, err = s.db.Exec(`ALTER TABLE gateway_usage ADD COLUMN client_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !hasReasoningStreamed {
+		// Legacy rows keep their pre-column accounting, where throughput used
+		// the full generated token count.
+		if _, err = s.db.Exec(`ALTER TABLE gateway_usage ADD COLUMN reasoning_streamed INTEGER NOT NULL DEFAULT 1`); err != nil {
 			return err
 		}
 	}
@@ -182,11 +196,11 @@ func (s *Store) Record(e UsageEntry) error {
 INSERT INTO gateway_usage (
   ts, plan_id, model, protocol, route_id, session_key, client_id, status, error_kind,
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
-  ttft_ms, duration_ms, gen_ms, is_retry
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ttft_ms, duration_ms, gen_ms, is_retry, reasoning_streamed
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ts, e.PlanID, e.Model, e.Protocol, e.RouteID, e.SessionKey, e.ClientID, e.Status, e.ErrorKind,
 		e.InputTokens, e.OutputTokens, e.CacheReadTokens, e.CacheWriteTokens, e.ReasoningTokens, e.TotalTokens,
-		e.TTFTMs, e.DurationMs, e.GenMs, e.IsRetry,
+		e.TTFTMs, e.DurationMs, e.GenMs, e.IsRetry, e.ReasoningStreamed,
 	)
 	return err
 }
@@ -470,6 +484,8 @@ func aggregateRows(queryer rowQueryer, window string, since, until time.Time, ex
 			baseArgs = append(baseArgs, clientFilter)
 		}
 	}
+	speedTokens := speedTokensSQL()
+	speedEligible := speedEligibleSQL()
 	q := `
 SELECT
   plan_id,
@@ -487,10 +503,10 @@ SELECT
   COALESCE(AVG(NULLIF(duration_ms, 0)), 0),
   COUNT(NULLIF(ttft_ms, 0)),
   COUNT(NULLIF(duration_ms, 0)),
-  -- Gemini reports thought tokens separately; OpenAI includes them in output.
-  COALESCE(SUM(CASE WHEN gen_ms > 0 AND (output_tokens + CASE WHEN protocol = 'gemini' THEN reasoning_tokens ELSE 0 END) > 0 AND status >= 200 AND status < 300 AND error_kind = ''
-    THEN output_tokens + CASE WHEN protocol = 'gemini' THEN reasoning_tokens ELSE 0 END ELSE 0 END), 0),
-  COALESCE(SUM(CASE WHEN gen_ms > 0 AND (output_tokens + CASE WHEN protocol = 'gemini' THEN reasoning_tokens ELSE 0 END) > 0 AND status >= 200 AND status < 300 AND error_kind = ''
+  -- Speed numerator follows GenSpeedTokens / SpeedEligible (shared with router).
+  COALESCE(SUM(CASE WHEN ` + speedEligible + ` AND status >= 200 AND status < 300 AND error_kind = ''
+    THEN ` + speedTokens + ` ELSE 0 END), 0),
+  COALESCE(SUM(CASE WHEN ` + speedEligible + ` AND status >= 200 AND status < 300 AND error_kind = ''
     THEN gen_ms ELSE 0 END), 0)
 FROM gateway_usage
 ` + whereClause + ` GROUP BY plan_id, model`
@@ -579,6 +595,8 @@ FROM gateway_usage
 }
 
 func aggregateClientRows(queryer rowQueryer, whereClause string, baseArgs []any) ([]shared.GatewayUsageBucket, error) {
+	speedTokens := speedTokensSQL()
+	speedEligible := speedEligibleSQL()
 	q := `
 SELECT
   CASE WHEN client_id = '' THEN 'unknown' ELSE client_id END AS client_key,
@@ -597,9 +615,9 @@ SELECT
   COALESCE(AVG(NULLIF(duration_ms, 0)), 0),
   COUNT(NULLIF(ttft_ms, 0)),
   COUNT(NULLIF(duration_ms, 0)),
-  COALESCE(SUM(CASE WHEN gen_ms > 0 AND (output_tokens + CASE WHEN protocol = 'gemini' THEN reasoning_tokens ELSE 0 END) > 0 AND status >= 200 AND status < 300 AND error_kind = ''
-    THEN output_tokens + CASE WHEN protocol = 'gemini' THEN reasoning_tokens ELSE 0 END ELSE 0 END), 0),
-  COALESCE(SUM(CASE WHEN gen_ms > 0 AND (output_tokens + CASE WHEN protocol = 'gemini' THEN reasoning_tokens ELSE 0 END) > 0 AND status >= 200 AND status < 300 AND error_kind = ''
+  COALESCE(SUM(CASE WHEN ` + speedEligible + ` AND status >= 200 AND status < 300 AND error_kind = ''
+    THEN ` + speedTokens + ` ELSE 0 END), 0),
+  COALESCE(SUM(CASE WHEN ` + speedEligible + ` AND status >= 200 AND status < 300 AND error_kind = ''
     THEN gen_ms ELSE 0 END), 0)
 FROM gateway_usage
 ` + whereClause + ` GROUP BY client_key, plan_id, model`
@@ -674,7 +692,7 @@ func (s *Store) RecentAttempts(ctx context.Context, since, until time.Time, limi
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
- SELECT ts,plan_id,model,status,error_kind,output_tokens,ttft_ms,duration_ms,gen_ms
+ SELECT ts,plan_id,model,protocol,status,error_kind,output_tokens,reasoning_tokens,reasoning_streamed,ttft_ms,duration_ms,gen_ms
  FROM gateway_usage WHERE ts BETWEEN ? AND ? ORDER BY ts DESC,id DESC LIMIT ?`,
 		since.UnixMilli(), until.UnixMilli(), limit)
 	if err != nil {
@@ -684,10 +702,11 @@ func (s *Store) RecentAttempts(ctx context.Context, since, until time.Time, limi
 	var entries []UsageEntry
 	for rows.Next() {
 		var e UsageEntry
-		var ts int64
-		if err := rows.Scan(&ts, &e.PlanID, &e.Model, &e.Status, &e.ErrorKind, &e.OutputTokens, &e.TTFTMs, &e.DurationMs, &e.GenMs); err != nil {
+		var ts, reasoningStreamed int64
+		if err := rows.Scan(&ts, &e.PlanID, &e.Model, &e.Protocol, &e.Status, &e.ErrorKind, &e.OutputTokens, &e.ReasoningTokens, &reasoningStreamed, &e.TTFTMs, &e.DurationMs, &e.GenMs); err != nil {
 			return nil, err
 		}
+		e.ReasoningStreamed = reasoningStreamed != 0
 		e.Timestamp = time.UnixMilli(ts).UTC()
 		entries = append(entries, e)
 	}

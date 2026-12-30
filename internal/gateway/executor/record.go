@@ -144,7 +144,7 @@ func (e *Executor) recordFailureLedgerForClient(clientID string, cand router.Can
 	}
 }
 
-func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, cand router.Candidate, usage shared.TokenUsage, ttftMs, totalMs, genMs int64, accountedAttempts *int, retry *attemptRetry) {
+func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, cand router.Candidate, usage shared.TokenUsage, ttftMs, totalMs, genMs int64, reasoningStreamed bool, accountedAttempts *int, retry *attemptRetry) {
 	now := time.Now().UTC()
 	if e.Policy != nil {
 		e.Policy.SettleWithPricing(ctx, usage, config.ResolveModelPricing(cand.ModelSpec, cand.Plan))
@@ -154,7 +154,11 @@ func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, can
 		ttftMs, genMs = 0, 0
 	}
 	if e.health() != nil {
-		metrics := router.AttemptMetrics{LatencyMs: totalMs, TTFTMs: ttftMs, GenMs: genMs, OutputTokens: usage.OutputTokens}
+		metrics := router.AttemptMetrics{
+			LatencyMs: totalMs, TTFTMs: ttftMs, GenMs: genMs,
+			OutputTokens: usage.OutputTokens, ReasoningTokens: usage.ReasoningTokens,
+			ReasoningStreamed: reasoningStreamed, Protocol: cand.EndpointProto,
+		}
 		// RecordAttemptWithEpoch clears demotion and any prior vendor-rejection
 		// cooldown in the same lock that advances the success epoch, so recovery
 		// follows serialized lock order rather than the timestamp captured above.
@@ -167,24 +171,25 @@ func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, can
 			e.Ledger.Calibrator.NoteSuccess(cand.Plan.ID)
 		}
 		_ = e.Ledger.Record(ledger.UsageEntry{
-			Timestamp:        now,
-			PlanID:           cand.Plan.ID,
-			Model:            cand.Target.Model,
-			Protocol:         cand.EndpointProto,
-			RouteID:          sel.Route.ID,
-			SessionKey:       sel.Signals.SessionKey,
-			ClientID:         clientIDFromContext(ctx),
-			Status:           200,
-			InputTokens:      usage.InputTokens,
-			OutputTokens:     usage.OutputTokens,
-			CacheReadTokens:  usage.CacheReadTokens,
-			CacheWriteTokens: usage.CacheWriteTokens,
-			ReasoningTokens:  usage.ReasoningTokens,
-			TotalTokens:      usage.Total(),
-			TTFTMs:           ttftMs,
-			DurationMs:       totalMs,
-			GenMs:            genMs,
-			IsRetry:          accountedAttempts != nil && *accountedAttempts > 0,
+			Timestamp:         now,
+			PlanID:            cand.Plan.ID,
+			Model:             cand.Target.Model,
+			Protocol:          cand.EndpointProto,
+			RouteID:           sel.Route.ID,
+			SessionKey:        sel.Signals.SessionKey,
+			ClientID:          clientIDFromContext(ctx),
+			Status:            200,
+			InputTokens:       usage.InputTokens,
+			OutputTokens:      usage.OutputTokens,
+			CacheReadTokens:   usage.CacheReadTokens,
+			CacheWriteTokens:  usage.CacheWriteTokens,
+			ReasoningTokens:   usage.ReasoningTokens,
+			TotalTokens:       usage.Total(),
+			TTFTMs:            ttftMs,
+			DurationMs:        totalMs,
+			GenMs:             genMs,
+			IsRetry:           accountedAttempts != nil && *accountedAttempts > 0,
+			ReasoningStreamed: reasoningStreamed,
 		})
 	}
 	if cacheKey := sel.Signals.CacheSessionKey(); e.Router != nil && e.Router.Sessions != nil && cacheKey != "" && sel.Signals.Operation != "count_tokens" {

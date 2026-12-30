@@ -478,6 +478,81 @@ type oaRespStreamDec struct {
 	nextToolIdx int
 }
 
+type oaRespItem struct {
+	ID        string `json:"id"`
+	Type      string `json:"type"`
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+	Input     string `json:"input"`
+	Code      string `json:"code"`
+}
+
+func responsesToolItemType(typ string) bool {
+	switch typ {
+	case "function_call", "custom_tool_call", "mcp_call", "code_interpreter_call",
+		"local_shell_call", "shell_call", "computer_call":
+		return true
+	}
+	return false
+}
+
+func responsesToolItemName(item *oaRespItem) string {
+	if item == nil {
+		return ""
+	}
+	if item.Name != "" {
+		return item.Name
+	}
+	switch item.Type {
+	case "code_interpreter_call":
+		return "code_interpreter"
+	case "local_shell_call", "shell_call":
+		return "shell"
+	case "computer_call":
+		return "computer"
+	case "mcp_call":
+		return "mcp_call"
+	}
+	return ""
+}
+
+func responsesItemPayload(item *oaRespItem) string {
+	if item == nil {
+		return ""
+	}
+	switch item.Type {
+	case "custom_tool_call":
+		return item.Input
+	case "code_interpreter_call":
+		return item.Code
+	default:
+		return item.Arguments
+	}
+}
+
+func responsesItemKey(item *oaRespItem, outputIndex int) string {
+	if item != nil {
+		if item.ID != "" {
+			return item.ID
+		}
+		if item.CallID != "" {
+			return item.CallID
+		}
+	}
+	return fmt.Sprintf("out_%d", outputIndex)
+}
+
+func (d *oaRespStreamDec) ensureToolIndex(key string) int {
+	if idx, ok := d.toolCalls[key]; ok {
+		return idx
+	}
+	idx := d.nextToolIdx
+	d.nextToolIdx++
+	d.toolCalls[key] = idx
+	return idx
+}
+
 func (d *oaRespStreamDec) Feed(evName, data string) ([]ir.StreamEvent, bool, error) {
 	trim := strings.TrimSpace(data)
 	if trim == "" || trim == "[DONE]" {
@@ -496,13 +571,7 @@ func (d *oaRespStreamDec) Feed(evName, data string) ([]ir.StreamEvent, bool, err
 				Reason string `json:"reason"`
 			} `json:"incomplete_details"`
 		} `json:"response"`
-		Item *struct {
-			ID        string `json:"id"`
-			Type      string `json:"type"`
-			CallID    string `json:"call_id"`
-			Name      string `json:"name"`
-			Arguments string `json:"arguments"`
-		} `json:"item"`
+		Item *oaRespItem `json:"item"`
 	}
 	if err := json.Unmarshal([]byte(trim), &doc); err != nil {
 		return nil, false, nil
@@ -523,61 +592,54 @@ func (d *oaRespStreamDec) Feed(evName, data string) ([]ir.StreamEvent, bool, err
 			d.model = firstNonEmpty(doc.Response.Model, d.model)
 		}
 		ensureStart()
-	case "response.output_text.delta":
+	case "response.output_text.delta", "response.refusal.delta", "response.audio_transcript.delta":
 		ensureStart()
 		if doc.Delta != "" {
 			evs = append(evs, ir.StreamEvent{Kind: ir.EventTextDelta, Text: doc.Delta})
 		}
-	case "response.reasoning_summary_text.delta":
+	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 		ensureStart()
 		if doc.Delta != "" {
 			evs = append(evs, ir.StreamEvent{Kind: ir.EventThinkingDelta, Text: doc.Delta})
 		}
 	case "response.output_item.added":
 		ensureStart()
-		if doc.Item != nil && doc.Item.Type == "function_call" {
-			idx := d.nextToolIdx
-			d.nextToolIdx++
-			if doc.Item.ID != "" {
-				d.toolCalls[doc.Item.ID] = idx
-			}
+		if doc.Item != nil && responsesToolItemType(doc.Item.Type) {
+			key := responsesItemKey(doc.Item, doc.OutputIndex)
+			idx := d.ensureToolIndex(key)
 			evs = append(evs, ir.StreamEvent{
 				Kind:     ir.EventToolCallStart,
 				Index:    idx,
 				ToolID:   firstNonEmpty(doc.Item.CallID, doc.Item.ID, fmt.Sprintf("call_%d", idx)),
-				ToolName: doc.Item.Name,
+				ToolName: responsesToolItemName(doc.Item),
 			})
 		}
-	case "response.function_call_arguments.delta":
+	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta",
+		"response.mcp_call_arguments.delta", "response.code_interpreter_call_code.delta":
 		ensureStart()
-		idx, ok := d.toolCalls[doc.ItemID]
-		if !ok {
-			idx = d.nextToolIdx
-			d.nextToolIdx++
-			if doc.ItemID != "" {
-				d.toolCalls[doc.ItemID] = idx
-			}
-		}
 		if doc.Delta != "" {
+			idx := d.ensureToolIndex(firstNonEmpty(doc.ItemID, fmt.Sprintf("out_%d", doc.OutputIndex)))
 			d.argSent[idx] = true
 			evs = append(evs, ir.StreamEvent{Kind: ir.EventToolCallDelta, Index: idx, Text: doc.Delta})
 		}
 	case "response.output_item.done":
-		if doc.Item != nil && doc.Item.Type == "function_call" {
-			idx, ok := d.toolCalls[doc.Item.ID]
+		if doc.Item != nil && responsesToolItemType(doc.Item.Type) {
+			key := responsesItemKey(doc.Item, doc.OutputIndex)
+			idx, ok := d.toolCalls[key]
 			if !ok {
-				idx = d.nextToolIdx
-				d.nextToolIdx++
+				idx = d.ensureToolIndex(key)
 				evs = append(evs, ir.StreamEvent{
 					Kind:     ir.EventToolCallStart,
 					Index:    idx,
 					ToolID:   firstNonEmpty(doc.Item.CallID, doc.Item.ID, fmt.Sprintf("call_%d", idx)),
-					ToolName: doc.Item.Name,
+					ToolName: responsesToolItemName(doc.Item),
 				})
 			}
-			if !d.argSent[idx] && doc.Item.Arguments != "" {
-				d.argSent[idx] = true
-				evs = append(evs, ir.StreamEvent{Kind: ir.EventToolCallDelta, Index: idx, Text: doc.Item.Arguments})
+			if !d.argSent[idx] {
+				if payload := responsesItemPayload(doc.Item); payload != "" {
+					d.argSent[idx] = true
+					evs = append(evs, ir.StreamEvent{Kind: ir.EventToolCallDelta, Index: idx, Text: payload})
+				}
 			}
 			evs = append(evs, ir.StreamEvent{Kind: ir.EventToolCallEnd, Index: idx})
 		}

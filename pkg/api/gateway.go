@@ -389,7 +389,10 @@ type GatewayRouteListResponse struct {
 // Requests counts first recorded attempts; Retries counts subsequent recorded
 // attempts. Errors, tokens and latency averages include all recorded attempts.
 // AvgTokensPerSec is the generation-time-weighted rate of successful streaming
-// attempts with output usage and a measurable time after stream commit.
+// attempts with at least 32 generated tokens, at least 250ms of generation
+// time, and at most 1000 tok/s. The numerator counts only visible output when
+// reasoning was hidden and the full generated output when reasoning deltas
+// were streamed (mirroring the router's EWMA sample).
 type GatewayUsageBucket struct {
 	Plan             string   `json:"plan"`
 	Model            string   `json:"model"`

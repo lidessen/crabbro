@@ -230,14 +230,27 @@ func TestAggregateGenerationSpeed(t *testing.T) {
 	defer st.Close()
 	now := time.Now().UTC()
 	entries := []UsageEntry{
+		// Hidden reasoning: only visible output counts (100 - 30 = 70).
 		{Timestamp: now, PlanID: "a", Model: "m", Protocol: "openai-chat", Status: 200, OutputTokens: 100, ReasoningTokens: 30, GenMs: 1000},
-		{Timestamp: now, PlanID: "a", Model: "m", Status: 200, OutputTokens: 20, GenMs: 1000},
-		{Timestamp: now, PlanID: "b", Model: "m", Protocol: "gemini", Status: 200, OutputTokens: 30, ReasoningTokens: 10, GenMs: 1000},
-		{Timestamp: now, PlanID: "c", Model: "m", Status: 200, OutputTokens: 1, GenMs: 1},
-		{Timestamp: now, PlanID: "a", Model: "m", Status: 500, OutputTokens: 500, GenMs: 1000},
-		{Timestamp: now, PlanID: "a", Model: "m", Status: 200, ErrorKind: "stream_error", OutputTokens: 500, GenMs: 1000},
-		{Timestamp: now, PlanID: "a", Model: "m", Status: 200, GenMs: 1000},
-		{Timestamp: now, PlanID: "a", Model: "m", Status: 200, OutputTokens: 100, GenMs: 0},
+		// Streamed reasoning: gen_ms covers thinking + text, keep full output.
+		{Timestamp: now, PlanID: "a", Model: "m", Protocol: "anthropic", Status: 200, OutputTokens: 50, ReasoningTokens: 20, GenMs: 500, ReasoningStreamed: true},
+		// Too few tokens for a meaningful sample.
+		{Timestamp: now, PlanID: "a", Model: "m", Protocol: "openai-chat", Status: 200, OutputTokens: 20, GenMs: 1000},
+		// Gemini hidden thoughts are independent of candidates and excluded.
+		{Timestamp: now, PlanID: "b", Model: "m", Protocol: "gemini", Status: 200, OutputTokens: 40, ReasoningTokens: 10, GenMs: 1000},
+		// Gemini streamed thoughts are independent and included (60 + 20 = 80).
+		{Timestamp: now, PlanID: "b", Model: "m", Protocol: "gemini", Status: 200, OutputTokens: 60, ReasoningTokens: 20, GenMs: 1000, ReasoningStreamed: true},
+		// Short buffered burst rejected by the 250ms floor.
+		{Timestamp: now, PlanID: "c", Model: "m", Protocol: "openai-responses", Status: 200, OutputTokens: 337, GenMs: 51},
+		// Implausible rate rejected (500 tokens / 300ms = 1667 tok/s).
+		{Timestamp: now, PlanID: "c", Model: "m", Protocol: "openai-responses", Status: 200, OutputTokens: 500, GenMs: 300},
+		// Normal high-speed sample preserved (300 tokens / 600ms = 500 tok/s).
+		{Timestamp: now, PlanID: "c", Model: "m", Protocol: "openai-chat", Status: 200, OutputTokens: 300, GenMs: 600},
+		// Failures, missing output, and non-streaming rows are excluded.
+		{Timestamp: now, PlanID: "a", Model: "m", Protocol: "openai-chat", Status: 500, OutputTokens: 500, GenMs: 1000},
+		{Timestamp: now, PlanID: "a", Model: "m", Protocol: "openai-chat", Status: 200, ErrorKind: "stream_error", OutputTokens: 500, GenMs: 1000},
+		{Timestamp: now, PlanID: "a", Model: "m", Protocol: "openai-chat", Status: 200, GenMs: 1000},
+		{Timestamp: now, PlanID: "a", Model: "m", Protocol: "openai-chat", Status: 200, OutputTokens: 100, GenMs: 0},
 	}
 	for _, e := range entries {
 		if err := st.Record(e); err != nil {
@@ -248,18 +261,75 @@ func TestAggregateGenerationSpeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := float64(161000) / 3001; got.Totals.AvgTokensPerSec != want {
+	// a: (70 + 50) / 1.5s = 80; b: (40 + 80) / 2s = 60; c: 300 / 0.6s = 500.
+	if want := float64(540000) / 4100; got.Totals.AvgTokensPerSec != want {
 		t.Fatalf("total speed = %v, want %v", got.Totals.AvgTokensPerSec, want)
 	}
-	want := map[string]float64{"a": 60, "b": 40, "c": 1000}
+	want := map[string]float64{"a": 80, "b": 60, "c": 500}
 	for _, b := range got.Buckets {
 		if b.AvgTokensPerSec != want[b.Plan] {
 			t.Errorf("%s speed = %v, want %v", b.Plan, b.AvgTokensPerSec, want[b.Plan])
 		}
 	}
 	filtered, err := st.Aggregate("test", now.Add(-time.Second), now.Add(time.Second), "a")
-	if err != nil || filtered.Totals.AvgTokensPerSec != 60 {
+	if err != nil || filtered.Totals.AvgTokensPerSec != 80 {
 		t.Fatalf("filtered speed = %v, err = %v", filtered.Totals.AvgTokensPerSec, err)
+	}
+}
+
+func TestMigrateReasoningStreamedLegacyDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE gateway_usage (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, plan_id TEXT NOT NULL, model TEXT NOT NULL,
+		protocol TEXT NOT NULL, route_id TEXT NOT NULL, session_key TEXT NOT NULL,
+		client_id TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL, error_kind TEXT NOT NULL DEFAULT '',
+		input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+		cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+		reasoning_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL DEFAULT 0,
+		ttft_ms INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0,
+		gen_ms INTEGER NOT NULL DEFAULT 0, is_retry INTEGER NOT NULL DEFAULT 0)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	_, err = db.Exec(`INSERT INTO gateway_usage
+		(ts, plan_id, model, protocol, route_id, session_key, status, output_tokens, reasoning_tokens, total_tokens, ttft_ms, duration_ms, gen_ms)
+		VALUES (?, 'p', 'm', 'openai-chat', '', '', 200, 100, 30, 130, 100, 1100, 1000)`, now.UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(path, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// Legacy rows default to reasoning_streamed=1, preserving their prior
+	// full-token numerator (100 tokens / 1s = 100 tok/s).
+	got, err := st.Aggregate("test", now.Add(-time.Second), now.Add(time.Second), "")
+	if err != nil || got.Totals.AvgTokensPerSec != 100 || got.Totals.ReasoningTokens != 30 {
+		t.Fatalf("legacy totals = %+v, err = %v", got.Totals, err)
+	}
+	attempts, err := st.RecentAttempts(t.Context(), now.Add(-time.Second), now.Add(time.Second), 10)
+	if err != nil || len(attempts) != 1 || !attempts[0].ReasoningStreamed || attempts[0].ReasoningTokens != 30 {
+		t.Fatalf("legacy attempts = %+v, err = %v", attempts, err)
+	}
+	// New hidden-reasoning rows record explicit false and exclude reasoning.
+	if err := st.Record(UsageEntry{
+		Timestamp: now, PlanID: "p", Model: "m", Protocol: protocol.ProtocolOpenAIChat, Status: 200,
+		OutputTokens: 100, ReasoningTokens: 30, TotalTokens: 130, GenMs: 1000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.Aggregate("test", now.Add(-time.Second), now.Add(time.Second), "")
+	if err != nil || got.Totals.AvgTokensPerSec != 85 { // (100 + 70) / 2s
+		t.Fatalf("mixed totals = %+v, err = %v", got.Totals, err)
 	}
 }
 

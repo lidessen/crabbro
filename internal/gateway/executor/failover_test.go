@@ -641,7 +641,7 @@ func TestStreamGenerationSpeedExcludesWaitAndRetry(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 		fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n")
 		w.(http.Flusher).Flush()
-		time.Sleep(80 * time.Millisecond)
+		time.Sleep(300 * time.Millisecond)
 		fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":100}}\n\n")
 	})
 	exec, snap := newExecutorFixture(t, first, second)
@@ -677,7 +677,7 @@ func TestStreamGenerationSpeedExcludesWaitAndRetry(t *testing.T) {
 	// Recover the measured generation time from the rate; it must exclude both
 	// the initial failed attempt and the successful attempt's first-token wait.
 	genMs := 100000 / got.Totals.AvgTokensPerSec
-	if genMs < 60 || genMs > 150 {
+	if genMs < 220 || genMs > 450 {
 		t.Fatalf("generation duration = %.1fms, totals = %+v", genMs, got.Totals)
 	}
 }
@@ -713,7 +713,7 @@ func TestBridgedStreamGenerationStartsAtDownstreamDelta(t *testing.T) {
 		time.Sleep(160 * time.Millisecond)
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
 		w.(http.Flusher).Flush()
-		time.Sleep(60 * time.Millisecond)
+		time.Sleep(300 * time.Millisecond)
 		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"completion_tokens\":100}}\n\ndata: [DONE]\n\n")
 	})
 	exec, snap := newExecutorFixture(t, up)
@@ -732,7 +732,7 @@ func TestBridgedStreamGenerationStartsAtDownstreamDelta(t *testing.T) {
 		t.Fatalf("status = %d, totals = %+v, err = %v", rec.Code, got.Totals, err)
 	}
 	genMs := 100000 / got.Totals.AvgTokensPerSec
-	if genMs < 40 || genMs > 130 {
+	if genMs < 220 || genMs > 450 {
 		t.Fatalf("generation duration = %.1fms, totals = %+v", genMs, got.Totals)
 	}
 }
