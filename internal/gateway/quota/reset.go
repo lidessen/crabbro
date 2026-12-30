@@ -396,7 +396,7 @@ func (s *Syncer) redeem(ctx context.Context, p *config.Plan, scope string, dryRu
 	if policy != nil && s.cooldownActive(p.ID, scope, minInterval, now) {
 		return out, ErrResetCooldown
 	}
-	key, err := s.secrets.Get(p.CredentialRef())
+	key, err := s.secrets.Get(p.QuotaCredentialRef())
 	if err != nil || key == "" {
 		return out, errors.New("plan credential is not set")
 	}

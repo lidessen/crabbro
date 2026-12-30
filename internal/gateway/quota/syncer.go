@@ -305,8 +305,9 @@ func (s *Syncer) syncPlan(ctx context.Context, p *config.Plan, hook bool) {
 	}
 
 	ref := p.CredentialRef()
+	quotaRef := p.QuotaCredentialRef()
 	id := p.ID + "/" + ref
-	key, err := s.secrets.Get(ref)
+	key, err := s.secrets.Get(quotaRef)
 	var q RemoteQuota
 	if err == nil && key != "" {
 		q, err = s.fetchQuota(ctx, p, key)
@@ -344,6 +345,11 @@ func (s *Syncer) syncPlan(ctx context.Context, p *config.Plan, hook bool) {
 	lead := p.QuotaReminder.LeadTimeDuration()
 	s.values[id], s.values[p.ID] = q, q
 	s.leads[id], s.leads[p.ID] = lead, lead
+	if quotaRef != "" && quotaRef != ref {
+		qid := p.ID + "/" + quotaRef
+		s.values[qid] = q
+		s.leads[qid] = lead
+	}
 	s.mu.Unlock()
 	if err == nil {
 		s.checkExpiryReminders(p.ID, &q, s.now(), lead)

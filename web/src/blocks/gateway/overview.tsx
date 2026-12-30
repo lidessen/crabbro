@@ -124,6 +124,19 @@ function summarizePlanDetail(plan: PlanView): { text: string; isError: boolean }
       isError: primary.status.kind === "exhausted" || primary.quotaWindow.state === "critical",
     };
   }
+  if (plan.quotaWindows.length === 0 && plan.quotaBalance) {
+    return {
+      text: `Balance · ${plan.quotaBalance}${reminderSuffix}`,
+      isError: false,
+    };
+  }
+  const notedWindow = plan.quotaWindows.find(w => Boolean(w.note));
+  if (notedWindow?.note) {
+    return {
+      text: `${notedWindow.name} · ${notedWindow.note}${reminderSuffix}`,
+      isError: false,
+    };
+  }
   if (plan.quotaWindows.length > 0) {
     return {
       text: `${plan.quotaWindows.length} quota ${plan.quotaWindows.length === 1 ? "window" : "windows"} · Unknown${reminderSuffix}`,

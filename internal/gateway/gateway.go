@@ -735,6 +735,7 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 			TransformSummary: planTransformSummary(p),
 			OffloadCount:     len(p.Offload),
 			Credential:       p.Credential,
+			QuotaCredential:  p.QuotaCredential,
 			HasSecret:        hasSec,
 			KeyState:         keyState,
 			Endpoints:        eps,

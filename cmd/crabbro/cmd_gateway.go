@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -498,6 +499,54 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 			}
 			return fmt.Sprintf("%.1f", *p)
 		}
+		formatLocalWindowDetail := func(w shared.GatewayWindowUsage) string {
+			src := w.Source
+			if src == "" {
+				src = "local"
+			}
+			switch {
+			case w.MaxUSD > 0:
+				return fmt.Sprintf("$%.2f / $%.2f (%s)", w.UsedUSD, w.MaxUSD, src)
+			case w.MaxTokens > 0:
+				return fmt.Sprintf("%d / %d tokens (%s)", w.UsedTokens, w.MaxTokens, src)
+			case w.MaxRequests > 0:
+				return fmt.Sprintf("%d / %d req (%s)", w.UsedRequests, w.MaxRequests, src)
+			default:
+				return src
+			}
+		}
+		printLocalWindows := func(p shared.GatewayPlanStatus, extra string) {
+			for _, w := range p.Windows {
+				name := w.Name
+				if name == "" {
+					name = w.Duration
+				}
+				usedPct := math.Max(0, math.Min(100, (1-w.RemainingRatio)*100))
+				elapsedPct := math.Max(0, math.Min(100, (1-w.TimeLeftRatio)*100))
+				status := "on_track"
+				switch {
+				case w.RemainingRatio <= 0:
+					status = "exhausted"
+				case usedPct >= 95:
+					status = "hot"
+				case elapsedPct < 2:
+					status = "early"
+				}
+				reset := "-"
+				if w.ResetAt != "" {
+					if t, err := time.Parse(time.RFC3339, w.ResetAt); err == nil {
+						d := time.Until(t)
+						if d < 0 {
+							d = 0
+						}
+						reset = d.Round(time.Minute).String()
+					}
+				}
+				detail := strings.TrimSpace(formatLocalWindowDetail(w) + " " + extra)
+				fmt.Fprintf(tw, "%s\t%s\t%.1f\t%.1f\t-\t%s\t%s\t%s\n", p.ID, name, usedPct, elapsedPct, reset, status, detail)
+				extra = ""
+			}
+		}
 		for _, p := range out.Plans {
 			if !p.Enabled {
 				continue
@@ -508,7 +557,11 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 				coupons = "coupons=unknown"
 			}
 			if q == nil {
-				fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\tunknown\t%s\n", p.ID, coupons)
+				if len(p.Windows) > 0 {
+					printLocalWindows(p, coupons)
+				} else {
+					fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\tunknown\t%s\n", p.ID, coupons)
+				}
 				continue
 			}
 			if q.ResetListError != "" {
@@ -526,7 +579,7 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 					details += " " + q.LastError
 				}
 			}
-			if len(q.Windows) == 0 {
+			if len(q.Windows) == 0 && len(p.Windows) == 0 {
 				fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\tunknown\t%s\n", p.ID, details)
 			}
 			for _, w := range q.Windows {
@@ -543,8 +596,19 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 					}
 					reset = d.Round(time.Minute).String()
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.ID, w.Name, pct(w.UsagePct), elapsed, projected, reset, status, details)
+				rowDetails := details
+				if w.Note != "" {
+					if rowDetails != "" {
+						rowDetails = w.Note + " · " + rowDetails
+					} else {
+						rowDetails = w.Note
+					}
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.ID, w.Name, pct(w.UsagePct), elapsed, projected, reset, status, rowDetails)
 				details = ""
+			}
+			if len(p.Windows) > 0 {
+				printLocalWindows(p, details)
 			}
 		}
 		if err := tw.Flush(); err != nil {

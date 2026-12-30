@@ -2420,3 +2420,78 @@ test("Gateway Overview prioritizes attention plans and folds long lists cleanly"
     gatewaySection.value = prevSection;
   }
 });
+
+test("Gateway Plans & Overview render balances, window notes, local USD budgets, and quotaCredential", () => {
+  const prevSnapshot = gatewaySnapshot.value;
+  const prevSection = gatewaySection.value;
+  const prevSelected = selectedPlanId.value;
+  const plans = [
+    {
+      id: "deepseek",
+      name: "deepseek",
+      provider: "deepseek",
+      state: "ready" as const,
+      quotaBalance: "CNY 40.21",
+      quotaWindows: [],
+      quotaFreshness: "fresh" as const,
+    },
+    {
+      id: "vercel",
+      name: "vercel",
+      provider: "vercel",
+      state: "ready" as const,
+      quotaBalance: "$0.00",
+      quotaWindows: [{
+        name: "Token Pass",
+        remainingRatio: 0.781,
+        state: "ok" as const,
+        note: "$117.11 of $150.00 remaining",
+        source: "provider",
+      }],
+      quotaFreshness: "fresh" as const,
+    },
+    {
+      id: "openai",
+      name: "openai",
+      provider: "openai",
+      state: "ready" as const,
+      quotaCredential: "openai_admin_key",
+      quotaWindows: [{
+        name: "Monthly",
+        remainingRatio: 0,
+        state: "critical" as const,
+        usedUsd: 100.46,
+        maxUsd: 100,
+        source: "ledger",
+      }],
+      quotaFreshness: "unknown" as const,
+    },
+  ];
+  gatewaySnapshot.value = {
+    ...fresh,
+    plans,
+  };
+
+  try {
+    gatewaySection.value = "overview";
+    const overviewHtml = renderer.renderToHtml(GatewayView(makeCallbacks()));
+    expect(overviewHtml).toContain("Balance · CNY 40.21");
+
+    gatewaySection.value = "plans";
+    selectedPlanId.value = "deepseek";
+    const dsHtml = renderer.renderToHtml(GatewayView(makeCallbacks()));
+    expect(dsHtml).toContain("Balance · CNY 40.21");
+    expect(dsHtml).toContain("Metered balance reported by provider");
+    expect(dsHtml).toContain("$117.11 of $150.00 remaining");
+    expect(dsHtml).toContain("$100.46 / $100.00");
+
+    selectedPlanId.value = "openai";
+    const oaHtml = renderer.renderToHtml(GatewayView(makeCallbacks()));
+    expect(oaHtml).toContain("openai_admin_key");
+    expect(oaHtml).toContain("$100.46 / $100.00");
+  } finally {
+    gatewaySnapshot.value = prevSnapshot;
+    gatewaySection.value = prevSection;
+    selectedPlanId.value = prevSelected;
+  }
+});

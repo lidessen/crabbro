@@ -295,6 +295,7 @@ type GatewayPlanStatus struct {
 	TransformSummary     string                `json:"transformSummary,omitempty"`
 	OffloadCount         int                   `json:"offloadCount,omitempty"`
 	Credential           string                `json:"credential"`
+	QuotaCredential      string                `json:"quotaCredential,omitempty"`
 	KeyState             *GatewayKeyHealth     `json:"keyState,omitempty"`
 	HasSecret            bool                  `json:"hasSecret"`
 	Endpoints            []string              `json:"endpoints"`

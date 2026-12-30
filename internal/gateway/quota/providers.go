@@ -14,7 +14,7 @@ var errUnsupportedProvider = errors.New("unsupported provider")
 func safe(s string) string { return gatewayprovider.SafeLabel(s) }
 
 func targetForPlan(p *config.Plan) gatewayprovider.TargetContext {
-	target := gatewayprovider.TargetContext{ProviderID: p.Provider, PlanID: p.ID, CredentialRef: p.Credential, Endpoints: make(map[string]string, len(p.Endpoints))}
+	target := gatewayprovider.TargetContext{ProviderID: p.Provider, PlanID: p.ID, CredentialRef: p.QuotaCredentialRef(), Endpoints: make(map[string]string, len(p.Endpoints))}
 	for proto, ep := range p.Endpoints {
 		if ep != nil {
 			target.Endpoints[proto] = ep.BaseURL
@@ -47,7 +47,7 @@ func (s *Syncer) resolveQuotaProber(p *config.Plan) (gatewayprovider.QuotaProber
 	if p == nil {
 		return nil, gatewayprovider.TargetContext{}, false
 	}
-	if p.SIWC != nil {
+	if p.SIWC != nil && p.QuotaCredential == "" {
 		return nil, gatewayprovider.TargetContext{}, false
 	}
 	target := targetForPlan(p)

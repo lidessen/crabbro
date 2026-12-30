@@ -763,3 +763,60 @@ func TestListSecretsNoLeakage(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewaySnapshotSurfacesBalancesNotesLocalBudgetAndQuotaCredential(t *testing.T) {
+	b := &Bridge{ctx: context.Background(), client: client.New(client.Options{
+		BaseURL: "http://crabbrod.test",
+		Transport: bridgeTransport(func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.EscapedPath() {
+			case "/v1/gateway/status":
+				fmt.Fprint(w, `{"enabled":true}`)
+			case "/v1/gateway/plans":
+				fmt.Fprint(w, `{"plans":[`+
+					`{"id":"deepseek","provider":"deepseek","credential":"deepseek_api_key","enabled":true,"healthy":true,"hasSecret":true,"remoteQuota":{"balance":"CNY 40.21","syncSource":"live-api","stale":false}},`+
+					`{"id":"vercel","provider":"vercel","credential":"vercel_api_key","enabled":true,"healthy":true,"hasSecret":true,"remoteQuota":{"balance":"$0.00","windows":[{"name":"Token Pass","usagePct":21.9,"note":"$117.11 of $150.00 remaining"}],"syncSource":"live-api","stale":false}},`+
+					`{"id":"openai","provider":"openai","credential":"openai_api_key","enabled":true,"healthy":true,"hasSecret":true,"windows":[{"name":"Monthly","duration":"30d","mode":"soft","usedUsd":100.46,"maxUsd":100,"remainingRatio":0,"timeLeftRatio":0.06,"source":"ledger"}]},`+
+					`{"id":"zenmux","provider":"zenmux","credential":"zenmux_api_key","quotaCredential":"zenmux_mgmt_key","enabled":true,"healthy":true,"hasSecret":true,"remoteQuota":{"stale":true,"lastError":"zenmux key lacks management scope (HTTP 403)"}}`+
+					`]}`)
+			case "/v1/gateway/routes":
+				fmt.Fprint(w, `{"routes":[]}`)
+			case "/v1/gateway/usage":
+				fmt.Fprint(w, `{"window":"24h","buckets":[],"totals":{}}`)
+			case "/v1/gateway/quotas/reset-history", "/v1/gateway/quotas/reset-guards":
+				fmt.Fprint(w, `{}`)
+			case "/v1/secrets":
+				fmt.Fprint(w, `{"secrets":[{"name":"zenmux_mgmt_key","sizeBytes":32}]}`)
+			default:
+				http.NotFound(w, req)
+			}
+		}),
+	})}
+
+	snap, err := b.GatewaySnapshot("24h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Plans) != 4 {
+		t.Fatalf("plans = %d, want 4", len(snap.Plans))
+	}
+	if snap.Plans[0].QuotaBalance != "CNY 40.21" {
+		t.Fatalf("deepseek QuotaBalance = %q, want CNY 40.21", snap.Plans[0].QuotaBalance)
+	}
+	if snap.Plans[1].QuotaBalance != "$0.00" || len(snap.Plans[1].QuotaWindows) != 1 || snap.Plans[1].QuotaWindows[0].Note != "$117.11 of $150.00 remaining" {
+		t.Fatalf("vercel plan = %+v, want balance + Token Pass note", snap.Plans[1])
+	}
+	if len(snap.Plans[2].QuotaWindows) != 1 || snap.Plans[2].QuotaWindows[0].UsedUSD != 100.46 || snap.Plans[2].QuotaWindows[0].MaxUSD != 100 {
+		t.Fatalf("openai plan = %+v, want local USD budget", snap.Plans[2])
+	}
+	if snap.Plans[3].QuotaCredential != "zenmux_mgmt_key" || snap.Plans[3].LastQuotaError != "zenmux key lacks management scope (HTTP 403)" {
+		t.Fatalf("zenmux plan = %+v, want quotaCredential + sanitized lastQuotaError", snap.Plans[3])
+	}
+
+	secrets, err := b.ListSecrets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(secrets) != 1 || len(secrets[0].GatewayPlans) != 1 || secrets[0].GatewayPlans[0].Role != SecretGatewayPlanRoleQuotaAPIKey {
+		t.Fatalf("secrets = %+v, want zenmux_mgmt_key linked with quotaApiKey role", secrets)
+	}
+}

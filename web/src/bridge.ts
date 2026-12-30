@@ -50,7 +50,7 @@ export interface RequestDetail {
 export interface SecretGatewayPlan {
   id: string;
   provider?: string;
-  role: "apiKey" | "session" | "hostId";
+  role: "apiKey" | "quotaApiKey" | "session" | "hostId";
 }
 
 export interface SecretSummary {

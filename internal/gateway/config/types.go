@@ -114,6 +114,7 @@ type Plan struct {
 	Billing           *api.PlanBilling         `yaml:"billing,omitempty" json:"billing,omitempty"`
 	Provider          string                   `yaml:"provider,omitempty" json:"provider,omitempty"`
 	Credential        string                   `yaml:"credential,omitempty" json:"credential,omitempty"`
+	QuotaCredential   string                   `yaml:"quotaCredential,omitempty" json:"quotaCredential,omitempty"`
 	SIWC              *SIWCSpec                `yaml:"siwc,omitempty" json:"siwc,omitempty"`
 	ProxyURL          string                   `yaml:"proxyUrl,omitempty" json:"proxyUrl,omitempty"`
 	Timeout           TimeoutSpec              `yaml:"timeout,omitempty" json:"timeout,omitempty"`
@@ -143,6 +144,19 @@ func (p *Plan) CredentialRef() string {
 		return p.SIWC.SessionRef
 	}
 	return p.Credential
+}
+
+// QuotaCredentialRef returns the secret reference used for provider quota and
+// balance polling, preferring QuotaCredential when configured and falling back
+// to CredentialRef.
+func (p *Plan) QuotaCredentialRef() string {
+	if p == nil {
+		return ""
+	}
+	if p.QuotaCredential != "" {
+		return p.QuotaCredential
+	}
+	return p.CredentialRef()
 }
 
 // IsEnabled reports whether the plan is active (defaults to true when omitted).

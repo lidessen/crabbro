@@ -22,6 +22,7 @@ type rawPlan struct {
 	Billing           *api.PlanBilling            `yaml:"billing,omitempty"`
 	Provider          string                      `yaml:"provider,omitempty"`
 	Credential        string                      `yaml:"credential,omitempty"`
+	QuotaCredential   string                      `yaml:"quotaCredential,omitempty"`
 	SIWC              *SIWCSpec                   `yaml:"siwc,omitempty"`
 	ProxyURL          string                      `yaml:"proxyUrl,omitempty"`
 	Timeout           TimeoutSpec                 `yaml:"timeout,omitempty"`
@@ -123,6 +124,7 @@ func materializePlan(raw *rawPlan, reg *provider.Registry, catalog *ModelCatalog
 		Description:       raw.Description,
 		Provider:          raw.Provider,
 		Credential:        raw.Credential,
+		QuotaCredential:   raw.QuotaCredential,
 		SIWC:              raw.SIWC,
 		ProxyURL:          raw.ProxyURL,
 		Timeout:           raw.Timeout,

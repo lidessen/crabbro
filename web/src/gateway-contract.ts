@@ -12,6 +12,13 @@ export interface QuotaWindowView {
   timeLeftRatio?: number;
   surplus?: number;
   mode?: string;
+  note?: string;
+  usedUsd?: number;
+  maxUsd?: number;
+  usedTokens?: number;
+  maxTokens?: number;
+  usedRequests?: number;
+  maxRequests?: number;
   resetAt?: string;
   source: string;
 }
@@ -93,6 +100,9 @@ export interface PlanView {
   state: PlanState;
   endpoints?: readonly string[];
   keyState?: { readonly id: string; readonly state: KeyState };
+  quotaCredential?: string;
+  quotaBalance?: string;
+  quotaPlanTier?: string;
   quotaWindows: readonly QuotaWindowView[];
   quotaFreshness: Freshness;
   lastQuotaError?: string;
@@ -273,6 +283,21 @@ export function quotaWindowStatus(plan: PlanView, quotaWindow: QuotaWindowView):
   const clamped = Math.max(0, Math.min(1, ratio));
   if (clamped <= 0) return exhaustedQuota;
   return { kind: "known", ratio: clamped, label: `${percent.format(clamped)} remaining` };
+}
+
+/** Format supplemental budget/remaining detail for a quota window, if available. */
+export function formatQuotaWindowDetail(quotaWindow: QuotaWindowView): string {
+  if (quotaWindow.note) return quotaWindow.note;
+  if (quotaWindow.maxUsd !== undefined && quotaWindow.maxUsd > 0) {
+    return `$${(quotaWindow.usedUsd ?? 0).toFixed(2)} / $${quotaWindow.maxUsd.toFixed(2)}`;
+  }
+  if (quotaWindow.maxTokens !== undefined && quotaWindow.maxTokens > 0) {
+    return `${(quotaWindow.usedTokens ?? 0).toLocaleString()} / ${quotaWindow.maxTokens.toLocaleString()} tokens`;
+  }
+  if (quotaWindow.maxRequests !== undefined && quotaWindow.maxRequests > 0) {
+    return `${(quotaWindow.usedRequests ?? 0).toLocaleString()} / ${quotaWindow.maxRequests.toLocaleString()} req`;
+  }
+  return "";
 }
 
 /** Return the tightest known/exhausted quota window for a plan, if any. */

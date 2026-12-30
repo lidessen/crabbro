@@ -129,7 +129,9 @@ func printGatewayPlanPretty(w io.Writer, p shared.GatewayPlanStatus, now time.Ti
 		}
 		fmt.Fprintln(w)
 		for _, rw := range q.Windows {
-			if rw.UsagePct != nil {
+			if rw.UsagePct != nil && rw.Note != "" {
+				fmt.Fprintf(w, "  remote window %s used=%.0f%% (%s)\n", rw.Name, *rw.UsagePct, rw.Note)
+			} else if rw.UsagePct != nil {
 				fmt.Fprintf(w, "  remote window %s used=%.0f%%\n", rw.Name, *rw.UsagePct)
 			} else if rw.Note != "" {
 				fmt.Fprintf(w, "  remote window %s %s\n", rw.Name, rw.Note)
@@ -137,9 +139,13 @@ func printGatewayPlanPretty(w io.Writer, p shared.GatewayPlanStatus, now time.Ti
 		}
 	}
 	for _, win := range p.Windows {
-		fmt.Fprintf(w, "  window %-8s (%s %s) tokens=%d/%d requests=%d/%d remaining=%.0f%% surplus=%+.2f source=%s\n",
+		usdPart := ""
+		if win.MaxUSD > 0 {
+			usdPart = fmt.Sprintf(" usd=$%.2f/$%.2f", win.UsedUSD, win.MaxUSD)
+		}
+		fmt.Fprintf(w, "  window %-8s (%s %s) tokens=%d/%d requests=%d/%d%s remaining=%.0f%% surplus=%+.2f source=%s\n",
 			win.Name, win.Duration, win.Mode, win.UsedTokens, win.MaxTokens, win.UsedRequests, win.MaxRequests,
-			win.RemainingRatio*100, win.Surplus, win.Source)
+			usdPart, win.RemainingRatio*100, win.Surplus, win.Source)
 	}
 	for _, n := range p.Nav {
 		fmt.Fprintf(w, "  nav %-20s congestion=%-9s eta=%.1fs queue=%.1fs toll=%.1fs incident=%.1fs total=%.1fs\n",

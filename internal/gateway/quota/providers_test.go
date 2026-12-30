@@ -106,6 +106,132 @@ func TestVercelBalanceOnly(t *testing.T) {
 	}
 }
 
+// Live Vercel Token Pass payloads report granted + remaining as numeric strings;
+// derive the real usage percentage and keep a human-readable remaining note.
+func TestVercelTokenPassGranted(t *testing.T) {
+	q, err := fetchFrom(t, "vercel", `{"balance":"0","token_pass":{"granted":"150","remaining":"117.111397716","resets_at":"2027-01-16T08:00:00.000Z","window":null},"total_used":"212.438271025"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Balance != "$0.00" {
+		t.Fatalf("Balance = %q, want $0.00", q.Balance)
+	}
+	if len(q.Windows) != 1 || q.Windows[0].UsagePct == nil {
+		t.Fatalf("windows = %+v, want Token Pass with computed usagePct", q.Windows)
+	}
+	wantPct := (150 - 117.111397716) / 150 * 100
+	if math.Abs(*q.Windows[0].UsagePct-wantPct) > 0.01 {
+		t.Fatalf("usagePct = %v, want %.2f", *q.Windows[0].UsagePct, wantPct)
+	}
+	if q.Windows[0].Note != "$117.11 of $150.00 remaining" {
+		t.Fatalf("note = %q, want $117.11 of $150.00 remaining", q.Windows[0].Note)
+	}
+}
+
+// Live Kimi responses omit "used" on the Weekly usage block when unused and
+// include monthly consumption under usages.limit_month_total.
+func TestKimiCodeCnWeeklyFallbackAndMonthlyWindow(t *testing.T) {
+	payload := `{"usage":{"limit":"100","remaining":"100","resetTime":"2027-01-01T03:07:52Z"},"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"limit":"100","remaining":"100","resetTime":"2026-12-30T09:07:52Z"}}],"usages":{"limit_5h":{"used_ratio":0,"reset_time":"2026-12-30T09:07:51Z"},"limit_month_total":{"used_ratio":0.6575,"reset_time":"2027-01-17T04:07:52Z"}}}`
+	q, err := fetchFrom(t, "kimi-code-cn", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(q.Windows) != 3 {
+		t.Fatalf("windows = %+v, want 5 hours + Weekly + Monthly", q.Windows)
+	}
+	if q.Windows[0].Name != "5 hours" || q.Windows[0].UsagePct == nil || *q.Windows[0].UsagePct != 0 {
+		t.Fatalf("5 hours = %+v, want 0%%", q.Windows[0])
+	}
+	if q.Windows[1].Name != "Weekly" || q.Windows[1].UsagePct == nil || *q.Windows[1].UsagePct != 0 {
+		t.Fatalf("Weekly = %+v, want 0%% via limit-remaining fallback", q.Windows[1])
+	}
+	if q.Windows[2].Name != "Monthly" || q.Windows[2].UsagePct == nil || math.Abs(*q.Windows[2].UsagePct-65.75) > 0.01 {
+		t.Fatalf("Monthly = %+v, want 65.75%%", q.Windows[2])
+	}
+	if q.Windows[2].ResetAt == nil || !q.Windows[2].ResetAt.Equal(time.Date(2027, 1, 17, 4, 7, 52, 0, time.UTC)) {
+		t.Fatalf("Monthly ResetAt = %v, want 2027-01-17T04:07:52Z", q.Windows[2].ResetAt)
+	}
+}
+
+// A ZenMux PAYG account without a Builder subscription falls back to
+// /api/v1/management/payg/balance and reports its credit balance.
+func TestZenmuxPaygBalanceFallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/management/subscription/detail":
+			http.NotFound(w, r)
+		case "/api/v1/management/payg/balance":
+			fmt.Fprint(w, `{"success":true,"data":{"currency":"usd","total_credits":24.5,"top_up_credits":20,"bonus_credits":4.5}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	u, _ := url.Parse(server.URL)
+	q, err := fetch(context.Background(), &http.Client{Transport: rewriteTransport{u}}, &config.Plan{ID: "zenmux"}, "mgmt-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Balance != "$24.50" {
+		t.Fatalf("Balance = %q, want $24.50", q.Balance)
+	}
+	if len(q.Windows) != 0 {
+		t.Fatalf("windows = %+v, want empty for PAYG-only account", q.Windows)
+	}
+}
+
+// When a plan configures quotaCredential (e.g. a ZenMux management key separate
+// from its inference key), the syncer authenticates quota requests with
+// quotaCredential while keeping the snapshot addressable by both plan ID and
+// the inference credential ref used by the router.
+func TestSyncUsesQuotaCredentialWhenConfigured(t *testing.T) {
+	var seenAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/api/v1/management/subscription/detail":
+			http.NotFound(w, r)
+		case "/api/v1/management/payg/balance":
+			if seenAuth != "Bearer mgmt-secret" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, `{"success":true,"data":{"currency":"usd","total_credits":15.25}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	store := secret.New(t.TempDir())
+	if err := store.Set("zenmux_api_key", "infer-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set("zenmux_mgmt_key", "mgmt-secret"); err != nil {
+		t.Fatal(err)
+	}
+	s := New(store, t.TempDir())
+	u, _ := url.Parse(server.URL)
+	s.client.Transport = rewriteTransport{u}
+	s.Refresh(context.Background(), map[string]*config.Plan{
+		"zenmux": {
+			ID:              "zenmux",
+			Provider:        "zenmux",
+			Credential:      "zenmux_api_key",
+			QuotaCredential: "zenmux_mgmt_key",
+		},
+	})
+	if seenAuth != "Bearer mgmt-secret" {
+		t.Fatalf("Authorization = %q, want Bearer mgmt-secret", seenAuth)
+	}
+	for _, key := range []string{"zenmux", "zenmux/zenmux_api_key", "zenmux/zenmux_mgmt_key"} {
+		q, ok := s.Get(key)
+		if !ok || q.Stale || q.Balance != "$15.25" {
+			t.Fatalf("Get(%q) = (%+v, %v), want fresh $15.25 balance", key, q, ok)
+		}
+	}
+}
+
 // The MiniMax remains_percent document yields both windows with reset
 // timestamps, preferring the percentage triple over legacy counts.
 func TestMiniMaxRemainsPercent(t *testing.T) {

@@ -103,6 +103,9 @@ type PlanView struct {
 	State                api.PlanState         `json:"state"`
 	Endpoints            []string              `json:"endpoints,omitempty"`
 	KeyState             *KeyView              `json:"keyState,omitempty"`
+	QuotaCredential      string                `json:"quotaCredential,omitempty"`
+	QuotaBalance         string                `json:"quotaBalance,omitempty"`
+	QuotaPlanTier        string                `json:"quotaPlanTier,omitempty"`
 	QuotaWindows         []QuotaWindowView     `json:"quotaWindows"`
 	QuotaFreshness       api.Freshness         `json:"quotaFreshness"`
 	LastQuotaError       string                `json:"lastQuotaError,omitempty"`
@@ -130,6 +133,13 @@ type QuotaWindowView struct {
 	TimeLeftRatio  *float64             `json:"timeLeftRatio,omitempty"`
 	Surplus        *float64             `json:"surplus,omitempty"`
 	Mode           string               `json:"mode,omitempty"`
+	Note           string               `json:"note,omitempty"`
+	UsedUSD        float64              `json:"usedUsd,omitempty"`
+	MaxUSD         float64              `json:"maxUsd,omitempty"`
+	UsedTokens     int64                `json:"usedTokens,omitempty"`
+	MaxTokens      int64                `json:"maxTokens,omitempty"`
+	UsedRequests   int64                `json:"usedRequests,omitempty"`
+	MaxRequests    int64                `json:"maxRequests,omitempty"`
 	ResetAt        string               `json:"resetAt,omitempty"`
 	Source         string               `json:"source"`
 }
@@ -160,6 +170,7 @@ func planView(plan api.GatewayPlanStatus, now time.Time) PlanView {
 		ID: plan.ID, Name: plan.ID, Provider: cloneStringPtr(plan.Provider), Description: plan.Description,
 		Billing: plan.Billing.Clone(), BillingSummary: plan.Billing.Summary(),
 		State: plan.StateAt(now), Endpoints: plan.Endpoints,
+		QuotaCredential:      plan.QuotaCredential,
 		QuotaWindows:         make([]QuotaWindowView, 0),
 		SupportsReset:        plan.SupportsReset,
 		SupportedResetScopes: slices.Clone(plan.SupportedResetScopes),
@@ -189,13 +200,18 @@ func planView(plan api.GatewayPlanStatus, now time.Time) PlanView {
 		view.QuotaWindows = append(view.QuotaWindows, QuotaWindowView{
 			Name: name, RemainingRatio: &window.RemainingRatio, State: api.QuotaState(window.RemainingRatio),
 			TimeLeftRatio: &window.TimeLeftRatio, Surplus: &window.Surplus, Mode: window.Mode,
+			UsedUSD: window.UsedUSD, MaxUSD: window.MaxUSD,
+			UsedTokens: window.UsedTokens, MaxTokens: window.MaxTokens,
+			UsedRequests: window.UsedRequests, MaxRequests: window.MaxRequests,
 			ResetAt: window.ResetAt, Source: window.Source,
 		})
 	}
 	if quota := plan.RemoteQuota; quota != nil {
 		view.QuotaFreshness = api.FreshnessFresh
+		view.QuotaBalance = quota.Balance
+		view.QuotaPlanTier = quota.PlanTier
 		if quota.LastError != "" {
-			view.LastQuotaError = "The provider quota refresh failed."
+			view.LastQuotaError = quota.LastError
 		}
 		if quota.Stale {
 			view.QuotaFreshness = api.FreshnessStale
@@ -211,7 +227,7 @@ func planView(plan api.GatewayPlanStatus, now time.Time) PlanView {
 			})
 		}
 		for _, window := range windows {
-			w := QuotaWindowView{Name: window.Name, Source: "provider"}
+			w := QuotaWindowView{Name: window.Name, Note: window.Note, Source: "provider"}
 			if window.UsagePct != nil {
 				remaining := 1 - max(0, min(100, *window.UsagePct))/100
 				w.RemainingRatio, w.State = &remaining, api.QuotaState(remaining)
@@ -428,9 +444,10 @@ func (b *Bridge) GatewayAction(kind string, payload GatewayActionPayload) error 
 type SecretGatewayPlanRole string
 
 const (
-	SecretGatewayPlanRoleAPIKey  SecretGatewayPlanRole = "apiKey"
-	SecretGatewayPlanRoleSession SecretGatewayPlanRole = "session"
-	SecretGatewayPlanRoleHostID  SecretGatewayPlanRole = "hostId"
+	SecretGatewayPlanRoleAPIKey      SecretGatewayPlanRole = "apiKey"
+	SecretGatewayPlanRoleQuotaAPIKey SecretGatewayPlanRole = "quotaApiKey"
+	SecretGatewayPlanRoleSession     SecretGatewayPlanRole = "session"
+	SecretGatewayPlanRoleHostID      SecretGatewayPlanRole = "hostId"
 )
 
 type SecretGatewayPlanRef struct {
@@ -455,12 +472,14 @@ func secretGatewayPlanRoleOrder(role SecretGatewayPlanRole) int {
 	switch role {
 	case SecretGatewayPlanRoleAPIKey:
 		return 0
-	case SecretGatewayPlanRoleSession:
+	case SecretGatewayPlanRoleQuotaAPIKey:
 		return 1
-	case SecretGatewayPlanRoleHostID:
+	case SecretGatewayPlanRoleSession:
 		return 2
-	default:
+	case SecretGatewayPlanRoleHostID:
 		return 3
+	default:
+		return 4
 	}
 }
 
@@ -516,6 +535,7 @@ func buildSecretViews(secrets []api.SecretSummary, plans []api.GatewayPlanStatus
 			provider = strings.TrimSpace(*plan.Provider)
 		}
 		addRef(plan.Credential, plan.ID, provider, SecretGatewayPlanRoleAPIKey)
+		addRef(plan.QuotaCredential, plan.ID, provider, SecretGatewayPlanRoleQuotaAPIKey)
 		if plan.SIWC != nil {
 			addRef(plan.SIWC.SessionRef, plan.ID, provider, SecretGatewayPlanRoleSession)
 			addRef(plan.SIWC.HostIDRef, plan.ID, provider, SecretGatewayPlanRoleHostID)

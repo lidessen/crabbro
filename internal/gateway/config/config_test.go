@@ -331,3 +331,27 @@ models:
 		}
 	}
 }
+
+func TestPlanQuotaCredentialValidation(t *testing.T) {
+	raw := `version: 1
+id: zenmux
+provider: zenmux
+credential: zenmux_api_key
+quotaCredential: zenmux_mgmt_key
+models:
+  - deepseek/deepseek-v4.1-flash
+`
+	plan, diags := ValidatePlanBytes("zenmux.yaml", "zenmux", []byte(raw))
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	if plan.QuotaCredential != "zenmux_mgmt_key" || plan.QuotaCredentialRef() != "zenmux_mgmt_key" || plan.CredentialRef() != "zenmux_api_key" {
+		t.Fatalf("unexpected credential refs: credential=%q quotaCredential=%q ref=%q quotaRef=%q",
+			plan.Credential, plan.QuotaCredential, plan.CredentialRef(), plan.QuotaCredentialRef())
+	}
+
+	invalid := strings.Replace(raw, "zenmux_mgmt_key", "BAD KEY!", 1)
+	if _, diags := ValidatePlanBytes("zenmux.yaml", "zenmux", []byte(invalid)); len(diags) == 0 {
+		t.Fatal("expected schema rejection for invalid quotaCredential")
+	}
+}

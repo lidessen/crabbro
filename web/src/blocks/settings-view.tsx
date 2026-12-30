@@ -30,6 +30,7 @@ const CREDENTIAL_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 const ROLE_LABELS: Record<SecretGatewayPlan["role"], string> = {
   apiKey: "API key",
+  quotaApiKey: "Quota API key",
   session: "Session",
   hostId: "Host ID",
 };

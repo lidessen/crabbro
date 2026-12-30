@@ -4,6 +4,7 @@ import { derived, mapSignal, signal, unwrap, type MaybeSignal } from "meowjsx/si
 import { theme } from "../../data";
 import {
   emptyAnswer,
+  formatQuotaWindowDetail,
   isProviderQuotaWindow,
   primaryQuotaWindow,
   quotaWindowStatus,
@@ -579,6 +580,7 @@ function DualQuotaLegendRow({
 
 function QuotaWindowRow({ entry, keyId }: { entry: QuotaWindowEntry; keyId: string }) {
   const { quotaWindow, status } = entry;
+  const detail = formatQuotaWindowDetail(quotaWindow);
   return (
     <div class="gw-quota-item" data-state={status.kind} key={keyId}>
       <QuotaTrack
@@ -596,6 +598,7 @@ function QuotaWindowRow({ entry, keyId }: { entry: QuotaWindowEntry; keyId: stri
           </span>
           <span class={`gw-quota-value is-${status.kind}`}>{status.label}</span>
         </div>
+        {detail ? <p class="gw-quota-detail mono">{detail}</p> : null}
         <QuotaResetLine resetAt={quotaWindow.resetAt} />
       </div>
     </div>
@@ -610,7 +613,7 @@ function QuotaWindows({ plan }: { plan: PlanView }) {
   const metaLabel = plan.quotaFreshness === "stale"
     ? "Stale provider quota"
     : plan.quotaFreshness === "unknown"
-      ? (hasKnownLocal ? (hasProviderWindow ? "Provider quota unknown" : "") : "Quota unknown")
+      ? (hasKnownLocal ? (hasProviderWindow ? "Provider quota unknown" : "") : (plan.quotaBalance ? "" : "Quota unknown"))
       : "";
   const paired = pairPlanQuotaWindows(plan);
   const hasDual = paired.fiveHour !== null && paired.weekly !== null;
@@ -624,8 +627,30 @@ function QuotaWindows({ plan }: { plan: PlanView }) {
         </div>
         {metaLabel ? <span class="gw-pane-meta">{metaLabel}</span> : null}
       </div>
+      {plan.quotaBalance || plan.quotaPlanTier ? (
+        <div class="gw-quota-summary">
+          {plan.quotaBalance ? (
+            <span class="gw-quota-summary-item">
+              <span class="gw-quota-summary-label">Balance</span>
+              <span class="gw-quota-summary-value mono">{plan.quotaBalance}</span>
+            </span>
+          ) : null}
+          {plan.quotaPlanTier ? (
+            <span class="gw-quota-summary-item">
+              <span class="gw-quota-summary-label">Tier</span>
+              <span class="gw-quota-summary-value">{plan.quotaPlanTier}</span>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {plan.quotaWindows.length === 0
-        ? <p class="gw-empty">No quota windows reported.</p>
+        ? (
+          <p class="gw-empty">
+            {plan.quotaBalance
+              ? "Metered balance reported by provider (no rolling quota windows)."
+              : "No quota windows reported."}
+          </p>
+        )
         : hasDual && paired.fiveHour && paired.weekly ? (
           <div class="gw-quota-list">
             <div class="gw-quota-hero">
@@ -681,6 +706,12 @@ function BillingAndKey({ plan, disabled, actions }: {
           <span class="gw-plan-info-label">Billing:</span>
           <span>{plan.billingSummary || "Unspecified"}{expiry}</span>
         </p>
+        {plan.quotaCredential ? (
+          <p class="gw-plan-info-line">
+            <span class="gw-plan-info-label">Quota:</span>
+            <span class="gw-plan-key">{plan.quotaCredential}</span>
+          </p>
+        ) : null}
         {key ? (
           <>
             <p class="gw-plan-info-line">
@@ -1219,6 +1250,12 @@ export function GatewayPlans({ data: dataInput, actions, busy: busyInput }: {
                           ) : null}
                         </span>
                       </span>
+                    ) : !primaryWindow && plan.quotaBalance ? (
+                      <span class="gw-plan-row-quota">
+                        <span class="gw-plan-row-single">
+                          <span class="gw-plan-row-meta is-balance mono">{`Balance · ${plan.quotaBalance}`}</span>
+                        </span>
+                      </span>
                     ) : (
                       <span class="gw-plan-row-quota">
                         <QuotaTrack
@@ -1229,8 +1266,14 @@ export function GatewayPlans({ data: dataInput, actions, busy: busyInput }: {
                         />
                         <span class="gw-plan-row-single">
                           <span class={`gw-plan-row-meta is-${primary.status.kind}`}>
-                            {primaryWindow ? `${primaryWindow.name} · ` : ""}{primary.status.label}
+                            {primaryWindow ? `${primaryWindow.name} · ` : ""}
+                            {primary.status.kind === "unknown" && primaryWindow?.note
+                              ? primaryWindow.note
+                              : primary.status.label}
                           </span>
+                          {primaryWindow && primary.status.kind !== "unknown" && formatQuotaWindowDetail(primaryWindow) ? (
+                            <span class="gw-plan-row-detail mono">{formatQuotaWindowDetail(primaryWindow)}</span>
+                          ) : null}
                           {extraCount > 0 ? (
                             <span class="gw-plan-row-sub">
                               <span class="gw-plan-row-more">{`+${extraCount} more`}</span>
@@ -1239,7 +1282,10 @@ export function GatewayPlans({ data: dataInput, actions, busy: busyInput }: {
                         </span>
                       </span>
                     )}
-                    <span class="gw-plan-row-billing">Billing: {plan.billingSummary || "Unspecified"}</span>
+                    <span class="gw-plan-row-billing">
+                      Billing: {plan.billingSummary || "Unspecified"}
+                      {plan.quotaBalance && plan.quotaWindows.length > 0 ? ` · Balance: ${plan.quotaBalance}` : ""}
+                    </span>
                     {plan.quotaFreshness === "stale" ? (
                       <span class="gw-plan-row-notice">Provider quota is stale</span>
                     ) : null}

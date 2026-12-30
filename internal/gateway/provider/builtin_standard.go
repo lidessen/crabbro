@@ -145,23 +145,30 @@ func parseVercelQuota(ctx context.Context, c *http.Client, endpoint, key string,
 	}
 	if tp := object(m["token_pass"]); tp != nil {
 		w := QuotaWindow{Name: "Token Pass", ResetAt: timestamp(tp["resets_at"])}
-		// Usage percentage, most exact first: explicit used/limit,
-		// then limit-remaining, and when the payload reports only the
+		// Vercel reports either limit (generic) or granted (live Token Pass).
+		capVal, hasCap := number(tp["limit"])
+		if !hasCap || capVal <= 0 {
+			capVal, hasCap = number(tp["granted"])
+		}
+		// Usage percentage, most exact first: explicit used/cap,
+		// then cap-remaining, and when the payload reports only the
 		// remaining credit, surface it as a sanitized note instead of
 		// guessing a percentage or overwriting the cash Balance.
-		if used, ok := number(tp["used"]); ok {
-			w.UsagePct = percent(used, tp["limit"])
+		if used, ok := number(tp["used"]); ok && hasCap && capVal > 0 {
+			w.UsagePct = percent(used, capVal)
 		}
-		if w.UsagePct == nil {
-			if limit, ok := number(tp["limit"]); ok && limit > 0 {
-				if rem, ok2 := number(tp["remaining"]); ok2 && rem >= 0 && rem <= limit {
-					w.UsagePct = percent(limit-rem, limit)
-				}
+		if w.UsagePct == nil && hasCap && capVal > 0 {
+			if rem, ok := number(tp["remaining"]); ok && rem >= 0 && rem <= capVal {
+				w.UsagePct = percent(capVal-rem, capVal)
 			}
 		}
 		if w.UsagePct == nil {
 			if rem, ok := number(tp["remaining"]); ok && rem >= 0 && rem < 1e12 {
 				w.Note = safe(fmt.Sprintf("$%.2f remaining", rem))
+			}
+		} else if _, hasGranted := number(tp["granted"]); hasGranted {
+			if rem, ok := number(tp["remaining"]); ok && rem >= 0 && rem < 1e12 && hasCap && capVal > 0 && capVal < 1e12 {
+				w.Note = safe(fmt.Sprintf("$%.2f of $%.2f remaining", rem, capVal))
 			}
 		}
 		q.Windows = append(q.Windows, w)
