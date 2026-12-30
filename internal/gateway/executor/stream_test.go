@@ -3,12 +3,14 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,23 +24,42 @@ const chatStreamDone = "data: [DONE]\n\n"
 
 func newChatStreamFixture(t *testing.T) (*Executor, *config.Snapshot) {
 	t.Helper()
-	upstream := newTestUpstream(t, http.NotFound)
-	exec, snap := newExecutorFixture(t, upstream)
-	snap.Plans["plan-0"].Endpoints = map[string]*config.EndpointSpec{
-		config.ProtocolOpenAIChat: {BaseURL: upstream.server.URL},
-	}
-	snap.Routes[0].Match.Protocols = []string{config.ProtocolOpenAIChat}
+	exec, snap, _, _ := newChatStreamPlansFixture(t, 1)
 	return exec, snap
 }
 
+func newChatStreamPlansFixture(t *testing.T, count int) (*Executor, *config.Snapshot, *testUpstream, *testUpstream) {
+	t.Helper()
+	upstreams := make([]*testUpstream, count)
+	for i := range upstreams {
+		upstreams[i] = newTestUpstream(t, http.NotFound)
+	}
+	exec, snap := newExecutorFixture(t, upstreams...)
+	for _, plan := range snap.Plans {
+		plan.Endpoints = map[string]*config.EndpointSpec{
+			config.ProtocolOpenAIChat: {BaseURL: plan.Endpoints[config.ProtocolAnthropic].BaseURL},
+		}
+	}
+	snap.Routes[0].Match.Protocols = []string{config.ProtocolOpenAIChat}
+	var second *testUpstream
+	if count > 1 {
+		second = upstreams[1]
+	}
+	return exec, snap, upstreams[0], second
+}
+
 func serveChatStream(exec *Executor, snap *config.Snapshot, ctx context.Context, w http.ResponseWriter) {
-	const body = `{"model":"coding-main","messages":[{"role":"user","content":"hello"}],"stream":true}`
+	serveChatStreamModel(exec, snap, ctx, w, "coding-main")
+}
+
+func serveChatStreamModel(exec *Executor, snap *config.Snapshot, ctx context.Context, w http.ResponseWriter, model string) {
+	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hello"}],"stream":true}`, model)
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
 	exec.ServeHTTP(w, r, snap, codec.IngressInfo{
 		Protocol:       config.ProtocolOpenAIChat,
 		Family:         config.FamilyGenerative,
 		Action:         "chat/completions",
-		RequestedModel: "coding-main",
+		RequestedModel: model,
 		Stream:         true,
 	}, []byte(body))
 }
@@ -126,7 +147,7 @@ func TestChatStreamFailureOnlyCoolsPlanForUpstreamReadError(t *testing.T) {
 		{name: "upstream read failed", wantCool: true, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			exec, snap := newChatStreamFixture(t)
+			exec, snap, _, _ := newChatStreamPlansFixture(t, 2)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			exec.roundTrip = func(r *http.Request) (*http.Response, error) {
@@ -152,6 +173,93 @@ func TestChatStreamFailureOnlyCoolsPlanForUpstreamReadError(t *testing.T) {
 				t.Fatalf("status=%d, cooling=%v, body=%q", rec.Code, cooling, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestMidStreamDropDoesNotSelfLockSoleCandidate(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		model     string
+		wantRoute string
+	}{
+		{name: "single candidate route", model: "coding-main", wantRoute: "coding"},
+		{name: "direct route", model: "plan-0/claude-0", wantRoute: "direct:plan-0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exec, snap := newChatStreamFixture(t)
+			var calls atomic.Int32
+			exec.roundTrip = func(*http.Request) (*http.Response, error) {
+				if calls.Add(1) == 1 {
+					return chatStreamResponse(io.MultiReader(
+						strings.NewReader(chatStreamDelta),
+						streamReaderFunc(func([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }),
+					)), nil
+				}
+				return chatStreamResponse(strings.NewReader(chatStreamDelta + chatStreamDone)), nil
+			}
+			first := httptest.NewRecorder()
+			serveChatStreamModel(exec, snap, t.Context(), first, tc.model)
+			if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), "upstream_stream_error") {
+				t.Fatalf("first status=%d body=%q", first.Code, first.Body.String())
+			}
+			now := time.Now()
+			if cooling, _, _ := exec.Router.Health.IsPlanCooling("plan-0", now); cooling {
+				t.Fatal("sole candidate plan was cooled by its own mid-stream drop")
+			}
+			if cooling := exec.Router.Health.IsModelCooling("plan-0", "claude-0", now); cooling {
+				t.Fatal("sole candidate model was cooled by its own mid-stream drop")
+			}
+			second := httptest.NewRecorder()
+			serveChatStreamModel(exec, snap, t.Context(), second, tc.model)
+			if second.Code != http.StatusOK || second.Body.String() != chatStreamDelta+chatStreamDone {
+				t.Fatalf("follow-up status=%d body=%q", second.Code, second.Body.String())
+			}
+			if got := second.Header().Get("X-Crabbro-Route"); got != tc.wantRoute {
+				t.Fatalf("follow-up route = %q, want %q", got, tc.wantRoute)
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("upstream calls = %d, want 2", calls.Load())
+			}
+		})
+	}
+}
+
+func TestMidStreamDropCoolsPlanWhenAlternateCandidateExists(t *testing.T) {
+	exec, snap, firstUpstream, secondUpstream := newChatStreamPlansFixture(t, 2)
+	var calls atomic.Int32
+	exec.roundTrip = func(r *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 1 {
+			if !strings.HasPrefix(r.URL.String(), firstUpstream.server.URL) {
+				t.Fatalf("first attempt hit %s, want %s", r.URL, firstUpstream.server.URL)
+			}
+			return chatStreamResponse(io.MultiReader(
+				strings.NewReader(chatStreamDelta),
+				streamReaderFunc(func([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }),
+			)), nil
+		}
+		if !strings.HasPrefix(r.URL.String(), secondUpstream.server.URL) {
+			t.Fatalf("second attempt hit %s, want %s", r.URL, secondUpstream.server.URL)
+		}
+		return chatStreamResponse(strings.NewReader(chatStreamDelta + chatStreamDone)), nil
+	}
+	first := httptest.NewRecorder()
+	serveChatStream(exec, snap, t.Context(), first)
+	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), "upstream_stream_error") {
+		t.Fatalf("first status=%d body=%q", first.Code, first.Body.String())
+	}
+	if cooling, _, _ := exec.Router.Health.IsPlanCooling("plan-0", time.Now()); !cooling {
+		t.Fatal("multi-candidate route did not cool the plan after a mid-stream drop")
+	}
+	second := httptest.NewRecorder()
+	serveChatStream(exec, snap, t.Context(), second)
+	if second.Code != http.StatusOK || second.Body.String() != chatStreamDelta+chatStreamDone {
+		t.Fatalf("follow-up status=%d body=%q", second.Code, second.Body.String())
+	}
+	if got := second.Header().Get("X-Crabbro-Plan"); got != "plan-1" {
+		t.Fatalf("follow-up plan = %q, want plan-1", got)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("upstream calls = %d, want 2", calls.Load())
 	}
 }
 
@@ -291,8 +399,10 @@ func TestChatStreamIdleTimeout(t *testing.T) {
 			name = "after commit"
 		}
 		t.Run(name, func(t *testing.T) {
-			exec, snap := newChatStreamFixture(t)
-			snap.Plans["plan-0"].Timeout.Idle = "50ms"
+			exec, snap, _, _ := newChatStreamPlansFixture(t, 2)
+			for _, plan := range snap.Plans {
+				plan.Timeout.Idle = "50ms"
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			rec := httptest.NewRecorder()

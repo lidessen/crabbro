@@ -150,8 +150,10 @@ func (e *Executor) commitStream(
 				failureStage, failureStatus = fc.Kind, sseFailureStatus(fc.Kind)
 				attempts[len(attempts)-1].CooldownApplied = fc.CooldownLabel
 			} else if health := e.health(); health != nil {
-				health.EnterPlanCooldown(cand.Plan.ID, "plan", "mid-stream drop", 10*time.Second, finished.UTC())
-				attempts[len(attempts)-1].CooldownApplied = "plan:10s"
+				if hasAlternatePlanCandidate(sel, cand) {
+					health.EnterPlanCooldown(cand.Plan.ID, "plan", "mid-stream drop", 10*time.Second, finished.UTC())
+					attempts[len(attempts)-1].CooldownApplied = "plan:10s"
+				}
 			}
 			if !upstreamErrorForwarded {
 				writeMidStreamError(w, flusher, ingress.Protocol, secret.ScrubText(streamErr.Error(), scrubVals...))

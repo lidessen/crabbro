@@ -527,3 +527,19 @@ func (e *Executor) candidateCooling(cand router.Candidate) bool {
 	planCooling, _, _ := h.IsPlanCooling(cand.Plan.ID, now)
 	return h.IsQuotaBlocked(cand.Plan.ID, cand.CredentialRef) || planCooling || h.IsModelCooling(cand.Plan.ID, cand.Target.Model, now) || h.IsKeyCooling(cand.Plan.ID, cand.CredentialRef, now) || h.IsKeyDisabled(cand.Plan.ID, cand.CredentialRef) || h.IsKeyModelCooling(cand.Plan.ID, cand.CredentialRef, cand.Target.Model, now)
 }
+
+// hasAlternatePlanCandidate reports whether this selection contains a
+// candidate on another plan, i.e. a target that remains routable if cand's
+// plan enters cooldown. A plan-scoped cooldown with no alternate plan would
+// make the whole route ineligible.
+func hasAlternatePlanCandidate(sel *router.Selection, cand router.Candidate) bool {
+	if sel == nil || cand.Plan == nil {
+		return false
+	}
+	for _, other := range sel.Candidates {
+		if other.Plan != nil && other.Plan.ID != cand.Plan.ID {
+			return true
+		}
+	}
+	return false
+}

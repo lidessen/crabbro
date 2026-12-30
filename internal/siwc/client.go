@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -81,12 +82,38 @@ func (c Client) request(ctx context.Context, method, endpoint string, body io.Re
 	return nil
 }
 
+const discoveryCacheTTL = 5 * time.Minute
+
+type discoveryCacheKey struct {
+	issuer string
+	client *http.Client
+}
+
+type discoveryCacheEntry struct {
+	discovery Discovery
+	until     time.Time
+}
+
+var discoveryCache = struct {
+	sync.Mutex
+	entries map[discoveryCacheKey]discoveryCacheEntry
+}{entries: make(map[discoveryCacheKey]discoveryCacheEntry)}
+
 // Discover retrieves the issuer metadata and rejects an issuer mismatch.
+// Valid metadata is cached per (issuer, HTTP client) until discoveryCacheTTL;
+// failures are never cached.
 func (c Client) Discover(ctx context.Context) (Discovery, error) {
 	issuer, err := c.issuer()
 	if err != nil {
 		return Discovery{}, err
 	}
+	key := discoveryCacheKey{issuer: issuer, client: c.HTTPClient}
+	discoveryCache.Lock()
+	if entry, ok := discoveryCache.entries[key]; ok && time.Now().Before(entry.until) {
+		discoveryCache.Unlock()
+		return entry.discovery, nil
+	}
+	discoveryCache.Unlock()
 	var d Discovery
 	if err := c.request(ctx, http.MethodGet, issuer+"/.well-known/openid-configuration", nil, "", &d); err != nil {
 		return Discovery{}, err
@@ -94,6 +121,12 @@ func (c Client) Discover(ctx context.Context) (Discovery, error) {
 	if err := c.validateDiscovery(d); err != nil {
 		return Discovery{}, err
 	}
+	discoveryCache.Lock()
+	if len(discoveryCache.entries) >= 64 {
+		clear(discoveryCache.entries)
+	}
+	discoveryCache.entries[key] = discoveryCacheEntry{discovery: d, until: time.Now().Add(discoveryCacheTTL)}
+	discoveryCache.Unlock()
 	return d, nil
 }
 
