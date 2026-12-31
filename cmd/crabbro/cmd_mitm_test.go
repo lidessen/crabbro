@@ -1143,12 +1143,22 @@ func TestCmdMITM_DispatchesUninstallCA(t *testing.T) {
 }
 
 func TestCmdMITM_UninstallCA_UnsupportedPlatform(t *testing.T) {
-	err := cmdMITMUninstallCA(&clientConfig{TCP: "127.0.0.1:1"}, nil)
-	if err != nil {
-		ce := asCLIError(err)
-		if ce.Code != "confirmation_required" && !strings.Contains(err.Error(), "unsupported platform") {
-			t.Errorf("expected confirmation_required or 'unsupported platform', got: %v", err)
-		}
+	prev := mitmGOOS
+	mitmGOOS = "plan9"
+	t.Cleanup(func() { mitmGOOS = prev })
+	err := cmdMITMUninstallCA(&clientConfig{TCP: "127.0.0.1:1"}, []string{"--yes"})
+	if err == nil {
+		t.Fatal("unsupported platform must return an error, got nil")
+	}
+	ce := asCLIError(err)
+	if ce != nil && ce.Code == "confirmation_required" {
+		t.Fatalf("unsupported platform must not be reported as confirmation_required: %+v", ce)
+	}
+	if strings.Contains(err.Error(), "confirmation_required") {
+		t.Fatalf("unsupported platform error leaked confirmation_required: %v", err)
+	}
+	if !strings.Contains(err.Error(), "unsupported platform") {
+		t.Fatalf("expected unsupported platform error, got: %v", err)
 	}
 }
 

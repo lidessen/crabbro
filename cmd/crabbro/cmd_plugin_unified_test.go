@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -217,6 +218,16 @@ func (m *unifiedPluginMockDaemon) handle(w http.ResponseWriter, r *http.Request)
 		}
 		if len(parts) == 1 && r.Method == http.MethodDelete {
 			writeJSON(http.StatusOK, map[string]any{"removed": parts[0]})
+			return
+		}
+		if len(parts) == 1 && r.Method == http.MethodGet {
+			for i := range providers {
+				if providers[i].ID == parts[0] {
+					writeJSON(http.StatusOK, providers[i])
+					return
+				}
+			}
+			writeJSON(http.StatusNotFound, map[string]any{"error": map[string]any{"code": "NOT_FOUND", "message": "opencode provider not found"}})
 			return
 		}
 		if len(parts) == 2 && parts[1] == "auth" {
@@ -714,8 +725,24 @@ func TestGatewayAuthOpenCodeLoginPrintsPreAuthorizationDisclosure(t *testing.T) 
 	m := newOpenCodeMockDaemon(t)
 	gatewayAuthOpenBrowser = func(_ context.Context, _ string) error { return nil }
 
+	// Without --yes in a non-interactive process, first authorization fails
+	// closed with exit 2 and never starts OAuth.
 	out, err := captureOpenCodeStdout(t, func() error {
 		return cmdGateway(m.config(), []string{"auth", "login", "oc-gemini", "--plan", "gemini-plan"})
+	})
+	ce := asCLIError(err)
+	if ce == nil || ce.Code != "confirmation_required" || ce.ExitCode != 2 {
+		t.Fatalf("expected confirmation_required exit 2, got err=%v output=%s", err, out)
+	}
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("fail-closed login must not print stdout prose before the gate error: %q", out)
+	}
+	if got := len(m.requestsMatching(http.MethodPost, "/v1/opencode-providers/oc-gemini/auth/start")); got != 0 {
+		t.Fatalf("StartOpenCodeAuth must not be called without confirmation, got %d", got)
+	}
+
+	out, err = captureOpenCodeStdout(t, func() error {
+		return cmdGateway(m.config(), []string{"auth", "login", "--yes", "oc-gemini", "--plan", "gemini-plan"})
 	})
 	if err != nil {
 		t.Fatalf("login failed: %v\noutput: %s", err, out)
@@ -743,6 +770,9 @@ func TestGatewayAuthOpenCodeLoginPrintsPreAuthorizationDisclosure(t *testing.T) 
 	if len(m.requestsMatching(http.MethodGet, "/v1/opencode-providers/accounts")) == 0 {
 		t.Fatal("login did not check existing accounts for first authorization")
 	}
+	if !strings.Contains(out, "OpenCode authentication saved.") || !strings.Contains(out, "Authentication saved.") {
+		t.Fatalf("auth summary missing rail header/footer:\n%s", out)
+	}
 
 	// --yes is accepted both before and after positional arguments.
 	out, err = captureOpenCodeStdout(t, func() error {
@@ -759,11 +789,31 @@ func TestGatewayAuthOpenCodeLoginPrintsPreAuthorizationDisclosure(t *testing.T) 
 	}
 }
 
+// interactiveConfirmationPrompt installs an interactive gate and returns a
+// scripted TUI prompt plus its rendered output buffer.
+func interactiveConfirmationPrompt(t *testing.T, script string) *bytes.Buffer {
+	t.Helper()
+	isolateInteractiveHooks(t)
+	gateStdinTTY = func() bool { return true }
+	gateStderrTTY = func() bool { return true }
+	gateTTYOpen = func() (*os.File, error) {
+		return os.CreateTemp(t.TempDir(), "tty")
+	}
+	var promptOut bytes.Buffer
+	tuiPromptFactory = func(ctx context.Context, _ io.Reader, _ io.Writer) *tuiPrompt {
+		return &tuiPrompt{
+			ctx: ctx,
+			out: &promptOut,
+			start: func() (tuiRead, func() error, error) {
+				return tuiTestReader(script), func() error { return nil }, nil
+			},
+		}
+	}
+	return &promptOut
+}
+
 func TestGatewayAuthOpenCodeFirstAuthConfirmation(t *testing.T) {
 	isolateOpenCodeGatewayAuth(t)
-	prevConfirm := gatewayAuthConfirmInteractive
-	t.Cleanup(func() { gatewayAuthConfirmInteractive = prevConfirm })
-	gatewayAuthConfirmInteractive = func(io.Reader) bool { return true }
 	gatewayAuthOpenBrowser = func(_ context.Context, _ string) error { return nil }
 
 	t.Run("prompts for new plan even when another plan on same provider is signed in", func(t *testing.T) {
@@ -775,16 +825,20 @@ func TestGatewayAuthOpenCodeFirstAuthConfirmation(t *testing.T) {
 				SignedIn:   true,
 			}}
 		})
+		promptOut := interactiveConfirmationPrompt(t, "n\r")
 		var out bytes.Buffer
-		handled, err := gatewayAuthOpenCodeLogin(context.Background(), m.config(), "oc-gemini", "", "", false, false, strings.NewReader("n\n"), &out)
-		if !handled || err == nil || !strings.Contains(err.Error(), "canceled before confirmation") {
+		handled, err := gatewayAuthOpenCodeLogin(context.Background(), m.config(), "oc-gemini", "", "", false, false, strings.NewReader(""), &out)
+		if !handled || err == nil || !strings.Contains(err.Error(), "canceled") || asCLIError(err).Code != "canceled" {
 			t.Fatalf("handled=%v err=%v out=%s", handled, err, out.String())
 		}
 		if !strings.Contains(out.String(), "for plan gemini:") {
 			t.Fatalf("expected omitted --plan to resolve to providerID default 'gemini': %s", out.String())
 		}
-		if !strings.Contains(out.String(), "Continue with authorization? [y/N]") {
-			t.Fatalf("expected confirmation prompt for new default plan: %s", out.String())
+		if !strings.Contains(promptOut.String(), "authorize Gemini App for plan gemini") {
+			t.Fatalf("expected shared confirmation prompt for new default plan: %s", promptOut.String())
+		}
+		if !strings.Contains(promptOut.String(), "[ ") || !strings.Contains(promptOut.String(), "No | Yes ]") {
+			t.Fatalf("expected single-line [ No | Yes ] confirmation control: %s", promptOut.String())
 		}
 		if got := len(m.requestsMatching(http.MethodPost, "/v1/opencode-providers/oc-gemini/auth/start")); got != 0 {
 			t.Fatalf("StartOpenCodeAuth must not be called when declined, got %d", got)
@@ -793,13 +847,27 @@ func TestGatewayAuthOpenCodeFirstAuthConfirmation(t *testing.T) {
 
 	t.Run("declining confirmation exits cleanly without starting auth", func(t *testing.T) {
 		m := newOpenCodeMockDaemon(t)
+		interactiveConfirmationPrompt(t, "n\r")
 		var out bytes.Buffer
-		handled, err := gatewayAuthOpenCodeLogin(context.Background(), m.config(), "oc-gemini", "gemini-new", "", false, false, strings.NewReader("n\n"), &out)
-		if !handled || err == nil || !strings.Contains(err.Error(), "canceled before confirmation") {
+		handled, err := gatewayAuthOpenCodeLogin(context.Background(), m.config(), "oc-gemini", "gemini-new", "", false, false, strings.NewReader(""), &out)
+		if !handled || err == nil || !strings.Contains(err.Error(), "canceled") || asCLIError(err).Code != "canceled" {
 			t.Fatalf("handled=%v err=%v out=%s", handled, err, out.String())
 		}
 		if got := len(m.requestsMatching(http.MethodPost, "/v1/opencode-providers/oc-gemini/auth/start")); got != 0 {
 			t.Fatalf("StartOpenCodeAuth must not be called when declined, got %d", got)
+		}
+	})
+
+	t.Run("confirming starts auth", func(t *testing.T) {
+		m := newOpenCodeMockDaemon(t)
+		interactiveConfirmationPrompt(t, "y")
+		var out bytes.Buffer
+		handled, err := gatewayAuthOpenCodeLogin(context.Background(), m.config(), "oc-gemini", "gemini-new", "", false, false, strings.NewReader(""), &out)
+		if !handled || err != nil {
+			t.Fatalf("handled=%v err=%v out=%s", handled, err, out.String())
+		}
+		if got := len(m.requestsMatching(http.MethodPost, "/v1/opencode-providers/oc-gemini/auth/start")); got != 1 {
+			t.Fatalf("StartOpenCodeAuth calls = %d, want 1", got)
 		}
 	})
 
@@ -817,26 +885,40 @@ func TestGatewayAuthOpenCodeFirstAuthConfirmation(t *testing.T) {
 		if !handled || err != nil {
 			t.Fatalf("handled=%v err=%v out=%s", handled, err, out.String())
 		}
-		if strings.Contains(out.String(), "Continue with authorization? [y/N]") {
+		if strings.Contains(out.String(), "No | Yes ]") {
 			t.Fatalf("must not prompt for already signed-in (providerID, default plan): %s", out.String())
 		}
 	})
 
 	t.Run("context cancel during confirmation prompt exits promptly without starting auth", func(t *testing.T) {
 		m := newOpenCodeMockDaemon(t)
-		pr, pw := io.Pipe()
-		t.Cleanup(func() {
-			_ = pw.Close()
-			_ = pr.Close()
-		})
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct {
 			handled bool
 			err     error
 		}, 1)
 		var out bytes.Buffer
+		isolateInteractiveHooks(t)
+		gateStdinTTY = func() bool { return true }
+		gateStderrTTY = func() bool { return true }
+		gateTTYOpen = func() (*os.File, error) {
+			return os.CreateTemp(t.TempDir(), "tty")
+		}
+		var promptOut bytes.Buffer
+		tuiPromptFactory = func(ctx context.Context, _ io.Reader, _ io.Writer) *tuiPrompt {
+			return &tuiPrompt{
+				ctx: ctx,
+				out: &promptOut,
+				start: func() (tuiRead, func() error, error) {
+					return func(time.Duration) (byte, error) {
+						<-ctx.Done()
+						return 0, ctx.Err()
+					}, func() error { return nil }, nil
+				},
+			}
+		}
 		go func() {
-			h, e := gatewayAuthOpenCodeLogin(ctx, m.config(), "oc-gemini", "gemini-cancel", "", false, false, pr, &out)
+			h, e := gatewayAuthOpenCodeLogin(ctx, m.config(), "oc-gemini", "gemini-cancel", "", false, false, strings.NewReader(""), &out)
 			done <- struct {
 				handled bool
 				err     error
@@ -848,7 +930,7 @@ func TestGatewayAuthOpenCodeFirstAuthConfirmation(t *testing.T) {
 
 		select {
 		case res := <-done:
-			if !res.handled || res.err == nil || !strings.Contains(res.err.Error(), "canceled or timed out") {
+			if !res.handled || res.err == nil || !strings.Contains(res.err.Error(), "canceled or timed out") || !errors.Is(res.err, context.Canceled) {
 				t.Fatalf("unexpected cancel result: handled=%v err=%v", res.handled, res.err)
 			}
 		case <-time.After(2 * time.Second):

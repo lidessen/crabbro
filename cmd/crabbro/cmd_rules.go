@@ -320,6 +320,10 @@ func toggleRule(cfg *clientConfig, id string, enabled bool) error {
 
 // cmdRulesDelete handles `crabbro rules delete <id> [--yes|-y] [--dry-run|-n]`
 func cmdRulesDelete(cfg *clientConfig, args []string) error {
+	return cmdRulesDeleteTo(cfg, args, cmdStdout())
+}
+
+func cmdRulesDeleteTo(cfg *clientConfig, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("rules delete", flag.ContinueOnError)
 	opts := addDestructiveJSONFlags(fs)
 	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
@@ -329,28 +333,35 @@ func cmdRulesDelete(cfg *clientConfig, args []string) error {
 		return usageErrorf("usage.invalid_arguments", "usage: crabbro rules delete <id> [--yes|-y] [--dry-run|-n]")
 	}
 	id := fs.Arg(0)
+	asJSON := isJSONOutput(opts.JSON)
 	if opts.DryRun {
-		return writeDryRunResult(cmdStdout(), opts.JSON, "delete_rule", id, fmt.Sprintf("delete rule %q", id))
+		if err := validateRuleTarget(rootCtx, cfg, id); err != nil {
+			return err
+		}
+		return writeDryRunResult(out, asJSON, "delete_rule", id, fmt.Sprintf("delete rule %q", id))
 	}
 	if err := opts.requireConfirmation(fmt.Sprintf("delete rule %q", id)); err != nil {
 		return err
 	}
+	if err := validateRuleTarget(rootCtx, cfg, id); err != nil {
+		return err
+	}
 
-	resp, err := doRequest(cfg, http.MethodDelete, "/v1/rules/"+id, nil)
+	resp, err := doRequestContext(rootCtx, cfg, http.MethodDelete, "/v1/rules/"+id, nil)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
+	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("API error: %s", readBody(resp.Body))
+		return fmt.Errorf("API error: %s", strings.TrimSpace(string(raw)))
 	}
-
-	if opts.JSON {
-		return json.NewEncoder(cmdStdout()).Encode(map[string]any{"id": id, "deleted": true})
+	if asJSON {
+		return writeSuccessJSON(out, "delete_rule", id, map[string]any{"deleted": true, "id": id})
 	}
-	fmt.Fprintf(cmdStdout(), "Rule %s deleted\n", id)
-	return nil
+	_, err = fmt.Fprintf(out, "Rule %s deleted\n", id)
+	return err
 }
 
 // cmdRulesTest handles `crabbro rules test <rule-file> --fixture <name> [--json|--pretty]`
@@ -522,6 +533,10 @@ func cmdFixtureList(cfg *clientConfig, args []string) error {
 
 // cmdFixtureDelete handles `crabbro rules fixture delete <name> [--yes|-y] [--dry-run|-n]`
 func cmdFixtureDelete(cfg *clientConfig, args []string) error {
+	return cmdFixtureDeleteTo(cfg, args, cmdStdout())
+}
+
+func cmdFixtureDeleteTo(cfg *clientConfig, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("rules fixture delete", flag.ContinueOnError)
 	opts := addDestructiveJSONFlags(fs)
 	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
@@ -531,27 +546,34 @@ func cmdFixtureDelete(cfg *clientConfig, args []string) error {
 		return usageErrorf("usage.invalid_arguments", "usage: crabbro rules fixture delete <name> [--yes|-y] [--dry-run|-n]")
 	}
 	name := fs.Arg(0)
+	asJSON := isJSONOutput(opts.JSON)
 	if opts.DryRun {
-		return writeDryRunResult(cmdStdout(), opts.JSON, "delete_fixture", name, fmt.Sprintf("delete fixture %q", name))
+		if err := validateFixtureTarget(rootCtx, cfg, name); err != nil {
+			return err
+		}
+		return writeDryRunResult(out, asJSON, "delete_fixture", name, fmt.Sprintf("delete fixture %q", name))
 	}
 	if err := opts.requireConfirmation(fmt.Sprintf("delete fixture %q", name)); err != nil {
 		return err
 	}
-	resp, err := doRequest(cfg, http.MethodDelete, "/v1/fixtures/"+name, nil)
+	if err := validateFixtureTarget(rootCtx, cfg, name); err != nil {
+		return err
+	}
+	resp, err := doRequestContext(rootCtx, cfg, http.MethodDelete, "/v1/fixtures/"+name, nil)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
+	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("API error: %s", readBody(resp.Body))
+		return fmt.Errorf("API error: %s", strings.TrimSpace(string(raw)))
 	}
-
-	if cfg.isJSON(false) {
-		return json.NewEncoder(cmdStdout()).Encode(map[string]any{"name": name, "deleted": true})
+	if asJSON {
+		return writeSuccessJSON(out, "delete_fixture", name, map[string]any{"deleted": true, "name": name})
 	}
-	fmt.Fprintf(cmdStdout(), "Fixture %q deleted\n", name)
-	return nil
+	_, err = fmt.Fprintf(out, "Fixture %q deleted\n", name)
+	return err
 }
 
 func cmdRulesFrom(cfg *clientConfig, args []string) error {

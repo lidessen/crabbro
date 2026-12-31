@@ -42,7 +42,7 @@ Commands:
   opencode inspect <id> [--pretty]
   opencode enable <id>
   opencode disable <id>
-  opencode uninstall <id>
+  opencode uninstall <id> [--yes|-y] [--dry-run|-n] [--json] [--pretty]
   opencode models <provider-or-id> [--plan <plan-id>] [--refresh] [--pretty]
   opencode accounts [--pretty]`
 
@@ -235,23 +235,50 @@ func openCodeSetEnabled(cfg *clientConfig, action string, args []string, out io.
 }
 
 func openCodeUninstall(cfg *clientConfig, args []string, out io.Writer) error {
-	const usage = "usage: crabbro opencode uninstall <id>"
+	const usage = "usage: crabbro opencode uninstall <id> [--yes|-y] [--dry-run|-n] [--json] [--pretty]"
 	fs := flag.NewFlagSet("opencode uninstall", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	if helped, err := parseOpenCodeFlags(fs, usage, args, out); helped || err != nil {
-		return err
+	opts := addDestructiveJSONFlags(fs)
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, printErr := fmt.Fprintln(out, usage)
+			return printErr
+		}
+		return errors.New(usage)
 	}
 	usePretty := cfg.isPretty(*pretty)
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
 		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
 	id := fs.Arg(0)
+	asJSON := isJSONOutput(opts.JSON)
+	action := fmt.Sprintf("uninstall OpenCode provider %q", id)
+	if opts.DryRun {
+		c, err := cfg.apiClient()
+		if err != nil {
+			return err
+		}
+		if _, err := c.GetOpenCodeProvider(rootCtx, id); err != nil {
+			return err
+		}
+		return writeDryRunResult(out, asJSON, "uninstall_opencode_provider", id, action)
+	}
+	if err := opts.requireConfirmation(action); err != nil {
+		return err
+	}
 	c, err := cfg.apiClient()
 	if err != nil {
 		return err
 	}
-	if err := c.UninstallOpenCodeProvider(context.Background(), id); err != nil {
+	if _, err := c.GetOpenCodeProvider(rootCtx, id); err != nil {
 		return err
+	}
+	if err := c.UninstallOpenCodeProvider(rootCtx, id); err != nil {
+		return err
+	}
+	if asJSON {
+		return writeSuccessJSON(out, "uninstall_opencode_provider", id, map[string]any{"removed": id})
 	}
 	if usePretty {
 		_, err := fmt.Fprintf(out, "removed=%s\n", id)

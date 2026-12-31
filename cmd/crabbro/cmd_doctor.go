@@ -203,11 +203,15 @@ func runDoctorFixes(cfg *clientConfig, result doctorResult) error {
 
 		switch {
 		case strings.Contains(issue, "CA certificate is installed but MITM is disabled"):
-			if !confirm("MITM is disabled. Enable it?") {
+			confirmed, err := confirmInteractive(rootCtx, "MITM is disabled. Enable it?")
+			if err != nil {
+				return err
+			}
+			if !confirmed {
 				problems = append(problems, "fix canceled: "+issue)
 				continue
 			}
-			resp, err := doRequest(cfg, http.MethodPost, "/v1/mitm/enable", nil)
+			resp, err := doRequestContext(rootCtx, cfg, http.MethodPost, "/v1/mitm/enable", nil)
 			if err != nil {
 				fmt.Fprintf(cmdStderr(), "Failed to enable MITM: %v\n", err)
 				problems = append(problems, "enable MITM: "+err.Error())
@@ -224,7 +228,11 @@ func runDoctorFixes(cfg *clientConfig, result doctorResult) error {
 			fmt.Fprintln(cmdStderr(), "MITM enabled.")
 
 		case strings.Contains(issue, "MITM is enabled but the CA certificate is not installed"):
-			if !confirm("Install the root CA certificate into the system trust store?") {
+			confirmed, err := confirmInteractive(rootCtx, "Install the root CA certificate into the system trust store?")
+			if err != nil {
+				return err
+			}
+			if !confirmed {
 				problems = append(problems, "fix canceled: "+issue)
 				continue
 			}
@@ -235,7 +243,11 @@ func runDoctorFixes(cfg *clientConfig, result doctorResult) error {
 
 		case strings.Contains(issue, "MITM CA certificate file not found"):
 			fmt.Fprintln(cmdStderr(), "Start the daemon with --mitm to generate the CA certificate.")
-			if !confirm("Start daemon now?") {
+			confirmed, err := confirmInteractive(rootCtx, "Start daemon now?")
+			if err != nil {
+				return err
+			}
+			if !confirmed {
 				problems = append(problems, "fix canceled: "+issue)
 				continue
 			}

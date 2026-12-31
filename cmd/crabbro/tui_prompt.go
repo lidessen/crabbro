@@ -104,6 +104,10 @@ func (k *tuiKeyboard) next() (tuiKey, string, error) {
 			return tuiBackspace, "", nil
 		case 21:
 			return tuiClear, "", nil
+		case 14:
+			return tuiDown, "", nil
+		case 16:
+			return tuiUp, "", nil
 		}
 	}
 	if b < 32 || b == 127 {
@@ -277,19 +281,22 @@ func newTUIPrompt(ctx context.Context, input io.Reader, out io.Writer) *tuiPromp
 }
 
 type tuiFrame struct {
-	out  io.Writer
-	mu   sync.Mutex
-	rows int
+	out        io.Writer
+	mu         sync.Mutex
+	rows       int
+	accessible bool
 }
 
 func (f *tuiFrame) clear() error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.clearLocked()
+	return terminalGuard.writeIfOpen(func() error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.clearLocked()
+	})
 }
 
 func (f *tuiFrame) clearLocked() error {
-	if f.rows == 0 {
+	if f.accessible || f.rows == 0 {
 		return nil
 	}
 	_, err := fmt.Fprintf(f.out, "\r\x1b[%dA\x1b[J", f.rows)
@@ -298,44 +305,78 @@ func (f *tuiFrame) clearLocked() error {
 }
 
 func (f *tuiFrame) draw(lines []string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.clearLocked(); err != nil {
+	return terminalGuard.writeIfOpen(func() error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.accessible {
+			// ACCESSIBLE line mode emits plain newline-delimited text with no
+			// cursor movement, erase, or other ANSI frame redraws.
+			_, err := io.WriteString(f.out, strings.Join(lines, "\n")+"\n")
+			return err
+		}
+		if err := f.clearLocked(); err != nil {
+			return err
+		}
+		f.rows = len(lines)
+		_, err := io.WriteString(f.out, strings.Join(lines, "\r\n")+"\r\n")
 		return err
-	}
-	f.rows = len(lines)
-	_, err := io.WriteString(f.out, strings.Join(lines, "\r\n")+"\r\n")
-	return err
+	})
 }
 
 // clearAndWrite clears the transient frame and writes a terminal suffix
 // (cursor/paste restoration) under the same lock so signal cleanup cannot
-// interleave with an in-flight draw.
+// interleave with an in-flight draw. It intentionally bypasses writeIfOpen:
+// it is only invoked by registered restoration hooks.
 func (f *tuiFrame) clearAndWrite(suffix string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.clearLocked(); err != nil {
 		return err
 	}
+	if suffix == "" {
+		return nil
+	}
 	_, err := io.WriteString(f.out, suffix)
 	return err
 }
 
 func (p *tuiPrompt) run(interact func(*tuiKeyboard, *tuiFrame) (string, error)) (summary string, err error) {
-	read, restore, err := p.start()
+	accessible := p.symbols().mode == tuiSymbolsAccessible
+	frame := &tuiFrame{out: p.out, accessible: accessible}
+	session := &tuiPromptSession{out: p.out, frame: frame, accessible: accessible}
+	var read tuiRead
+	entry, err := terminalGuard.startSession(func() (func() error, error) {
+		var restoreTerm func() error
+		var startErr error
+		read, restoreTerm, startErr = p.start()
+		if startErr != nil {
+			return nil, startErr
+		}
+		session.restoreTerm = restoreTerm
+		return session.restore, nil
+	})
 	if err != nil {
 		return "", err
 	}
-	frame := &tuiFrame{out: p.out}
-	session := &tuiPromptSession{out: p.out, frame: frame, restoreTerm: restore}
-	entry := terminalGuard.register(session.restore)
 	defer func() {
 		err = errors.Join(err, entry.restore())
 	}()
-	if _, err := io.WriteString(p.out, tuiHideCursor+tuiPasteOn); err != nil {
-		return "", err
+	if !accessible {
+		if writeErr := terminalGuard.writeIfOpen(func() error {
+			_, writeErr := io.WriteString(p.out, tuiHideCursor+tuiPasteOn)
+			return writeErr
+		}); writeErr != nil {
+			return "", writeErr
+		}
+		if terminalGuard.isClosed() {
+			return "", errTUIInterrupted
+		}
 	}
-	return interact(&tuiKeyboard{read: read}, frame)
+	summary, err = interact(&tuiKeyboard{read: read}, frame)
+	if err == nil && terminalGuard.isClosed() {
+		return "", errTUIInterrupted
+	}
+	return summary, err
 }
 
 // tuiConfirm is the direct low-level confirmation helper. Non-interactive
@@ -369,21 +410,44 @@ func (p *tuiPrompt) confirmDecision(title string, defaultYes bool) (bool, error)
 	_, err := p.run(func(keys *tuiKeyboard, frame *tuiFrame) (string, error) {
 		for {
 			width, _ := tuiSize(p.out)
-			options := sym.Rule + "  " + sym.Current + " Yes    No"
-			if yes {
-				options = sym.Rule + "  " + sym.Current + " Yes    No"
+			var lines []string
+			if sym.mode == tuiSymbolsAccessible {
+				yesMark, noMark := sym.Unselected, sym.Unselected
+				yesLine := "unselected Yes"
+				noLine := "unselected No"
+				if yes {
+					yesMark = sym.Selected
+					yesLine = "selected Yes" + sym.CurrentSuffix
+					noLine = "unselected No"
+				} else {
+					noMark = sym.Selected
+					yesLine = "unselected Yes"
+					noLine = "selected No" + sym.CurrentSuffix
+				}
+				lines = []string{
+					tuiFit(sym.Active+"  "+title, width),
+					tuiFit(sym.Rule+"  "+yesMark+" "+yesLine, width),
+					tuiFit(sym.Rule+"  "+noMark+" "+noLine, width),
+					tuiFit(sym.Rule+"  "+tuiKeyHint(sym, "←/→ or tab to move · enter confirm · esc cancel", "left/right or tab to move; enter confirm; esc cancel"), width),
+				}
 			} else {
-				options = sym.Rule + "    Yes  " + sym.Current + " No"
+				// §10.3 Confirm is a single-line [ No | Yes ] toggle; the current
+				// choice also carries a non-color pointer so color is never the
+				// only indicator.
+				toggle := "[ " + sym.Current + " No | Yes ]"
+				if yes {
+					toggle = "[ No | " + sym.Current + " Yes ]"
+				}
+				question := tuiFit(sym.Active+"  "+title+"  "+toggle, width)
+				if p.color {
+					question = strings.Replace(question, sym.Current+" "+choice(), "\x1b[36m"+sym.Current+" "+choice()+"\x1b[0m", 1)
+				}
+				lines = []string{
+					question,
+					tuiFit(sym.Rule+"  "+tuiKeyHint(sym, "←/→ or tab to move · enter confirm · esc cancel", "left/right or tab to move; enter confirm; esc cancel"), width),
+				}
 			}
-			options = tuiFit(options, width)
-			if p.color {
-				options = strings.Replace(options, sym.Current+" "+choice(), "\x1b[36m"+sym.Current+" "+choice()+"\x1b[0m", 1)
-			}
-			if err := frame.draw([]string{
-				tuiFit(sym.Active+"  "+title, width),
-				options,
-				tuiFit(sym.Rule+"  "+tuiKeyHint(sym, "←/→ or tab to move · enter confirm · esc cancel", "left/right or tab to move; enter confirm; esc cancel"), width),
-			}); err != nil {
+			if err := frame.draw(lines); err != nil {
 				return "", err
 			}
 			for {
@@ -447,9 +511,11 @@ func (p *tuiPrompt) Confirm(title string, defaultYes bool) bool {
 }
 
 type tuiOption struct {
-	value string
-	label string
-	hint  string
+	value          string
+	label          string
+	hint           string
+	Disabled       bool
+	DisabledReason string
 }
 
 type tuiScoredOption struct {
@@ -516,6 +582,43 @@ func tuiMatchOptions(options []tuiOption, filter string) []tuiScoredOption {
 	return matches
 }
 
+func tuiNextEnabled(matches []tuiScoredOption, from, delta int) int {
+	n := len(matches)
+	if n == 0 || delta == 0 {
+		return -1
+	}
+	if from < 0 || from >= n {
+		from = 0
+	}
+	for step := 1; step <= n; step++ {
+		i := ((from+delta*step)%n + n) % n
+		if !matches[i].option.Disabled {
+			return i
+		}
+	}
+	return -1
+}
+
+func tuiFirstEnabled(matches []tuiScoredOption, reverse bool) int {
+	if len(matches) == 0 {
+		return -1
+	}
+	if reverse {
+		for i := len(matches) - 1; i >= 0; i-- {
+			if !matches[i].option.Disabled {
+				return i
+			}
+		}
+		return -1
+	}
+	for i := range matches {
+		if !matches[i].option.Disabled {
+			return i
+		}
+	}
+	return -1
+}
+
 func (p *tuiPrompt) selectOption(title, label string, options []tuiOption) (string, error) {
 	active := 0
 	editor := &tuiLineEditor{}
@@ -523,11 +626,10 @@ func (p *tuiPrompt) selectOption(title, label string, options []tuiOption) (stri
 	_, err := p.run(func(keys *tuiKeyboard, frame *tuiFrame) (string, error) {
 		for {
 			matches := tuiMatchOptions(options, editor.String())
-			if active >= len(matches) {
-				active = max(0, len(matches)-1)
-			}
-			if active < 0 {
-				active = 0
+			if len(matches) == 0 {
+				active = -1
+			} else if active < 0 || active >= len(matches) || matches[active].option.Disabled {
+				active = tuiFirstEnabled(matches, false)
 			}
 			if err := p.drawSelect(frame, title, editor.String(), matches, active); err != nil {
 				return "", err
@@ -537,14 +639,6 @@ func (p *tuiPrompt) selectOption(title, label string, options []tuiOption) (stri
 				key, value, err := keys.next()
 				if err != nil {
 					return "", err
-				}
-				if key == tuiText && editor.cursor == 0 && len(editor.runes) == 0 && !keys.pasting {
-					switch value {
-					case "j":
-						key = tuiDown
-					case "k":
-						key = tuiUp
-					}
 				}
 				switch key {
 				case tuiInterrupt:
@@ -558,7 +652,7 @@ func (p *tuiPrompt) selectOption(title, label string, options []tuiOption) (stri
 						return "", errTUICanceled
 					}
 				case tuiEnter:
-					if len(matches) > 0 && active < len(matches) {
+					if active >= 0 && active < len(matches) && !matches[active].option.Disabled {
 						selected = matches[active].option
 						return "", nil
 					}
@@ -568,20 +662,35 @@ func (p *tuiPrompt) selectOption(title, label string, options []tuiOption) (stri
 						if key == tuiUp {
 							delta = -1
 						}
-						active = (active + delta + len(matches)) % len(matches)
+						if active >= 0 && active < len(matches) && !matches[active].option.Disabled {
+							if next := tuiNextEnabled(matches, active, delta); next >= 0 {
+								active = next
+							}
+						} else {
+							active = tuiFirstEnabled(matches, delta < 0)
+						}
 					}
 				case tuiPageUp, tuiPageDown:
 					if len(matches) > 0 {
-						delta := tuiSelectViewport
+						delta := 1
 						if key == tuiPageUp {
-							delta = -tuiSelectViewport
+							delta = -1
 						}
-						active = (active + delta%len(matches) + len(matches)) % len(matches)
+						if active < 0 || active >= len(matches) || matches[active].option.Disabled {
+							active = tuiFirstEnabled(matches, delta < 0)
+						}
+						for step := 0; step < tuiSelectViewport && active >= 0; step++ {
+							next := tuiNextEnabled(matches, active, delta)
+							if next < 0 || next == active {
+								break
+							}
+							active = next
+						}
 					}
 				case tuiHome:
-					active = 0
+					active = tuiFirstEnabled(matches, false)
 				case tuiEnd:
-					active = max(0, len(matches)-1)
+					active = tuiFirstEnabled(matches, true)
 				case tuiLeft:
 					editor.left()
 				case tuiRight:
@@ -613,6 +722,89 @@ func (p *tuiPrompt) selectOption(title, label string, options []tuiOption) (stri
 	return selected.value, nil
 }
 
+func tuiMatchIndices(query, label string) []int {
+	q := []rune(strings.ToLower(query))
+	if len(q) == 0 || label == "" {
+		return nil
+	}
+	indices := make([]int, 0, len(q))
+	qi := 0
+	for ti, r := range []rune(label) {
+		if qi < len(q) && unicode.ToLower(r) == q[qi] {
+			indices = append(indices, ti)
+			qi++
+			if qi == len(q) {
+				return indices
+			}
+		}
+	}
+	return nil
+}
+
+// tuiHighlightLabel marks fuzzy-matched characters without relying on color:
+// ANSI modes use underline, while ASCII/ACCESSIBLE modes wrap matched runs in
+// literal brackets.
+func tuiHighlightLabel(label, filter string, sym tuiSymbols) string {
+	indices := tuiMatchIndices(filter, label)
+	if len(indices) == 0 {
+		return label
+	}
+	runes := []rune(label)
+	matched := make([]bool, len(runes))
+	for _, idx := range indices {
+		if idx >= 0 && idx < len(matched) {
+			matched[idx] = true
+		}
+	}
+	var b strings.Builder
+	ansi := sym.mode != tuiSymbolsASCII && sym.mode != tuiSymbolsAccessible
+	inRun := false
+	for i, r := range runes {
+		if matched[i] && !inRun {
+			if ansi {
+				b.WriteString("\x1b[4m")
+			} else {
+				b.WriteByte('[')
+			}
+			inRun = true
+		}
+		if !matched[i] && inRun {
+			if ansi {
+				b.WriteString("\x1b[24m")
+			} else {
+				b.WriteByte(']')
+			}
+			inRun = false
+		}
+		b.WriteRune(r)
+	}
+	if inRun {
+		if ansi {
+			b.WriteString("\x1b[24m")
+		} else {
+			b.WriteByte(']')
+		}
+	}
+	return b.String()
+}
+
+func tuiDisabledChoiceLabel(label, reason string, sym tuiSymbols) string {
+	reason = boundedText(reason)
+	if sym.mode == tuiSymbolsAccessible {
+		if reason != "" {
+			return label + " [disabled: " + reason + "]"
+		}
+		return label + " [disabled]"
+	}
+	if reason != "" {
+		if sym.mode == tuiSymbolsUnicode {
+			return label + " — " + reason + " (disabled)"
+		}
+		return label + " - " + reason + " (disabled)"
+	}
+	return label + " (disabled)"
+}
+
 func (p *tuiPrompt) drawSelect(frame *tuiFrame, title, filter string, matches []tuiScoredOption, active int) error {
 	sym := p.symbols()
 	width, height := tuiSize(p.out)
@@ -620,6 +812,7 @@ func (p *tuiPrompt) drawSelect(frame *tuiFrame, title, filter string, matches []
 	if height > 0 {
 		rows = max(1, min(rows, height-6))
 	}
+	accessible := sym.mode == tuiSymbolsAccessible
 	lines := []string{
 		tuiFit(sym.Active+"  "+title, width),
 		tuiFit(sym.Rule+"  Filter: "+boundedText(filter), width),
@@ -627,57 +820,101 @@ func (p *tuiPrompt) drawSelect(frame *tuiFrame, title, filter string, matches []
 	if len(matches) == 0 {
 		lines = append(lines, tuiFit(sym.Rule+"  No matches for \""+boundedText(filter)+"\"", width))
 	} else {
-		start := min(max(0, active-rows/2), max(0, len(matches)-rows))
+		activeRow := active
+		if activeRow < 0 {
+			activeRow = 0
+		}
+		start := min(max(0, activeRow-rows/2), max(0, len(matches)-rows))
 		end := min(len(matches), start+rows)
 		if start > 0 {
 			lines = append(lines, tuiFit(sym.Rule+"  "+sym.ScrollUp(start), width))
 		}
-		labelWidth := 0
-		for _, match := range matches[start:end] {
-			if columns := tuiColumns(match.option.label); columns > labelWidth {
-				labelWidth = columns
+		if accessible {
+			for i, match := range matches[start:end] {
+				index := start + i
+				labelText := tuiHighlightLabel(match.option.label, filter, sym)
+				var line string
+				switch {
+				case match.option.Disabled:
+					marker := sym.Disabled
+					if reason := boundedText(match.option.DisabledReason); reason != "" {
+						marker = "[disabled: " + reason + "]"
+					}
+					line = sym.Rule + "  " + marker + " " + labelText + " disabled"
+				case index == active:
+					line = sym.Current + "  " + sym.Selected + " selected " + labelText + sym.CurrentSuffix
+				default:
+					line = sym.Rule + "  " + sym.Unselected + " unselected " + labelText
+				}
+				lines = append(lines, tuiFit(line, width))
 			}
-		}
-		if labelWidth > 32 {
-			labelWidth = 32
-		}
-		for i, match := range matches[start:end] {
-			index := start + i
-			prefix := sym.Rule + "     "
-			marker := sym.Unselected
-			if index == active {
-				prefix = sym.Rule + "  " + sym.Current + "  "
-				marker = sym.Selected
+		} else {
+			labelWidth := 0
+			renderedLabels := make([]string, end-start)
+			for i, match := range matches[start:end] {
+				labelText := tuiHighlightLabel(match.option.label, filter, sym)
+				if match.option.Disabled {
+					labelText = tuiDisabledChoiceLabel(labelText, match.option.DisabledReason, sym)
+				}
+				renderedLabels[i] = labelText
+				if columns := tuiColumns(labelText); columns > labelWidth {
+					labelWidth = columns
+				}
 			}
-			labelText := tuiFit(match.option.label, labelWidth)
-			labelText += strings.Repeat(" ", max(0, labelWidth-tuiColumns(labelText)))
-			line := prefix + marker + " " + labelText
-			if index == active && sym.CurrentSuffix != "" {
-				line += sym.CurrentSuffix
+			if labelWidth > 32 {
+				labelWidth = 32
 			}
-			hint := match.option.hint
-			if width > 0 {
-				remaining := width - tuiColumns(line) - 2
-				if remaining <= 0 {
+			for i, match := range matches[start:end] {
+				index := start + i
+				prefix := sym.Rule + "     "
+				marker := sym.Unselected
+				if match.option.Disabled {
+					prefix = sym.Rule + "  " + sym.Disabled + "  "
+					marker = ""
+				} else if index == active {
+					prefix = sym.Rule + "  " + sym.Current + "  "
+					marker = sym.Selected
+				}
+				labelText := tuiFit(renderedLabels[i], labelWidth)
+				labelText += strings.Repeat(" ", max(0, labelWidth-tuiColumns(labelText)))
+				line := prefix
+				if marker != "" {
+					line += marker + " "
+				}
+				line += labelText
+				if index == active && sym.CurrentSuffix != "" {
+					line += sym.CurrentSuffix
+				}
+				hint := match.option.hint
+				if match.option.Disabled {
 					hint = ""
-				} else {
-					hint = tuiFit(hint, remaining)
 				}
-			}
-			if hint != "" {
-				line += "  " + hint
-			}
-			if p.color {
-				if index == active {
-					line = "\x1b[36m" + line + "\x1b[0m"
-				} else if hint != "" {
-					line = strings.TrimSuffix(line, hint) + "\x1b[2m" + hint + "\x1b[0m"
+				if width > 0 {
+					remaining := width - tuiColumns(line) - 2
+					if remaining <= 0 {
+						hint = ""
+					} else {
+						hint = tuiFit(hint, remaining)
+					}
 				}
+				if hint != "" {
+					line += "  " + hint
+				}
+				if p.color {
+					if index == active && !match.option.Disabled {
+						line = "\x1b[36m" + line + "\x1b[0m"
+					} else if hint != "" {
+						line = strings.TrimSuffix(line, hint) + "\x1b[2m" + hint + "\x1b[0m"
+					}
+				}
+				lines = append(lines, tuiFit(line, width))
 			}
-			lines = append(lines, tuiFit(line, width))
 		}
 		if end < len(matches) {
 			lines = append(lines, tuiFit(sym.Rule+"  "+sym.ScrollDown(len(matches)-end), width))
+		}
+		if active < 0 {
+			lines = append(lines, tuiFit(sym.Rule+"  All matching options are disabled; press esc to cancel", width))
 		}
 	}
 	lines = append(lines, tuiFit(sym.Rule+"  "+tuiSelectHintFor(sym), width))
@@ -788,33 +1025,105 @@ func (p *tuiPrompt) collapse(label, value string) error {
 	return tuiRailSummaryLine(p.out, p.symbols(), label, value)
 }
 
+// tuiEscapeEnd returns the byte index just past the ANSI escape sequence that
+// starts at start, or len(s) if the sequence is unterminated.
+func tuiEscapeEnd(s string, start int) int {
+	if start >= len(s) || s[start] != 0x1b {
+		return start
+	}
+	i := start + 1
+	if i >= len(s) {
+		return len(s)
+	}
+	switch s[i] {
+	case '[':
+		i++
+		for i < len(s) {
+			b := s[i]
+			i++
+			if b >= 0x40 && b <= 0x7e {
+				return i
+			}
+		}
+		return len(s)
+	case ']':
+		i++
+		for i < len(s) {
+			if s[i] == 0x07 {
+				return i + 1
+			}
+			if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+				return i + 2
+			}
+			i++
+		}
+		return len(s)
+	default:
+		return i + 1
+	}
+}
+
 // Use a conservative width for non-ASCII glyphs to leave space on CJK terminals.
+func tuiRuneColumns(r rune) int {
+	if r > unicode.MaxASCII {
+		return 2
+	}
+	return 1
+}
+
+// tuiColumns counts visible terminal columns, ignoring ANSI escape sequences.
 func tuiColumns(s string) int {
 	columns := 0
-	for _, r := range s {
-		columns++
-		if r > unicode.MaxASCII {
-			columns++
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			i = tuiEscapeEnd(s, i)
+			continue
 		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			i++
+			columns++
+			continue
+		}
+		columns += tuiRuneColumns(r)
+		i += size
 	}
 	return columns
 }
 
+// tuiFit truncates s to at most width visible columns without counting escape
+// sequence bytes as columns. It never splits an ANSI sequence and preserves all
+// escape sequences (including SGR resets) even after the visible text is cut.
 func tuiFit(s string, width int) string {
 	if width <= 0 {
 		return s
 	}
+	var b strings.Builder
 	columns := 0
-	for i, r := range s {
-		columns++
-		if r > unicode.MaxASCII {
-			columns++
+	truncated := false
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			end := tuiEscapeEnd(s, i)
+			b.WriteString(s[i:end])
+			i = end
+			continue
 		}
-		if columns >= width {
-			return s[:i]
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			size = 1
 		}
+		if !truncated {
+			runesWidth := tuiRuneColumns(r)
+			if columns+runesWidth <= width {
+				b.WriteString(s[i : i+size])
+				columns += runesWidth
+			} else {
+				truncated = true
+			}
+		}
+		i += size
 	}
-	return s
+	return b.String()
 }
 
 // tuiSpinnerHandle renders a delayed, elapsed-time-aware spinner that replaces
@@ -858,7 +1167,10 @@ func tuiSpinnerStart(ctx context.Context, out io.Writer, animate bool, message s
 		exited:  make(chan struct{}),
 	}
 	if !animate {
-		fmt.Fprintf(out, "start: %s\n", message)
+		_ = terminalGuard.writeIfOpen(func() error {
+			_, err := fmt.Fprintf(out, "start: %s\n", message)
+			return err
+		})
 		close(h.exited)
 		return h
 	}
@@ -882,17 +1194,28 @@ func (h *tuiSpinnerHandle) animateLoop() {
 		h.mu.Unlock()
 		return
 	}
-	h.entry = terminalGuard.register(func() error {
+	entry, ok := terminalGuard.registerOpen(func() error {
 		h.writeMu.Lock()
 		defer h.writeMu.Unlock()
 		_, err := fmt.Fprint(h.out, "\r\x1b[K"+tuiShowCursor)
 		return err
 	})
+	if !ok {
+		h.mu.Unlock()
+		return
+	}
+	h.entry = entry
 	h.drew = true
 	h.mu.Unlock()
-	h.writeMu.Lock()
-	_, _ = io.WriteString(h.out, tuiHideCursor)
-	h.writeMu.Unlock()
+	_ = terminalGuard.writeIfOpen(func() error {
+		h.writeMu.Lock()
+		defer h.writeMu.Unlock()
+		_, err := io.WriteString(h.out, tuiHideCursor)
+		return err
+	})
+	if terminalGuard.isClosed() {
+		return
+	}
 	frame := 0
 	h.drawFrame(frame)
 	ticker := time.NewTicker(tuiSpinnerTick)
@@ -919,9 +1242,12 @@ func (h *tuiSpinnerHandle) drawFrame(frame int) {
 	elapsed := time.Since(h.started).Truncate(time.Second)
 	glyph := h.sym.Frame(frame)
 	text := fmt.Sprintf("%s %s %s", glyph, h.message, elapsed)
-	h.writeMu.Lock()
-	defer h.writeMu.Unlock()
-	_, _ = fmt.Fprint(h.out, "\r\x1b[K"+tuiFit(text, width))
+	_ = terminalGuard.writeIfOpen(func() error {
+		h.writeMu.Lock()
+		defer h.writeMu.Unlock()
+		_, err := fmt.Fprint(h.out, "\r\x1b[K"+tuiFit(text, width))
+		return err
+	})
 }
 
 func tuiFormatElapsed(elapsed time.Duration) string {
@@ -970,8 +1296,11 @@ func (h *tuiSpinnerHandle) Finish(err error) {
 		}
 		line := h.statusLine(err, h.animate, time.Since(h.started))
 		_ = drew
-		h.writeMu.Lock()
-		defer h.writeMu.Unlock()
-		fmt.Fprintln(h.out, line)
+		_ = terminalGuard.writeIfOpen(func() error {
+			h.writeMu.Lock()
+			defer h.writeMu.Unlock()
+			_, err := fmt.Fprintln(h.out, line)
+			return err
+		})
 	})
 }

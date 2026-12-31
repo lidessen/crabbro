@@ -8,14 +8,19 @@ import (
 )
 
 func TestRulesDeleteConfirmationAndDryRun(t *testing.T) {
-	requests := 0
+	requests, gets := 0, 0
 	s, cfg := newTestServer(map[string]http.HandlerFunc{
 		"/v1/rules/r1": func(w http.ResponseWriter, r *http.Request) {
-			requests++
-			if r.Method != http.MethodDelete {
+			switch r.Method {
+			case http.MethodGet:
+				gets++
+				writeStatus(w, map[string]any{"id": "r1", "name": "Rule 1"})
+			case http.MethodDelete:
+				requests++
+				w.WriteHeader(http.StatusNoContent)
+			default:
 				t.Errorf("method = %s", r.Method)
 			}
-			w.WriteHeader(http.StatusNoContent)
 		},
 	})
 	defer s.Close()
@@ -39,7 +44,7 @@ func TestRulesDeleteConfirmationAndDryRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if requests != 0 || !strings.Contains(out, `dry-run: would delete rule "r1"`) {
+	if requests != 0 || gets == 0 || !strings.Contains(out, `dry-run: would delete rule "r1"`) {
 		t.Fatalf("dry-run requests=%d output=%q", requests, out)
 	}
 	if err := cmdRules(cfg, []string{"delete", "-n", "r1"}); err != nil || requests != 0 {
@@ -60,8 +65,12 @@ func TestRulesDeleteConfirmationAndDryRun(t *testing.T) {
 }
 
 func TestHistoryPruneConfirmationAndDryRun(t *testing.T) {
-	requests := 0
+	requests, gets := 0, 0
 	s, cfg := newTestServer(map[string]http.HandlerFunc{
+		"/v1/history": func(w http.ResponseWriter, r *http.Request) {
+			gets++
+			writeStatus(w, map[string]any{"enabled": true})
+		},
 		"/v1/history/prune": func(w http.ResponseWriter, r *http.Request) {
 			requests++
 			if r.Method != http.MethodPost {
@@ -84,7 +93,7 @@ func TestHistoryPruneConfirmationAndDryRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if requests != 0 || !strings.Contains(out, "dry-run: would prune expired exchanges") {
+	if requests != 0 || gets == 0 || !strings.Contains(out, "dry-run: would prune expired exchanges") {
 		t.Fatalf("dry-run requests=%d output=%q", requests, out)
 	}
 
@@ -94,14 +103,19 @@ func TestHistoryPruneConfirmationAndDryRun(t *testing.T) {
 }
 
 func TestGatewayTokenRevokeConfirmationAndDryRun(t *testing.T) {
-	requests := 0
+	requests, gets := 0, 0
 	s, cfg := newTestServer(map[string]http.HandlerFunc{
 		"/v1/gateway/tokens/tok": func(w http.ResponseWriter, r *http.Request) {
-			requests++
-			if r.Method != http.MethodDelete {
+			switch r.Method {
+			case http.MethodGet:
+				gets++
+				writeStatus(w, map[string]any{"id": "tok"})
+			case http.MethodDelete:
+				requests++
+				writeStatus(w, map[string]string{"id": "tok"})
+			default:
 				t.Errorf("method = %s", r.Method)
 			}
-			writeStatus(w, map[string]string{"id": "tok"})
 		},
 	})
 	defer s.Close()
@@ -118,7 +132,7 @@ func TestGatewayTokenRevokeConfirmationAndDryRun(t *testing.T) {
 	if err := gatewayTokensCmdTo(cfg, []string{"revoke", "tok", "--dry-run"}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if requests != 0 || !strings.Contains(out.String(), `dry-run: would revoke gateway token "tok"`) {
+	if requests != 0 || gets == 0 || !strings.Contains(out.String(), `dry-run: would revoke gateway token "tok"`) {
 		t.Fatalf("dry-run requests=%d output=%q", requests, out.String())
 	}
 

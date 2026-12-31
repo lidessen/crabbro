@@ -108,25 +108,51 @@ func cmdSecrets(cfg *clientConfig, args []string) error {
 		body, _ := json.Marshal(map[string]string{"name": name, "value": val})
 		return printAPI(cfg, http.MethodPost, "/v1/secrets", bytes.NewReader(body))
 	case "delete":
-		fs := flag.NewFlagSet("secrets delete", flag.ContinueOnError)
-		opts := addDestructiveJSONFlags(fs)
-		if err := parseFlags(fs, reorderFlags(fs, args[1:])); err != nil {
-			return err
-		}
-		if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-			return usageErrorf("usage.invalid_arguments", "usage: crabbro secrets delete <name> [--yes|-y] [--dry-run|-n]")
-		}
-		name := fs.Arg(0)
-		if opts.DryRun {
-			return writeDryRunResult(cmdStdout(), opts.JSON, "delete_secret", name, fmt.Sprintf("delete secret %q", name))
-		}
-		if err := opts.requireConfirmation(fmt.Sprintf("delete secret %q", name)); err != nil {
-			return err
-		}
-		return printAPI(cfg, http.MethodDelete, "/v1/secrets/"+name, nil)
+		return cmdSecretsDeleteTo(cfg, args[1:], cmdStdout())
 	default:
 		return unknownCommandError("secrets", args[0], []string{"list", "set", "delete"})
 	}
+}
+
+func cmdSecretsDeleteTo(cfg *clientConfig, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("secrets delete", flag.ContinueOnError)
+	opts := addDestructiveJSONFlags(fs)
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro secrets delete <name> [--yes|-y] [--dry-run|-n]")
+	}
+	name := fs.Arg(0)
+	asJSON := isJSONOutput(opts.JSON)
+	if opts.DryRun {
+		if err := validateSecretTarget(rootCtx, cfg, name); err != nil {
+			return err
+		}
+		return writeDryRunResult(out, asJSON, "delete_secret", name, fmt.Sprintf("delete secret %q", name))
+	}
+	if err := opts.requireConfirmation(fmt.Sprintf("delete secret %q", name)); err != nil {
+		return err
+	}
+	if err := validateSecretTarget(rootCtx, cfg, name); err != nil {
+		return err
+	}
+	resp, err := doRequestContext(rootCtx, cfg, http.MethodDelete, "/v1/secrets/"+name, nil)
+	if err != nil {
+		return err
+	}
+	raw, readErr := readHTTPResponse(resp)
+	if readErr != nil {
+		return readErr
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("API error: %s", strings.TrimSpace(string(raw)))
+	}
+	if asJSON {
+		return writeSuccessJSON(out, "delete_secret", name, httpJSONAny(raw))
+	}
+	_, err = fmt.Fprintln(out, strings.TrimSpace(string(raw)))
+	return err
 }
 
 func readSecretValue(input io.Reader, prompt *tuiPrompt) (string, error) {

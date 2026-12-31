@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 // Global gate state populated by main's --json / --no-interactive pre-scan and
@@ -78,6 +79,26 @@ func nonInteractiveReason(consumesStdin bool) string {
 	return ""
 }
 
+// isJSONOutput unifies the global --json flag with command-local --json flags.
+func isJSONOutput(localJSON bool) bool {
+	if localJSON {
+		return true
+	}
+	cliFlagsMu.Lock()
+	defer cliFlagsMu.Unlock()
+	return cliJSONOutput
+}
+
+// isNoInteractive reports whether either the global or local gate flag is set.
+func isNoInteractive(local bool) bool {
+	if local {
+		return true
+	}
+	cliFlagsMu.Lock()
+	defer cliFlagsMu.Unlock()
+	return cliNoInteractive
+}
+
 func setCLIGateFlags(jsonOut, noInteractive bool) {
 	cliFlagsMu.Lock()
 	cliJSONOutput = jsonOut
@@ -101,10 +122,15 @@ func installEarlySignalHandler() {
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		for sig := range ch {
-			if processSignal(sig, terminalGuard.restoreAll, rootCancel) {
-				// Second signal: immediate exit, exit code still 128+signal.
-				os.Exit(128 + signalNumber(sig))
-			}
+			// Handle each signal in its own goroutine so the receive loop is
+			// never blocked by terminal restoration; a second signal is read
+			// immediately and forces exit.
+			go func(sig os.Signal) {
+				if processSignal(sig, terminalGuard.restoreAll, rootCancel) {
+					// Second signal: immediate exit, exit code still 128+signal.
+					os.Exit(128 + signalNumber(sig))
+				}
+			}(sig)
 		}
 	}()
 }
@@ -114,13 +140,31 @@ func installEarlySignalHandler() {
 func processSignal(sig os.Signal, restore func() error, cancel context.CancelFunc) bool {
 	number := signalNumber(sig)
 	previous := lastSignal.Swap(int32(number))
-	if restore != nil {
-		_ = restore()
-	}
+	// Cancel work first so command goroutines, HTTP calls, and prompt reads
+	// start unwinding before terminal restoration writes its final bytes.
 	if cancel != nil {
 		cancel()
 	}
-	return previous != 0
+	if previous != 0 {
+		return true
+	}
+	if restore != nil {
+		// Terminal restoration must never wedge the signal goroutine. Run it
+		// asynchronously and wait only a bounded grace period; second signals
+		// are handled independently by installEarlySignalHandler.
+		done := make(chan struct{})
+		go func() {
+			_ = restore()
+			close(done)
+		}()
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-done:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	return false
 }
 
 func signalNumber(sig os.Signal) int {
@@ -200,6 +244,12 @@ func confirmInteractive(ctx context.Context, title string) (bool, error) {
 	}
 	ok, err := confirmWithTTY(ctx, title)
 	if err != nil {
+		if errors.Is(err, errTUIInterrupted) || errors.Is(err, context.Canceled) {
+			return false, interruptedCLIError()
+		}
+		if errors.Is(err, errTUICanceled) {
+			return false, canceledError(title)
+		}
 		var ce *cliError
 		if errors.As(err, &ce) {
 			return false, err
@@ -227,6 +277,9 @@ func requireConfirmation(ctx context.Context, action string, yes bool) error {
 		}
 		if errors.Is(err, errTUICanceled) {
 			return canceledError(action)
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("%s canceled or timed out: %w", action, err)
 		}
 		var ce *cliError
 		if errors.As(err, &ce) {
@@ -282,13 +335,32 @@ func addDestructiveJSONFlags(fs boolFlagSet) *destructiveOptions {
 func (o *destructiveOptions) requireConfirmation(action string) error {
 	if !o.Yes {
 		switch {
-		case o.JSON:
+		case isJSONOutput(o.JSON):
 			return confirmationRequiredError(action, "--json")
-		case o.NoInteractive:
+		case isNoInteractive(o.NoInteractive):
 			return confirmationRequiredError(action, "--no-interactive")
 		}
 	}
 	return requireConfirmation(rootCtx, action, o.Yes)
+}
+
+func writeJSONEnvelope(out io.Writer, payload any) error {
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(payload)
+}
+
+// writeSuccessJSON emits the standard success envelope used by destructive
+// and mutating commands when JSON output is active.
+func writeSuccessJSON(out io.Writer, action, target string, data any) error {
+	payload := map[string]any{"ok": true, "action": action}
+	if target != "" {
+		payload["target"] = target
+	}
+	if data != nil {
+		payload["data"] = data
+	}
+	return writeJSONEnvelope(out, payload)
 }
 
 // writeDryRunResult reports a --dry-run plan in human or JSON form without
@@ -299,7 +371,7 @@ func writeDryRunResult(out io.Writer, asJSON bool, action, target, summary strin
 		if target != "" {
 			payload["target"] = target
 		}
-		return json.NewEncoder(out).Encode(payload)
+		return writeJSONEnvelope(out, payload)
 	}
 	return writeDryRun(out, summary)
 }

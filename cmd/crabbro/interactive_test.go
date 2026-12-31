@@ -6,13 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func isolateInteractiveHooks(t *testing.T) {
 	t.Helper()
+	terminalGuard.resetForTest()
+	lastSignal.Store(0)
 	prevIn, prevErr := gateStdinTTY, gateStderrTTY
 	prevOpen, prevFactory := gateTTYOpen, tuiPromptFactory
 	t.Cleanup(func() {
@@ -20,6 +25,7 @@ func isolateInteractiveHooks(t *testing.T) {
 		gateTTYOpen, tuiPromptFactory = prevOpen, prevFactory
 		setCLIGateFlags(false, false)
 		lastSignal.Store(0)
+		terminalGuard.resetForTest()
 	})
 	t.Setenv("CI", "")
 	t.Setenv("CRABBRO_NO_PROMPT", "")
@@ -316,4 +322,101 @@ func TestProcessSignalRestoresAndMapsExitCode(t *testing.T) {
 		t.Fatal("second signal must force exit")
 	}
 	_ = entry
+}
+
+func TestConfirmInteractiveCtrlCExit130(t *testing.T) {
+	isolateInteractiveHooks(t)
+	tuiTestUTF8(t)
+	gateStdinTTY = func() bool { return true }
+	gateStderrTTY = func() bool { return true }
+	gateTTYOpen = func() (*os.File, error) { return os.CreateTemp(t.TempDir(), "tty") }
+	tuiPromptFactory = func(ctx context.Context, input io.Reader, out io.Writer) *tuiPrompt {
+		return &tuiPrompt{out: io.Discard, start: func() (tuiRead, func() error, error) {
+			return tuiTestReader("\x03"), func() error { return nil }, nil
+		}}
+	}
+	ok, err := confirmInteractive(context.Background(), "Proceed?")
+	if ok || err == nil {
+		t.Fatalf("ctrl-c confirm = %t, %v", ok, err)
+	}
+	ce := asCLIError(err)
+	if ce == nil || ce.ExitCode != 130 || ce.Code != "interrupted" {
+		t.Fatalf("confirmInteractive ctrl-c mapped to %+v", ce)
+	}
+}
+
+func TestDoctorFixPropagatesConfirmInterrupt(t *testing.T) {
+	isolateInteractiveHooks(t)
+	tuiTestUTF8(t)
+	gateStdinTTY = func() bool { return true }
+	gateStderrTTY = func() bool { return true }
+	gateTTYOpen = func() (*os.File, error) { return os.CreateTemp(t.TempDir(), "tty") }
+	tuiPromptFactory = func(ctx context.Context, input io.Reader, out io.Writer) *tuiPrompt {
+		return &tuiPrompt{out: io.Discard, start: func() (tuiRead, func() error, error) {
+			return tuiTestReader("\x03"), func() error { return nil }, nil
+		}}
+	}
+	called := false
+	s, cfg := newTestServer(map[string]http.HandlerFunc{
+		"/v1/mitm/enable": func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			writeStatus(w, map[string]any{"enabled": true})
+		},
+	})
+	defer s.Close()
+	err := runDoctorFixes(cfg, doctorResult{Issues: []string{"CA certificate is installed but MITM is disabled"}})
+	ce := asCLIError(err)
+	if ce == nil || ce.ExitCode != 130 || ce.Code != "interrupted" {
+		t.Fatalf("doctor --fix error = %+v", ce)
+	}
+	if called {
+		t.Fatal("doctor fix enabled MITM after interrupted confirmation")
+	}
+}
+
+func TestProcessSignalCancelFirstAndBoundedRestore(t *testing.T) {
+	isolateInteractiveHooks(t)
+	var order []string
+	canceled := false
+	force := processSignal(syscall.SIGTERM, func() error {
+		order = append(order, "restore")
+		return nil
+	}, func() {
+		canceled = true
+		order = append(order, "cancel")
+	})
+	if force {
+		t.Fatal("first signal must not force exit")
+	}
+	if !canceled || strings.Join(order, ",") != "cancel,restore" {
+		t.Fatalf("cancel must occur before restore: canceled=%t order=%v", canceled, order)
+	}
+	if signalExitCode() != 143 {
+		t.Fatalf("SIGTERM exit code = %d, want 143", signalExitCode())
+	}
+
+	lastSignal.Store(0)
+	block := make(chan struct{})
+	defer close(block)
+	started := time.Now()
+	if force := processSignal(os.Interrupt, func() error {
+		<-block
+		return nil
+	}, nil); force {
+		t.Fatal("bounded restore must not force exit")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("blocking restore exceeded bound: %s", elapsed)
+	}
+	lastSignal.Store(0)
+	started = time.Now()
+	if force := processSignal(syscall.SIGTERM, nil, nil); force {
+		t.Fatal("first signal must return false")
+	}
+	if force := processSignal(syscall.SIGTERM, nil, nil); !force {
+		t.Fatal("second signal must return true")
+	}
+	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
+		t.Fatalf("second signal processing was slow: %s", elapsed)
+	}
 }

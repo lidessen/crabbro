@@ -236,8 +236,8 @@ func doRequestContext(ctx context.Context, cfg *clientConfig, method, path strin
 	return c.Do(ctx, method, path, body)
 }
 
-// doRequest performs an HTTP request to the control API, trying UDS first then
-// falling back to TCP.
+// doRequest performs an HTTP request to the control API using the background
+// context. Destructive operations and cancelable flows use doRequestContext.
 func doRequest(cfg *clientConfig, method, path string, body io.Reader) (*http.Response, error) {
 	return doRequestContext(context.Background(), cfg, method, path, body)
 }

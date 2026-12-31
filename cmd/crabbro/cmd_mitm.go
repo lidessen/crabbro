@@ -90,13 +90,26 @@ func confirm(prompt string) bool {
 	return err == nil && ok
 }
 
+// Test seams for OS-specific trust-store commands and elevation checks.
+var (
+	mitmGOOS             = runtime.GOOS
+	mitmEUID             = os.Geteuid
+	mitmLookPath         = exec.LookPath
+	mitmRunSystemCommand = func(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error {
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Stdout = stdout
+		cmd.Stderr = stderr
+		return cmd.Run()
+	}
+)
+
 // osInstallCertCommand returns the OS-specific command to install a root CA.
 func osInstallCertCommand(certPath string) (string, []string) {
-	switch runtime.GOOS {
+	switch mitmGOOS {
 	case "darwin":
 		return "security", []string{"add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", certPath}
 	case "linux":
-		return "sudo", []string{"sh", "-c",
+		return "sudo", []string{"-n", "sh", "-c",
 			fmt.Sprintf("cp %s /usr/local/share/ca-certificates/crabbro-root.crt && update-ca-certificates", certPath)}
 	default:
 		return "", nil
@@ -105,19 +118,51 @@ func osInstallCertCommand(certPath string) (string, []string) {
 
 // osUninstallCertCommand returns the OS-specific command to remove a root CA.
 func osUninstallCertCommand(certPath string) (string, []string) {
-	switch runtime.GOOS {
+	switch mitmGOOS {
 	case "darwin":
 		return "security", []string{"remove-trusted-cert", "-d", certPath}
 	case "linux":
-		return "sudo", []string{"sh", "-c",
+		return "sudo", []string{"-n", "sh", "-c",
 			fmt.Sprintf("rm -f %s && update-ca-certificates", certPath)}
 	default:
 		return "", nil
 	}
 }
 
+func mitmManualCommand(cmdName string, cmdArgs []string) string {
+	return strings.TrimSpace(cmdName + " " + strings.Join(cmdArgs, " "))
+}
+
+func validateMITMCACommand(cmdName string, cmdArgs []string, action, certPath string) error {
+	if cmdName == "" {
+		return fmt.Errorf("unsupported platform: %s\n\nInstall or remove the certificate manually:\n  %s", mitmGOOS, certPath)
+	}
+	if _, err := mitmLookPath(cmdName); err != nil {
+		return fmt.Errorf("%s requires %q on PATH: %w\n\nRun manually:\n  %s", action, cmdName, err, mitmManualCommand(cmdName, cmdArgs))
+	}
+	return nil
+}
+
+func requireMITMSystemAuthorization(action, cmdName string, cmdArgs []string) error {
+	if nonInteractiveReason(false) == "" || mitmEUID() == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s requires interactive OS authorization; run from an interactive terminal, run as root, or run manually:\n  %s", action, mitmManualCommand(cmdName, cmdArgs))
+}
+
+func mitmStatusOut(asJSON bool, out, errOut io.Writer) io.Writer {
+	if asJSON {
+		return errOut
+	}
+	return out
+}
+
 // cmdMITMInstallCA installs the root CA into the system trust store.
 func cmdMITMInstallCA(cfg *clientConfig, args []string) error {
+	return cmdMITMInstallCATo(cfg, args, cmdStdout(), cmdStderr())
+}
+
+func cmdMITMInstallCATo(cfg *clientConfig, args []string, out, errOut io.Writer) error {
 	fs := flag.NewFlagSet("mitm install-ca", flag.ContinueOnError)
 	opts := addDestructiveJSONFlags(fs)
 	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
@@ -128,108 +173,111 @@ func cmdMITMInstallCA(cfg *clientConfig, args []string) error {
 	}
 	certPath := defaultCertPath()
 	cmdName, cmdArgs := osInstallCertCommand(certPath)
-	if cmdName == "" {
-		return fmt.Errorf("unsupported platform: %s\n\nInstall the certificate manually:\n  %s", runtime.GOOS, certPath)
-	}
-	action := "install the root CA certificate into the system trust store"
+	actionPhrase := "install the root CA certificate into the system trust store"
+	asJSON := isJSONOutput(opts.JSON)
 	if opts.DryRun {
+		if cmdName == "" {
+			return validateMITMCACommand(cmdName, cmdArgs, "install", certPath)
+		}
+		if err := validateMITMCACommand(cmdName, cmdArgs, actionPhrase, certPath); err != nil {
+			return err
+		}
 		certPresent := true
 		if _, err := os.Stat(certPath); os.IsNotExist(err) {
 			certPresent = false
 		}
-		if opts.JSON {
-			return json.NewEncoder(cmdStdout()).Encode(map[string]any{
+		if asJSON {
+			return writeJSONEnvelope(out, map[string]any{
 				"ok": true, "dryRun": true, "action": "install_ca", "target": certPath,
 				"certPresent": certPresent, "command": append([]string{cmdName}, cmdArgs...),
 			})
 		}
 		if !certPresent {
-			fmt.Fprintf(cmdStdout(), "dry-run: would download the root CA certificate to %s\n", certPath)
+			fmt.Fprintf(out, "dry-run: would download the root CA certificate to %s\n", certPath)
 		}
-		fmt.Fprintf(cmdStdout(), "dry-run: would %s (%s)\n", action, certPath)
-		fmt.Fprintf(cmdStdout(), "dry-run: would run: %s %s\n", cmdName, strings.Join(cmdArgs, " "))
+		fmt.Fprintf(out, "dry-run: would %s (%s)\n", actionPhrase, certPath)
+		fmt.Fprintf(out, "dry-run: would run: %s %s\n", cmdName, strings.Join(cmdArgs, " "))
 		return nil
 	}
-	if err := opts.requireConfirmation(action); err != nil {
+	if err := opts.requireConfirmation(actionPhrase); err != nil {
 		return err
 	}
-	manualHint := fmt.Sprintf("Install manually: %s %s", cmdName, strings.Join(cmdArgs, " "))
+	if cmdName == "" {
+		return validateMITMCACommand(cmdName, cmdArgs, "install", certPath)
+	}
+	if err := validateMITMCACommand(cmdName, cmdArgs, actionPhrase, certPath); err != nil {
+		return err
+	}
+	if err := requireMITMSystemAuthorization(actionPhrase, cmdName, cmdArgs); err != nil {
+		return err
+	}
+	statusOut := mitmStatusOut(asJSON, out, errOut)
 
 	// Check if the cert file exists locally. If not, try to download from daemon.
 	if _, err := os.Stat(certPath); os.IsNotExist(err) {
-		fmt.Fprintf(cmdStderr(), "CA certificate not found at %s\n", certPath)
-		fmt.Fprintln(cmdStderr(), "Attempting to download from daemon...")
+		fmt.Fprintf(statusOut, "CA certificate not found at %s\n", certPath)
+		fmt.Fprintln(statusOut, "Attempting to download from daemon...")
 
-		// Ensure cert directory exists.
 		if err := os.MkdirAll(caCertDir(), 0755); err != nil {
 			return fmt.Errorf("creating cert directory: %w", err)
 		}
-
-		// Download cert from daemon.
-		resp, err := doRequest(cfg, http.MethodGet, "/v1/mitm/cert", nil)
+		resp, err := doRequestContext(rootCtx, cfg, http.MethodGet, "/v1/mitm/cert", nil)
 		if err != nil {
 			return fmt.Errorf("cannot reach daemon to download certificate: %w\n\nStart the daemon with --mitm first, or place the certificate at %s", err, certPath)
 		}
-		defer resp.Body.Close()
-
 		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
 			return fmt.Errorf("daemon returned %d: cannot download certificate\n\nStart the daemon with --mitm first, or place the certificate at %s", resp.StatusCode, certPath)
 		}
-
 		certPEM, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
 		if err != nil {
 			return fmt.Errorf("reading certificate: %w", err)
 		}
 		if err := os.WriteFile(certPath, certPEM, 0644); err != nil {
 			return fmt.Errorf("writing certificate to %s: %w", certPath, err)
 		}
-		fmt.Fprintf(cmdStderr(), "Certificate saved to %s\n", certPath)
+		fmt.Fprintf(statusOut, "Certificate saved to %s\n", certPath)
 	} else if err != nil {
 		return fmt.Errorf("checking certificate at %s: %w", certPath, err)
 	} else {
-		fmt.Fprintf(cmdStderr(), "Certificate found at %s\n", certPath)
+		fmt.Fprintf(statusOut, "Certificate found at %s\n", certPath)
 	}
 
-	fmt.Fprintln(cmdStderr())
-	fmt.Fprintln(cmdStderr(), "The following command will modify your system trust store:")
-	fmt.Fprintf(cmdStderr(), "  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
-	fmt.Fprintln(cmdStderr())
-	fmt.Fprintln(cmdStderr(), "WARNING: Installing a custom root CA authorizes the crabbro proxy to")
-	fmt.Fprintln(cmdStderr(), "decrypt HTTPS traffic. Only proceed if you understand the security")
-	fmt.Fprintln(cmdStderr(), "implications.")
+	fmt.Fprintln(statusOut)
+	fmt.Fprintln(statusOut, "The following command will modify your system trust store:")
+	fmt.Fprintf(statusOut, "  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
+	fmt.Fprintln(statusOut)
+	fmt.Fprintln(statusOut, "WARNING: Installing a custom root CA authorizes the crabbro proxy to")
+	fmt.Fprintln(statusOut, "decrypt HTTPS traffic. Only proceed if you understand the security")
+	fmt.Fprintln(statusOut, "implications.")
 
-	cmd := exec.Command(cmdName, cmdArgs...)
-	if cfg.machineOutput() {
-		cmd.Stdout = cmdStderr()
-	} else {
-		cmd.Stdout = cmdStdout()
-	}
-	cmd.Stderr = cmdStderr()
-	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(cmdStderr(), "Installation command failed: %v\n", err)
-		fmt.Fprintf(cmdStderr(), "\nTo install manually, run:\n  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
-		return &cliError{Code: "mitm.install_failed", Message: fmt.Sprintf("root CA installation failed: %v", err), Hint: manualHint, ExitCode: exitRuntime, Err: err}
+	commandOut := statusOut
+	if err := mitmRunSystemCommand(rootCtx, cmdName, cmdArgs, commandOut, errOut); err != nil {
+		return fmt.Errorf("install root CA command failed: %w\n\nTo install manually, run:\n  %s", err, mitmManualCommand(cmdName, cmdArgs))
 	}
 
-	if cfg.isJSON(false) {
-		fmt.Fprintf(cmdStdout(), "{\"installed\":true,\"certPath\":%q}\n", certPath)
-	} else {
-		fmt.Fprintln(cmdStdout(), "Root CA certificate installed successfully.")
-	}
-
-	// Notify daemon best-effort.
-	resp, err := doRequest(cfg, http.MethodPost, "/v1/mitm/cert-installed", strings.NewReader(`{"installed":true}`))
+	notified := false
+	resp, err := doRequestContext(rootCtx, cfg, http.MethodPost, "/v1/mitm/cert-installed", strings.NewReader(`{"installed":true}`))
 	if err != nil {
-		fmt.Fprintf(cmdStderr(), "Warning: could not notify daemon: %v\n", err)
-		return nil
+		fmt.Fprintf(errOut, "Warning: could not notify daemon: %v\n", err)
+	} else {
+		resp.Body.Close()
+		notified = true
 	}
-	resp.Body.Close()
-
+	if asJSON {
+		return writeSuccessJSON(out, "install_ca", certPath, map[string]any{"installed": true, "notified": notified})
+	}
+	fmt.Fprintln(out, "Root CA certificate installed successfully.")
 	return nil
 }
 
 // cmdMITMUninstallCA removes the root CA from the system trust store.
 func cmdMITMUninstallCA(cfg *clientConfig, args []string) error {
+	return cmdMITMUninstallCATo(cfg, args, cmdStdout(), cmdStderr())
+}
+
+func cmdMITMUninstallCATo(cfg *clientConfig, args []string, out, errOut io.Writer) error {
 	fs := flag.NewFlagSet("mitm uninstall-ca", flag.ContinueOnError)
 	opts := addDestructiveJSONFlags(fs)
 	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
@@ -240,73 +288,75 @@ func cmdMITMUninstallCA(cfg *clientConfig, args []string) error {
 	}
 	certPath := defaultCertPath()
 	cmdName, cmdArgs := osUninstallCertCommand(certPath)
-	if cmdName == "" {
-		return fmt.Errorf("unsupported platform: %s\n\nRemove the certificate manually:\n  %s", runtime.GOOS, certPath)
-	}
-	action := "remove the root CA certificate from the system trust store"
+	actionPhrase := "remove the root CA certificate from the system trust store"
+	asJSON := isJSONOutput(opts.JSON)
 	if opts.DryRun {
+		if cmdName == "" {
+			return validateMITMCACommand(cmdName, cmdArgs, "remove", certPath)
+		}
+		if err := validateMITMCACommand(cmdName, cmdArgs, actionPhrase, certPath); err != nil {
+			return err
+		}
 		certPresent := true
 		if _, err := os.Stat(certPath); os.IsNotExist(err) {
 			certPresent = false
 		}
-		if opts.JSON {
-			return json.NewEncoder(cmdStdout()).Encode(map[string]any{
+		if asJSON {
+			return writeJSONEnvelope(out, map[string]any{
 				"ok": true, "dryRun": true, "action": "uninstall_ca", "target": certPath,
 				"certPresent": certPresent, "command": append([]string{cmdName}, cmdArgs...),
 			})
 		}
 		if !certPresent {
-			fmt.Fprintf(cmdStdout(), "dry-run: note: CA certificate is not present at %s\n", certPath)
+			fmt.Fprintf(out, "dry-run: note: CA certificate is not present at %s\n", certPath)
 		}
-		fmt.Fprintf(cmdStdout(), "dry-run: would %s (%s)\n", action, certPath)
-		fmt.Fprintf(cmdStdout(), "dry-run: would run: %s %s\n", cmdName, strings.Join(cmdArgs, " "))
+		fmt.Fprintf(out, "dry-run: would %s (%s)\n", actionPhrase, certPath)
+		fmt.Fprintf(out, "dry-run: would run: %s %s\n", cmdName, strings.Join(cmdArgs, " "))
 		return nil
 	}
-	manualHint := fmt.Sprintf("Uninstall manually: %s %s", cmdName, strings.Join(cmdArgs, " "))
-
-	// Check if the cert file exists.
-	if _, err := os.Stat(certPath); os.IsNotExist(err) {
-		fmt.Fprintf(cmdStderr(), "CA certificate not found at %s. Attempting uninstall anyway.\n", certPath)
-	}
-
-	fmt.Fprintln(cmdStderr())
-	fmt.Fprintln(cmdStderr(), "The following command will modify your system trust store:")
-	fmt.Fprintf(cmdStderr(), "  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
-	fmt.Fprintln(cmdStderr())
-	fmt.Fprintln(cmdStderr(), "WARNING: The crabbro proxy will no longer be able to decrypt HTTPS")
-	fmt.Fprintln(cmdStderr(), "traffic without browser certificate warnings.")
-
-	if err := opts.requireConfirmation(action); err != nil {
+	if err := opts.requireConfirmation(actionPhrase); err != nil {
 		return err
 	}
-
-	cmd := exec.Command(cmdName, cmdArgs...)
-	if cfg.machineOutput() {
-		cmd.Stdout = cmdStderr()
-	} else {
-		cmd.Stdout = cmdStdout()
+	if cmdName == "" {
+		return validateMITMCACommand(cmdName, cmdArgs, "remove", certPath)
 	}
-	cmd.Stderr = cmdStderr()
-	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(cmdStderr(), "Uninstall command failed: %v\n", err)
-		fmt.Fprintf(cmdStderr(), "\nTo uninstall manually, run:\n  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
-		return &cliError{Code: "mitm.uninstall_failed", Message: fmt.Sprintf("root CA uninstallation failed: %v", err), Hint: manualHint, ExitCode: exitRuntime, Err: err}
+	if err := validateMITMCACommand(cmdName, cmdArgs, actionPhrase, certPath); err != nil {
+		return err
 	}
-
-	if cfg.isJSON(false) {
-		fmt.Fprintf(cmdStdout(), "{\"installed\":false,\"certPath\":%q}\n", certPath)
-	} else {
-		fmt.Fprintln(cmdStdout(), "Root CA certificate uninstalled successfully.")
+	if err := requireMITMSystemAuthorization(actionPhrase, cmdName, cmdArgs); err != nil {
+		return err
+	}
+	statusOut := mitmStatusOut(asJSON, out, errOut)
+	if _, err := os.Stat(certPath); os.IsNotExist(err) {
+		fmt.Fprintf(statusOut, "CA certificate not found at %s. Attempting uninstall anyway.\n", certPath)
+	} else if err != nil {
+		return fmt.Errorf("checking certificate at %s: %w", certPath, err)
 	}
 
-	// Notify daemon best-effort.
-	resp, err := doRequest(cfg, http.MethodPost, "/v1/mitm/cert-installed", strings.NewReader(`{"installed":false}`))
+	fmt.Fprintln(statusOut)
+	fmt.Fprintln(statusOut, "The following command will modify your system trust store:")
+	fmt.Fprintf(statusOut, "  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
+	fmt.Fprintln(statusOut)
+	fmt.Fprintln(statusOut, "WARNING: The crabbro proxy will no longer be able to decrypt HTTPS")
+	fmt.Fprintln(statusOut, "traffic without browser certificate warnings.")
+
+	commandOut := statusOut
+	if err := mitmRunSystemCommand(rootCtx, cmdName, cmdArgs, commandOut, errOut); err != nil {
+		return fmt.Errorf("uninstall root CA command failed: %w\n\nTo uninstall manually, run:\n  %s", err, mitmManualCommand(cmdName, cmdArgs))
+	}
+
+	notified := false
+	resp, err := doRequestContext(rootCtx, cfg, http.MethodPost, "/v1/mitm/cert-installed", strings.NewReader(`{"installed":false}`))
 	if err != nil {
-		fmt.Fprintf(cmdStderr(), "Warning: could not notify daemon: %v\n", err)
-		return nil
+		fmt.Fprintf(errOut, "Warning: could not notify daemon: %v\n", err)
+	} else {
+		resp.Body.Close()
+		notified = true
 	}
-	resp.Body.Close()
-
+	if asJSON {
+		return writeSuccessJSON(out, "uninstall_ca", certPath, map[string]any{"installed": false, "notified": notified})
+	}
+	fmt.Fprintln(out, "Root CA certificate uninstalled successfully.")
 	return nil
 }
 

@@ -32,10 +32,10 @@ Commands:
   plugin inspect <id> [--format native|opencode] [--pretty]
   plugin enable <id> [--format native|opencode] [--pretty]
   plugin disable <id> [--format native|opencode] [--pretty]
-  plugin uninstall <id> [--format native|opencode] [--pretty] [--yes|-y] [--dry-run|-n]
+  plugin uninstall <id> [--format native|opencode] [--pretty] [--yes|-y] [--dry-run|-n] [--json]
   plugin tools <id>
   plugin invoke <plugin> <instance> <tool> --arguments <json>
-  plugin instance <add|list|enable|disable|remove> ...
+  plugin instance <add|list|enable|disable|remove> ... [--yes|-y] [--dry-run|-n]
   plugin host`
 
 func cmdPluginToIO(cfg *clientConfig, args []string, out, errOut io.Writer) error {
@@ -65,7 +65,7 @@ func cmdPluginToIO(cfg *clientConfig, args []string, out, errOut io.Writer) erro
 	case "invoke":
 		return cmdPluginInvoke(cfg, args[1:])
 	case "instance":
-		return cmdPluginInstance(cfg, args[1:])
+		return cmdPluginInstanceTo(cfg, args[1:], out)
 	case "host":
 		if err := parseNoArgs("plugin host", "crabbro plugin host", args[1:]); err != nil {
 			return err
@@ -424,8 +424,8 @@ func pluginInstallUnified(cfg *clientConfig, args []string, out, errOut io.Write
 	return err
 }
 
-func pluginRequestRaw(cfg *clientConfig, method, path string, body io.Reader) ([]byte, error) {
-	resp, err := doRequest(cfg, method, path, body)
+func pluginRequestRawContext(ctx context.Context, cfg *clientConfig, method, path string, body io.Reader) ([]byte, error) {
+	resp, err := doRequestContext(ctx, cfg, method, path, body)
 	if err != nil {
 		return nil, err
 	}
@@ -442,6 +442,10 @@ func pluginRequestRaw(cfg *clientConfig, method, path string, body io.Reader) ([
 		return nil, errors.New(message)
 	}
 	return raw, nil
+}
+
+func pluginRequestRaw(cfg *clientConfig, method, path string, body io.Reader) ([]byte, error) {
+	return pluginRequestRawContext(context.Background(), cfg, method, path, body)
 }
 
 func writeIndentedRawJSON(out io.Writer, raw []byte) error {
@@ -510,7 +514,7 @@ func pluginSetEnabledUnified(cfg *clientConfig, action string, args []string, ou
 }
 
 func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) error {
-	const usage = "usage: crabbro plugin uninstall <id> [--format native|opencode] [--pretty] [--yes|-y] [--dry-run|-n]"
+	const usage = "usage: crabbro plugin uninstall <id> [--format native|opencode] [--pretty] [--yes|-y] [--dry-run|-n] [--json] [--json]"
 	fs := flag.NewFlagSet("plugin uninstall", flag.ContinueOnError)
 	formatFlag := fs.String("format", "", "Plugin format: native or opencode")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
@@ -528,12 +532,24 @@ func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) err
 		}
 	}
 	id := strings.TrimSpace(fs.Arg(0))
-	if opts.DryRun {
-		return writeDryRunResult(out, opts.JSON, "uninstall_plugin", id, fmt.Sprintf("uninstall plugin %q", id))
-	}
+	asJSON := isJSONOutput(opts.JSON)
+	// Resolve the real target before any dry-run/reporting so a dry run fails
+	// on unknown or ambiguous ids exactly like the real mutation would.
 	iface, resolvedID, err := resolvePluginMutationTarget(cfg, id, *formatFlag, "uninstall")
 	if err != nil {
 		return err
+	}
+	if opts.DryRun {
+		if iface == api.PluginInterfaceOpenCode {
+			c, err := cfg.apiClient()
+			if err != nil {
+				return err
+			}
+			if _, err := c.GetOpenCodeProvider(rootCtx, resolvedID); err != nil {
+				return err
+			}
+		}
+		return writeDryRunResult(out, asJSON, "uninstall_plugin", resolvedID, fmt.Sprintf("uninstall plugin %q", resolvedID))
 	}
 	if err := opts.requireConfirmation(fmt.Sprintf("uninstall plugin %q", resolvedID)); err != nil {
 		return err
@@ -543,8 +559,14 @@ func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) err
 		if err != nil {
 			return err
 		}
-		if err := c.UninstallOpenCodeProvider(context.Background(), resolvedID); err != nil {
+		if _, err := c.GetOpenCodeProvider(rootCtx, resolvedID); err != nil {
 			return err
+		}
+		if err := c.UninstallOpenCodeProvider(rootCtx, resolvedID); err != nil {
+			return err
+		}
+		if asJSON {
+			return writeSuccessJSON(out, "uninstall_plugin", resolvedID, map[string]any{"removed": resolvedID})
 		}
 		if usePretty {
 			_, err := fmt.Fprintf(out, "removed=%s\n", resolvedID)
@@ -552,9 +574,12 @@ func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) err
 		}
 		return json.NewEncoder(out).Encode(map[string]any{"removed": resolvedID})
 	}
-	raw, err := pluginRequestRaw(cfg, http.MethodDelete, "/v1/plugins/"+url.PathEscape(resolvedID), nil)
+	raw, err := pluginRequestRawContext(rootCtx, cfg, http.MethodDelete, "/v1/plugins/"+url.PathEscape(resolvedID), nil)
 	if err != nil {
 		return err
+	}
+	if asJSON {
+		return writeSuccessJSON(out, "uninstall_plugin", resolvedID, httpJSONAny(raw))
 	}
 	if usePretty {
 		_, err = fmt.Fprintf(out, "removed=%s\n", resolvedID)
@@ -584,7 +609,7 @@ func resolvePluginMutationTarget(cfg *clientConfig, id, formatRaw, action string
 	if err != nil {
 		return "", "", err
 	}
-	resp, err := c.ListUnifiedPlugins(context.Background(), "")
+	resp, err := c.ListUnifiedPlugins(rootCtx, "")
 	if err != nil {
 		return "", "", err
 	}
@@ -618,6 +643,10 @@ func cmdPluginInvoke(cfg *clientConfig, args []string) error {
 }
 
 func cmdPluginInstance(cfg *clientConfig, args []string) error {
+	return cmdPluginInstanceTo(cfg, args, cmdStdout())
+}
+
+func cmdPluginInstanceTo(cfg *clientConfig, args []string, out io.Writer) error {
 	if len(args) < 1 {
 		return usageErrorf("usage.missing_argument", "usage: crabbro plugin instance <add|list|enable|disable|remove>")
 	}
@@ -627,7 +656,7 @@ func cmdPluginInstance(cfg *clientConfig, args []string) error {
 		if err != nil {
 			return err
 		}
-		return printAPI(cfg, http.MethodGet, "/v1/plugins/"+pos[0]+"/instances", nil)
+		return printAPITo(rootCtx, cfg, http.MethodGet, "/v1/plugins/"+pos[0]+"/instances", nil, out)
 	case "add":
 		fs := flag.NewFlagSet("plugin instance add", flag.ContinueOnError)
 		configPath := fs.String("config", "", "JSON config file")
@@ -648,19 +677,54 @@ func cmdPluginInstance(cfg *clientConfig, args []string) error {
 			}
 		}
 		body, _ := json.Marshal(map[string]any{"name": fs.Arg(1), "config": cfgObj})
-		return printAPI(cfg, http.MethodPost, "/v1/plugins/"+fs.Arg(0)+"/instances", bytes.NewReader(body))
+		return printAPITo(rootCtx, cfg, http.MethodPost, "/v1/plugins/"+fs.Arg(0)+"/instances", bytes.NewReader(body), out)
 	case "enable", "disable":
 		pos, err := parsePositionals("plugin instance "+args[0], "crabbro plugin instance "+args[0]+" <plugin> <instance>", args[1:], 2)
 		if err != nil {
 			return err
 		}
-		return printAPI(cfg, http.MethodPost, "/v1/plugins/"+pos[0]+"/instances/"+pos[1]+"/"+args[0], nil)
+		return printAPITo(rootCtx, cfg, http.MethodPost, "/v1/plugins/"+pos[0]+"/instances/"+pos[1]+"/"+args[0], nil, out)
 	case "remove":
-		pos, err := parsePositionals("plugin instance remove", "crabbro plugin instance remove <plugin> <instance>", args[1:], 2)
+		fs := flag.NewFlagSet("plugin instance remove", flag.ContinueOnError)
+		opts := addDestructiveJSONFlags(fs)
+		if err := parseFlags(fs, reorderFlags(fs, args[1:])); err != nil {
+			return err
+		}
+		if fs.NArg() != 2 || strings.TrimSpace(fs.Arg(0)) == "" || strings.TrimSpace(fs.Arg(1)) == "" {
+			return usageErrorf("usage.invalid_arguments", "usage: crabbro plugin instance remove <plugin> <instance> [--yes|-y] [--dry-run|-n] [--json]")
+		}
+		pluginID, instance := fs.Arg(0), fs.Arg(1)
+		asJSON := isJSONOutput(opts.JSON)
+		target := pluginID + "/" + instance
+		action := fmt.Sprintf("remove instance %q from plugin %q", instance, pluginID)
+		if opts.DryRun {
+			if err := validatePluginInstanceTarget(rootCtx, cfg, pluginID, instance); err != nil {
+				return err
+			}
+			return writeDryRunResult(out, asJSON, "remove_plugin_instance", target, action)
+		}
+		if err := opts.requireConfirmation(action); err != nil {
+			return err
+		}
+		if err := validatePluginInstanceTarget(rootCtx, cfg, pluginID, instance); err != nil {
+			return err
+		}
+		resp, err := doRequestContext(rootCtx, cfg, http.MethodDelete, "/v1/plugins/"+url.PathEscape(pluginID)+"/instances/"+url.PathEscape(instance), nil)
 		if err != nil {
 			return err
 		}
-		return printAPI(cfg, http.MethodDelete, "/v1/plugins/"+pos[0]+"/instances/"+pos[1], nil)
+		raw, readErr := readHTTPResponse(resp)
+		if readErr != nil {
+			return readErr
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("API error: %s", strings.TrimSpace(string(raw)))
+		}
+		if asJSON {
+			return writeSuccessJSON(out, "remove_plugin_instance", target, httpJSONAny(raw))
+		}
+		_, err = fmt.Fprintln(out, strings.TrimSpace(string(raw)))
+		return err
 	default:
 		return unknownCommandError("instance", args[0], []string{"add", "list", "enable", "disable", "remove"})
 	}

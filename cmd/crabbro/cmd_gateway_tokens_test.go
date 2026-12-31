@@ -80,6 +80,8 @@ func TestGatewayTokenCLICommands(t *testing.T) {
 				Prefix:  "cb_gw_12345678",
 				Enabled: lastToggle.Enabled,
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/gateway/tokens/phone":
+			_ = json.NewEncoder(w).Encode(shared.GatewayTokenSummary{ID: "phone", Prefix: "cb_gw_12345678", Enabled: true})
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/gateway/tokens/phone":
 			_ = json.NewEncoder(w).Encode(map[string]any{"deleted": true, "id": "phone"})
 		default:

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -322,6 +323,9 @@ func TestGatewayAuthLoginRoundTrip(t *testing.T) {
 			}
 			if test.wantErr != "" && (err == nil || err.Error() != test.wantErr) {
 				t.Fatalf("expected %q, got %v", test.wantErr, err)
+			}
+			if test.cancelLogin && !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled login must preserve context.Canceled, got %v", err)
 			}
 			if err != nil && strings.Contains(err.Error(), code) {
 				t.Fatal("error leaked code")

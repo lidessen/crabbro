@@ -899,8 +899,8 @@ func gatewayGetJSON(cfg *clientConfig, args []string, path string, render func([
 	return nil
 }
 
-func gatewayFetch(cfg *clientConfig, method, path string, body io.Reader) ([]byte, error) {
-	resp, err := doRequest(cfg, method, path, body)
+func gatewayFetchContext(ctx context.Context, cfg *clientConfig, method, path string, body io.Reader) ([]byte, error) {
+	resp, err := doRequestContext(ctx, cfg, method, path, body)
 	if err != nil {
 		return nil, err
 	}
@@ -910,6 +910,10 @@ func gatewayFetch(cfg *clientConfig, method, path string, body io.Reader) ([]byt
 		return nil, fmt.Errorf("%s", strings.TrimSpace(string(raw)))
 	}
 	return raw, nil
+}
+
+func gatewayFetch(cfg *clientConfig, method, path string, body io.Reader) ([]byte, error) {
+	return gatewayFetchContext(context.Background(), cfg, method, path, body)
 }
 
 func gatewayTokensPerSec(rate float64) string {

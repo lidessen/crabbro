@@ -63,7 +63,7 @@ func TestDaemonServiceCommands(t *testing.T) {
 	if err := cmdDaemon(nil, []string{"service-status", "--label", "test.service", "--plist-path", path, "--json"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmdDaemon(nil, []string{"uninstall-service", "--label", "test.service", "--plist-path", path, "--no-unload"}); err != nil {
+	if err := cmdDaemon(nil, []string{"uninstall-service", "--label", "test.service", "--plist-path", path, "--no-unload", "--yes"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

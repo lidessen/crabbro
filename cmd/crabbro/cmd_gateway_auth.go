@@ -32,7 +32,7 @@ var gatewayAuthRequest = doRequest
 var gatewayAuthOpenBrowser = openGatewayAuthBrowser
 
 const gatewayAuthUsage = "usage: crabbro gateway auth <providers|login|status|logout>"
-const gatewayAuthLoginUsage = "login [provider-or-plan] [--method <oauth|api-key>] [--plan <plan-id>] [--stdin] [--no-browser] [--pretty] [--yes]"
+const gatewayAuthLoginUsage = "login [provider-or-plan] [--method <oauth|api-key>] [--plan <plan-id>] [--stdin] [--no-browser] [--pretty] [--yes|-y]"
 const gatewayAuthLoginFullUsage = "usage: crabbro gateway auth " + gatewayAuthLoginUsage
 const gatewayAuthSessionSaved = "Gateway authentication session saved."
 
@@ -56,6 +56,7 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		stdin := fs.Bool("stdin", false, "Read API key from standard input")
 		pretty := fs.Bool("pretty", false, "Human-readable output")
 		yes := fs.Bool("yes", false, "Confirm access disclosure without prompting")
+		fs.BoolVar(yes, "y", false, "Confirm access disclosure without prompting (shorthand)")
 		// The public syntax permits flags on either side of the plan ID.
 		if err := parseFlags(fs, reorderFlags(fs, args[1:])); err != nil {
 			if errors.Is(err, errHelpRequested) {
@@ -462,6 +463,22 @@ func openGatewayAuthBrowser(ctx context.Context, authURL string) error {
 	return nil
 }
 
+// gatewayAuthCanceledError preserves the exact user-facing message while
+// wrapping the context cause so callers can distinguish cancellation from
+// timeout with errors.Is.
+type gatewayAuthCanceledError struct{ cause error }
+
+func (e gatewayAuthCanceledError) Error() string {
+	return "gateway authentication canceled or timed out"
+}
+
+func (e gatewayAuthCanceledError) Unwrap() error {
+	if e.cause == nil {
+		return context.Canceled
+	}
+	return e.cause
+}
+
 func gatewayAuthLogin(ctx context.Context, client siwc.Client, store siwc.Store, refs gatewaySIWCStatusEntry, out io.Writer, animate, launch bool, openBrowser func(context.Context, string) error, listen func(string, string) (net.Listener, error)) (err error) {
 	hostID, err := store.HostID(refs.HostIDRef)
 	if err != nil {
@@ -517,7 +534,11 @@ func gatewayAuthLogin(ctx context.Context, client siwc.Client, store siwc.Store,
 	}()
 	select {
 	case <-ctx.Done():
-		return errors.New("gateway authentication canceled or timed out")
+		cause := ctx.Err()
+		if errors.Is(cause, context.Canceled) {
+			cause = context.Canceled
+		}
+		return gatewayAuthCanceledError{cause: cause}
 	case <-serveErr:
 		return errors.New("authentication callback listener stopped")
 	case result := <-callbacks:
@@ -599,22 +620,6 @@ func openCodeServiceUnavailable(err error) bool {
 		errors.Is(err, syscall.ENETUNREACH) ||
 		errors.Is(err, os.ErrNotExist) ||
 		errors.Is(err, net.ErrClosed)
-}
-
-var gatewayAuthConfirmInteractive = gatewayAuthInteractiveConfirmation
-
-// gatewayAuthInteractiveConfirmation reports whether stdin is safe to prompt
-// for a blocking confirmation. Tests and non-TTY pipes never prompt.
-func gatewayAuthInteractiveConfirmation(input io.Reader) bool {
-	if !gatewayAuthIsTerminal(input) {
-		return false
-	}
-	file, ok := input.(*os.File)
-	if !ok || file == nil {
-		return false
-	}
-	info, err := file.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // sanitizeOpenCodePlanID mirrors cmd/crabbrod/opencode.go's sanitizePlanID so
@@ -727,24 +732,26 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 	if planLabel == "" {
 		planLabel = "(auto)"
 	}
-	if err := writeOpenCodeAccessDisclosure(out, fmt.Sprintf("Access disclosure before authorizing %s for plan %s:", displayName, planLabel)); err != nil {
-		return true, err
+	disclosure := func() error {
+		return writeOpenCodeAccessDisclosure(out, fmt.Sprintf("Access disclosure before authorizing %s for plan %s:", displayName, planLabel))
 	}
-	if firstAuthorization && !assumeYes && gatewayAuthConfirmInteractive(input) {
-		if _, err := fmt.Fprint(tuiPromptWriter(out), "Continue with authorization? [y/N] "); err != nil {
+	if firstAuthorization && !assumeYes {
+		action := fmt.Sprintf("authorize %s for plan %s", displayName, planLabel)
+		// Fail closed before emitting any stdout prose when the unified gate
+		// rejects an unconfirmed non-interactive invocation (for example
+		// --json, redirected stdin, or CI). Interactive callers still see the
+		// full disclosure before the /dev/tty confirmation control.
+		if reason := nonInteractiveReason(false); reason != "" {
+			return true, confirmationRequiredError(action, reason)
+		}
+		if err := disclosure(); err != nil {
 			return true, err
 		}
-		line, canceled, readErr := readGatewayAuthLineContext(ctx, input, 16)
-		if canceled {
-			return true, errors.New("OpenCode authorization canceled or timed out")
+		if err := requireConfirmation(ctx, action, false); err != nil {
+			return true, err
 		}
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return true, errors.New("read authorization confirmation failed")
-		}
-		answer := strings.ToLower(strings.TrimSpace(string(line)))
-		if answer != "y" && answer != "yes" {
-			return true, errors.New("OpenCode authorization canceled before confirmation")
-		}
+	} else if err := disclosure(); err != nil {
+		return true, err
 	}
 	startResp, err := api.StartOpenCodeAuth(ctx, providerKey, wireapi.OpenCodeAuthStartRequest{
 		PlanID:      planID,
@@ -798,7 +805,10 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 		}
 		line, canceled, readErr := readGatewayAuthLineContext(ctx, input, 65536)
 		if canceled {
-			return true, errors.New("OpenCode authentication canceled or timed out")
+			if ctx.Err() != nil {
+				return true, fmt.Errorf("OpenCode authentication canceled or timed out: %w", ctx.Err())
+			}
+			return true, fmt.Errorf("OpenCode authentication canceled or timed out: %w", context.Canceled)
 		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return true, fmt.Errorf("read OpenCode authorization code: %w", readErr)
@@ -811,7 +821,7 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 	completeResp, err := api.CompleteOpenCodeAuth(ctx, providerKey, completeReq)
 	if err != nil {
 		if ctx.Err() != nil {
-			return true, errors.New("OpenCode authentication canceled or timed out")
+			return true, fmt.Errorf("OpenCode authentication canceled or timed out: %w", ctx.Err())
 		}
 		return true, fmt.Errorf("complete OpenCode authentication: %w", err)
 	}
@@ -834,34 +844,33 @@ func writeOpenCodeAuthSummary(out io.Writer, ocp wireapi.OpenCodeProviderJSON, p
 	if providerOut == "" {
 		providerOut = providerKey
 	}
-	header := "OpenCode authentication saved."
-	if pretty {
-		header = "│  " + header
-	}
-	if _, err := fmt.Fprintln(out, header); err != nil {
+	// Use the shared Rail skeleton so auth summaries match every other
+	// interactive flow (header, ruled fields, settled footer).
+	rail := newTUIRailWriter(out)
+	if err := rail.header("OpenCode authentication saved."); err != nil {
 		return err
 	}
 	if planOut != "" {
-		if _, err := fmt.Fprintf(out, "  Plan: %s\n", planOut); err != nil {
+		if err := rail.line("Plan: " + planOut); err != nil {
 			return err
 		}
 	}
-	if _, err := fmt.Fprintf(out, "  Provider: %s\n", providerOut); err != nil {
+	if err := rail.line("Provider: " + providerOut); err != nil {
 		return err
 	}
 	if resp.AccountID != "" {
-		if _, err := fmt.Fprintf(out, "  Account: %s\n", resp.AccountID); err != nil {
+		if err := rail.line("Account: " + resp.AccountID); err != nil {
 			return err
 		}
 	}
 	if len(resp.EligibleModels) == 0 {
-		if _, err := fmt.Fprintln(out, "  Eligible models: none"); err != nil {
+		if err := rail.line("Eligible models: none"); err != nil {
 			return err
 		}
-	} else if _, err := fmt.Fprintf(out, "  Eligible models: %s\n", strings.Join(resp.EligibleModels, ", ")); err != nil {
+	} else if err := rail.line("Eligible models: " + strings.Join(resp.EligibleModels, ", ")); err != nil {
 		return err
 	}
-	return nil
+	return rail.footer(tuiStatusSuccess, "Authentication saved.")
 }
 
 type gatewayOpenCodeStatusEntry struct {

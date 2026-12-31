@@ -141,6 +141,10 @@ func cmdHistory(cfg *clientConfig, args []string) error {
 }
 
 func cmdHistoryPrune(cfg *clientConfig, args []string) error {
+	return cmdHistoryPruneTo(cfg, args, cmdStdout())
+}
+
+func cmdHistoryPruneTo(cfg *clientConfig, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("history prune", flag.ContinueOnError)
 	opts := addDestructiveJSONFlags(fs)
 	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
@@ -149,13 +153,35 @@ func cmdHistoryPrune(cfg *clientConfig, args []string) error {
 	if fs.NArg() != 0 {
 		return usageErrorf("usage.invalid_arguments", "usage: crabbro history prune [--yes|-y] [--dry-run|-n]")
 	}
+	asJSON := isJSONOutput(opts.JSON)
 	if opts.DryRun {
-		return writeDryRunResult(cmdStdout(), opts.JSON, "prune_history", "", "prune expired exchanges from history")
+		if err := validateHistoryTarget(rootCtx, cfg); err != nil {
+			return err
+		}
+		return writeDryRunResult(out, asJSON, "prune_history", "", "prune expired exchanges from history")
 	}
 	if err := opts.requireConfirmation("prune expired exchanges from history"); err != nil {
 		return err
 	}
-	return printAPI(cfg, http.MethodPost, "/v1/history/prune", nil)
+	if err := validateHistoryTarget(rootCtx, cfg); err != nil {
+		return err
+	}
+	resp, err := doRequestContext(rootCtx, cfg, http.MethodPost, "/v1/history/prune", nil)
+	if err != nil {
+		return err
+	}
+	raw, readErr := readHTTPResponse(resp)
+	if readErr != nil {
+		return readErr
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("%s", strings.TrimSpace(string(raw)))
+	}
+	if asJSON {
+		return writeSuccessJSON(out, "prune_history", "", httpJSONAny(raw))
+	}
+	_, err = fmt.Fprintln(out, strings.TrimSpace(string(raw)))
+	return err
 }
 
 func cmdDecision(cfg *clientConfig, args []string) error {
@@ -171,8 +197,8 @@ func cmdDecision(cfg *clientConfig, args []string) error {
 	return printAPI(cfg, http.MethodGet, "/v1/decision", nil)
 }
 
-func printAPI(cfg *clientConfig, method, path string, body io.Reader) error {
-	resp, err := doRequest(cfg, method, path, body)
+func printAPITo(ctx context.Context, cfg *clientConfig, method, path string, body io.Reader, out io.Writer) error {
+	resp, err := doRequestContext(ctx, cfg, method, path, body)
 	if err != nil {
 		return err
 	}
@@ -181,8 +207,12 @@ func printAPI(cfg *clientConfig, method, path string, body io.Reader) error {
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("%s", strings.TrimSpace(string(raw)))
 	}
-	fmt.Fprintln(cmdStdout(), strings.TrimSpace(string(raw)))
-	return nil
+	_, err = fmt.Fprintln(out, strings.TrimSpace(string(raw)))
+	return err
+}
+
+func printAPI(cfg *clientConfig, method, path string, body io.Reader) error {
+	return printAPITo(context.Background(), cfg, method, path, body, cmdStdout())
 }
 
 func getJSON(cfg *clientConfig, path string) (map[string]any, error) {

@@ -454,22 +454,28 @@ func gatewayTokenRevoke(cfg *clientConfig, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	asJSON := isJSONOutput(opts.JSON)
 	if opts.DryRun {
-		return writeDryRunResult(out, opts.JSON, "revoke_token", id, fmt.Sprintf("revoke gateway token %q", id))
+		if err := validateGatewayTokenTarget(rootCtx, cfg, id); err != nil {
+			return err
+		}
+		return writeDryRunResult(out, asJSON, "revoke_token", id, fmt.Sprintf("revoke gateway token %q", id))
 	}
 	if err := opts.requireConfirmation(fmt.Sprintf("revoke gateway token %q", id)); err != nil {
 		return err
 	}
-	raw, err := gatewayFetch(cfg, http.MethodDelete, "/v1/gateway/tokens/"+url.PathEscape(id), nil)
+	if err := validateGatewayTokenTarget(rootCtx, cfg, id); err != nil {
+		return err
+	}
+	raw, err := gatewayFetchContext(rootCtx, cfg, http.MethodDelete, "/v1/gateway/tokens/"+url.PathEscape(id), nil)
 	if err != nil {
 		return err
 	}
-	if opts.JSON {
-		fmt.Fprintln(out, string(raw))
-		return nil
+	if asJSON {
+		return writeSuccessJSON(out, "revoke_token", id, httpJSONAny(raw))
 	}
-	fmt.Fprintf(out, "Revoked gateway token %q\n", id)
-	return nil
+	_, err = fmt.Fprintf(out, "Revoked gateway token %q\n", id)
+	return err
 }
 
 // parseTokenLimitSpecs parses shorthand or explicit limit flags:

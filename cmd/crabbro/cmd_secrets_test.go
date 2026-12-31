@@ -220,9 +220,13 @@ func TestSecretsDeletePipedStdinCannotConfirm(t *testing.T) {
 }
 
 func TestSecretsDeleteDryRunZeroSideEffects(t *testing.T) {
-	requests := 0
+	requests, gets := 0, 0
 	originalTransport := http.DefaultTransport
 	http.DefaultTransport = secretsRoundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/secrets" {
+			gets++
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"secrets":[{"name":"my-key"}]}`)), Header: make(http.Header)}, nil
+		}
 		requests++
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 	})
@@ -233,8 +237,8 @@ func TestSecretsDeleteDryRunZeroSideEffects(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if requests != 0 {
-		t.Fatalf("dry-run sent %d requests", requests)
+	if requests != 0 || gets == 0 {
+		t.Fatalf("dry-run mutations=%d gets=%d", requests, gets)
 	}
 	if !strings.Contains(out, `dry-run: would delete secret "my-key"`) {
 		t.Fatalf("unexpected dry-run output: %q", out)
@@ -247,6 +251,9 @@ func TestSecretsDeleteWithYes(t *testing.T) {
 			var gotMethod, gotPath string
 			originalTransport := http.DefaultTransport
 			http.DefaultTransport = secretsRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodGet && r.URL.Path == "/v1/secrets" {
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"secrets":[{"name":"my-key"}]}`)), Header: make(http.Header)}, nil
+				}
 				gotMethod, gotPath = r.Method, r.URL.Path
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"deleted":true}`)), Header: make(http.Header)}, nil
 			})

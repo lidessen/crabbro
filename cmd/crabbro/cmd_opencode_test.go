@@ -491,7 +491,7 @@ func TestOpenCodeCLIListInspectEnableUninstallModelsAccounts(t *testing.T) {
 		t.Fatalf("disable output = %q", out.String())
 	}
 	out.Reset()
-	if err := cmdOpenCodeTo(cfg, []string{"uninstall", "oc-gemini"}, &out); err != nil {
+	if err := cmdOpenCodeTo(cfg, []string{"uninstall", "oc-gemini", "--yes"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.requestsMatching(http.MethodDelete, "/v1/opencode-providers/oc-gemini")) != 1 {
@@ -557,7 +557,7 @@ func TestGatewayAuthLoginOpenCodeAutoFlow(t *testing.T) {
 	}
 
 	out, err := captureOpenCodeStdout(t, func() error {
-		return cmdGateway(m.config(), []string{"auth", "login", "oc-gemini", "--plan", "gemini-plan"})
+		return cmdGateway(m.config(), []string{"auth", "login", "--yes", "oc-gemini", "--plan", "gemini-plan"})
 	})
 	if err != nil {
 		t.Fatalf("login failed: %v\noutput: %s", err, out)
@@ -614,7 +614,7 @@ func TestGatewayAuthLoginOpenCodeNoBrowserCodeFlow(t *testing.T) {
 	withOpenCodeStdin(t, paste+"\n")
 
 	out, err := captureOpenCodeStdout(t, func() error {
-		return cmdGateway(m.config(), []string{"auth", "login", "oc-gemini", "--no-browser", "--plan", "gemini-plan"})
+		return cmdGateway(m.config(), []string{"auth", "login", "--yes", "oc-gemini", "--no-browser", "--plan", "gemini-plan"})
 	})
 	if err != nil {
 		t.Fatalf("login failed: %v\noutput: %s", err, out)
@@ -651,7 +651,7 @@ func TestGatewayAuthLoginOpenCodeCancelsOnCompleteError(t *testing.T) {
 	gatewayAuthOpenBrowser = func(context.Context, string) error { return nil }
 
 	out, err := captureOpenCodeStdout(t, func() error {
-		return cmdGateway(m.config(), []string{"auth", "login", "oc-gemini"})
+		return cmdGateway(m.config(), []string{"auth", "login", "--yes", "oc-gemini"})
 	})
 	if err == nil || !strings.Contains(err.Error(), "authorization pending") {
 		t.Fatalf("expected completion error, got %v (output %q)", err, out)
@@ -675,7 +675,7 @@ func TestGatewayAuthLoginOpenCodeCancelsOnContextCancel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	var out bytes.Buffer
-	handled, err := gatewayAuthOpenCodeLogin(ctx, m.config(), "oc-gemini", "gemini-plan", "", false, false, strings.NewReader(""), &out)
+	handled, err := gatewayAuthOpenCodeLogin(ctx, m.config(), "oc-gemini", "gemini-plan", "", false, false, strings.NewReader(""), &out, true)
 	if !handled || err == nil || !strings.Contains(err.Error(), "canceled or timed out") {
 		t.Fatalf("handled=%t err=%v output=%q", handled, err, out.String())
 	}
@@ -945,7 +945,7 @@ func TestGatewayAuthLoginOpenCodePromptRespectsContextCancel(t *testing.T) {
 	}
 	done := make(chan loginResult, 1)
 	go func() {
-		handled, err := gatewayAuthOpenCodeLogin(ctx, cfg, "oc-gemini", "gemini-plan", "", true, false, pr, out)
+		handled, err := gatewayAuthOpenCodeLogin(ctx, cfg, "oc-gemini", "gemini-plan", "", true, false, pr, out, true)
 		done <- loginResult{handled: handled, err: err}
 	}()
 

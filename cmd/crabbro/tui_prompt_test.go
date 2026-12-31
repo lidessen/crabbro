@@ -22,6 +22,8 @@ func tuiTestUTF8(t *testing.T) {
 	t.Setenv("CRABBRO_ASCII", "")
 	t.Setenv("ASCII", "")
 	t.Setenv("NO_COLOR", "")
+	terminalGuard.resetForTest()
+	t.Cleanup(func() { terminalGuard.resetForTest() })
 }
 
 func tuiTestReader(input string) tuiRead {
@@ -127,9 +129,10 @@ func TestTUISelect(t *testing.T) {
 	}{
 		{"default", "\r", "oauth"},
 		{"arrow", "\x1b[B\r", "api-key"},
-		{"vi move down", "j\r", "api-key"},
-		{"vi wrap up", "k\r", "jet"},
-		{"wrap down", "\x1b[Fj\r", "oauth"},
+		{"j types filter instead of navigating", "j\r", "jet"},
+		{"k types filter instead of navigating", "k\r", "api-key"},
+		{"wrap down", "\x1b[F\x1b[B\r", "oauth"},
+		{"wrap up", "\x1b[H\x1b[A\r", "jet"},
 		{"home", "\x1b[F\x1b[H\r", "oauth"},
 		{"filter with backspace and paste", "x\r\x7f\x1b[200~jet\x1b[201~\r", "jet"},
 		{"filter case insensitive", "DIRECT\r", "api-key"},
@@ -160,6 +163,203 @@ func TestTUISelect(t *testing.T) {
 			}
 			if strings.Contains(out.String(), "\x1b[36m") || strings.Contains(out.String(), "\x1b[2m") {
 				t.Fatal("color disabled but SGR output was present")
+			}
+		})
+	}
+}
+
+func TestTUISelectNonColorHighlightAndDisabledOptions(t *testing.T) {
+	tuiTestUTF8(t)
+	options := []tuiOption{
+		{value: "locked", label: "Locked", Disabled: true, DisabledReason: "requires trust"},
+		{value: "api-key", label: "API Key", hint: "direct"},
+		{value: "other", label: "Other", Disabled: true, DisabledReason: "unavailable"},
+	}
+
+	t.Run("j and k enter query while filter focused", func(t *testing.T) {
+		filterOptions := []tuiOption{
+			{value: "api-key", label: "API Key"},
+			{value: "jet", label: "Jet"},
+		}
+		for _, tc := range []struct {
+			input, filter, want string
+		}{
+			{"j\r", "Filter: j", "jet"},
+			{"k\r", "Filter: k", "api-key"},
+		} {
+			var out bytes.Buffer
+			prompt := tuiPrompt{out: &out, start: func() (tuiRead, func() error, error) {
+				return tuiTestReader(tc.input), func() error { return nil }, nil
+			}}
+			got, err := prompt.selectOption("Pick", "Option", filterOptions)
+			if err != nil || got != tc.want {
+				t.Fatalf("input %q selected %q err=%v", tc.input, got, err)
+			}
+			if !strings.Contains(out.String(), tc.filter) {
+				t.Fatalf("%q was not inserted into the filter: %s", tc.input[:1], out.String())
+			}
+		}
+	})
+
+	t.Run("non-color match highlighting uses underline and shows disabled reason", func(t *testing.T) {
+		var out bytes.Buffer
+		prompt := tuiPrompt{out: &out, start: func() (tuiRead, func() error, error) {
+			// Arrow down from the active API Key lands on the disabled Other,
+			// wrapping to API Key; Enter selects the enabled option.
+			return tuiTestReader("apk\x1b[B\x1b[B\r"), func() error { return nil }, nil
+		}}
+		got, err := prompt.selectOption("Pick", "Option", options)
+		if err != nil || got != "api-key" {
+			t.Fatalf("selected %q err=%v", got, err)
+		}
+		output := out.String()
+		if !strings.Contains(output, "\x1b[4m") || !strings.Contains(output, "\x1b[24m") {
+			t.Fatalf("match highlight must use non-color underline: %q", output)
+		}
+		if strings.Contains(output, "\x1b[36m") || strings.Contains(output, "\x1b[2m") {
+			t.Fatalf("disabled/non-color highlight emitted color SGR: %q", output)
+		}
+		if !strings.Contains(output, "requires trust") || !strings.Contains(output, "unavailable") {
+			t.Fatalf("disabled reasons missing: %q", output)
+		}
+		if !strings.Contains(output, "disabled") {
+			t.Fatalf("disabled marker missing: %q", output)
+		}
+	})
+
+	t.Run("navigation skips disabled options and Enter cannot select them", func(t *testing.T) {
+		var out bytes.Buffer
+		prompt := tuiPrompt{out: &out, start: func() (tuiRead, func() error, error) {
+			return tuiTestReader("\r"), func() error { return nil }, nil
+		}}
+		// First option is disabled; initial active must skip it to API Key.
+		got, err := prompt.selectOption("Pick", "Option", options)
+		if err != nil || got != "api-key" {
+			t.Fatalf("initial Enter selected %q err=%v", got, err)
+		}
+	})
+
+	t.Run("all disabled shows message and Enter does not select", func(t *testing.T) {
+		allDisabled := []tuiOption{
+			{value: "a", label: "A", Disabled: true, DisabledReason: "first"},
+			{value: "b", label: "B", Disabled: true, DisabledReason: "second"},
+		}
+		var out bytes.Buffer
+		prompt := tuiPrompt{out: &out, start: func() (tuiRead, func() error, error) {
+			return tuiTestReader("\r\x1b"), func() error { return nil }, nil
+		}}
+		if _, err := prompt.selectOption("Pick", "Option", allDisabled); !errors.Is(err, errTUICanceled) {
+			t.Fatalf("all-disabled prompt error = %v", err)
+		}
+		if !strings.Contains(out.String(), "All matching options are disabled") {
+			t.Fatalf("missing all-disabled message: %s", out.String())
+		}
+	})
+}
+
+func TestTUISelectASCIIHighlightUsesBrackets(t *testing.T) {
+	tuiTestUTF8(t)
+	t.Setenv("CRABBRO_ASCII", "1")
+	options := []tuiOption{{value: "api-key", label: "API Key"}}
+	var out bytes.Buffer
+	prompt := tuiPrompt{out: &out, start: func() (tuiRead, func() error, error) {
+		return tuiTestReader("apk\r"), func() error { return nil }, nil
+	}}
+	if got, err := prompt.selectOption("Pick", "Option", options); err != nil || got != "api-key" {
+		t.Fatalf("selected %q err=%v", got, err)
+	}
+	output := out.String()
+	if !strings.Contains(output, "[AP]") || !strings.Contains(output, "[K]") {
+		t.Fatalf("ASCII highlight must bracket matches: %q", output)
+	}
+	if strings.Contains(output, "\x1b[4m") {
+		t.Fatalf("ASCII mode emitted underline SGR: %q", output)
+	}
+}
+
+func TestTUISelectAccessibleLineMode(t *testing.T) {
+	tuiTestUTF8(t)
+	t.Setenv("ACCESSIBLE", "1")
+	options := []tuiOption{
+		{value: "locked", label: "Locked", Disabled: true, DisabledReason: "requires trust"},
+		{value: "oauth", label: "OAuth"},
+		{value: "api", label: "API Key"},
+	}
+	var out bytes.Buffer
+	prompt := tuiPrompt{out: &out, start: func() (tuiRead, func() error, error) {
+		return tuiTestReader("\r"), func() error { return nil }, nil
+	}}
+	got, err := prompt.selectOption("Pick", "Option", options)
+	if err != nil || got != "oauth" {
+		t.Fatalf("selected %q err=%v", got, err)
+	}
+	output := out.String()
+	if strings.Contains(output, "\x1b") {
+		t.Fatalf("ACCESSIBLE line mode emitted ANSI escape sequence: %q", output)
+	}
+	for _, want := range []string{
+		"selected", "unselected", "disabled", "requires trust",
+		"[x]", "[ ]", "(current)", "API Key",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("ACCESSIBLE output missing %q: %q", want, output)
+		}
+	}
+	for _, forbidden := range []string{tuiHideCursor, tuiPasteOn, tuiShowCursor, tuiPasteOff} {
+		if strings.Contains(output, forbidden) {
+			t.Fatalf("ACCESSIBLE output leaked terminal control %q: %q", forbidden, output)
+		}
+	}
+	if !strings.Contains(output, "ok:  Option  OAuth\n") {
+		t.Fatalf("ACCESSIBLE collapse line missing: %q", output)
+	}
+}
+
+func TestTUISelectAccessibleConfirmPlainLines(t *testing.T) {
+	tuiTestUTF8(t)
+	t.Setenv("ACCESSIBLE", "1")
+	var out bytes.Buffer
+	prompt := tuiPrompt{out: &out, start: func() (tuiRead, func() error, error) {
+		return tuiTestReader("\r"), func() error { return nil }, nil
+	}}
+	if prompt.Confirm("Proceed?", false) {
+		t.Fatal("default No must not confirm")
+	}
+	output := out.String()
+	if strings.Contains(output, "\x1b") {
+		t.Fatalf("ACCESSIBLE confirm emitted ANSI: %q", output)
+	}
+	for _, want := range []string{"selected", "unselected", "No", "Yes", "(current)"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("ACCESSIBLE confirm missing %q: %q", want, output)
+		}
+	}
+}
+
+func TestTUIFitANSISafeBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, in, want string
+		cols           int
+		width          int
+	}{
+		{"plain exact", "abcdef", "abc", 6, 3},
+		{"plain one boundary", "abc", "abc", 3, 3},
+		{"wrapped text", "\x1b[36mabcdef\x1b[0m", "\x1b[36mabc\x1b[0m", 6, 3},
+		{"preserves reset after cut", "\x1b[1;4mab\x1b[24m cd", "\x1b[1;4mab\x1b[24m", 5, 2},
+		{"never truncates escape", "\x1b[36mab\x1b[0mcd", "\x1b[36mab\x1b[0m", 4, 2},
+		{"wide rune no partial", "éé", "é", 4, 2},
+		{"width zero disables fit", "abcdef", "abcdef", 6, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tuiColumns(tc.in); got != tc.cols {
+				t.Fatalf("tuiColumns(%q)=%d want %d", tc.in, got, tc.cols)
+			}
+			got := tuiFit(tc.in, tc.width)
+			if got != tc.want {
+				t.Fatalf("tuiFit(%q,%d)=%q want %q", tc.in, tc.width, got, tc.want)
+			}
+			if tc.width > 0 && tuiColumns(got) > tc.width {
+				t.Fatalf("tuiFit exceeded width: %q cols=%d", got, tuiColumns(got))
 			}
 		})
 	}
@@ -354,6 +554,8 @@ func TestTUIInterruptExitCode(t *testing.T) {
 }
 
 func TestTerminalGuardRestoresInReverseOrder(t *testing.T) {
+	terminalGuard.resetForTest()
+	t.Cleanup(func() { terminalGuard.resetForTest() })
 	var order []string
 	var mu sync.Mutex
 	record := func(name string) func() error {
@@ -389,6 +591,158 @@ func TestTerminalGuardRestoresInReverseOrder(t *testing.T) {
 	if len(order) != 3 {
 		t.Fatalf("restore ran twice: %v", order)
 	}
+}
+
+func TestTerminalGuardRestoreBytesAndPostRestoreSuppression(t *testing.T) {
+	terminalGuard.resetForTest()
+	t.Cleanup(func() { terminalGuard.resetForTest() })
+	var out bytes.Buffer
+	frame := &tuiFrame{out: &out}
+	termRestored := false
+	session := &tuiPromptSession{
+		out:   &out,
+		frame: frame,
+		restoreTerm: func() error {
+			termRestored = true
+			return nil
+		},
+	}
+	entry := terminalGuard.register(session.restore)
+	if _, err := out.WriteString(tuiHideCursor + tuiPasteOn); err != nil {
+		t.Fatal(err)
+	}
+	if err := frame.draw([]string{"row"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := terminalGuard.restoreAll(); err != nil {
+		t.Fatal(err)
+	}
+	afterRestore := out.String()
+	if !termRestored {
+		t.Fatal("termios restore not called")
+	}
+	if !strings.HasSuffix(afterRestore, tuiPasteOff+tuiShowCursor) {
+		t.Fatalf("restore must write paste-off and show-cursor sequences, got %q", afterRestore)
+	}
+	restoredLen := len(afterRestore)
+
+	// Post-restore prompt/frame/spinner writes must be suppressed so the
+	// cursor is never hidden and paste never re-enabled after restore.
+	if err := frame.draw([]string{"after"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := terminalGuard.writeIfOpen(func() error {
+		_, err := out.WriteString(tuiHideCursor + tuiPasteOn)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !terminalGuard.isClosed() {
+		t.Fatal("guard must stay closed after restoreAll")
+	}
+	skipped := terminalGuard.register(func() error {
+		_, _ = out.WriteString("late-restore")
+		return nil
+	})
+	if !skipped.skipped {
+		t.Fatal("registration after restoreAll must be skipped")
+	}
+	if err := entry.restore(); err != nil {
+		t.Fatal(err)
+	}
+	if err := terminalGuard.restoreAll(); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != afterRestore || len(out.String()) != restoredLen {
+		t.Fatalf("post-restore writes leaked: %q", out.String()[restoredLen:])
+	}
+}
+
+func TestTerminalGuardPanicRestore(t *testing.T) {
+	terminalGuard.resetForTest()
+	t.Cleanup(func() { terminalGuard.resetForTest() })
+	var out bytes.Buffer
+	restored := false
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("expected panic")
+			}
+			_ = terminalGuard.restoreAll()
+		}()
+		session := &tuiPromptSession{
+			out:   &out,
+			frame: &tuiFrame{out: &out},
+			restoreTerm: func() error {
+				restored = true
+				return nil
+			},
+		}
+		terminalGuard.register(session.restore)
+		_, _ = out.WriteString(tuiHideCursor + tuiPasteOn)
+		panic("boom")
+	}()
+	if !restored || !strings.HasSuffix(out.String(), tuiPasteOff+tuiShowCursor) {
+		t.Fatalf("panic restore failed: restored=%t out=%q", restored, out.String())
+	}
+}
+
+func TestTUIPromptPostRestoreReadCannotRedraw(t *testing.T) {
+	tuiTestUTF8(t)
+	var out bytes.Buffer
+	readCh := make(chan byte)
+	started := make(chan struct{})
+	prompt := tuiPrompt{out: &out, start: func() (tuiRead, func() error, error) {
+		close(started)
+		return func(time.Duration) (byte, error) {
+			b, ok := <-readCh
+			if !ok {
+				return 0, errTUIInterrupted
+			}
+			return b, nil
+		}, func() error { return nil }, nil
+	}}
+	done := make(chan error, 1)
+	go func() {
+		_, err := prompt.password()
+		done <- err
+	}()
+	<-started
+	deadline := time.Now().Add(time.Second)
+	for terminalGuard.activeCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if err := terminalGuard.restoreAll(); err != nil {
+		t.Fatal(err)
+	}
+	afterRestore := out.String()
+	// Deliver a printable key after restore: the prompt loop may process it,
+	// but any redraw must be suppressed by the closed latch.
+	readCh <- 'a'
+	time.Sleep(20 * time.Millisecond)
+	if out.String() != afterRestore {
+		t.Fatalf("prompt redrew after restore: before=%q after=%q", afterRestore, out.String())
+	}
+	sendDone := make(chan struct{})
+	go func() { defer close(sendDone); readCh <- '\r' }()
+	<-sendDone
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			if !errors.Is(err, errTUIInterrupted) && !errors.Is(err, errTUICanceled) && !errors.Is(err, io.EOF) {
+				t.Fatalf("unexpected post-restore prompt error: %v", err)
+			}
+			if out.String() != afterRestore {
+				t.Fatalf("prompt wrote after restore: %q", out.String()[len(afterRestore):])
+			}
+			return
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	close(readCh)
+	t.Fatal("prompt did not exit after restore")
 }
 
 func TestTUIPromptSignalCleanup(t *testing.T) {
@@ -530,7 +884,41 @@ func TestTUISpinnerDelayAndTerminalStatus(t *testing.T) {
 		if !strings.Contains(out2.String(), "■ Waiting canceled (") || strings.Contains(out2.String(), "✔") {
 			t.Fatalf("missing cancel status: %q", out2.String())
 		}
+		out3 := &tuiSpinnerOutput{frames: make(chan string, 8)}
+		spinner3 := tuiSpinnerStart(context.Background(), out3, true, "Prompting")
+		spinner3.Finish(errTUIInterrupted)
+		if !strings.Contains(out3.String(), "■ Prompting canceled (") || strings.Contains(out3.String(), "✖") {
+			t.Fatalf("errTUIInterrupted must render canceled status: %q", out3.String())
+		}
 	})
+}
+
+func TestTUISpinnerPostRestoreSuppressed(t *testing.T) {
+	tuiTestUTF8(t)
+	out := &tuiSpinnerOutput{frames: make(chan string, 64)}
+	spinner := tuiSpinnerStart(context.Background(), out, true, "Working")
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(out.String(), tuiHideCursor) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(out.String(), tuiHideCursor) {
+		t.Fatalf("spinner did not start animating: %q", out.String())
+	}
+	if err := terminalGuard.restoreAll(); err != nil {
+		t.Fatal(err)
+	}
+	afterRestore := out.String()
+	if !strings.HasSuffix(afterRestore, "\r\x1b[K"+tuiShowCursor) {
+		t.Fatalf("spinner restore did not show cursor: %q", afterRestore)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if out.String() != afterRestore {
+		t.Fatalf("spinner wrote after restore: %q", out.String()[len(afterRestore):])
+	}
+	spinner.Finish(errors.New("late"))
+	if out.String() != afterRestore {
+		t.Fatalf("spinner Finish wrote after restore: %q", out.String()[len(afterRestore):])
+	}
 }
 
 func TestTUINonTTY(t *testing.T) {
@@ -586,6 +974,10 @@ func TestTUIConfirm(t *testing.T) {
 			}
 			if !strings.Contains(output, "◆  Proceed?") || !strings.Contains(output, "\x1b[36m❯ ") {
 				t.Error("missing title or highlighted choice")
+			}
+			plain := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(output, "\x1b[36m", ""), "\x1b[0m", ""), "❯ ", "")
+			if !strings.Contains(plain, "[ ") || !strings.Contains(plain, "No | Yes ]") {
+				t.Errorf("confirmation control must be a single-line [ No | Yes ] toggle: %q", output)
 			}
 			if tc.summary == "" {
 				if strings.Contains(output, "◇") {

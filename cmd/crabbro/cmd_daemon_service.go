@@ -2,10 +2,10 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"encoding/xml"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,9 +77,14 @@ func renderServicePlist(label, bin, stdout, stderr string) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-func serviceOutput(o serviceOptions, result map[string]interface{}) error {
+func serviceOutputTo(out io.Writer, result map[string]interface{}) error {
+	// CLI output defaults to JSON; --json is accepted for explicit scripting.
+	return writeJSONEnvelope(out, result)
+}
+
+func serviceOutputToOpts(out io.Writer, o serviceOptions, result map[string]interface{}) error {
 	if !o.pretty {
-		return json.NewEncoder(cmdStdout()).Encode(result)
+		return serviceOutputTo(out, result)
 	}
 	keys := make([]string, 0, len(result))
 	for key := range result {
@@ -90,25 +95,29 @@ func serviceOutput(o serviceOptions, result map[string]interface{}) error {
 		value := result[key]
 		switch v := value.(type) {
 		case nil:
-			fmt.Fprintf(cmdStdout(), "%s=\n", key)
+			fmt.Fprintf(out, "%s=\n", key)
 		case string:
 			if strings.Contains(v, "\n") {
-				fmt.Fprintf(cmdStdout(), "%s:\n%s", key, v)
+				fmt.Fprintf(out, "%s:\n%s", key, v)
 				if !strings.HasSuffix(v, "\n") {
-					fmt.Fprintln(cmdStdout())
+					fmt.Fprintln(out)
 				}
 			} else {
-				fmt.Fprintf(cmdStdout(), "%s=%s\n", key, v)
+				fmt.Fprintf(out, "%s=%s\n", key, v)
 			}
 		default:
-			fmt.Fprintf(cmdStdout(), "%s=%v\n", key, v)
+			fmt.Fprintf(out, "%s=%v\n", key, v)
 		}
 	}
 	return nil
 }
 
+func serviceOutput(o serviceOptions, result map[string]interface{}) error {
+	return serviceOutputToOpts(cmdStdout(), o, result)
+}
+
 func launchctl(args ...string) error {
-	out, err := exec.Command("launchctl", args...).CombinedOutput()
+	out, err := exec.CommandContext(rootCtx, "launchctl", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("launchctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
@@ -118,7 +127,7 @@ func launchctl(args ...string) error {
 // launchctl print reports a missing service with exit status 113 (or 3 on
 // older macOS versions). Other failures must remain visible to the caller.
 func serviceLoaded(label string) (bool, error) {
-	out, err := exec.Command("launchctl", "print", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).CombinedOutput()
+	out, err := exec.CommandContext(rootCtx, "launchctl", "print", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).CombinedOutput()
 	if err == nil {
 		return true, nil
 	}
@@ -128,7 +137,11 @@ func serviceLoaded(label string) (bool, error) {
 	return false, fmt.Errorf("launchctl print: %w: %s", err, strings.TrimSpace(string(out)))
 }
 
-func cmdDaemonInstallService(args []string) (err error) {
+func cmdDaemonInstallService(args []string) error {
+	return cmdDaemonInstallServiceTo(args, cmdStdout())
+}
+
+func cmdDaemonInstallServiceTo(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("daemon install-service", flag.ContinueOnError)
 	var o serviceOptions
 	serviceFlags(fs, &o)
@@ -161,7 +174,7 @@ func cmdDaemonInstallService(args []string) (err error) {
 		return err
 	}
 	if *dry {
-		return serviceOutput(o, map[string]interface{}{"label": o.label, "plistPath": o.path, "dryRun": true, "plist": string(plist)})
+		return serviceOutputToOpts(out, o, map[string]interface{}{"label": o.label, "plistPath": o.path, "dryRun": true, "plist": string(plist)})
 	}
 	if !*noLoad && runtime.GOOS != "darwin" {
 		return fmt.Errorf("loading a LaunchAgent requires macOS; use --no-load to write the plist")
@@ -195,15 +208,34 @@ func cmdDaemonInstallService(args []string) (err error) {
 		value := true
 		loaded = &value
 	}
-	return serviceOutput(o, map[string]interface{}{"label": o.label, "plistPath": o.path, "installed": true, "loaded": loaded})
+	return serviceOutputToOpts(out, o, map[string]interface{}{"label": o.label, "plistPath": o.path, "installed": true, "loaded": loaded})
 }
 
-func cmdDaemonUninstallService(args []string) (err error) {
+func cmdDaemonUninstallService(args []string) error {
+	return cmdDaemonUninstallServiceTo(args, cmdStdout())
+}
+
+func validateDaemonUninstallPrecondition(o serviceOptions, noUnload bool) (bool, error) {
+	if !noUnload {
+		if runtime.GOOS != "darwin" {
+			return false, fmt.Errorf("unloading a LaunchAgent requires macOS; use --no-unload to remove the plist")
+		}
+		loaded, err := serviceLoaded(o.label)
+		if err != nil {
+			return false, err
+		}
+		return loaded, nil
+	}
+	return false, nil
+}
+
+func cmdDaemonUninstallServiceTo(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("daemon uninstall-service", flag.ContinueOnError)
 	var o serviceOptions
 	serviceFlags(fs, &o)
+	opts := addDestructiveFlags(fs)
 	noUnload := fs.Bool("no-unload", false, "Do not unload the service")
-	if err := parseFlags(fs, args); err != nil {
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
@@ -212,24 +244,39 @@ func cmdDaemonUninstallService(args []string) (err error) {
 	if _, err := o.resolve(); err != nil {
 		return err
 	}
-	if !*noUnload {
-		if runtime.GOOS != "darwin" {
-			return fmt.Errorf("unloading a LaunchAgent requires macOS; use --no-unload to remove the plist")
-		}
-		loaded, err := serviceLoaded(o.label)
-		if err != nil {
+	if o.json {
+		opts.JSON = true
+	}
+	asJSON := isJSONOutput(opts.JSON)
+	action := fmt.Sprintf("uninstall daemon service %q", o.label)
+	if opts.DryRun {
+		if _, err := validateDaemonUninstallPrecondition(o, *noUnload); err != nil {
 			return err
 		}
-		if loaded {
-			if err := launchctl("bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), o.label)); err != nil {
-				return err
-			}
+		if asJSON {
+			return writeDryRunResult(out, true, "uninstall_service", o.path, action)
+		}
+		return serviceOutputToOpts(out, o, map[string]interface{}{"label": o.label, "plistPath": o.path, "dryRun": true})
+	}
+	if err := opts.requireConfirmation(action); err != nil {
+		return err
+	}
+	loaded, err := validateDaemonUninstallPrecondition(o, *noUnload)
+	if err != nil {
+		return err
+	}
+	if !*noUnload && loaded {
+		if err := launchctl("bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), o.label)); err != nil {
+			return err
 		}
 	}
 	if err := os.Remove(o.path); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return serviceOutput(o, map[string]interface{}{"label": o.label, "plistPath": o.path, "uninstalled": true})
+	if asJSON {
+		return writeSuccessJSON(out, "uninstall_service", o.path, map[string]interface{}{"label": o.label, "plistPath": o.path, "uninstalled": true})
+	}
+	return serviceOutputToOpts(out, o, map[string]interface{}{"label": o.label, "plistPath": o.path, "uninstalled": true})
 }
 
 func cmdDaemonServiceStatus(args []string) (err error) {
