@@ -58,6 +58,7 @@ type Candidate struct {
 	Scores          shared.CandidateScores
 	Nav             *shared.NavCostBreakdown
 	Eligible        bool
+	SoftExhausted   bool
 	RejectReason    string
 
 	rejectKind           rejectKind
@@ -166,17 +167,14 @@ const (
 	ResolutionExplicit = "explicit"
 	ResolutionDirect   = "direct"
 	ResolutionFallback = "fallback"
-
-	// emergencyFallbackPriority is the target priority threshold at or above
-	// which a balanced-route target is treated as an emergency fallback anchor.
-	// Eligible regular targets (priority < 150) always rank ahead of emergency
-	// targets under balanced navigation ranking; emergency targets only win
-	// once no regular target remains eligible.
-	emergencyFallbackPriority = 150
 )
 
 func isEmergencyFallbackTarget(tgt config.Target) bool {
-	return tgt.Priority >= emergencyFallbackPriority
+	return tgt.IsFallback()
+}
+
+func isMeteredCandidate(c Candidate) bool {
+	return c.Plan != nil && c.Plan.Billing != nil && c.Plan.Billing.IsMetered()
 }
 
 // ErrAccessDenied indicates the authenticated gateway token is not permitted to
@@ -621,16 +619,23 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 		}
 	}
 
-	// Stage 3: Hard-constraint filtering (with soft-window last-resort fallback).
+	// Stage 3: Hard-constraint filtering.
+	// On balanced routes (non-count_tokens), soft quota window exhaustion is NOT
+	// rejected in Stage 3; it is marked SoftExhausted and admitted into Band 2 so
+	// enabled metered/fallback targets can never bypass soft-exhausted flat-rate
+	// pools via len(eligible) > 0. Pass 2 soft fallback runs only for non-balanced
+	// presets (and count_tokens).
+	isBalanced := rt.Policy.EffectivePreset() == config.PresetBalanced
+	navRank := sig.Operation != "count_tokens" && isBalanced
 	eligMemo := make(map[eligibilityKey]eligibilityResult)
-	evaluated := r.evaluateCandidates(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, eligMemo)
+	evaluated := r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, navRank, eligMemo)
 	eligible := make([]Candidate, 0, len(evaluated))
 	for _, c := range evaluated {
 		if c.Eligible {
 			eligible = append(eligible, c)
 		}
 	}
-	if len(eligible) == 0 {
+	if len(eligible) == 0 && !navRank {
 		// Last-resort graceful fallback: allow targets blocked only by "soft" windows.
 		evaluated = r.evaluateCandidatesWithSoftFallback(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, eligMemo)
 		for _, c := range evaluated {
@@ -671,24 +676,18 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 	}
 
 	// Stage 4: Sort into the ordered failover candidate list. Balanced routes
-	// partition eligible targets into regular (priority < 150) ahead of
-	// emergency fallback (priority >= 150) so a faster emergency anchor never
-	// overtakes an eligible regular target on ETA/cost, and rank within each
-	// band ascending by the navigation cost model's TotalCostSec (equivalent
-	// seconds, lower is better); every other preset keeps the legacy unified
-	// Total score. strict-failover still ranks by Total score so warm-cache
-	// gravity wins on ToolLoop/NewUserTurn; its zero quality/quota weights
-	// leave the small target-priority bias in charge of cold, cacheless
-	// requests. count_tokens keeps the legacy ranking too: the exemption is
-	// purely about picking a counting-capable endpoint. The synthetic
-	// direct-fallback route is the only priority-first exception: an explicit
-	// <plan>/<model> address must attempt its direct target before appended
-	// fallback_route targets even when a warm session favors a fallback.
+	// apply a strict 5-band partition (primary < reserved < soft_exhausted <
+	// fallback < metered) and rank within each band ascending by TotalCostSec
+	// (lower is better); Band 4 (metered) additionally sub-orders !fallback <
+	// fallback and !softExhausted < softExhausted. target.priority and
+	// target.weight are inert on balanced routes (aside from the deprecated
+	// priority >= 150 alias when fallback is false). Every other preset keeps
+	// the legacy unified Total score, and count_tokens keeps legacy ranking.
+	// The synthetic direct-fallback route is the only priority-first exception.
 	directFallback := resolution == ResolutionDirect &&
 		len(rt.Targets) > 1 &&
 		rt.Policy.EffectivePreset() == config.PresetStrictFailover &&
 		!rt.Policy.PreferNative()
-	navRank := sig.Operation != "count_tokens" && rt.Policy.EffectivePreset() == config.PresetBalanced
 	sort.SliceStable(eligible, func(i, j int) bool {
 		if directFallback && eligible[i].Target.Priority != eligible[j].Target.Priority {
 			return eligible[i].Target.Priority < eligible[j].Target.Priority
@@ -699,6 +698,16 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 			if iBand != jBand {
 				return iBand < jBand
 			}
+			if iBand == 4 {
+				iFB := isEmergencyFallbackTarget(eligible[i].Target)
+				jFB := isEmergencyFallbackTarget(eligible[j].Target)
+				if iFB != jFB {
+					return !iFB
+				}
+				if eligible[i].SoftExhausted != eligible[j].SoftExhausted {
+					return !eligible[i].SoftExhausted
+				}
+			}
 			if eligible[i].Nav != nil && eligible[j].Nav != nil &&
 				math.Abs(eligible[i].Nav.TotalCostSec-eligible[j].Nav.TotalCostSec) > 1e-9 {
 				return eligible[i].Nav.TotalCostSec < eligible[j].Nav.TotalCostSec
@@ -707,7 +716,7 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 		if math.Abs(eligible[i].Scores.Total-eligible[j].Scores.Total) > 1e-9 {
 			return eligible[i].Scores.Total > eligible[j].Scores.Total
 		}
-		if eligible[i].Target.Priority != eligible[j].Target.Priority {
+		if !navRank && eligible[i].Target.Priority != eligible[j].Target.Priority {
 			return eligible[i].Target.Priority < eligible[j].Target.Priority
 		}
 		if eligible[i].Plan.ID != eligible[j].Plan.ID {
@@ -1182,12 +1191,15 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 			out = append(out, cand)
 			continue
 		}
-		if blockedSoft && !allowSoftExhausted {
-			cand.RejectReason = "soft quota window exhausted"
-			cand.rejectKind = rejectKindQuotaExhausted
-			cand.retryAt = softResetAt
-			out = append(out, cand)
-			continue
+		if blockedSoft {
+			if !allowSoftExhausted {
+				cand.RejectReason = "soft quota window exhausted"
+				cand.rejectKind = rejectKindQuotaExhausted
+				cand.retryAt = softResetAt
+				out = append(out, cand)
+				continue
+			}
+			cand.SoftExhausted = true
 		}
 		if ms.HasKnownContextWindow() && inputTokens > ms.ContextWindow {
 			cand.RejectReason = "exceeds model contextWindow"
@@ -1273,6 +1285,10 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 		}
 		priBias := -0.001 * float64(tgt.Priority)
 		weightBias := targetWeightBias(tgt.Weight) * math.Min(1, math.Max(0, weights.quality))
+		if rt.Policy.EffectivePreset() == config.PresetBalanced && sig.Operation != "count_tokens" {
+			priBias = 0
+			weightBias = 0
+		}
 		healthPen := 0.0
 		cand.ModelHealth = r.Health.ModelSnapshot(plan.ID, tgt.Model, now)
 		if rt.Policy.EffectivePreset() != config.PresetStrictFailover {
@@ -1318,20 +1334,48 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 	return out
 }
 
-// navCandidateBand partitions balanced-route candidates into three ordered bands:
-//   - Band 0: regular healthy targets (priority < 150, above trunk-reservation floor)
-//   - Band 1: reserved-overflow targets (priority < 150, at/below reservation floor R;
-//     soft cutoff so higher-priority routes keep their headroom while healthy Band 0
-//     pools exist, yet still rescue traffic before metered emergency anchors)
-//   - Band 2: emergency fallback targets (priority >= 150)
+// navCandidateBand partitions balanced-route candidates into five strict bands:
+//   - Band 0 (primary):        !metered && !fallback && !softExhausted && !reservedOverflow
+//   - Band 1 (reserved):       !metered && !fallback && !softExhausted && reservedOverflow
+//   - Band 2 (soft_exhausted): !metered && !fallback && softExhausted
+//   - Band 3 (fallback):       !metered && fallback
+//   - Band 4 (metered):        metered (sub-ordered !fallback < fallback, !softExhausted < softExhausted)
 func navCandidateBand(c Candidate) int {
+	reservedOverflow := c.Nav != nil && c.Nav.ReservedOverflow
+	return navCandidateBandFor(c, reservedOverflow)
+}
+
+func navCandidateBandFor(c Candidate, reservedOverflow bool) int {
+	if isMeteredCandidate(c) {
+		return 4
+	}
 	if isEmergencyFallbackTarget(c.Target) {
+		return 3
+	}
+	if c.SoftExhausted {
 		return 2
 	}
-	if c.Nav != nil && c.Nav.ReservedOverflow {
+	if reservedOverflow {
 		return 1
 	}
 	return 0
+}
+
+func navBandName(band int) string {
+	switch band {
+	case 0:
+		return shared.NavBandPrimary
+	case 1:
+		return shared.NavBandReserved
+	case 2:
+		return shared.NavBandSoftExhausted
+	case 3:
+		return shared.NavBandFallback
+	case 4:
+		return shared.NavBandMetered
+	default:
+		return ""
+	}
 }
 
 // Compare only eligible peers. Unknown measurements are neutral. Fade both

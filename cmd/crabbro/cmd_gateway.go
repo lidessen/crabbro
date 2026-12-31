@@ -445,6 +445,9 @@ func formatNavQuotaMeta(n *shared.NavCostBreakdown) string {
 		return ""
 	}
 	var b strings.Builder
+	if n.Band != "" {
+		fmt.Fprintf(&b, " band=%s", n.Band)
+	}
 	if n.PaceRatio > 0 {
 		fmt.Fprintf(&b, " pace=%.2fx", n.PaceRatio)
 	}

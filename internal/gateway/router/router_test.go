@@ -267,7 +267,9 @@ func TestRemoteQuotaExhaustionRoutesAndPreview(t *testing.T) {
 				t.Fatalf("preview failed: %+v", preview)
 			}
 			want := "kimi-coding"
-			if tt.exhausted || tt.name == "below threshold" {
+			if tt.exhausted || tt.name == "below threshold" || tt.name == "stale" || tt.name == "unknown" {
+				// On balanced routes target.priority is inert, so stale/unknown
+				// ties break deterministically by plan ID (glm-coding < kimi-coding).
 				want = "glm-coding"
 			}
 			if preview.Decision.Candidates[0].Plan != want {
@@ -480,11 +482,13 @@ func TestTargetWeightCannotFlipTierMismatch(t *testing.T) {
 	}
 }
 
-// Two otherwise-identical targets differ by the documented weight bias.
+// Two otherwise-identical targets differ by the documented weight bias on
+// legacy non-balanced presets (weight is inert on balanced routes).
 func TestTargetWeightDemotesLowWeightFallback(t *testing.T) {
 	r, snap, _, _ := setupRouterFixture(t)
 	now := time.Now().UTC()
 	r.Now = func() time.Time { return now }
+	snap.Routes[0].Policy.Preset = config.PresetQualityFirst
 	snap.Routes[0].Targets = []config.Target{
 		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 10, Weight: 10},
 		{Plan: "glm-coding", Model: "glm-4.7", Priority: 10, Weight: 1},
@@ -554,10 +558,9 @@ func TestTargetWeightOverridesCacheStickiness(t *testing.T) {
 		t.Fatalf("baseline lost warm-cache stickiness: %+v", sel.Decision.Candidates)
 	}
 
-	// In the navigation cost model the weight bias is bounded seconds
-	// (PriorityBiasSec), so a weight-100 target can no longer buy its way off
-	// a warm-cache lane worth ~18 equivalent seconds. The legacy weight
-	// component is still scored and traced for every preset.
+	// On balanced routes target.priority and target.weight are inert:
+	// PriorityBiasSec, Scores.Priority, and Scores.Weight are all zero, and
+	// warm-cache lane-keeping holds unconditionally.
 	snap.Routes[0].Targets = []config.Target{
 		{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 10, Weight: 0.05},
 		{Plan: "glm-coding", Model: "glm-4.7", Priority: 20, Weight: 100},
@@ -566,11 +569,11 @@ func TestTargetWeightOverridesCacheStickiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sel.Candidates[0].Plan.ID != "kimi-coding" || sel.Candidates[0].Scores.Weight >= 0 {
-		t.Fatalf("bounded weight bias must not override warm-cache lane-keeping: %+v", sel.Decision.Candidates)
+	if sel.Candidates[0].Plan.ID != "kimi-coding" || sel.Candidates[0].Scores.Weight != 0 || sel.Candidates[1].Scores.Weight != 0 {
+		t.Fatalf("weight must be inert on balanced routes: %+v", sel.Decision.Candidates)
 	}
-	if sel.Candidates[1].Plan.ID != "glm-coding" || sel.Candidates[1].Scores.Weight != 1.2 {
-		t.Fatalf("weight component = %v, want 1.2 on the weighted target", sel.Decision.Candidates[1].Scores.Weight)
+	if sel.Candidates[0].Nav == nil || sel.Candidates[0].Nav.PriorityBiasSec != 0 || sel.Candidates[1].Nav.PriorityBiasSec != 0 {
+		t.Fatalf("PriorityBiasSec must be 0 on balanced routes: %+v", sel.Decision.Candidates)
 	}
 	if sel.Candidates[0].Nav == nil || sel.Candidates[0].Nav.CacheSavingSec >= 0 {
 		t.Fatalf("warm lane must show a negative cache saving: %+v", sel.Candidates[0].Nav)

@@ -27,7 +27,9 @@ func TestRouteRanksLoginsByQuotaAndAvailability(t *testing.T) {
 			t.Fatalf("expected %s, selection=%+v, error=%v", want, sel, err)
 		}
 	}
-	pick("k1")
+	// On balanced routes target.priority is inert, so an exact tie breaks
+	// deterministically by plan ID (glm-coding/k2 < kimi-coding/k1).
+	pick("k2")
 	moreUsed, lessUsed := 80.0, 10.0
 	r.Quotas = keyQuotaMap{
 		"kimi-coding/k1": {UsagePct: &moreUsed},

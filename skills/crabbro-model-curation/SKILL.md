@@ -12,7 +12,7 @@ description: >-
 
 # Crabbro Gateway Model Curation
 
-At any point in time, **only a small handful of models meet the bar for agentic software engineering or calibrated System-1 decisions**. Gateway curation is subtraction first: admit only proven elite models for each route's workload, achieve failover resilience by **replicating those same elite models across multiple flat-rate subscriptions**, and never dilute pool quality with weaker models just because a plan has unused quota.
+At any point in time, **only a small handful of models meet the bar for agentic software engineering or calibrated System-1 decisions**. Gateway curation is subtraction first: curate **declarative pool membership** (subscriptions, model admissions, `billing`, `limits.windows`/`reservePct`, `fallback: true`, and `route.priority`) and let Crabbro's `balanced` router enforce policy ordering automatically through its strict 5-band partition and log shadow pricing. Never dilute pool quality with weaker models just because a plan has unused quota.
 
 ## Step 0 · Inspect Live Quotas, Telemetry, and Release Facts
 
@@ -36,7 +36,7 @@ Evaluate every `(plan, model, protocol)` -> `route` candidate through these six 
 - **Why Pool Dilution Costs More Than It Saves**: Most models returned by upstream `GET /v1/models` endpoints are legacy, niche, or trailing variants. Adding weaker models into a `balanced` route lowers reliability to the weakest candidate, causing downstream verification failures and multi-round rework that burns more wall-clock time and quota than using an elite model once.
 - **Causal Rules**:
   - **BAN** any model whose real-world agentic coding, reasoning, or calibrated decision accuracy trails the top tier for that route—**even when its subscription sits at 99% unused headroom**.
-  - **Dormant / Pay-on-Use Plans**: Usage-metered or token-pack plans whose models have fallen behind and incur zero cost when idle must remain **disabled (`enabled: false`)** rather than activated because telemetry shows low usage.
+  - **Metered Fallback Plans**: Keep qualified pay-as-you-go fallback plans **enabled** with `billing: { kind: pay-as-you-go, cycle: usage, allowance: metered }`. On `balanced` routes, Crabbro isolates metered plans strictly in Band 4 (`metered`), so they remain untouched while any flat-rate subscription or non-metered fallback is eligible—no need to toggle `enabled: false` to prevent leakage. Disable a plan only when its models fail Gate 1 or its credentials are retired.
   - **Redundancy Without Dilution**: Build high availability by mapping **the same few elite models across multiple independent subscription plans** (for example, `glm-5.4` across `zcode` + `opencode-go` + `commandcode`, or `deepseek-v4.1-flash` across `opencode-go` + `commandcode` + `zenmux`), never by padding routes with inferior sibling models.
 
 ### 2. Intra-Family Pareto Dominance (Generation & Architecture > Name Suffix)
@@ -56,15 +56,29 @@ Gateway coding routes serve 15–40 turn agent loops carrying 30+ tool schemas a
   - Interactive loop speed (`TTFT` + post-TTFT `tok/s`) that avoids compounding multi-minute stalls across dozens of tool turns.
 - **BAN** models that serialize tool calls one-by-one, drift in long tool loops, or reject standard JSON Schema constructs that cannot be normalized cleanly.
 
-### 4. Channel Economics, Quota Burn Weight & Navigation Tolls
+### 4. Declarative Pool Facts vs. Router-Enforced Ordering
 
-Even inside flat-rate subscriptions, providers meter 5-hour and weekly windows by underlying compute cost. Bloated models burn through shared windows prematurely.
+Separate **human facts** (what you declare in YAML) from **policy ordering** (what Crabbro's `balanced` router enforces automatically). Do **not** set `target.priority` or `target.weight` on `balanced` routes—they are deprecated and ignored (non-fatal warnings emitted during validation). Reserve `target.priority` solely for `strict-failover`, `direct:`, and legacy presets.
 
-- **Channel Priority Order**:
-  1. **Expiring prepaid windows / reset coupons (<24h with proven headroom)** — favored automatically by Crabbro's Navigation expiry rebate.
-  2. **Flat-rate / periodic coding subscriptions (`$0` marginal cash cost)** — primary serving pool (`priority: 10..40`, `weight: 20..50`).
-  3. **Low-cost native direct APIs** — primary where no subscription covers the family (e.g., native `gemini-decisions` at `$0.10/1M input, $0 output`); **emergency last-resort anchor** on `balanced` generative routes (`priority: 200, weight: 0.01`, which applies maximum positive `priorityBiasSec` toll so pay-per-token balance is untouched while subscriptions are healthy).
-  4. **High-markup third-party pay-per-token relays** — **BAN** whenever flat-rate subscriptions already cover the same model family.
+- **Declarative Facts Maintained by Curation**:
+  1. `plan.billing` — economic class (`recurring`, `expiring`, `rollover`, `metered`). Metered plans always sit in Band 4 (`metered`) on `balanced` routes.
+  2. `plan.limits.windows` (`mode: hard | soft`) and `plan.limits.reservePct` — capacity and trunk-reservation floors. Soft-exhausted flat-rate pools enter Band 2 (`soft_exhausted`) instead of being skipped straight to metered Band 4.
+  3. `route.priority` (lower = more important) — cross-route importance so lower-priority pools reserve headroom for strictly higher-priority routes (for example, `decision` < `advisor` / `review-*` < `bulk` / `worker`).
+  4. `targets[].fallback: true` — off-contract or cross-family fallback membership (**orthogonal to `plan.billing`**). Non-metered fallback targets sit in Band 3 (`fallback`), ahead of metered Band 4, and never claim cross-route reserves.
+
+- **Strict 5-Band Order Enforced on `balanced` Routes**:
+  1. Band 0 (`primary`) — non-metered, non-fallback, healthy, above reserve floor.
+  2. Band 1 (`reserved`) — non-metered, non-fallback, at/below reserve floor `R` (protects higher-priority routes).
+  3. Band 2 (`soft_exhausted`) — non-metered, non-fallback, local `mode: soft` window exhausted (beats fallback and metered).
+  4. Band 3 (`fallback`) — non-metered, `fallback: true` (e.g., cross-family fallback like `review-moonshot` -> `minimax-cn`).
+  5. Band 4 (`metered`) — `plan.billing.IsMetered()` (sub-ordered `!fallback < fallback`, `!softExhausted < softExhausted`).
+
+- **Channel Selection Guidelines**:
+  - **Expiring prepaid windows / reset coupons (<24h with proven headroom)** — favored automatically by Crabbro's logarithmic expiry rebate (suppressed on shared reserved pools when headroom is unobserved or stale).
+  - **Flat-rate / periodic coding subscriptions (`$0` marginal cash cost)** — primary serving pool (Band 0/1/2).
+  - **Cross-family non-metered fallbacks** — mark `fallback: true` (Band 3), orthogonal to `billing`.
+  - **Low-cost native direct APIs** — primary where no subscription covers the family (e.g., native `gemini-decisions` on a `strict-failover` `decision` route); on `balanced` generative routes, declare `billing: { kind: pay-as-you-go, cycle: usage, allowance: metered }` (Band 4) with zero `priority`/`weight`.
+  - **High-markup third-party pay-per-token relays** — **BAN** whenever flat-rate subscriptions already cover the same model family.
 
 - **Per-Provider Selection Playbook**:
   - **Treat each provider as a wallet with its own exchange rate.** Spend shared quota or credit pools (`commandcode`, Token Pass, gifted subscription monthly allowances) on the globally scarcest or strongest upper-tier model available at that price—not on cheaper models you already cover elsewhere. For example:
@@ -89,7 +103,7 @@ Even inside flat-rate subscriptions, providers meter 5-hour and weekly windows b
   crabbro gateway plans show <plan> --pretty
   ```
 
-  Omitted flags preserve existing billing fields; an empty string (e.g., `--expires-at ""`) clears that field, and `--clear-billing` removes the entire `billing` block (mutually exclusive with individual billing flags). Common shapes: expiring `token-pass`, gifted `credit` (`expiring` with `expiresAt` or `rollover`), recurring `subscription`, and `pay-as-you-go`. In routing, omitted or `rollover` metadata stays neutral; `metered` (or `pay-as-you-go` without `allowance`) applies a conservative pressure floor (`0.20` nav pressure / `-0.05` legacy); `recurring` (or `subscription` without `allowance`) adds a spare floor when not hot/exhausted (`0.10` nav spare / `+0.05` legacy); and non-rollover, non-metered plans with `expiresAt` inside 24h earn an expiry rebate/boost scaled by remaining usable capacity (zero when exhausted).
+  Omitted flags preserve existing billing fields; an empty string (e.g., `--expires-at ""`) clears that field, and `--clear-billing` removes the entire `billing` block (mutually exclusive with individual billing flags). Common shapes: expiring `token-pass`, gifted `credit` (`expiring` with `expiresAt` or `rollover`), recurring `subscription`, and `pay-as-you-go`. On `balanced` routes, `metered` (or `pay-as-you-go` without `allowance`) isolates the plan strictly in Band 4 (`metered`) rather than adding a small toll floor; `recurring` (or `subscription` without `allowance`) adds a modest rebate floor (`-0.3s` fastest / `-0.7s` economy) when healthy and not inside a reserved/unobserved pool; and non-rollover, non-metered plans with `expiresAt` inside 30d earn a logarithmic expiry rebate scaled by remaining usable capacity (suppressed when exhausted, or when headroom is unobserved/stale on a shared reserved pool). On non-`balanced` presets, `metered` keeps the legacy `-0.05` score bias and `recurring` keeps `+0.05`.
 
 ### 5. Gateway Route Specialization
 
@@ -104,9 +118,9 @@ Keep each Crabbro route focused on its contract:
 - **Background Workloads (`:background` / `economy` Profile)**:
   Route latency-insensitive jobs on the same base route using the `:background` suffix on virtual model names (e.g., `worker:background`, `advisor:background`—stripped before matching; literal `plan/model` addresses stay intact), the `X-Crabbro-Urgency: background` header, or Workcells `urgency: "background"`. On `balanced` routes this selects the `economy` navigation profile:
   - Compresses `etaWeight` from `1.0` (`fastest`) to `0.4` (`economy`);
-  - Raises `rebateScale` from `1.0` to `7.0` (`tollScale` remains `2.0`), strongly favoring spare and expiring-allowance quota;
+  - Amplifies the logarithmic shadow price from `K+=4/cap+=12s, K−=1/cap−=4s` (`fastest`) to `K+=6/cap+=18s, K−=4/cap−=18s` (`economy`), strongly braking hot pools and soaking spare expiring quota;
   - Adds a negative `ReservationSec` discount (`-0.5 * max(0, BaseETASec - minBaseETA)`) so slower eligible lanes absorb background traffic while low-TTFT fast lanes stay clear for interactive foreground work.
-  - Shares the exact same route, tier guard, capability checks, cooldowns, and hard-quota filters—letting high-quota, slightly slower qualified elite lanes take long background jobs without duplicating routes or relaxing quality thresholds. (On non-`balanced` legacy presets, background urgency scales quota score by `1.15`, widens TTFT tolerance to `1.5×`, and gives slower peers up to `+0.25`; `strict-failover` ignores speed and quota pace.)
+  - Shares the exact same 5-band order, route, tier guard, capability checks, cooldowns, and hard-quota filters—letting high-quota, slightly slower qualified elite lanes take long background jobs without duplicating routes or relaxing quality thresholds. (On non-`balanced` legacy presets, background urgency scales quota score by `1.15`, widens TTFT tolerance to `1.5×`, and gives slower peers up to `+0.25`; `strict-failover` ignores speed and quota pace.)
 
 ### 6. Live Entitlement Probe, Group Encapsulation & `usage.db` Telemetry
 
@@ -130,4 +144,4 @@ crabbro gateway preview -model ui-design -protocol anthropic -tools -pretty
 crabbro gateway preview -model decision -protocol typesafe-jev -pretty
 ```
 
-Confirm `{"complete":true,"diagnostics":null}`, populated `billing:` metadata where known, `profile=economy` on the `:background` preview, zero filler or superseded models, proper `endpoints:` scoping, emergency pay-per-token anchors ranked last (`W < 0`), and ≥2 healthy plans per active route.
+Confirm `{"complete":true,"diagnostics":null}` (with no unexpected blocking errors; watch for deprecation warnings if any `balanced` route still sets `target.priority` or `target.weight`), populated `billing:` metadata where known, `profile=economy` on the `:background` preview, `band=primary|reserved|soft_exhausted|fallback|metered` ordering on `balanced` routes, zero filler or superseded models, proper `endpoints:` scoping, metered plans isolated in `band=metered`, and ≥2 healthy plans per active route.

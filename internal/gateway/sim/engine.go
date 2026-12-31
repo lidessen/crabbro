@@ -872,7 +872,7 @@ func simulateWithBounds(
 				floorBreaches++
 				rm.FloorBreaches++
 			}
-			if cand.Target.Priority >= 150 {
+			if cand.Target.IsFallback() || (cand.Plan.Billing != nil && cand.Plan.Billing.IsMetered()) {
 				emergencyReqs++
 			}
 

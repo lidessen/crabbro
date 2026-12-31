@@ -78,7 +78,8 @@ func TestForegroundPaceAndAffinity(t *testing.T) {
 	}
 	check("coding-main", "", second.Plan)
 	hot.Stale, spare.Stale = true, true
-	check("coding-main", "", first.Plan)
+	// On balanced routes target.priority is inert, so stale tie breaks by plan ID (glm-coding < kimi-coding).
+	check("coding-main", "", second.Plan)
 	hot.Stale, spare.Stale = false, false
 	r.Health.RecordAttempt(first.Plan, first.Model, AttemptMetrics{TTFTMs: 3280, GenMs: 1000, OutputTokens: 105}, now)
 	r.Health.RecordAttempt(second.Plan, second.Model, AttemptMetrics{TTFTMs: 1180, GenMs: 1000, OutputTokens: 119}, now)

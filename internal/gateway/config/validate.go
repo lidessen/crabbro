@@ -275,7 +275,24 @@ func ValidatePlanBytesWithCatalog(filename, expectedID string, data []byte, reg 
 	return &plan, nil
 }
 
+// IsWarningDiagnostic reports whether d is a non-fatal warning diagnostic
+// (for example, a deprecation notice) that must not block loading or commits.
+func IsWarningDiagnostic(d shared.Diagnostic) bool {
+	return strings.HasPrefix(d.Message, "warning:")
+}
+
+func hasBlockingDiagnostic(diags []shared.Diagnostic) bool {
+	for _, d := range diags {
+		if !IsWarningDiagnostic(d) {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateRouteBytes parses and schema-validates one route YAML document.
+// Non-fatal deprecation warnings may be returned alongside a non-nil *Route;
+// fatal validation errors return a nil *Route.
 func ValidateRouteBytes(filename, expectedID string, data []byte) (*Route, []shared.Diagnostic) {
 	if int64(len(data)) > MaxFileBytes {
 		return nil, []shared.Diagnostic{{File: filename, Path: "$", Message: "file exceeds 256 KiB"}}
@@ -359,7 +376,32 @@ func ValidateRouteBytes(filename, expectedID string, data []byte) (*Route, []sha
 	if len(diags) > 0 {
 		return nil, diags
 	}
-	return &route, nil
+	var warnings []shared.Diagnostic
+	if route.Policy.EffectivePreset() == PresetBalanced {
+		for i, tgt := range route.Targets {
+			if tgt.Priority >= DeprecatedFallbackPriority && !tgt.Fallback {
+				warnings = append(warnings, shared.Diagnostic{
+					File:    filename,
+					Path:    fmt.Sprintf("$.targets[%d].priority", i),
+					Message: "warning: deprecated target.priority >= 150 on balanced route; set fallback: true or declare plan.billing as metered (temporarily treated as fallback: true)",
+				})
+			} else if tgt.Priority != 0 {
+				warnings = append(warnings, shared.Diagnostic{
+					File:    filename,
+					Path:    fmt.Sprintf("$.targets[%d].priority", i),
+					Message: "warning: deprecated target.priority on balanced route; priority is ignored on balanced routes (retained for strict-failover and legacy presets)",
+				})
+			}
+			if tgt.Weight != 0 {
+				warnings = append(warnings, shared.Diagnostic{
+					File:    filename,
+					Path:    fmt.Sprintf("$.targets[%d].weight", i),
+					Message: "warning: deprecated target.weight on balanced route; weight is ignored on balanced routes",
+				})
+			}
+		}
+	}
+	return &route, warnings
 }
 
 // ValidateCrossFile checks referential integrity and semantic-family compatibility

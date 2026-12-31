@@ -766,6 +766,11 @@ func (s SemanticTieringSpec) EffectiveMaxCacheGravity() float64 {
 	return *s.MaxCacheGravity
 }
 
+// DeprecatedFallbackPriority is the legacy target.priority threshold that is
+// temporarily treated as an alias for target.fallback: true when fallback is
+// false, keeping unmigrated balanced routes out of Band 0 during transition.
+const DeprecatedFallbackPriority = 150
+
 // Target names one (plan, model) destination in a Route.
 type Target struct {
 	Plan             string   `yaml:"plan" json:"plan"`
@@ -773,6 +778,7 @@ type Target struct {
 	EndpointProtocol string   `yaml:"endpointProtocol,omitempty" json:"endpointProtocol,omitempty"`
 	Priority         int      `yaml:"priority,omitempty" json:"priority,omitempty"`
 	Weight           float64  `yaml:"weight,omitempty" json:"weight,omitempty"`
+	Fallback         bool     `yaml:"fallback,omitempty" json:"fallback,omitempty"`
 	Enabled          *bool    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	MinRemainingPct  *float64 `yaml:"minRemainingPct,omitempty" json:"minRemainingPct,omitempty"`
 	MinContextTokens int      `yaml:"minContextTokens,omitempty" json:"minContextTokens,omitempty"`
@@ -783,6 +789,13 @@ type Target struct {
 // IsEnabled reports whether this target is active (defaults to true).
 func (t Target) IsEnabled() bool {
 	return t.Enabled == nil || *t.Enabled
+}
+
+// IsFallback reports whether this target is marked as an off-contract or
+// cross-family fallback. During transition, deprecated Priority >= 150 is
+// treated as an alias for Fallback when Fallback is false.
+func (t Target) IsFallback() bool {
+	return t.Fallback || t.Priority >= DeprecatedFallbackPriority
 }
 
 // Snapshot is an immutable, validated view of all loaded gateway plans and routes.

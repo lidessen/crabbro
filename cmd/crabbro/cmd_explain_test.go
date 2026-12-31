@@ -83,6 +83,15 @@ func TestGatewayWhyFormatting(t *testing.T) {
 			t.Errorf("output %q missing %q", out.String(), want)
 		}
 	}
+	if strings.Contains(out.String(), "band=") {
+		t.Errorf("empty Nav.Band should be omitted, got %q", out.String())
+	}
+	trace.RouteDecision.Candidates[0].Nav.Band = api.NavBandPrimary
+	out.Reset()
+	printGatewayWhy(&out, trace, nil, nil)
+	if !strings.Contains(out.String(), "band=primary") {
+		t.Errorf("output %q missing band=primary", out.String())
+	}
 }
 
 func TestGatewayPlansPrettyIncludesNavLanes(t *testing.T) {

@@ -248,42 +248,42 @@ func newPortfolioFixture(t *testing.T) *portfolioFixture {
 		},
 		{
 			ID:       "review-glm",
-			Priority: 10,
+			Priority: 20,
 			Family:   config.FamilyGenerative,
 			Match:    config.RouteMatch{Models: []string{"review-glm"}},
 			Policy:   config.RoutePolicy{Preset: config.PresetBalanced},
 			Targets: []config.Target{
-				{Plan: "zcode", Model: "glm-5.4", Priority: 10},
-				{Plan: "opencode-go", Model: "glm-5.4", Priority: 15},
-				{Plan: "zcode", Model: "glm-5.3-flash", Priority: 20},
-				{Plan: "commandcode", Model: "z-ai/glm-5.3-flash", Priority: 30},
+				{Plan: "zcode", Model: "glm-5.4"},
+				{Plan: "opencode-go", Model: "glm-5.4"},
+				{Plan: "zcode", Model: "glm-5.3-flash"},
+				{Plan: "commandcode", Model: "z-ai/glm-5.3-flash"},
 			},
 		},
 		{
 			ID:       "review-deepseek",
-			Priority: 10,
+			Priority: 20,
 			Family:   config.FamilyGenerative,
 			Match:    config.RouteMatch{Models: []string{"review-deepseek"}},
 			Policy:   config.RoutePolicy{Preset: config.PresetBalanced},
 			Targets: []config.Target{
-				{Plan: "vercel", Model: "deepseek/deepseek-v4.1-flash", Priority: 8, Weight: 50},
-				{Plan: "opencode-go", Model: "deepseek-v4.1-flash", Priority: 10, Weight: 40},
-				{Plan: "commandcode", Model: "deepseek/deepseek-v4.1-flash", Priority: 15, Weight: 30},
-				{Plan: "deepseek", Model: "deepseek-flash", Priority: 200, Weight: 0.01},
+				{Plan: "vercel", Model: "deepseek/deepseek-v4.1-flash"},
+				{Plan: "opencode-go", Model: "deepseek-v4.1-flash"},
+				{Plan: "commandcode", Model: "deepseek/deepseek-v4.1-flash"},
+				{Plan: "deepseek", Model: "deepseek-flash"},
 			},
 		},
 		{
 			ID:       "review-moonshot",
-			Priority: 10,
+			Priority: 20,
 			Family:   config.FamilyGenerative,
 			Match:    config.RouteMatch{Models: []string{"review-moonshot"}},
 			Policy:   config.RoutePolicy{Preset: config.PresetBalanced},
 			Targets: []config.Target{
-				{Plan: "kimi-code-cn", Model: "k3.1-pro", Priority: 10},
-				{Plan: "opencode-go", Model: "kimi-k3.1-pro", Priority: 15},
-				{Plan: "commandcode", Model: "moonshotai/Kimi-K3.1-Pro", Priority: 25},
-				// Emergency fallback target (priority >= 150) must NOT auto-reserve minimax-cn.
-				{Plan: "minimax-cn", Model: "MiniMax-M4", Priority: 180, Weight: 0.02},
+				{Plan: "kimi-code-cn", Model: "k3.1-pro"},
+				{Plan: "opencode-go", Model: "kimi-k3.1-pro"},
+				{Plan: "commandcode", Model: "moonshotai/Kimi-K3.1-Pro"},
+				// Explicit cross-family fallback target must NOT auto-reserve minimax-cn.
+				{Plan: "minimax-cn", Model: "MiniMax-M4", Fallback: true},
 			},
 		},
 		{
@@ -293,13 +293,13 @@ func newPortfolioFixture(t *testing.T) *portfolioFixture {
 			Match:    config.RouteMatch{Models: []string{"advisor"}},
 			Policy:   config.RoutePolicy{Preset: config.PresetBalanced},
 			Targets: []config.Target{
-				{Plan: "commandcode", Model: "claude-sonnet-5-5", Priority: 10, Weight: 45},
-				{Plan: "openai", Model: "gpt-6.2-sol", EndpointProtocol: config.ProtocolOpenAIResponses, Priority: 11, Weight: 45},
-				{Plan: "zcode", Model: "glm-5.4", Priority: 12, Weight: 40},
-				{Plan: "kimi-code-cn", Model: "k3.1-pro", Priority: 15, Weight: 35},
-				{Plan: "opencode-go", Model: "glm-5.4", Priority: 18, Weight: 35},
-				{Plan: "minimax-cn", Model: "MiniMax-M4", Priority: 22, Weight: 28},
-				{Plan: "deepseek", Model: "deepseek-flash", Priority: 200, Weight: 0.01},
+				{Plan: "commandcode", Model: "claude-sonnet-5-5"},
+				{Plan: "openai", Model: "gpt-6.2-sol", EndpointProtocol: config.ProtocolOpenAIResponses},
+				{Plan: "zcode", Model: "glm-5.4"},
+				{Plan: "kimi-code-cn", Model: "k3.1-pro"},
+				{Plan: "opencode-go", Model: "glm-5.4"},
+				{Plan: "minimax-cn", Model: "MiniMax-M4"},
+				{Plan: "deepseek", Model: "deepseek-flash"},
 			},
 		},
 		{
@@ -309,24 +309,24 @@ func newPortfolioFixture(t *testing.T) *portfolioFixture {
 			Match:    config.RouteMatch{Models: []string{"ui-design"}},
 			Policy:   config.RoutePolicy{Preset: config.PresetBalanced},
 			Targets: []config.Target{
-				{Plan: "minimax-cn", Model: "MiniMax-M4", Priority: 10, Weight: 40},
-				{Plan: "opencode-go", Model: "minimax-m4", Priority: 15, Weight: 30},
-				{Plan: "commandcode", Model: "claude-sonnet-5-5", Priority: 20, Weight: 25},
+				{Plan: "minimax-cn", Model: "MiniMax-M4"},
+				{Plan: "opencode-go", Model: "minimax-m4"},
+				{Plan: "commandcode", Model: "claude-sonnet-5-5"},
 			},
 		},
 		{
 			ID:       "bulk",
-			Priority: 30,
+			Priority: 50,
 			Family:   config.FamilyGenerative,
 			Match:    config.RouteMatch{Models: []string{"bulk"}},
 			Policy:   config.RoutePolicy{Preset: config.PresetBalanced},
 			Targets: []config.Target{
-				{Plan: "vercel", Model: "deepseek/deepseek-v4.1-flash", Priority: 8, Weight: 50},
-				{Plan: "opencode-go", Model: "glm-5.3-flash", Priority: 12, Weight: 40},
-				{Plan: "zcode", Model: "glm-5.3-flash", Priority: 15, Weight: 30},
-				{Plan: "minimax-cn", Model: "MiniMax-M4", Priority: 18, Weight: 35},
-				{Plan: "commandcode", Model: "z-ai/glm-5.3-flash", Priority: 25, Weight: 20},
-				{Plan: "deepseek", Model: "deepseek-flash", Priority: 200, Weight: 0.01},
+				{Plan: "vercel", Model: "deepseek/deepseek-v4.1-flash"},
+				{Plan: "opencode-go", Model: "glm-5.3-flash"},
+				{Plan: "zcode", Model: "glm-5.3-flash"},
+				{Plan: "minimax-cn", Model: "MiniMax-M4"},
+				{Plan: "commandcode", Model: "z-ai/glm-5.3-flash"},
+				{Plan: "deepseek", Model: "deepseek-flash"},
 			},
 		},
 		{
@@ -336,14 +336,14 @@ func newPortfolioFixture(t *testing.T) *portfolioFixture {
 			Match:    config.RouteMatch{Models: []string{"worker", "*"}},
 			Policy:   config.RoutePolicy{Preset: config.PresetBalanced},
 			Targets: []config.Target{
-				{Plan: "vercel", Model: "deepseek/deepseek-v4.1-flash", Priority: 8, Weight: 60},
-				{Plan: "opencode-go", Model: "deepseek-v4.1-flash", Priority: 12, Weight: 45},
-				{Plan: "openai", Model: "gpt-6.2-sol", EndpointProtocol: config.ProtocolOpenAIResponses, Priority: 12, Weight: 45},
-				{Plan: "minimax-cn", Model: "MiniMax-M4", Priority: 15, Weight: 45},
-				{Plan: "zcode", Model: "glm-5.3-flash", Priority: 25, Weight: 30},
-				{Plan: "commandcode", Model: "deepseek/deepseek-v4.1-flash", Priority: 60, Weight: 8},
-				{Plan: "zenmux", Model: "deepseek/deepseek-v4.1-flash", Priority: 160, Weight: 0.05},
-				{Plan: "deepseek", Model: "deepseek-flash", Priority: 200, Weight: 0.01},
+				{Plan: "vercel", Model: "deepseek/deepseek-v4.1-flash"},
+				{Plan: "opencode-go", Model: "deepseek-v4.1-flash"},
+				{Plan: "openai", Model: "gpt-6.2-sol", EndpointProtocol: config.ProtocolOpenAIResponses},
+				{Plan: "minimax-cn", Model: "MiniMax-M4"},
+				{Plan: "zcode", Model: "glm-5.3-flash"},
+				{Plan: "commandcode", Model: "deepseek/deepseek-v4.1-flash"},
+				{Plan: "zenmux", Model: "deepseek/deepseek-v4.1-flash"},
+				{Plan: "deepseek", Model: "deepseek-flash"},
 			},
 		},
 	}
@@ -691,7 +691,9 @@ func TestPortfolioScenario05_OpenAILocalUSDBudgetAndReserve(t *testing.T) {
 		t.Fatalf("decision failover must use reserved openai/gpt-6-luna, got %+v", decSel.Candidates)
 	}
 
-	// Record another $19 -> total $101 (> $100 soft monthly budget): openai is rejected on normal selection.
+	// Record another $19 -> total $101 (> $100 soft monthly budget): on balanced routes,
+	// openai is NOT rejected in Stage 3; it moves to Band 2 (soft_exhausted), behind
+	// healthy Band 0/1 pools and ahead of Band 4 metered plans (deepseek/zenmux).
 	if err := f.ledger.Record(ledger.UsageEntry{
 		Timestamp:    f.now.Add(-5 * time.Minute),
 		PlanID:       "openai",
@@ -703,8 +705,31 @@ func TestPortfolioScenario05_OpenAILocalUSDBudgetAndReserve(t *testing.T) {
 		t.Fatal(err)
 	}
 	sel101 := f.selectRoute(t, "worker", "")
-	if _, ok := findPlan(sel101, "openai"); ok {
-		t.Fatalf("at $101 spent (> $100 soft budget), openai should be excluded while other targets are eligible")
+	oa101, ok := findPlan(sel101, "openai")
+	if !ok || !oa101.SoftExhausted || oa101.Nav.Band != api.NavBandSoftExhausted {
+		t.Fatalf("at $101 spent (> $100 soft budget), openai must enter Band 2 (soft_exhausted): %+v", oa101.Nav)
+	}
+	if sel101.Candidates[0].Plan.ID == "openai" {
+		t.Fatalf("soft-exhausted openai must not beat healthy Band 0 pools")
+	}
+	for _, c := range sel101.Candidates {
+		if c.Plan.ID == "deepseek" || c.Plan.ID == "zenmux" {
+			if c.Nav.Band != api.NavBandMetered {
+				t.Fatalf("metered plan %s must be in Band 4: %+v", c.Plan.ID, c.Nav)
+			}
+		}
+	}
+	// Verify openai (Band 2) ranks strictly ahead of metered plans (Band 4).
+	oaIdx, dsIdx := -1, -1
+	for i, c := range sel101.Candidates {
+		if c.Plan.ID == "openai" {
+			oaIdx = i
+		} else if c.Plan.ID == "deepseek" {
+			dsIdx = i
+		}
+	}
+	if oaIdx < 0 || dsIdx < 0 || oaIdx >= dsIdx {
+		t.Fatalf("soft-exhausted flat-rate openai (idx=%d) must rank ahead of metered deepseek (idx=%d)", oaIdx, dsIdx)
 	}
 }
 
@@ -763,7 +788,21 @@ func TestPortfolioScenario06_PaceSymmetryDay1VsDay6(t *testing.T) {
 func TestPortfolioScenario07_ExpiringTokenPassAndResetCoupon(t *testing.T) {
 	f := newPortfolioFixture(t)
 
-	// Vercel with 2 days left earns a stronger expiring rebate than with 25 days left.
+	// Shared vercel pool without observed percentage suppresses expiring rebates
+	// (cross-route reserve hygiene) so worker cannot drain review-deepseek blind.
+	f.snap.Plans["vercel"].Billing.ExpiresAt = f.now.Add(2 * 24 * time.Hour).Format(time.RFC3339)
+	blind := f.selectRoute(t, "worker", "")
+	if vBlind, _ := findPlan(blind, "vercel"); vBlind.Nav.QuotaTollSec != 0 {
+		t.Fatalf("unobserved shared vercel must suppress expiring rebate, got %+v", vBlind.Nav)
+	}
+
+	// Once quota headroom is observed, vercel with 2 days left earns a stronger
+	// expiring rebate than with 25 days left.
+	used20 := 20.0
+	f.quotas["vercel"] = &quota.RemoteQuota{
+		Balance: "$127.29",
+		Windows: []quota.QuotaWindow{{Name: "Token Pass", UsagePct: &used20, Note: "$127.29 remaining"}},
+	}
 	f.snap.Plans["vercel"].Billing.ExpiresAt = f.now.Add(25 * 24 * time.Hour).Format(time.RFC3339)
 	far := f.selectRoute(t, "worker", "")
 	vFar, _ := findPlan(far, "vercel")
@@ -968,5 +1007,113 @@ func TestPortfolioScenario12_ConcurrentBurstSkipsReservedPlans(t *testing.T) {
 	}
 	if sel.Candidates[0].Nav.ReservedOverflow {
 		t.Fatalf("winner must be Band 0, got ReservedOverflow: %+v", sel.Candidates[0].Nav)
+	}
+}
+
+// Scenario 13: M2 converged minimal invariants:
+//   (a) plan.Billing.IsMetered() zero-leak gating in Band 4 even when enabled & fast.
+//   (b) target.Fallback cross-family isolation (review-moonshot -> minimax-cn) beats metered Band 4.
+//   (c) target.Priority/Weight are inert on balanced routes (aside from deprecated >= 150 alias).
+//   (d) Route.Priority ordering (decision < advisor/review-* < bulk/worker) prevents review-*
+//       from stealing reserves from advisor.
+func TestPortfolioScenario13_ConvergedMinimalInvariants(t *testing.T) {
+	f := newPortfolioFixture(t)
+
+	// (a) Metered deepseek/zenmux are enabled and fastest, yet never leak ahead of flat-rate pools.
+	workerSel := f.selectRoute(t, "worker", "")
+	for _, c := range workerSel.Candidates {
+		if c.Plan.ID == "deepseek" || c.Plan.ID == "zenmux" {
+			if c.Nav.Band != api.NavBandMetered {
+				t.Fatalf("metered plan %s got band %q, want metered", c.Plan.ID, c.Nav.Band)
+			}
+			if c.Nav.QuotaTollSec != 0 {
+				t.Fatalf("metered toll floor must be ablated on balanced route for %s, got %.2f", c.Plan.ID, c.Nav.QuotaTollSec)
+			}
+		}
+	}
+	if workerSel.Candidates[0].Nav.Band != api.NavBandPrimary {
+		t.Fatalf("worker winner must be Band 0 primary, got %+v", workerSel.Candidates[0].Nav)
+	}
+
+	// (b) review-moonshot cross-family fallback (minimax-cn, fallback: true) sits in Band 3,
+	// beats any metered plan in Band 4, and never claims reserves on minimax-cn.
+	for i := range f.snap.Routes {
+		if f.snap.Routes[i].ID == "review-moonshot" {
+			f.snap.Routes[i].Targets = append(f.snap.Routes[i].Targets, config.Target{Plan: "deepseek", Model: "deepseek-flash"})
+		}
+	}
+	f.snap.Plans["deepseek"].Models["deepseek-flash"].Tier = config.TierFrontier
+	rmSel := f.selectRoute(t, "review-moonshot", "")
+	mm, ok := findPlan(rmSel, "minimax-cn")
+	if !ok || mm.Nav.Band != api.NavBandFallback {
+		t.Fatalf("review-moonshot minimax-cn must sit in Band 3 fallback: %+v", mm.Nav)
+	}
+	ds, ok := findPlan(rmSel, "deepseek")
+	if !ok || ds.Nav.Band != api.NavBandMetered {
+		t.Fatalf("review-moonshot deepseek must sit in Band 4 metered: %+v", ds.Nav)
+	}
+	// Exhaust primary moonshot providers -> Band 3 minimax-cn rescues before fast metered deepseek.
+	f.router.Health.EnterPlanCooldown("kimi-code-cn", "plan", "429", time.Hour, f.now)
+	f.router.Health.EnterPlanCooldown("opencode-go", "plan", "429", time.Hour, f.now)
+	f.router.Health.EnterPlanCooldown("commandcode", "plan", "429", time.Hour, f.now)
+	rmFallback := f.selectRoute(t, "review-moonshot", "")
+	if rmFallback.Candidates[0].Plan.ID != "minimax-cn" {
+		t.Fatalf("Band 3 fallback minimax-cn must beat Band 4 metered deepseek, got %s (%+v)",
+			rmFallback.Candidates[0].Plan.ID, rmFallback.Decision.Candidates)
+	}
+
+	// (c) target.Priority (< 150) and target.Weight are inert on balanced routes.
+	f.router.Health.ResetCooldown("opencode-go")
+	f.router.Health.ResetCooldown("commandcode")
+	baseline := f.selectRoute(t, "review-glm", "")
+	for i := range f.snap.Routes {
+		if f.snap.Routes[i].ID == "review-glm" {
+			f.snap.Routes[i].Targets[0].Priority = 140
+			f.snap.Routes[i].Targets[0].Weight = 0.01
+			f.snap.Routes[i].Targets[1].Priority = 1
+			f.snap.Routes[i].Targets[1].Weight = 100
+		}
+	}
+	perturbed := f.selectRoute(t, "review-glm", "")
+	if perturbed.Candidates[0].Plan.ID != baseline.Candidates[0].Plan.ID ||
+		perturbed.Candidates[0].Target.Model != baseline.Candidates[0].Target.Model {
+		t.Fatalf("priority/weight perturbation changed balanced winner: baseline=%s/%s perturbed=%s/%s",
+			baseline.Candidates[0].Plan.ID, baseline.Candidates[0].Target.Model,
+			perturbed.Candidates[0].Plan.ID, perturbed.Candidates[0].Target.Model)
+	}
+	for _, c := range perturbed.Candidates {
+		if c.Nav.PriorityBiasSec != 0 || c.Scores.Priority != 0 || c.Scores.Weight != 0 {
+			t.Fatalf("expected zero priority/weight bias on balanced route, got nav=%+v scores=%+v", c.Nav, c.Scores)
+		}
+	}
+
+	// (d) Route.Priority (decision < advisor == review-* < bulk < worker):
+	// review-glm does NOT steal reserves from advisor on shared zcode.
+	advSel := f.selectRoute(t, "advisor", "")
+	advZ, ok := findPlan(advSel, "zcode")
+	if !ok || advZ.Nav.ReservePct != 0 {
+		t.Fatalf("advisor must not have zcode reserved by equal-priority review-glm: %+v", advZ.Nav)
+	}
+	// Meanwhile bulk (50) and worker (100) still reserve zcode for advisor/review-glm (20).
+	bulkSel := f.selectRoute(t, "bulk", "")
+	bulkZ, ok := findPlan(bulkSel, "zcode")
+	if !ok || bulkZ.Nav.ReservePct != 25 {
+		t.Fatalf("bulk must reserve 25%% of zcode for advisor/review-glm: %+v", bulkZ.Nav)
+	}
+	// Also verify deprecated priority >= 150 alias keeps unmigrated review-moonshot target in Band 3.
+	for i := range f.snap.Routes {
+		if f.snap.Routes[i].ID == "review-moonshot" {
+			for j := range f.snap.Routes[i].Targets {
+				if f.snap.Routes[i].Targets[j].Plan == "minimax-cn" {
+					f.snap.Routes[i].Targets[j].Fallback = false
+					f.snap.Routes[i].Targets[j].Priority = 180
+				}
+			}
+		}
+	}
+	aliasSel := f.selectRoute(t, "review-moonshot", "")
+	mmAlias, _ := findPlan(aliasSel, "minimax-cn")
+	if mmAlias.Nav.Band != api.NavBandFallback {
+		t.Fatalf("deprecated priority 180 without fallback: true must alias to Band 3 fallback: %+v", mmAlias.Nav)
 	}
 }

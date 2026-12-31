@@ -167,11 +167,12 @@ func (s *Store) Status() ([]FileStatus, bool, error) {
 					}
 				} else {
 					r, diags := ValidateRouteBytes(name, id, b)
-					if len(diags) > 0 {
+					if r == nil {
 						complete = false
 						st.Diagnostics = append(st.Diagnostics, diags...)
 					} else {
 						st.Enabled = r.IsEnabled()
+						st.Diagnostics = append(st.Diagnostics, diags...)
 					}
 				}
 			}
@@ -198,7 +199,7 @@ func (s *Store) Status() ([]FileStatus, bool, error) {
 		}
 		out = append(out, *st)
 	}
-	return out, complete && len(snap.Diagnostics) == 0, nil
+	return out, complete && !hasBlockingDiagnostic(snap.Diagnostics), nil
 }
 
 func (s *Store) policyStatus(snap *Snapshot) (*FileStatus, bool, bool) {
@@ -321,16 +322,18 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 
 	crossDiags := ValidateCrossFile(nextPlans, nextRoutes)
 	if len(crossDiags) > 0 {
-		complete = false
 		diags = append(diags, crossDiags...)
-		// Keep previous active routing snapshot when cross-file validation fails,
-		// while exposing the new diagnostics via Snapshot.Diagnostics.
-		prev := s.Snapshot()
-		if prev.Generation > 0 {
-			cp := *prev
-			cp.Diagnostics = append([]shared.Diagnostic(nil), diags...)
-			s.snap.Store(&cp)
-			return diags, false
+		if hasBlockingDiagnostic(crossDiags) {
+			complete = false
+			// Keep previous active routing snapshot when cross-file validation fails,
+			// while exposing the new diagnostics via Snapshot.Diagnostics.
+			prev := s.Snapshot()
+			if prev.Generation > 0 {
+				cp := *prev
+				cp.Diagnostics = append([]shared.Diagnostic(nil), diags...)
+				s.snap.Store(&cp)
+				return diags, false
+			}
 		}
 	}
 
@@ -497,12 +500,13 @@ func (s *Store) loadRoutesLocked() (routes map[string]*Route, broken []string, d
 			continue
 		}
 		r, rDiags := ValidateRouteBytes(name, id, b)
-		if len(rDiags) > 0 {
+		if r == nil {
 			complete = false
 			diags = append(diags, rDiags...)
 			broken = append(broken, id)
 			continue
 		}
+		diags = append(diags, rDiags...)
 		count++
 		routes[id] = r
 	}
@@ -567,11 +571,11 @@ func (s *Store) validateBytes(kind, id, name string, b []byte) []shared.Diagnost
 		return filterDiagsByFile(ValidateCrossFile(plansCopy, routesCopy), "")
 	case KindRoute:
 		r, diags := ValidateRouteBytes(name, id, b)
-		if len(diags) > 0 {
+		if r == nil {
 			return diags
 		}
 		routesCopy[id] = r
-		return filterDiagsByFile(ValidateCrossFile(plansCopy, routesCopy), id+".yaml")
+		return append(diags, filterDiagsByFile(ValidateCrossFile(plansCopy, routesCopy), id+".yaml")...)
 	case KindPolicy:
 		if id != PoliciesID {
 			return []shared.Diagnostic{{File: name, Path: "$.id", Message: fmt.Sprintf("policy config id must be %q", PoliciesID)}}
@@ -609,8 +613,10 @@ func (s *Store) Commit(kind, id string) error {
 		return err
 	}
 	err = configstage.CommitFile(dir, id, func(name string, body []byte) error {
-		if diags := s.validateBytes(kind, id, name, body); len(diags) > 0 {
-			return fmt.Errorf("%s: %s", diags[0].Path, diags[0].Message)
+		for _, d := range s.validateBytes(kind, id, name, body) {
+			if !IsWarningDiagnostic(d) {
+				return fmt.Errorf("%s: %s", d.Path, d.Message)
+			}
 		}
 		return nil
 	})

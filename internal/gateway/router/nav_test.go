@@ -960,3 +960,208 @@ func TestNavEmergencyGuardDoesNotAffectNonBalancedPresets(t *testing.T) {
 		}
 	})
 }
+
+// Verify strict 5-band partition on balanced routes:
+// primary (0) < reserved (1) < soft_exhausted (2) < fallback (3) < metered (4),
+// plus Band 4 sub-ordering (!fallback < fallback, !softExhausted < softExhausted),
+// Band field exposure, and navBillingMeteredTollSec ablation on balanced routes.
+func TestNavStrictFiveBandPartitionAndMeteredAblation(t *testing.T) {
+	r, snap, _, _ := setupRouterFixture(t)
+	r.Secrets = nil
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	r.Now = func() time.Time { return now }
+
+	mkEP := func() map[string]*config.EndpointSpec {
+		return map[string]*config.EndpointSpec{
+			config.ProtocolAnthropic: {BaseURL: "https://api.example.com/anthropic"},
+		}
+	}
+	mkModel := func() *config.ModelSpec {
+		return &config.ModelSpec{
+			Endpoints:     []string{config.ProtocolAnthropic},
+			Tier:          config.TierStrong,
+			ContextWindow: 200000,
+			Capabilities:  config.Capabilities{Tools: true},
+		}
+	}
+	subBilling := &api.PlanBilling{Kind: api.BillingKindSubscription, Cycle: api.BillingCycleMonthly, Allowance: api.BillingAllowanceRecurring}
+	meteredBilling := &api.PlanBilling{Kind: api.BillingKindPayAsYouGo, Cycle: api.BillingCycleUsage, Allowance: api.BillingAllowanceMetered}
+
+	// Build 5 plans covering Bands 0..4, with higher bands dramatically faster.
+	snap.Plans = map[string]*config.Plan{
+		"p-primary":  {ID: "p-primary", Credential: "k0", Billing: subBilling, Limits: config.LimitsSpec{Concurrency: 8}, Endpoints: mkEP(), Models: map[string]*config.ModelSpec{"m": mkModel()}},
+		"p-reserved": {ID: "p-reserved", Credential: "k1", Billing: subBilling, Limits: config.LimitsSpec{Concurrency: 8}, Endpoints: mkEP(), Models: map[string]*config.ModelSpec{"m": mkModel()}},
+		"p-soft": {
+			ID: "p-soft", Credential: "k2", Billing: subBilling,
+			Limits: config.LimitsSpec{
+				Concurrency: 8,
+				Windows:     []config.WindowSpec{{Name: "Hourly", Duration: "1h", MaxRequests: 1, Mode: "soft"}},
+			},
+			Endpoints: mkEP(), Models: map[string]*config.ModelSpec{"m": mkModel()},
+		},
+		"p-fallback": {ID: "p-fallback", Credential: "k3", Billing: subBilling, Limits: config.LimitsSpec{Concurrency: 8}, Endpoints: mkEP(), Models: map[string]*config.ModelSpec{"m": mkModel()}},
+		"p-metered":  {ID: "p-metered", Credential: "k4", Billing: meteredBilling, Limits: config.LimitsSpec{Concurrency: 8}, Endpoints: mkEP(), Models: map[string]*config.ModelSpec{"m": mkModel()}},
+		"p-metered-fb": {
+			ID: "p-metered-fb", Credential: "k5", Billing: meteredBilling,
+			Limits: config.LimitsSpec{
+				Concurrency: 8,
+				Windows:     []config.WindowSpec{{Name: "Hourly", Duration: "1h", MaxRequests: 1, Mode: "soft"}},
+			},
+			Endpoints: mkEP(), Models: map[string]*config.ModelSpec{"m": mkModel()},
+		},
+		"p-metered-soft": {
+			ID: "p-metered-soft", Credential: "k6", Billing: meteredBilling,
+			Limits: config.LimitsSpec{
+				Concurrency: 8,
+				Windows:     []config.WindowSpec{{Name: "Hourly", Duration: "1h", MaxRequests: 1, Mode: "soft"}},
+			},
+			Endpoints: mkEP(), Models: map[string]*config.ModelSpec{"m": mkModel()},
+		},
+	}
+	snap.AllPlans = snap.Plans
+	snap.Routes = []*config.Route{{
+		ID: "five-band", Priority: 100, Family: config.FamilyGenerative,
+		Match:  config.RouteMatch{Models: []string{"five-band"}},
+		Policy: config.RoutePolicy{Preset: config.PresetBalanced},
+		Targets: []config.Target{
+			{Plan: "p-metered-fb", Model: "m", Fallback: true},
+			{Plan: "p-metered-soft", Model: "m"},
+			{Plan: "p-metered", Model: "m"},
+			{Plan: "p-fallback", Model: "m", Fallback: true},
+			{Plan: "p-soft", Model: "m"},
+			{Plan: "p-reserved", Model: "m", MinRemainingPct: f64Ptr(30)},
+			{Plan: "p-primary", Model: "m"},
+		},
+	}}
+	snap.AllRoutes = snap.Routes
+
+	// Make higher bands progressively faster so only strict bands can enforce order.
+	r.Health.RecordAttempt("p-primary", "m", AttemptMetrics{TTFTMs: 5000, GenMs: 1000, OutputTokens: 40}, now)
+	r.Health.RecordAttempt("p-reserved", "m", AttemptMetrics{TTFTMs: 3500, GenMs: 1000, OutputTokens: 60}, now)
+	r.Health.RecordAttempt("p-soft", "m", AttemptMetrics{TTFTMs: 2500, GenMs: 1000, OutputTokens: 80}, now)
+	r.Health.RecordAttempt("p-fallback", "m", AttemptMetrics{TTFTMs: 1500, GenMs: 1000, OutputTokens: 120}, now)
+	r.Health.RecordAttempt("p-metered", "m", AttemptMetrics{TTFTMs: 400, GenMs: 1000, OutputTokens: 250}, now)
+	r.Health.RecordAttempt("p-metered-soft", "m", AttemptMetrics{TTFTMs: 300, GenMs: 1000, OutputTokens: 300}, now)
+	r.Health.RecordAttempt("p-metered-fb", "m", AttemptMetrics{TTFTMs: 200, GenMs: 1000, OutputTokens: 400}, now)
+
+	// Drive p-reserved below 30% remaining (80% used) and p-soft / p-metered-soft / p-metered-fb soft-exhausted.
+	used80 := 80.0
+	used20 := 20.0
+	resetW := now.Add(24 * time.Hour)
+	r.Quotas = quotaFixture{
+		"p-primary":  {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used20, ResetAt: &resetW}}},
+		"p-reserved": {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used80, ResetAt: &resetW}}},
+	}
+	for _, pid := range []string{"p-soft", "p-metered-soft", "p-metered-fb"} {
+		if err := r.Ledger.Record(ledger.UsageEntry{Timestamp: now, PlanID: pid, Model: "m", Status: 200, TotalTokens: 100}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sel := navSelect(t, r, snap, "five-band", "")
+	wantOrder := []struct {
+		plan string
+		band string
+	}{
+		{"p-primary", api.NavBandPrimary},
+		{"p-reserved", api.NavBandReserved},
+		{"p-soft", api.NavBandSoftExhausted},
+		{"p-fallback", api.NavBandFallback},
+		{"p-metered", api.NavBandMetered},
+		{"p-metered-soft", api.NavBandMetered},
+		{"p-metered-fb", api.NavBandMetered},
+	}
+	if len(sel.Candidates) != len(wantOrder) {
+		t.Fatalf("got %d candidates, want %d: %+v", len(sel.Candidates), len(wantOrder), sel.Decision.Candidates)
+	}
+	for i, w := range wantOrder {
+		c := sel.Candidates[i]
+		if c.Plan.ID != w.plan {
+			t.Fatalf("rank %d: got plan %s, want %s (%+v)", i, c.Plan.ID, w.plan, sel.Decision.Candidates)
+		}
+		if c.Nav == nil || c.Nav.Band != w.band {
+			t.Fatalf("rank %d (%s): got band %+v, want %s", i, c.Plan.ID, c.Nav, w.band)
+		}
+	}
+	if !sel.Candidates[2].SoftExhausted || !sel.Candidates[2].Nav.SoftExhausted {
+		t.Fatalf("p-soft must mark SoftExhausted=true: %+v", sel.Candidates[2].Nav)
+	}
+	// Metered toll floor (navBillingMeteredTollSec) must be ablated on balanced routes.
+	if m := navCandidate(sel, "p-metered", "m"); m.Nav.QuotaTollSec != 0 {
+		t.Fatalf("metered toll floor must be ablated on balanced routes, got %.2f", m.Nav.QuotaTollSec)
+	}
+}
+
+// Cross-route reserve hygiene:
+//   - higherPriorityPlans ignores fallback and metered targets.
+//   - When reserve > 0 and quota headroom is unobserved or stale, tollSec is clamped >= 0.
+func TestNavReserveHygieneIgnoresFallbackMeteredAndSuppressesBlindRebates(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	meteredBilling := &api.PlanBilling{Kind: api.BillingKindPayAsYouGo, Cycle: api.BillingCycleUsage, Allowance: api.BillingAllowanceMetered}
+	subBilling := &api.PlanBilling{Kind: api.BillingKindSubscription, Cycle: api.BillingCycleMonthly, Allowance: api.BillingAllowanceRecurring}
+	expBilling := &api.PlanBilling{
+		Kind: api.BillingKindTokenPass, Cycle: api.BillingCycleOneTime, Allowance: api.BillingAllowanceExpiring,
+		ExpiresAt: now.Add(24 * time.Hour).Format(time.RFC3339),
+	}
+
+	snap := &config.Snapshot{
+		Plans: map[string]*config.Plan{
+			"p-sub":     {ID: "p-sub", Billing: subBilling},
+			"p-metered": {ID: "p-metered", Billing: meteredBilling},
+			"p-fb":      {ID: "p-fb", Billing: subBilling},
+			"p-exp":     {ID: "p-exp", Billing: expBilling},
+		},
+		Routes: []*config.Route{
+			{
+				ID: "high", Priority: 10,
+				Targets: []config.Target{
+					{Plan: "p-sub", Model: "m"},
+					{Plan: "p-metered", Model: "m"},
+					{Plan: "p-fb", Model: "m", Fallback: true},
+				},
+			},
+			{
+				ID: "low", Priority: 100,
+				Targets: []config.Target{
+					{Plan: "p-sub", Model: "m"},
+					{Plan: "p-metered", Model: "m"},
+					{Plan: "p-fb", Model: "m"},
+				},
+			},
+		},
+	}
+
+	shared := higherPriorityPlans(snap, snap.Routes[1])
+	if !shared["p-sub"] {
+		t.Fatalf("expected p-sub to be reserved by higher-priority route: %+v", shared)
+	}
+	if shared["p-metered"] {
+		t.Fatalf("metered target on higher-priority route must not claim reserve: %+v", shared)
+	}
+	if shared["p-fb"] {
+		t.Fatalf("fallback target on higher-priority route must not claim reserve: %+v", shared)
+	}
+
+	// Unobserved quota on a reserved pool suppresses recurring and expiring rebates.
+	r := New(nil, nil, nil, nil)
+	if res := r.navQuotaEvalWithOpts(snap.Plans["p-sub"], "", 0.25, false, false, now); res.tollSec != 0 {
+		t.Fatalf("unobserved reserved recurring pool must suppress rebate, got %+v", res)
+	}
+	if res := r.navQuotaEvalWithOpts(snap.Plans["p-exp"], "", 0.25, false, false, now); res.tollSec != 0 {
+		t.Fatalf("unobserved reserved expiring pool must suppress rebate, got %+v", res)
+	}
+
+	// Stale remote quota on a reserved pool also suppresses rebates even with local window.
+	used := 10.0
+	soon := now.Add(2 * time.Hour)
+	r.Quotas = quotaFixture{"p-sub": {Stale: true, Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used, ResetAt: &soon}}}}
+	if res := r.navQuotaEvalWithOpts(snap.Plans["p-sub"], "", 0.25, false, false, now); res.tollSec != 0 {
+		t.Fatalf("stale reserved pool must suppress rebate, got %+v", res)
+	}
+
+	// Fresh observed quota restores the rebate normally.
+	r.Quotas = quotaFixture{"p-sub": {Stale: false, Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used, ResetAt: &soon}}}}
+	if res := r.navQuotaEvalWithOpts(snap.Plans["p-sub"], "", 0.25, false, false, now); res.tollSec >= 0 {
+		t.Fatalf("observed fresh reserved pool should earn rebate, got %+v", res)
+	}
+}

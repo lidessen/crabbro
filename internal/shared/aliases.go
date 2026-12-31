@@ -122,6 +122,11 @@ const (
 
 	NavProfileFastest      = api.NavProfileFastest
 	NavProfileEconomy      = api.NavProfileEconomy
+	NavBandPrimary         = api.NavBandPrimary
+	NavBandReserved        = api.NavBandReserved
+	NavBandSoftExhausted   = api.NavBandSoftExhausted
+	NavBandFallback        = api.NavBandFallback
+	NavBandMetered         = api.NavBandMetered
 	NavCongestionClear     = api.NavCongestionClear
 	NavCongestionModerate  = api.NavCongestionModerate
 	NavCongestionCongested = api.NavCongestionCongested

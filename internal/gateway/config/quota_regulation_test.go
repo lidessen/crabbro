@@ -170,11 +170,9 @@ match:
 targets:
   - plan: "zcode"
     model: "glm-5.3-flash"
-    priority: 10
     minRemainingPct: 40
   - plan: "vercel"
     model: "deepseek/deepseek-v4.1-flash"
-    priority: 8
     minRemainingPct: 0
 `
 	rt, diags := ValidateRouteBytes("worker.yaml", "worker", []byte(validRoute))
@@ -200,5 +198,134 @@ targets:
 `
 	if rt, diags := ValidateRouteBytes("worker.yaml", "worker", []byte(invalidRoute)); rt != nil || len(diags) == 0 {
 		t.Fatalf("expected validation error for minRemainingPct=99")
+	}
+}
+
+func TestBalancedRouteDeprecationWarningsAndFallbackField(t *testing.T) {
+	balancedDeprecated := `
+version: 1
+id: "worker"
+priority: 100
+match:
+  models: ["worker"]
+policy:
+  preset: "balanced"
+targets:
+  - plan: "zcode"
+    model: "glm-5.3-flash"
+    priority: 10
+    weight: 30
+  - plan: "minimax-cn"
+    model: "MiniMax-M4"
+    priority: 180
+  - plan: "deepseek"
+    model: "deepseek-flash"
+    fallback: true
+`
+	rt, diags := ValidateRouteBytes("worker.yaml", "worker", []byte(balancedDeprecated))
+	if rt == nil {
+		t.Fatalf("deprecation warnings must not reject route, got diags=%+v", diags)
+	}
+	if len(diags) != 3 {
+		t.Fatalf("got %d warnings, want 3: %+v", len(diags), diags)
+	}
+	for _, d := range diags {
+		if !IsWarningDiagnostic(d) {
+			t.Fatalf("expected non-fatal warning diagnostic, got %+v", d)
+		}
+	}
+	if !strings.Contains(diags[2].Message, "priority >= 150") {
+		t.Fatalf("expected priority >= 150 warning, got %+v", diags[2])
+	}
+	if rt.Targets[0].IsFallback() {
+		t.Fatalf("priority 10 without fallback must not be treated as fallback")
+	}
+	if !rt.Targets[1].IsFallback() {
+		t.Fatalf("deprecated priority 180 without fallback must alias fallback: true")
+	}
+	if !rt.Targets[2].IsFallback() || !rt.Targets[2].Fallback {
+		t.Fatalf("explicit fallback: true must set Fallback and IsFallback()")
+	}
+
+	// Clean balanced route with fallback: true and zero priority/weight emits no diagnostics.
+	balancedClean := `
+version: 1
+id: "worker"
+priority: 100
+match:
+  models: ["worker"]
+targets:
+  - plan: "zcode"
+    model: "glm-5.3-flash"
+  - plan: "minimax-cn"
+    model: "MiniMax-M4"
+    fallback: true
+`
+	if rt, diags := ValidateRouteBytes("worker.yaml", "worker", []byte(balancedClean)); rt == nil || len(diags) != 0 {
+		t.Fatalf("clean balanced route should have zero diagnostics, got rt=%v diags=%+v", rt, diags)
+	}
+
+	// strict-failover retains target.priority and target.weight with zero warnings.
+	strictRoute := `
+version: 1
+id: "decision"
+priority: 10
+match:
+  models: ["decision"]
+policy:
+  preset: "strict-failover"
+targets:
+  - plan: "google"
+    model: "gemini-decision-2"
+    priority: 10
+    weight: 5
+`
+	if rt, diags := ValidateRouteBytes("decision.yaml", "decision", []byte(strictRoute)); rt == nil || len(diags) != 0 {
+		t.Fatalf("strict-failover route should have zero diagnostics, got rt=%v diags=%+v", rt, diags)
+	}
+
+	// Store Draft/Commit/Reload/ListFiles must succeed with non-fatal warnings.
+	dir := t.TempDir()
+	st := Open(dir)
+	planYAML := []byte(`version: 1
+id: zcode
+credential: zcode_key
+endpoints:
+  anthropic:
+    baseUrl: https://api.example.com/anthropic
+models:
+  glm-5.3-flash:
+    tier: strong
+`)
+	if err := st.Draft(KindPlan, "zcode", planYAML); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Commit(KindPlan, "zcode"); err != nil {
+		t.Fatal(err)
+	}
+	warnRouteYAML := []byte(`version: 1
+id: worker
+priority: 100
+match:
+  models: ["worker"]
+targets:
+  - plan: zcode
+    model: glm-5.3-flash
+    priority: 10
+    weight: 25
+`)
+	if err := st.Draft(KindRoute, "worker", warnRouteYAML); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Commit(KindRoute, "worker"); err != nil {
+		t.Fatalf("Commit must not fail on deprecation warnings: %v", err)
+	}
+	diags, complete := st.Reload()
+	if !complete || len(diags) != 2 {
+		t.Fatalf("Reload with deprecation warnings: complete=%v diags=%+v", complete, diags)
+	}
+	_, statusComplete, err := st.Status()
+	if err != nil || !statusComplete {
+		t.Fatalf("Status with deprecation warnings: complete=%v err=%v", statusComplete, err)
 	}
 }

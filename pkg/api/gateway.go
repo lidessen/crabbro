@@ -34,6 +34,15 @@ const (
 	NavProfileEconomy = "economy"
 )
 
+// Navigation band names for strict economic/fallback ordering on balanced routes.
+const (
+	NavBandPrimary       = "primary"
+	NavBandReserved      = "reserved"
+	NavBandSoftExhausted = "soft_exhausted"
+	NavBandFallback      = "fallback"
+	NavBandMetered       = "metered"
+)
+
 // NavCostBreakdown expresses one candidate's routing cost as equivalent
 // travel time in seconds (lower is better), the way a GPS router prices a
 // road: free-flow ETA plus queueing, tolls, incidents, and lane-change
@@ -42,6 +51,7 @@ const (
 type NavCostBreakdown struct {
 	Profile          string  `json:"profile"`
 	Congestion       string  `json:"congestion"`
+	Band             string  `json:"band,omitempty"`
 	BaseETASec       float64 `json:"baseEtaSec"`
 	QueueSec         float64 `json:"queueSec"`
 	QuotaTollSec     float64 `json:"quotaTollSec"`
@@ -55,6 +65,7 @@ type NavCostBreakdown struct {
 	PaceRatio        float64 `json:"paceRatio,omitempty"`
 	ReservePct       float64 `json:"reservePct,omitempty"`
 	ReservedOverflow bool    `json:"reservedOverflow,omitempty"`
+	SoftExhausted    bool    `json:"softExhausted,omitempty"`
 }
 
 // CandidateScores records the multi-objective utility breakdown for one target.

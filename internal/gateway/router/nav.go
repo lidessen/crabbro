@@ -124,6 +124,7 @@ const (
 type navCost struct {
 	profile          string
 	congestion       string
+	band             string
 	baseETASec       float64
 	queueSec         float64
 	quotaTollSec     float64
@@ -138,12 +139,14 @@ type navCost struct {
 	paceRatio        float64
 	reservePct       float64
 	reservedOverflow bool
+	softExhausted    bool
 }
 
 func (n navCost) wire() *shared.NavCostBreakdown {
 	return &shared.NavCostBreakdown{
 		Profile:          n.profile,
 		Congestion:       n.congestion,
+		Band:             n.band,
 		BaseETASec:       round2(n.baseETASec),
 		QueueSec:         round2(n.queueSec),
 		QuotaTollSec:     round2(n.quotaTollSec),
@@ -157,6 +160,7 @@ func (n navCost) wire() *shared.NavCostBreakdown {
 		PaceRatio:        round2(n.paceRatio),
 		ReservePct:       round2(n.reservePct),
 		ReservedOverflow: n.reservedOverflow,
+		SoftExhausted:    n.softExhausted,
 	}
 }
 
@@ -275,8 +279,8 @@ type navQuotaResult struct {
 }
 
 // higherPriorityPlans returns the set of plan IDs targeted by any enabled,
-// non-emergency target on an enabled route with strictly higher importance
-// (smaller Route.Priority) than rt.
+// non-fallback, non-metered target on an enabled route with strictly higher
+// importance (smaller Route.Priority) than rt.
 func higherPriorityPlans(snap *config.Snapshot, rt *config.Route) map[string]bool {
 	if snap == nil || rt == nil || len(snap.Routes) <= 1 {
 		return nil
@@ -291,6 +295,9 @@ func higherPriorityPlans(snap *config.Snapshot, rt *config.Route) map[string]boo
 		}
 		for _, tgt := range other.Targets {
 			if !tgt.IsEnabled() || isEmergencyFallbackTarget(tgt) {
+				continue
+			}
+			if p := snap.Plans[tgt.Plan]; p != nil && p.Billing != nil && p.Billing.IsMetered() {
 				continue
 			}
 			if shared == nil {
@@ -408,14 +415,20 @@ func collectRemoteQuotaWindows(q *quota.RemoteQuota, now time.Time) []navQuotaWi
 
 // navQuotaEval evaluates a plan's quota windows, trunk-reservation floor R,
 // expiring billing deadlines, and reset coupons into a single closed-form
-// shadow price and overflow flag.
+// shadow price and overflow flag. Route-independent callers keep the metered
+// toll floor enabled.
 func (r *Router) navQuotaEval(plan *config.Plan, ref string, reserve float64, economy bool, now time.Time) navQuotaResult {
+	return r.navQuotaEvalWithOpts(plan, ref, reserve, economy, true, now)
+}
+
+func (r *Router) navQuotaEvalWithOpts(plan *config.Plan, ref string, reserve float64, economy, applyMeteredFloor bool, now time.Time) navQuotaResult {
 	res := navQuotaResult{reservePct: reserve * 100}
 	if plan == nil {
 		return res
 	}
 
 	var activeQuota *quota.RemoteQuota
+	remoteStale := false
 	if r != nil && r.Quotas != nil {
 		q, _ := r.Quotas.Get(plan.ID + "/" + ref)
 		if q == nil || len(q.Windows) == 0 {
@@ -423,8 +436,12 @@ func (r *Router) navQuotaEval(plan *config.Plan, ref string, reserve float64, ec
 				q = pq
 			}
 		}
-		if q != nil && !q.Stale {
-			activeQuota = q
+		if q != nil {
+			if q.Stale {
+				remoteStale = true
+			} else {
+				activeQuota = q
+			}
 		}
 	}
 
@@ -529,12 +546,17 @@ func (r *Router) navQuotaEval(plan *config.Plan, ref string, reserve float64, ec
 	}
 
 	if metered {
-		floor := navBillingMeteredTollSec
-		if economy {
-			floor = navBillingMeteredEcoSec
+		if applyMeteredFloor {
+			floor := navBillingMeteredTollSec
+			if economy {
+				floor = navBillingMeteredEcoSec
+			}
+			if res.tollSec < floor {
+				res.tollSec = floor
+			}
 		}
-		if res.tollSec < floor {
-			res.tollSec = floor
+		if reserve > 0 && (len(windows) == 0 || remoteStale) && res.tollSec < 0 {
+			res.tollSec = 0
 		}
 		return res
 	}
@@ -550,6 +572,12 @@ func (r *Router) navQuotaEval(plan *config.Plan, ref string, reserve float64, ec
 		}
 	}
 
+	// Cross-route reserve hygiene: never grant rebates on shared reserved pools
+	// when quota headroom is unobserved or stale so they are not drained blind.
+	if reserve > 0 && (len(windows) == 0 || remoteStale) && res.tollSec < 0 {
+		res.tollSec = 0
+	}
+
 	return res
 }
 
@@ -562,6 +590,7 @@ func (r *Router) computeNavCosts(snap *config.Snapshot, cands []Candidate, rt *c
 	}
 	profile := NavProfile(sig.Urgency)
 	economy := profile == shared.NavProfileEconomy
+	balanced := rt.Policy.EffectivePreset() == config.PresetBalanced
 	sharedHigher := higherPriorityPlans(snap, rt)
 
 	navs := make([]navCost, len(cands))
@@ -571,7 +600,7 @@ func (r *Router) computeNavCosts(snap *config.Snapshot, cands []Candidate, rt *c
 		if !c.Eligible || c.Plan == nil || c.ModelSpec == nil {
 			continue
 		}
-		n := navCost{profile: profile}
+		n := navCost{profile: profile, softExhausted: c.SoftExhausted}
 		n.baseETASec = navBaseETASec(c.ModelHealth)
 		minETA = math.Min(minETA, n.baseETASec)
 		load := navLaneLoad(r.Health.InFlight(c.Plan.ID), c.Plan.Limits.Concurrency)
@@ -579,15 +608,20 @@ func (r *Router) computeNavCosts(snap *config.Snapshot, cands []Candidate, rt *c
 		n.congestion = navCongestion(false, c.ModelHealth.demoted, load, c.ModelHealth.ErrorEWMA)
 		n.incidentSec = navIncidentSec(c.ModelHealth)
 		reserve := effectiveReserveRatio(c.Plan, c.Target, sharedHigher[c.Plan.ID])
-		qRes := r.navQuotaEval(c.Plan, c.CredentialRef, reserve, economy, now)
+		qRes := r.navQuotaEvalWithOpts(c.Plan, c.CredentialRef, reserve, economy, !balanced, now)
 		n.quotaTollSec = qRes.tollSec
 		n.paceRatio = qRes.paceRatio
 		n.reservePct = qRes.reservePct
 		n.reservedOverflow = qRes.reservedOverflow
+		if balanced {
+			n.band = navBandName(navCandidateBandFor(*c, n.reservedOverflow))
+		}
 		if !c.NativeProtocol && rt.Policy.PreferNative() {
 			n.crossProtoSec = navCrossProtocolSec
 		}
-		n.priorityBiasSec = navPrioritySec(c.Target)
+		if !balanced {
+			n.priorityBiasSec = navPrioritySec(c.Target)
+		}
 		n.tierGuardSec = navTierGuardSec(c.ModelSpec, demandTier)
 		warmLane := hasWarm &&
 			(warm.LastProtocol == "" || warm.LastProtocol == c.EndpointProto) &&
