@@ -67,6 +67,9 @@ func cmdPluginToIO(cfg *clientConfig, args []string, out, errOut io.Writer) erro
 	case "instance":
 		return cmdPluginInstance(cfg, args[1:])
 	case "host":
+		if err := parseNoArgs("plugin host", "crabbro plugin host", args[1:]); err != nil {
+			return err
+		}
 		return printAPI(cfg, http.MethodGet, "/v1/plugins/host", nil)
 	default:
 		return unknownCommandError("plugin", args[0], []string{"install", "list", "inspect", "tools", "invoke", "enable", "disable", "uninstall", "instance", "host"})

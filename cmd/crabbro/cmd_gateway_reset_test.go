@@ -121,8 +121,10 @@ func TestGatewayQuotasCouponInventory(t *testing.T) {
 	})
 	defer server.Close()
 
+	prettyCfg := *cfg
+	prettyCfg.Pretty = true
 	out := captureStdout(func() {
-		if err := cmdGateway(cfg, []string{"quotas"}); err != nil {
+		if err := cmdGateway(&prettyCfg, []string{"quotas"}); err != nil {
 			t.Error(err)
 		}
 	})
@@ -154,7 +156,7 @@ func TestGatewayQuotasCouponInventory(t *testing.T) {
 		}
 	}
 	out = captureStdout(func() {
-		if err := cmdGateway(cfg, []string{"quotas", "--json"}); err != nil {
+		if err := cmdGateway(&prettyCfg, []string{"quotas", "--json"}); err != nil {
 			t.Error(err)
 		}
 	})
@@ -188,6 +190,8 @@ func TestGatewayQuotasResetHistoryCommand(t *testing.T) {
 	})
 	defer server.Close()
 
+	prettyCfg := *cfg
+	prettyCfg.Pretty = true
 	for _, tc := range []struct {
 		args []string
 		want []string
@@ -196,7 +200,7 @@ func TestGatewayQuotasResetHistoryCommand(t *testing.T) {
 		{[]string{"--plan", "alpha & beta", "--before", "43", "--limit", "2", "--json"}, []string{`"attempts":[`, `"id":42`, `"automatic":true`, `"outcome":"unverified"`}},
 	} {
 		out := captureStdout(func() {
-			if err := cmdGateway(cfg, append([]string{"quotas", "reset-history"}, tc.args...)); err != nil {
+			if err := cmdGateway(&prettyCfg, append([]string{"quotas", "reset-history"}, tc.args...)); err != nil {
 				t.Error(err)
 			}
 		})
@@ -242,6 +246,8 @@ func TestGatewayQuotasResetGuardsCommand(t *testing.T) {
 	})
 	defer server.Close()
 
+	prettyCfg := *cfg
+	prettyCfg.Pretty = true
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -253,7 +259,7 @@ func TestGatewayQuotasResetGuardsCommand(t *testing.T) {
 		{[]string{"clear", id, "--json"}, `{"id":"guard/42","cleared":true}`},
 	} {
 		out := captureStdout(func() {
-			if err := cmdGateway(cfg, append([]string{"quotas", "reset-guards"}, tc.args...)); err != nil {
+			if err := cmdGateway(&prettyCfg, append([]string{"quotas", "reset-guards"}, tc.args...)); err != nil {
 				t.Error(err)
 			}
 		})

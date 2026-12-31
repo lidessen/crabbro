@@ -72,13 +72,14 @@ func cmdRules(cfg *clientConfig, args []string) error {
 func cmdRulesDiagnose(cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("rules diagnose", flag.ContinueOnError)
 	jsonOutput := fs.Bool("json", false, "JSON output")
+	pretty := fs.Bool("pretty", false, "Human-readable output")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return usageErrorf("usage.invalid_arguments", "usage: crabbro rules diagnose [--json]")
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro rules diagnose [--json] [--pretty]")
 	}
-	emitJSON := cfg.isJSON(*jsonOutput)
+	emitJSON := cfg.isJSON(*jsonOutput) && !cfg.isPretty(*pretty)
 	raw, err := gatewayFetch(cfg, http.MethodGet, "/v1/rules/diagnose", nil)
 	if err != nil {
 		return err

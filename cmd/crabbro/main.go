@@ -43,7 +43,7 @@ func Main(args []string, deps Deps) int {
 		UDS:           expandPath(opts.udsPath),
 		TCP:           opts.tcpAddr,
 		Token:         opts.apiToken,
-		JSON:          opts.json,
+		JSONExplicit:  opts.json,
 		Pretty:        opts.pretty,
 		NoInteractive: opts.noInteractive,
 		Color:         opts.color,
@@ -55,10 +55,10 @@ func Main(args []string, deps Deps) int {
 	// Handle early-exit global flags before any command executes. Help wins
 	// over version; both are offline, side-effect-free, and read no config.
 	if scanErr == nil && opts.help {
-		return writeHelpResult(cfg, rest)
+		return writeHelpResult(cfg, rest, opts.helpDetailed)
 	}
 	if scanErr == nil && opts.version {
-		_, _ = io.WriteString(cmdStdout(), versionText(cfg.JSON))
+		_, _ = io.WriteString(cmdStdout(), versionText(cfg.machineOutput()))
 		return exitOK
 	}
 
@@ -69,12 +69,12 @@ func Main(args []string, deps Deps) int {
 	} else {
 		rest = stripLeadingTerminator(rest)
 		if len(rest) == 0 {
-			_, _ = io.WriteString(cmdStdout(), helpOutputFor(nil, cfg))
+			_, _ = io.WriteString(cmdStdout(), helpOutputFor(nil, cfg, true))
 			return exitOK
 		}
 		command = rest[0]
 		if command == "help" {
-			return writeHelpResult(cfg, append([]string{"help"}, rest[1:]...))
+			return writeHelpResult(cfg, append([]string{"help"}, rest[1:]...), true)
 		}
 		if command == "version" {
 			err = runVersionCommand(cfg, rest[1:])
@@ -94,7 +94,7 @@ func Main(args []string, deps Deps) int {
 	payload := describeError(err, exitCode, collectErrorSecrets(cfg))
 	var se *signalError
 	if errors.As(err, &se) {
-		if cfg.JSON {
+		if cfg.machineOutput() {
 			if command == "listen" {
 				writeNDJSONError(cmdStdout(), payload)
 			} else {
@@ -103,7 +103,7 @@ func Main(args []string, deps Deps) int {
 		}
 		return exitCode
 	}
-	if cfg.JSON {
+	if cfg.machineOutput() {
 		writeErrorEnvelope(cmdStdout(), payload)
 	} else {
 		fmt.Fprintf(cmdStderr(), "error: %s\n", payload.Message)
@@ -135,13 +135,13 @@ func runVersionCommand(cfg *clientConfig, args []string) error {
 	if len(args) != 0 {
 		return usageErrorf("usage.invalid_arguments", "version takes no arguments")
 	}
-	_, _ = io.WriteString(cmdStdout(), versionText(cfg.JSON))
+	_, _ = io.WriteString(cmdStdout(), versionText(cfg.machineOutput()))
 	return nil
 }
 
 // writeHelpResult renders root or command help for `help [path]` and
 // `<command> --help`. Unknown command tokens are usage errors (exit 2).
-func writeHelpResult(cfg *clientConfig, rest []string) int {
+func writeHelpResult(cfg *clientConfig, rest []string, detailed bool) int {
 	tokens := append([]string(nil), rest...)
 	if len(tokens) > 0 && tokens[0] == "help" {
 		tokens = tokens[1:]
@@ -163,20 +163,19 @@ func writeHelpResult(cfg *clientConfig, rest []string) int {
 		err = flagUsageError(fmt.Errorf("flag provided but not defined: %s", unknownFlag))
 	} else {
 		node, path, unknown := resolveHelpPath(clean)
-		if unknown != "" && len(path) == 0 {
-			err = unknownCommandError("", unknown, topLevelCommandNames())
-		} else if unknown != "" && restWasHelpCommand(rest) {
+		if unknown != "" {
 			err = unknownCommandError(strings.Join(path, " "), unknown, helpChildNames(node))
-		} else if unknown != "" && len(path) == 0 && strings.HasPrefix(unknown, "-") {
-			err = flagUsageError(fmt.Errorf("flag provided but not defined: %s", unknown))
+			if len(path) == 0 {
+				err = unknownCommandError("", unknown, topLevelCommandNames())
+			}
 		} else {
-			_, _ = io.WriteString(cmdStdout(), helpOutputFor(node, cfg))
+			_, _ = io.WriteString(cmdStdout(), helpOutputFor(node, cfg, detailed))
 			return exitOK
 		}
 	}
 	exitCode := exitCodeForError(err)
 	payload := describeError(err, exitCode, collectErrorSecrets(cfg))
-	if cfg.JSON {
+	if cfg.machineOutput() {
 		writeErrorEnvelope(cmdStdout(), payload)
 	} else {
 		fmt.Fprintf(cmdStderr(), "error: %s\n", payload.Message)
@@ -190,22 +189,15 @@ func writeHelpResult(cfg *clientConfig, rest []string) int {
 	return exitCode
 }
 
-// restWasHelpCommand reports whether the help request came from the "help"
-// subcommand (where unknown trailing tokens are errors) rather than the
-// --help/-h flag (where trailing positional arguments may be operands).
-func restWasHelpCommand(rest []string) bool {
-	return len(rest) > 0 && rest[0] == "help"
-}
-
-func helpOutputFor(node *helpNode, cfg *clientConfig) string {
-	if cfg != nil && cfg.JSON {
+func helpOutputFor(node *helpNode, cfg *clientConfig, detailed bool) string {
+	if cfg != nil && cfg.JSONExplicit {
 		return helpJSON(node)
 	}
 	if node == nil || node == helpTree {
-		return rootHelpText()
+		return rootHelpTextFor(detailed)
 	}
 	var b strings.Builder
-	renderHelpNode(&b, node, helpPath(node))
+	renderHelpNode(&b, node, helpPath(node), detailed)
 	return b.String()
 }
 
@@ -233,13 +225,11 @@ func helpJSON(node *helpNode) string {
 	if node == nil {
 		node = helpTree
 	}
-	type flagJSON struct {
-		Name string `json:"name"`
-	}
 	type cmdJSON struct {
-		Path    []string `json:"path"`
-		Summary string   `json:"summary"`
-		Usage   string   `json:"usage"`
+		Path    []string   `json:"path"`
+		Summary string     `json:"summary"`
+		Usage   string     `json:"usage"`
+		Flags   []flagJSON `json:"flags"`
 	}
 	doc := map[string]any{
 		"schema_version": 1,
@@ -247,12 +237,12 @@ func helpJSON(node *helpNode) string {
 		"version":        versionTextValue(),
 	}
 	if node == helpTree {
-		var cmds []cmdJSON
+		cmds := []cmdJSON{}
 		var flatten func(n *helpNode, prefix []string)
 		flatten = func(n *helpNode, prefix []string) {
 			for _, c := range n.sub {
 				path := append(append([]string(nil), prefix...), c.name)
-				cmds = append(cmds, cmdJSON{Path: path, Summary: c.summary, Usage: c.usage})
+				cmds = append(cmds, cmdJSON{Path: path, Summary: c.summary, Usage: c.usage, Flags: parseHelpFlags(c.flags)})
 				flatten(c, path)
 			}
 		}
@@ -261,14 +251,20 @@ func helpJSON(node *helpNode) string {
 		doc["global_flags"] = []string{"--uds-path", "--tcp-addr", "--api-token", "--json", "--pretty", "--color", "--no-interactive", "--help", "-h", "--version"}
 	} else {
 		path := helpPath(node)
-		var subs []cmdJSON
+		subs := []cmdJSON{}
 		for _, c := range node.sub {
-			subs = append(subs, cmdJSON{Path: append(append([]string(nil), path...), c.name), Summary: c.summary, Usage: c.usage})
+			subs = append(subs, cmdJSON{
+				Path:    append(append([]string(nil), path...), c.name),
+				Summary: c.summary,
+				Usage:   c.usage,
+				Flags:   parseHelpFlags(c.flags),
+			})
 		}
 		data := map[string]any{
 			"path":        path,
 			"summary":     node.summary,
 			"usage":       node.usage,
+			"flags":       parseHelpFlags(node.flags),
 			"subcommands": subs,
 		}
 		doc = data
@@ -279,7 +275,6 @@ func helpJSON(node *helpNode) string {
 	}
 	return string(b) + "\n"
 }
-
 func versionTextValue() string {
 	return strings.TrimSpace(strings.TrimPrefix(versionText(false), "crabbro "))
 }
@@ -423,6 +418,7 @@ type globalOptions struct {
 	pretty        bool
 	noInteractive bool
 	help          bool
+	helpDetailed  bool
 	version       bool
 	color         string
 }
@@ -444,6 +440,7 @@ func scanGlobals(args []string) (globalOptions, []string, *cliError) {
 		}
 	}
 	terminated := false
+	currentNode := helpTree
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if terminated {
@@ -458,6 +455,13 @@ func scanGlobals(args []string) (globalOptions, []string, *cliError) {
 		name, val, hasVal := splitFlagToken(arg)
 		if name == "" {
 			rest = append(rest, arg)
+			if currentNode != nil {
+				if child := currentNode.child(arg); child != nil {
+					currentNode = child
+				} else if child := helpAliasChild(currentNode, arg); child != nil {
+					currentNode = child
+				}
+			}
 			continue
 		}
 		takeValue := func(flagName string) (string, bool) {
@@ -520,7 +524,12 @@ func scanGlobals(args []string) (globalOptions, []string, *cliError) {
 			if takeBool(name) {
 				opts.noInteractive = true
 			}
-		case "help", "h":
+		case "help":
+			if takeBool(name) {
+				opts.help = true
+				opts.helpDetailed = true
+			}
+		case "h":
 			if takeBool(name) {
 				opts.help = true
 			}
@@ -530,9 +539,44 @@ func scanGlobals(args []string) (globalOptions, []string, *cliError) {
 			}
 		default:
 			rest = append(rest, arg)
+			// A known local value-taking flag consumes the next token as its
+			// value so values like `--json` are not re-scanned as globals.
+			if currentNode != nil && currentNode.takesValueFlag(name) && !hasVal && i+1 < len(args) {
+				i++
+				rest = append(rest, args[i])
+			}
 		}
 	}
 	return opts, rest, firstErr
+}
+
+// helpAliasChild resolves command aliases while walking the help tree for the
+// global pre-scan so local value flags work through aliases too.
+func helpAliasChild(n *helpNode, name string) *helpNode {
+	if n == nil {
+		return nil
+	}
+	switch n.name {
+	case "requests":
+		if name == "search" {
+			return n.child("list")
+		}
+		if name == "show" {
+			return n.child("get")
+		}
+	case "gateway":
+		if name == "tokens" {
+			return n.child("token")
+		}
+	case "lan":
+		if name == "enable" {
+			return n.child("on")
+		}
+		if name == "disable" {
+			return n.child("off")
+		}
+	}
+	return nil
 }
 
 // splitFlagToken splits a flag token into its name and optional "=value".

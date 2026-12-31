@@ -39,15 +39,19 @@ func TestRulesDiagnose(t *testing.T) {
 		},
 	})
 	defer server.Close()
+	prettyCfg := *cfg
+	prettyCfg.Pretty = true
 	for _, tc := range []struct {
 		args []string
+		cfg  *clientConfig
 		want []string
 	}{
-		{[]string{"diagnose"}, []string{"complete=false files=1", "sample live=true", "$.match: invalid"}},
-		{[]string{"diagnose", "--json"}, []string{`"complete":false`, `"id":"sample"`}},
+		{[]string{"diagnose"}, cfg, []string{`"complete":false`, `"id":"sample"`}},
+		{[]string{"diagnose"}, &prettyCfg, []string{"complete=false files=1", "sample live=true", "$.match: invalid"}},
+		{[]string{"diagnose", "--json"}, cfg, []string{`"complete":false`, `"id":"sample"`}},
 	} {
 		out := captureStdout(func() {
-			if err := cmdRules(cfg, tc.args); err != nil {
+			if err := cmdRules(tc.cfg, tc.args); err != nil {
 				t.Errorf("%v: %v", tc.args, err)
 			}
 		})
@@ -131,8 +135,18 @@ func TestGatewayWhyCommand(t *testing.T) {
 			t.Errorf("why: %v", err)
 		}
 	})
+	if !strings.Contains(got, `"chosenPlan":"second"`) {
+		t.Errorf("default JSON output = %q", got)
+	}
+	prettyCfg := *cfg
+	prettyCfg.Pretty = true
+	got = captureStdout(func() {
+		if err := cmdGateway(&prettyCfg, []string{"why", "req_1"}); err != nil {
+			t.Errorf("why --pretty: %v", err)
+		}
+	})
 	if !strings.Contains(got, "chosen=second/model-b") {
-		t.Errorf("command output = %q", got)
+		t.Errorf("pretty command output = %q", got)
 	}
 	if err := cmdGateway(cfg, []string{"why"}); err == nil {
 		t.Error("missing request ID accepted")

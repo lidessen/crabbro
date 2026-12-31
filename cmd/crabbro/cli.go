@@ -410,6 +410,9 @@ func collectErrorSecrets(cfg *clientConfig) []string {
 	if v := os.Getenv("CRABBRO_API_TOKEN"); v != "" {
 		secrets = append(secrets, v)
 	}
+	if v := cfg.apiTokenFromFile(); v != "" {
+		secrets = append(secrets, v)
+	}
 	return secrets
 }
 

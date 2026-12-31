@@ -388,7 +388,8 @@ func gatewayOffload(cfg *clientConfig, args []string) error {
 		if err := claudecfg.Setup(context.Background(), cfg.apiClient()); err != nil {
 			return err
 		}
-		fmt.Fprintln(cmdStdout(), "Claude Code proxy, Worker model, and separate Auto mode classifier requests configured. Restart Claude Code to apply.")
+		message := "Claude Code proxy, Worker model, and separate Auto mode classifier requests configured. Restart Claude Code to apply."
+		notes := []string{}
 		if rules, err := offloadRules(cfg); err == nil {
 			enabled := false
 			for _, r := range rules {
@@ -396,11 +397,22 @@ func gatewayOffload(cfg *clientConfig, args []string) error {
 			}
 			if !enabled {
 				if len(rules) == 0 {
-					fmt.Fprintln(cmdStdout(), "Note: no enabled offload rule found. Create one with: "+offloadCreate)
+					notes = append(notes, "no enabled offload rule found. Create one with: "+offloadCreate)
 				} else {
-					fmt.Fprintln(cmdStdout(), "Note: no enabled offload rule found. Enable one with: crabbro gateway offload enable "+string(rules[0].ID))
+					notes = append(notes, "no enabled offload rule found. Enable one with: crabbro gateway offload enable "+string(rules[0].ID))
 				}
 			}
+		}
+		if cfg.isJSON(false) {
+			return json.NewEncoder(cmdStdout()).Encode(map[string]any{
+				"configured": true,
+				"message":    message,
+				"notes":      notes,
+			})
+		}
+		fmt.Fprintln(cmdStdout(), message)
+		for _, note := range notes {
+			fmt.Fprintln(cmdStdout(), "Note: "+note)
 		}
 		return nil
 	case "enable", "disable":

@@ -104,8 +104,16 @@ func TestMainVersionAndHelp(t *testing.T) {
 		if res.code != 2 {
 			t.Fatalf("-v exit = %d, want 2", res.code)
 		}
-		if res.stdout != "" {
-			t.Fatalf("-v wrote stdout: %q", res.stdout)
+		if res.stderr != "" {
+			t.Fatalf("-v default JSON error wrote stderr: %q", res.stderr)
+		}
+		env := decodeEnvelope(t, res.stdout)
+		if env.Error.Code != "usage.unknown_flag" || env.Error.ExitCode != 2 {
+			t.Fatalf("-v envelope = %+v", env.Error)
+		}
+		res = runCLI(t, []string{"--pretty", "-v"}, "", nil)
+		if res.code != 2 || res.stdout != "" || !strings.Contains(res.stderr, "error:") {
+			t.Fatalf("--pretty -v = code=%d stdout=%q stderr=%q", res.code, res.stdout, res.stderr)
 		}
 	})
 
@@ -246,12 +254,18 @@ func TestMainGlobalFlagsBeforeAndAfterSubcommand(t *testing.T) {
 	}
 
 	t.Run("value of a global flag is not re-scanned as another global", func(t *testing.T) {
-		res := runCLI(t, []string{"status", "--uds-path", "--json", "--tcp-addr", addr}, "", nil)
+		res := runCLI(t, []string{"--pretty", "status", "--uds-path", "--json", "--tcp-addr", addr}, "", nil)
 		if res.code != 1 {
 			t.Fatalf("explicit empty-ish uds path exit = %d, want 1 (runtime failure), stdout=%q stderr=%q", res.code, res.stdout, res.stderr)
 		}
-		if strings.Contains(res.stdout, `"ok": false`) {
+		if res.stdout != "" {
+			res = runCLI(t, []string{"--pretty", "status", "--uds-path", "--json", "--tcp-addr", addr}, "", nil)
+		}
+		if res.stdout != "" {
 			t.Fatalf("--json used as --uds-path value must not enable JSON mode: %q", res.stdout)
+		}
+		if !strings.Contains(res.stderr, "error:") {
+			t.Fatalf("expected plain stderr error, got %q", res.stderr)
 		}
 	})
 
@@ -268,10 +282,21 @@ func TestMainGlobalFlagsBeforeAndAfterSubcommand(t *testing.T) {
 }
 
 func TestMainExitCodesAndErrorEnvelope(t *testing.T) {
-	t.Run("unknown command human mode", func(t *testing.T) {
+	t.Run("unknown command default JSON and pretty human mode", func(t *testing.T) {
 		res := runCLI(t, []string{"bogus"}, "", nil)
 		if res.code != 2 {
 			t.Fatalf("exit = %d, want 2", res.code)
+		}
+		if res.stderr != "" {
+			t.Fatalf("default JSON error wrote stderr: %q", res.stderr)
+		}
+		env := decodeEnvelope(t, res.stdout)
+		if env.Error.Code != "usage.unknown_command" || env.Error.ExitCode != 2 {
+			t.Fatalf("default envelope = %+v", env.Error)
+		}
+		res = runCLI(t, []string{"--pretty", "bogus"}, "", nil)
+		if res.code != 2 {
+			t.Fatalf("pretty exit = %d, want 2", res.code)
 		}
 		if res.stdout != "" {
 			t.Fatalf("human-mode error wrote stdout: %q", res.stdout)
@@ -363,30 +388,35 @@ func TestMainExitCodesAndErrorEnvelope(t *testing.T) {
 	})
 
 	t.Run("runtime failure is exit 1", func(t *testing.T) {
-		res := runCLI(t, []string{"--tcp-addr", "127.0.0.1:1", "status"}, "", nil)
-		if res.code != 1 {
-			t.Fatalf("exit = %d, want 1 (stderr=%q)", res.code, res.stderr)
+		for _, args := range [][]string{{"--tcp-addr", "127.0.0.1:1", "status"}, {"--json", "--tcp-addr", "127.0.0.1:1", "status"}} {
+			res := runCLI(t, args, "", nil)
+			if res.code != 1 {
+				t.Fatalf("%v exit = %d, want 1 (stdout=%q stderr=%q)", args, res.code, res.stdout, res.stderr)
+			}
+			if res.stderr != "" {
+				t.Fatalf("%v machine error wrote stderr: %q", args, res.stderr)
+			}
+			env := decodeEnvelope(t, res.stdout)
+			if env.Error.Code != "runtime.error" || env.Error.ExitCode != 1 {
+				t.Fatalf("%v runtime envelope = %+v", args, env.Error)
+			}
 		}
-		if res.stdout != "" {
-			t.Fatalf("runtime error wrote stdout: %q", res.stdout)
-		}
-		res = runCLI(t, []string{"--json", "--tcp-addr", "127.0.0.1:1", "status"}, "", nil)
-		if res.code != 1 {
-			t.Fatalf("json exit = %d, want 1", res.code)
-		}
-		env := decodeEnvelope(t, res.stdout)
-		if env.Error.Code != "runtime.error" || env.Error.ExitCode != 1 {
-			t.Fatalf("runtime envelope = %+v", env.Error)
+		res := runCLI(t, []string{"--pretty", "--tcp-addr", "127.0.0.1:1", "status"}, "", nil)
+		if res.code != 1 || res.stdout != "" || !strings.Contains(res.stderr, "error:") {
+			t.Fatalf("pretty runtime failure = code=%d stdout=%q stderr=%q", res.code, res.stdout, res.stderr)
 		}
 	})
 
 	t.Run("-- terminates global flag scanning", func(t *testing.T) {
-		res := runCLI(t, []string{"--", "--json"}, "", nil)
+		res := runCLI(t, []string{"--pretty", "--", "--json"}, "", nil)
 		if res.code != 2 {
 			t.Fatalf("-- --json exit = %d, want 2", res.code)
 		}
 		if strings.TrimSpace(res.stdout) != "" {
 			t.Fatalf("--json after -- must not enable JSON output: %q", res.stdout)
+		}
+		if !strings.Contains(res.stderr, "flag provided but not defined") {
+			t.Fatalf("expected plain flag error on stderr: %q", res.stderr)
 		}
 	})
 }
@@ -572,11 +602,36 @@ func TestMainListenSignalExitCodes(t *testing.T) {
 		}
 	}
 
-	if res := runSignal(t, os.Interrupt); res.code != 130 {
-		t.Fatalf("SIGINT exit = %d, want 130 (stdout=%q stderr=%q)", res.code, res.stdout, res.stderr)
-	}
-	if res := runSignal(t, syscall.SIGTERM); res.code != 143 {
-		t.Fatalf("SIGTERM exit = %d, want 143 (stdout=%q stderr=%q)", res.code, res.stdout, res.stderr)
+	for _, tc := range []struct {
+		sig  os.Signal
+		code int
+	}{
+		{os.Interrupt, 130},
+		{syscall.SIGTERM, 143},
+	} {
+		res := runSignal(t, tc.sig)
+		if res.code != tc.code {
+			t.Fatalf("%v exit = %d, want %d (stdout=%q stderr=%q)", tc.sig, res.code, tc.code, res.stdout, res.stderr)
+		}
+		if res.stderr != "" {
+			t.Fatalf("%v default listen termination wrote stderr: %q", tc.sig, res.stderr)
+		}
+		lines := strings.Split(strings.TrimSpace(res.stdout), "\n")
+		last := lines[len(lines)-1]
+		var rec struct {
+			Type  string `json:"type"`
+			OK    bool   `json:"ok"`
+			Error struct {
+				Code     string `json:"code"`
+				ExitCode int    `json:"exit_code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(last), &rec); err != nil {
+			t.Fatalf("%v termination record is not valid JSON: %v\n%s", tc.sig, err, res.stdout)
+		}
+		if rec.Type != "error" || rec.OK || rec.Error.Code != "interrupted" || rec.Error.ExitCode != tc.code {
+			t.Fatalf("%v unexpected termination record: %+v", tc.sig, rec)
+		}
 	}
 }
 

@@ -21,44 +21,114 @@ type clientConfig struct {
 	TCP         string
 	Token       string
 
-	// Global output/interaction mode resolved by Main's pre-scan.
-	JSON          bool
+	// Global output/interaction mode resolved by Main's pre-scan. Machine JSON
+	// is the default; Pretty is only true when the caller explicitly passed
+	// --pretty without --json. JSONExplicit records an explicit --json.
+	JSONExplicit  bool
 	Pretty        bool
 	NoInteractive bool
 	Color         string
 }
 
-// isJSON reports whether machine output was explicitly requested either
-// globally or by the command's local --json flag.
-func (cfg *clientConfig) isJSON(local bool) bool {
-	return local || (cfg != nil && cfg.JSON)
+// machineOutput reports whether the canonical CLI mode is machine JSON. JSON is
+// the default; explicit --json always wins; only explicit --pretty (without
+// --json) selects human output.
+func (cfg *clientConfig) machineOutput() bool {
+	if cfg == nil {
+		return true
+	}
+	if cfg.JSONExplicit {
+		return true
+	}
+	return !cfg.Pretty
 }
 
-// isPretty reports whether human-readable output was requested. Global --json
-// always wins over --pretty.
+// isJSON reports whether machine output should be used. Machine output is the
+// default, and a command-local --json flag always forces it.
+func (cfg *clientConfig) isJSON(local bool) bool {
+	return local || cfg.machineOutput()
+}
+
+// isPretty reports whether human-readable output was explicitly requested.
+// Explicit --json always wins over --pretty.
 func (cfg *clientConfig) isPretty(local bool) bool {
-	if cfg == nil {
-		return local
-	}
-	if cfg.JSON {
+	if cfg != nil && cfg.JSONExplicit {
 		return false
 	}
-	return local || cfg.Pretty
+	if local {
+		return true
+	}
+	if cfg == nil {
+		return false
+	}
+	return cfg.Pretty
 }
 
-func (cfg *clientConfig) apiToken() string {
-	if cfg.Token != "" {
-		return cfg.Token
+// colorEnabled resolves the effective ANSI color policy. JSON mode always
+// disables color. Explicit --color always/never overrides environment and TTY
+// detection; auto honors NO_COLOR, CLICOLOR_FORCE/FORCE_COLOR, TERM=dumb, and
+// terminal detection in that order.
+func (cfg *clientConfig) colorEnabled() bool {
+	return cfg.colorEnabledFor(cmdStdout())
+}
+
+// colorEnabled is the package-level shorthand used by CLI helpers.
+func colorEnabled(cfg *clientConfig) bool {
+	return cfg.colorEnabled()
+}
+
+func (cfg *clientConfig) colorEnabledFor(w io.Writer) bool {
+	if cfg.machineOutput() {
+		return false
 	}
-	if env := os.Getenv("CRABBRO_API_TOKEN"); env != "" {
-		return env
+	mode := "auto"
+	if cfg != nil && cfg.Color != "" {
+		mode = cfg.Color
 	}
+	switch mode {
+	case "never":
+		return false
+	case "always":
+		return true
+	case "auto", "":
+	default:
+		return false
+	}
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	if forcedColorEnv() {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		return false
+	}
+	return tuiIsTerminal(w)
+}
+
+func forcedColorEnv() bool {
+	for _, key := range []string{"CLICOLOR_FORCE", "FORCE_COLOR"} {
+		v := strings.TrimSpace(os.Getenv(key))
+		if v != "" && v != "0" {
+			return true
+		}
+	}
+	return false
+}
+
+// apiTokenFilePaths returns the token-file candidates in resolution order.
+func (cfg *clientConfig) apiTokenFilePaths() []string {
 	candidates := []string{}
-	if cfg.UDS != "" {
+	if cfg != nil && cfg.UDS != "" {
 		candidates = append(candidates, filepath.Join(filepath.Dir(cfg.UDS), "api.token"))
 	}
-	candidates = append(candidates, expandPath("~/.crabbro/api.token"))
-	for _, p := range candidates {
+	return append(candidates, expandPath("~/.crabbro/api.token"))
+}
+
+// apiTokenFromFile reads the API token from the same local token files used by
+// apiToken, without consulting explicit flags or environment variables.
+func (cfg *clientConfig) apiTokenFromFile() string {
+	for _, p := range cfg.apiTokenFilePaths() {
 		if b, err := os.ReadFile(p); err == nil {
 			if tok := strings.TrimSpace(string(b)); tok != "" {
 				return tok
@@ -66,6 +136,16 @@ func (cfg *clientConfig) apiToken() string {
 		}
 	}
 	return ""
+}
+
+func (cfg *clientConfig) apiToken() string {
+	if cfg != nil && cfg.Token != "" {
+		return cfg.Token
+	}
+	if env := os.Getenv("CRABBRO_API_TOKEN"); env != "" {
+		return env
+	}
+	return cfg.apiTokenFromFile()
 }
 
 func (cfg *clientConfig) apiClient() *client.Client {

@@ -45,7 +45,10 @@ func cmdScope(cfg *clientConfig, args []string) error {
 	if strings.HasPrefix(op, "-") {
 		return flagUsageError(fmt.Errorf("flag provided but not defined: %s", op))
 	}
-	expr := args[1:]
+	expr, err := parseScopeExpression(args[1:])
+	if err != nil {
+		return err
+	}
 	switch op {
 	case "pick", "omit", "off", "on", "reset", "bypass":
 	default:
@@ -53,4 +56,26 @@ func cmdScope(cfg *clientConfig, args []string) error {
 	}
 	body, _ := json.Marshal(map[string]any{"op": op, "expr": expr})
 	return printAPI(cfg, http.MethodPost, "/v1/scope", bytes.NewReader(body))
+}
+
+// parseScopeExpression rejects unknown leading flags while preserving "--" as
+// an end-of-options marker so expressions may begin with a dash.
+func parseScopeExpression(args []string) ([]string, error) {
+	expr := []string{}
+	terminated := false
+	for _, a := range args {
+		if terminated {
+			expr = append(expr, a)
+			continue
+		}
+		if a == "--" {
+			terminated = true
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			return nil, flagUsageError(fmt.Errorf("flag provided but not defined: %s", a))
+		}
+		expr = append(expr, a)
+	}
+	return expr, nil
 }

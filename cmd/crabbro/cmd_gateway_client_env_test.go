@@ -15,7 +15,7 @@ import (
 )
 
 func TestGatewayClientEnv(t *testing.T) {
-	cfg := &clientConfig{UDS: "/nonexistent/crabbro.sock", TCP: "127.0.0.1:1"}
+	cfg := &clientConfig{UDS: "/nonexistent/crabbro.sock", TCP: "127.0.0.1:1", Pretty: true}
 	out := captureStdout(func() {
 		if err := cmdGateway(cfg, []string{"client-env", "claude", "--model", "route/test"}); err != nil {
 			t.Fatal(err)

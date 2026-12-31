@@ -86,7 +86,7 @@ func confirm(prompt string) bool {
 
 // isNonInteractive evaluates the unified non-interactive gate.
 func isNonInteractive(cfg *clientConfig) bool {
-	if cfg != nil && (cfg.JSON || cfg.NoInteractive) {
+	if cfg != nil && (cfg.machineOutput() || cfg.NoInteractive) {
 		return true
 	}
 	if os.Getenv("CI") != "" {
@@ -196,7 +196,11 @@ func cmdMITMInstallCA(cfg *clientConfig, args []string) error {
 	}
 
 	cmd := exec.Command(cmdName, cmdArgs...)
-	cmd.Stdout = cmdStdout()
+	if cfg.machineOutput() {
+		cmd.Stdout = cmdStderr()
+	} else {
+		cmd.Stdout = cmdStdout()
+	}
 	cmd.Stderr = cmdStderr()
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintf(cmdStderr(), "Installation command failed: %v\n", err)
@@ -253,7 +257,11 @@ func cmdMITMUninstallCA(cfg *clientConfig, args []string) error {
 	}
 
 	cmd := exec.Command(cmdName, cmdArgs...)
-	cmd.Stdout = cmdStdout()
+	if cfg.machineOutput() {
+		cmd.Stdout = cmdStderr()
+	} else {
+		cmd.Stdout = cmdStdout()
+	}
 	cmd.Stderr = cmdStderr()
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintf(cmdStderr(), "Uninstall command failed: %v\n", err)
@@ -414,24 +422,48 @@ func cmdMITMAllowDeny(cfg *clientConfig, listType string, args []string) error {
 		}
 		return cmdMITMList(cfg, listType)
 	case "add":
-		if len(subArgs) < 1 || strings.TrimSpace(subArgs[0]) == "" {
-			return usageErrorf("usage.missing_argument", "usage: crabbro mitm %s add <pattern>", listType)
-		}
-		if err := parseNoArgs("mitm "+listType+" add", "crabbro mitm "+listType+" add <pattern>", subArgs[1:]); err != nil {
+		pattern, err := parseMITMPatternArg(listType, "add", subArgs)
+		if err != nil {
 			return err
 		}
-		return cmdMITMAdd(cfg, listType, subArgs[0])
+		return cmdMITMAdd(cfg, listType, pattern)
 	case "remove":
-		if len(subArgs) < 1 || strings.TrimSpace(subArgs[0]) == "" {
-			return usageErrorf("usage.missing_argument", "usage: crabbro mitm %s remove <pattern>", listType)
-		}
-		if err := parseNoArgs("mitm "+listType+" remove", "crabbro mitm "+listType+" remove <pattern>", subArgs[1:]); err != nil {
+		pattern, err := parseMITMPatternArg(listType, "remove", subArgs)
+		if err != nil {
 			return err
 		}
-		return cmdMITMRemove(cfg, listType, subArgs[0])
+		return cmdMITMRemove(cfg, listType, pattern)
 	default:
 		return unknownCommandError(listType, sub, []string{"list", "add", "remove"})
 	}
+}
+
+// parseMITMPatternArg validates the single pattern operand for allow/deny
+// add/remove, rejecting leading unknown flags unless preceded by "--".
+func parseMITMPatternArg(listType, action string, subArgs []string) (string, error) {
+	usage := fmt.Sprintf("usage: crabbro mitm %s %s <pattern>", listType, action)
+	if len(subArgs) == 0 {
+		return "", usageErrorf("usage.missing_argument", "%s", usage)
+	}
+	if subArgs[0] == "--" {
+		if len(subArgs) < 2 || strings.TrimSpace(subArgs[1]) == "" {
+			return "", usageErrorf("usage.missing_argument", "%s", usage)
+		}
+		if len(subArgs) > 2 {
+			return "", usageErrorf("usage.invalid_arguments", "unexpected arguments: %s", strings.Join(subArgs[2:], " "))
+		}
+		return subArgs[1], nil
+	}
+	if strings.HasPrefix(subArgs[0], "-") {
+		return "", flagUsageError(fmt.Errorf("flag provided but not defined: %s", subArgs[0]))
+	}
+	if strings.TrimSpace(subArgs[0]) == "" {
+		return "", usageErrorf("usage.missing_argument", "%s", usage)
+	}
+	if err := parseNoArgs("mitm "+listType+" "+action, usage, subArgs[1:]); err != nil {
+		return "", err
+	}
+	return subArgs[0], nil
 }
 
 func cmdMITMList(cfg *clientConfig, listType string) error {

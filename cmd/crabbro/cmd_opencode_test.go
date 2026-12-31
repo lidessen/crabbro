@@ -807,6 +807,7 @@ func TestGatewayAuthLogoutOpenCodeAndSIWC(t *testing.T) {
 		d.gatewayPlansJSON = `{"plans":[{"id":"account","healthy":true,"siwc":{"sessionRef":"session","hostIdRef":"host"}}]}`
 	})
 	cfg := m.config()
+	cfg.Pretty = true
 
 	out, err := captureOpenCodeStdout(t, func() error {
 		return cmdGateway(cfg, []string{"auth", "logout", "gemini-plan"})

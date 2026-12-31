@@ -105,22 +105,39 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 			fmt.Fprintln(cmdStdout(), "usage: crabbro gateway auth logout <plan-id>")
 			return nil
 		}
-		if len(args) != 2 || args[1] == "" || args[1][0] == '-' {
+		logoutArgs := args[1:]
+		if len(logoutArgs) > 0 && logoutArgs[0] == "--" {
+			logoutArgs = logoutArgs[1:]
+		} else {
+			for _, a := range logoutArgs {
+				if strings.HasPrefix(a, "-") {
+					return flagUsageError(fmt.Errorf("flag provided but not defined: %s", a))
+				}
+			}
+		}
+		if len(logoutArgs) != 1 || strings.TrimSpace(logoutArgs[0]) == "" {
 			return usageErrorf("usage.missing_argument", "usage: crabbro gateway auth logout <plan-id>")
 		}
-		if handled, err := gatewayAuthOpenCodeLogout(cfg, args[1]); handled {
+		planID := logoutArgs[0]
+		if handled, err := gatewayAuthOpenCodeLogout(cfg, planID); handled {
 			if err != nil {
 				return err
+			}
+			if cfg.isJSON(false) {
+				return json.NewEncoder(cmdStdout()).Encode(map[string]any{"loggedOut": true, "provider": "opencode", "plan": planID})
 			}
 			fmt.Fprintln(cmdStdout(), "OpenCode authentication session removed.")
 			return nil
 		}
-		refs, err := gatewayAuthPlan(cfg, args[1])
+		refs, err := gatewayAuthPlan(cfg, planID)
 		if err != nil {
 			return err
 		}
 		if err := gatewayAuthLogout(gatewayAuthStore(), refs); err != nil {
 			return err
+		}
+		if cfg.isJSON(false) {
+			return json.NewEncoder(cmdStdout()).Encode(map[string]any{"loggedOut": true, "provider": "siwc", "plan": planID, "hostIdPreserved": true})
 		}
 		fmt.Fprintln(cmdStdout(), "Gateway authentication session removed; host ID preserved.")
 		return nil

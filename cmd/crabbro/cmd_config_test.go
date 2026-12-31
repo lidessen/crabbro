@@ -16,7 +16,7 @@ import (
 func TestCmdConfigOfflineAndOnline(t *testing.T) {
 	// 1. Offline mode (unreachable UDS, empty TCP): directly reads/writes config.yaml.
 	dir := t.TempDir()
-	offlineCfg := &clientConfig{UDS: filepath.Join(dir, "proxy.sock")}
+	offlineCfg := &clientConfig{UDS: filepath.Join(dir, "proxy.sock"), Pretty: true}
 
 	var buf bytes.Buffer
 	if err := cmdConfigTo(offlineCfg, []string{"path"}, &buf); err != nil {
@@ -88,7 +88,7 @@ func TestCmdConfigOfflineAndOnline(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	onlineCfg := &clientConfig{TCP: strings.TrimPrefix(srv.URL, "http://"), Token: "t"}
+	onlineCfg := &clientConfig{TCP: strings.TrimPrefix(srv.URL, "http://"), Token: "t", Pretty: true}
 	buf.Reset()
 	if err := cmdConfigTo(onlineCfg, []string{"set", "mitm.enabled", "true"}, &buf); err != nil {
 		t.Fatalf("online set: %v", err)

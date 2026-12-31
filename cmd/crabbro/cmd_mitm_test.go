@@ -108,6 +108,7 @@ func TestCmdMITM_DispatchesEnable(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITM(cfg, []string{"enable"}); err != nil {
@@ -133,6 +134,7 @@ func TestCmdMITM_DispatchesDisable(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITM(cfg, []string{"disable"}); err != nil {
@@ -207,6 +209,7 @@ func TestCmdMITM_DispatchesAllow(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITM(cfg, []string{"allow", "list"}); err != nil {
@@ -226,6 +229,7 @@ func TestCmdMITM_DispatchesDeny(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITM(cfg, []string{"deny", "list"}); err != nil {
@@ -252,6 +256,7 @@ func TestCmdMITMEnable_Success(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITMEnable(cfg, nil); err != nil {
@@ -299,6 +304,7 @@ func TestCmdMITMDisable_Success(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITMDisable(cfg, nil); err != nil {
@@ -515,6 +521,7 @@ func TestCmdMITMCert_WithOutput(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	dest := filepath.Join(t.TempDir(), "rootCA.pem")
 	out := captureStdout(func() {
@@ -671,6 +678,7 @@ func TestCmdMITMAllowDeny_DispatchesList(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITMAllowDeny(cfg, "allow", []string{"list"}); err != nil {
@@ -696,6 +704,7 @@ func TestCmdMITMAllowDeny_DispatchesListDeny(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITMAllowDeny(cfg, "deny", []string{"list"}); err != nil {
@@ -722,6 +731,7 @@ func TestCmdMITMAllowDeny_DispatchesAdd(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITMAllowDeny(cfg, "allow", []string{"add", "*.example.com"}); err != nil {
@@ -750,6 +760,7 @@ func TestCmdMITMAllowDeny_DispatchesRemove(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITMAllowDeny(cfg, "deny", []string{"remove", "evil.com"}); err != nil {
@@ -818,6 +829,7 @@ func TestCmdMITMList_WithPatterns(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITMList(cfg, "allow"); err != nil {
@@ -843,6 +855,7 @@ func TestCmdMITMList_NoPatterns(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITMList(cfg, "deny"); err != nil {
@@ -862,6 +875,7 @@ func TestCmdMITMList_NullPatterns(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITMList(cfg, "allow"); err != nil {
@@ -909,6 +923,7 @@ func TestCmdMITMAdd_Success(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITMAdd(cfg, "allow", "*.example.com"); err != nil {
@@ -988,6 +1003,7 @@ func TestCmdMITMRemove_Success(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITMRemove(cfg, "deny", "evil.com"); err != nil {
@@ -1020,6 +1036,7 @@ func TestCmdMITMRemove_Allow(t *testing.T) {
 		},
 	})
 	defer s.Close()
+	cfg.Pretty = true
 
 	out := captureStdout(func() {
 		if err := cmdMITMRemove(cfg, "allow", "old.com"); err != nil {

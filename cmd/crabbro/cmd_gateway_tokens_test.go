@@ -88,7 +88,7 @@ func TestGatewayTokenCLICommands(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := &clientConfig{TCP: strings.TrimPrefix(srv.URL, "http://"), Token: "t"}
+	cfg := &clientConfig{TCP: strings.TrimPrefix(srv.URL, "http://"), Token: "t", Pretty: true}
 
 	// Create with positional ID BEFORE flags
 	var buf bytes.Buffer
