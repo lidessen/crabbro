@@ -266,17 +266,25 @@ func (e *Executor) startRecord(r *http.Request, snap *config.Snapshot, ingress c
 	}
 	rec = e.Sink.Start(rec)
 	if e.CaptureMode == CapturePreview && len(rawBody) > 0 {
-		var secretVals []string
+		secretVals := append([]string(nil), values...)
+		canScrub := true
 		if e.Secrets != nil {
-			secretVals = e.Secrets.AllValues()
-			secretVals = append(secretVals, values...)
+			storeVals, err := e.Secrets.AllValues()
+			if err != nil {
+				// Fail closed: never persist request content without a complete scrub list.
+				canScrub = false
+			} else {
+				secretVals = append(storeVals, secretVals...)
+			}
 		}
-		scrubbedBody := []byte(secret.ScrubText(string(rawBody), secretVals...))
-		if len(scrubbedBody) > shared.MaxBodySize {
-			scrubbedBody = scrubbedBody[:shared.MaxBodySize]
-			rec.RequestBodyTruncated = true
+		if canScrub {
+			scrubbedBody := []byte(secret.ScrubText(string(rawBody), secretVals...))
+			if len(scrubbedBody) > shared.MaxBodySize {
+				scrubbedBody = scrubbedBody[:shared.MaxBodySize]
+				rec.RequestBodyTruncated = true
+			}
+			rec.RequestBodyRef = e.Sink.StoreBody(scrubbedBody)
 		}
-		rec.RequestBodyRef = e.Sink.StoreBody(scrubbedBody)
 	}
 	e.Sink.Emit(shared.EventRequestStarted, rec.ID, map[string]any{
 		"method": rec.Method, "url": rec.URL, "host": rec.Host, "kind": "gateway",

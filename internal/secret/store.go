@@ -166,12 +166,12 @@ func (s *Store) Get(ref string) (string, error) {
 
 // Set atomically writes value for ref with mode 0600 inside a mode-0700 directory.
 func (s *Store) Set(ref, value string) error {
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("secret value cannot be empty")
+	}
 	p, err := s.pathForWrite(ref)
 	if err != nil {
 		return err
-	}
-	if strings.TrimSpace(value) == "" {
-		return fmt.Errorf("secret value cannot be empty")
 	}
 	if fi, err := os.Lstat(p); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
@@ -290,17 +290,25 @@ func (s *Store) List() ([]Summary, error) {
 	return out, nil
 }
 
-// AllValues returns all non-empty secret values currently in the store for scrubbing.
-func (s *Store) AllValues() []string {
+// AllValues returns all non-empty secret values currently in the store for
+// scrubbing. Any store or read error is returned so callers fail closed rather
+// than scrubbing with an incomplete secret list.
+func (s *Store) AllValues() ([]string, error) {
 	list, err := s.List()
-	if err != nil || len(list) == 0 {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if len(list) == 0 {
+		return nil, nil
 	}
 	seen := make(map[string]struct{}, len(list))
 	out := make([]string, 0, len(list))
 	for _, item := range list {
 		v, err := s.Get(item.Name)
-		if err != nil || v == "" {
+		if err != nil {
+			return nil, fmt.Errorf("read secret %q: %w", item.Name, err)
+		}
+		if v == "" {
 			continue
 		}
 		if _, ok := seen[v]; ok {
@@ -309,5 +317,5 @@ func (s *Store) AllValues() []string {
 		seen[v] = struct{}{}
 		out = append(out, v)
 	}
-	return out
+	return out, nil
 }

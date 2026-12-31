@@ -192,6 +192,8 @@ func TestDaemonStartSnapshot(t *testing.T) {
 			if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CRABBRO_API_TOKEN", "")
 			t.Setenv("PATH", dir)
 			t.Setenv("CB_START_HELPER", "1")
 			t.Setenv("CB_START_SOCKET", path)

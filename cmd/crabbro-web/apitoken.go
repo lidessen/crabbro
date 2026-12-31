@@ -25,6 +25,16 @@ func rejectPlaintextAPITokenFlag(args []string) error {
 	return nil
 }
 
+// resolveWebAPITokenChecked resolves the desktop control API token and rejects
+// an explicitly supplied empty --api-token-file instead of falling through to
+// lower-priority credential sources.
+func resolveWebAPITokenChecked(udsPath, tokenFile string, tokenFileExplicit bool, getenv func(string) string) (string, error) {
+	if tokenFileExplicit && strings.TrimSpace(tokenFile) == "" {
+		return "", fmt.Errorf("--api-token-file requires a non-empty path")
+	}
+	return resolveWebAPIToken(udsPath, tokenFile, getenv)
+}
+
 // resolveWebAPIToken resolves the control API token for the desktop host:
 // --api-token-file > CRABBRO_API_TOKEN > api.token next to the socket.
 // Token files fail closed when group/other permissions are present.

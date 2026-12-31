@@ -41,14 +41,14 @@ type Options struct {
 	OnConfigChange           func(*config.Snapshot)
 	DeferInitialConfigChange bool
 	Providers                *provider.Registry
-	ListenAddr     string
-	Token          string
-	TrustedProxies []string // IPs/CIDRs allowed to supply X-Forwarded-For / X-Real-IP
-	NoAuthCIDRs    []string // Client IPs/CIDRs allowed tokenless access (e.g. local container bridge)
-	CaptureMode    string   // preview | metadata-only | off
-	MaxRequestBody int64
-	UsageRetention time.Duration
-	RootDir        string // ~/.crabbro/gateway
+	ListenAddr               string
+	Token                    string
+	TrustedProxies           []string // IPs/CIDRs allowed to supply X-Forwarded-For / X-Real-IP
+	NoAuthCIDRs              []string // Client IPs/CIDRs allowed tokenless access (e.g. local container bridge)
+	CaptureMode              string   // preview | metadata-only | off
+	MaxRequestBody           int64
+	UsageRetention           time.Duration
+	RootDir                  string // ~/.crabbro/gateway
 }
 
 // Gateway owns the HTTP reverse-gateway listener, immutable config snapshots,
@@ -221,10 +221,10 @@ func New(opt Options, secrets *secret.Store, sink capture.ExchangeSink) (*Gatewa
 }
 
 // Start starts the gateway HTTP listener. Non-loopback binds require either a
-// master --gateway-token or at least one active named gateway token.
+// configured master gateway token or at least one active named gateway token.
 func (g *Gateway) Start() error {
 	if !isLoopbackListen(g.ListenAddr) && strings.TrimSpace(g.Token) == "" && !g.hasActiveNamedTokens() {
-		return fmt.Errorf("non-loopback gateway listener %q requires --gateway-token or at least one enabled gateway token", g.ListenAddr)
+		return fmt.Errorf("non-loopback gateway listener %q requires a gateway token via CRABBRO_GATEWAY_TOKEN or --gateway-token-file, or at least one enabled gateway token", g.ListenAddr)
 	}
 	var err error
 	g.startOnce.Do(func() {

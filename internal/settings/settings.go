@@ -356,41 +356,43 @@ func snapshotFileBase(path string) (fileBase, error) {
 // SaveFile atomically writes ~/.crabbro/config.yaml with mode 0600. When doc
 // was loaded from disk, SaveFile rejects the write if the file changed in the
 // meantime, so concurrent CLI and daemon writers cannot silently overwrite
-// each other.
-func SaveFile(stateDir string, doc File) error {
+// each other. The returned File has a fresh base revision for sequential saves;
+// sibling clones sharing the old base pointer remain unchanged.
+func SaveFile(stateDir string, doc File) (File, error) {
 	if strings.TrimSpace(stateDir) == "" {
-		return fmt.Errorf("state directory is required")
+		return File{}, fmt.Errorf("state directory is required")
 	}
 	doc.Version = 1
 	pruneEmptySections(&doc)
 	if err := ValidateFile(&doc); err != nil {
-		return err
+		return File{}, err
 	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return err
+		return File{}, err
 	}
 	unlock, err := lockStateDir(stateDir)
 	if err != nil {
-		return fmt.Errorf("lock %s: %w", FileName, err)
+		return File{}, fmt.Errorf("lock %s: %w", FileName, err)
 	}
 	defer unlock()
 	if doc.base != nil {
 		current, err := snapshotFileBase(Path(stateDir))
 		if err != nil {
-			return err
+			return File{}, err
 		}
 		if !current.equal(*doc.base) {
-			return fmt.Errorf("%w: %s changed since it was loaded; reload and retry", ErrConfigConflict, FileName)
+			return File{}, fmt.Errorf("%w: %s changed since it was loaded; reload and retry", ErrConfigConflict, FileName)
 		}
 	}
 	data, err := yaml.Marshal(&doc)
 	if err != nil {
-		return err
+		return File{}, err
 	}
 	if err := shared.WriteFileAtomic(Path(stateDir), data, 0o600); err != nil {
-		return err
+		return File{}, err
 	}
-	return nil
+	doc.base = &fileBase{exists: true, digest: sha256.Sum256(data), size: int64(len(data))}
+	return doc, nil
 }
 
 func pruneEmptySections(doc *File) {

@@ -47,18 +47,23 @@ func Main(args []string, deps Deps) int {
 		}
 	}
 	cfg := &clientConfig{
-		UDSExplicit:   opts.udsExplicit,
-		TCPExplicit:   opts.tcpExplicit,
-		UDS:           expandPath(opts.udsPath),
-		TCP:           opts.tcpAddr,
-		TokenFile:     opts.apiTokenFile,
-		JSONExplicit:  opts.json,
-		Pretty:        opts.pretty,
-		NoInteractive: opts.noInteractive,
-		Color:         opts.color,
+		UDSExplicit:       opts.udsExplicit,
+		TCPExplicit:       opts.tcpExplicit,
+		UDS:               expandPath(opts.udsPath),
+		TCP:               opts.tcpAddr,
+		TokenFile:         opts.apiTokenFile,
+		TokenFileExplicit: opts.apiTokenFileExplicit,
+		JSONExplicit:      opts.json,
+		Pretty:            opts.pretty,
+		NoInteractive:     opts.noInteractive,
+		Color:             opts.color,
 	}
 	if cfg.UDS == "" && !opts.udsExplicit {
 		cfg.UDS = expandPath(shared.DefaultUDSPath)
+	}
+
+	if scanErr == nil && opts.apiTokenFileExplicit && strings.TrimSpace(opts.apiTokenFile) == "" {
+		scanErr = usageError("usage.invalid_value", "--api-token-file requires a non-empty path", "Pass --api-token-file <path>.")
 	}
 
 	// Handle early-exit global flags before any command executes. Help wins
@@ -418,18 +423,19 @@ func editDistance(a, b string) int {
 }
 
 type globalOptions struct {
-	udsPath       string
-	tcpAddr       string
-	apiTokenFile  string
-	udsExplicit   bool
-	tcpExplicit   bool
-	json          bool
-	pretty        bool
-	noInteractive bool
-	help          bool
-	helpDetailed  bool
-	version       bool
-	color         string
+	udsPath              string
+	tcpAddr              string
+	apiTokenFile         string
+	apiTokenFileExplicit bool
+	udsExplicit          bool
+	tcpExplicit          bool
+	json                 bool
+	pretty               bool
+	noInteractive        bool
+	help                 bool
+	helpDetailed         bool
+	version              bool
+	color                string
 }
 
 // scanGlobals pre-scans global flags anywhere before "--". Recognized global
@@ -511,6 +517,7 @@ func scanGlobals(args []string) (globalOptions, []string, *cliError) {
 			// value so it is never mistaken for a command or global flag.
 			_, _ = takeValue(name)
 		case "api-token-file":
+			opts.apiTokenFileExplicit = true
 			if v, ok := takeValue(name); ok {
 				opts.apiTokenFile = v
 			}

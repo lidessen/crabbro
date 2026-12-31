@@ -26,6 +26,14 @@ func (s *Server) setResponseBodyPreview(detail *shared.RequestDetailResponse, bo
 	}
 	if encoding == "" || encoding == "identity" {
 		text := string(body)
+		if s.Secrets != nil {
+			values, err := s.Secrets.AllValues()
+			if err != nil {
+				detail.ResponseBodyUnavailableReason = "Could not load secrets for response scrubbing; check secret store permissions."
+				return
+			}
+			text = secret.ScrubText(text, values...)
+		}
 		detail.ResponseBody = &text
 		return
 	}
@@ -58,7 +66,12 @@ func (s *Server) setResponseBodyPreview(detail *shared.RequestDetailResponse, bo
 	}
 	text := string(decoded)
 	if s.Secrets != nil {
-		text = secret.ScrubText(text, s.Secrets.AllValues()...)
+		values, err := s.Secrets.AllValues()
+		if err != nil {
+			detail.ResponseBodyUnavailableReason = "Could not load secrets for response scrubbing; check secret store permissions."
+			return
+		}
+		text = secret.ScrubText(text, values...)
 	}
 	if len(decoded) > shared.MaxBodySize || len(text) > shared.MaxBodySize {
 		truncated = true

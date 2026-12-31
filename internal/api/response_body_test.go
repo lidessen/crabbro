@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/andybalholm/brotli"
 	"github.com/lidessen/crabbro/internal/history"
+	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
@@ -73,6 +75,41 @@ func TestResponseBodyPreviewHidesUndecodableBytes(t *testing.T) {
 	server.setResponseBodyPreview(&detail, []byte{0xff})
 	if detail.ResponseBody != nil || detail.ResponseBodyUnavailableReason == "" {
 		t.Fatal("expected an unavailable preview for invalid Brotli")
+	}
+}
+
+func TestResponseBodyPreviewFailsClosedWhenSecretStoreIsLoose(t *testing.T) {
+	const secretValue = "preview-secret-value"
+	dir := filepath.Join(t.TempDir(), "secrets")
+	sec := secret.New(dir)
+	if err := sec.Set("key", secretValue); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{Secrets: sec}
+	payload := `{"message":"` + secretValue + `"}`
+	for _, tc := range []struct {
+		name     string
+		encoding string
+		body     []byte
+	}{
+		{name: "identity", encoding: "", body: []byte(payload)},
+		{name: "brotli", encoding: "br", body: compressBrotli(t, payload)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			detail := shared.RequestDetailResponse{
+				Request: shared.Request{ResponseHeaders: shared.Headers{"Content-Encoding": tc.encoding}},
+			}
+			server.setResponseBodyPreview(&detail, tc.body)
+			if detail.ResponseBody != nil || detail.ResponseBodyUnavailableReason == "" {
+				t.Fatalf("preview = %v, reason = %q; want fail-closed unavailable reason", detail.ResponseBody, detail.ResponseBodyUnavailableReason)
+			}
+			if strings.Contains(detail.ResponseBodyUnavailableReason, secretValue) {
+				t.Fatalf("unavailable reason leaked secret: %q", detail.ResponseBodyUnavailableReason)
+			}
+		})
 	}
 }
 

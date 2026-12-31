@@ -23,7 +23,7 @@ func TestResolveDaemonStartupHistoryAndPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.SaveFile(home, doc); err != nil {
+	if _, err := settings.SaveFile(home, doc); err != nil {
 		t.Fatal(err)
 	}
 

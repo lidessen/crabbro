@@ -112,28 +112,54 @@ func TestDaemonServiceLogPaths(t *testing.T) {
 	}
 }
 
-func TestDaemonServiceDefaultJSONOutputAndJSONFlag(t *testing.T) {
+func TestDaemonServiceOutputDefaultsToJSONAndPrettyOptsIn(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path := filepath.Join(home, "agents", "test.plist")
 	args := []string{"install-service", "--dry-run", "--label", "test.service", "--plist-path", path, "--bin", filepath.Join(home, "crabbrod")}
 
+	asJSON := captureStdout(func() {
+		if err := cmdDaemon(nil, args); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(asJSON), &decoded); err != nil {
+		t.Fatalf("default output is not JSON: %v\n%s", err, asJSON)
+	}
+	if decoded["label"] != "test.service" || decoded["plistPath"] != path || decoded["dryRun"] != true {
+		t.Fatalf("default JSON decoded = %#v", decoded)
+	}
+
+	human := captureStdout(func() {
+		if err := cmdDaemon(nil, append(args, "--pretty")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if json.Valid([]byte(human)) {
+		t.Fatalf("--pretty output unexpectedly valid JSON: %q", human)
+	}
+	if !strings.Contains(human, "label=test.service\n") || !strings.Contains(human, "plistPath="+path+"\n") {
+		t.Fatalf("--pretty output missing fields: %q", human)
+	}
+}
+
+func TestDaemonServiceFailureReturnsErrorWithoutWritingStdout(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	args := []string{"install-service", "--dry-run", "--label", "bad/label"}
 	for name, runArgs := range map[string][]string{
-		"default": args,
-		"--json":  append(append([]string(nil), args...), "--json"),
+		"default":  args,
+		"--pretty": append(append([]string(nil), args...), "--pretty"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := captureStdout(func() {
-				if err := cmdDaemon(nil, runArgs); err != nil {
-					t.Fatal(err)
+				if err := cmdDaemon(nil, runArgs); err == nil || !strings.Contains(err.Error(), "invalid service label") {
+					t.Fatalf("error = %v, want invalid service label", err)
 				}
 			})
-			var decoded map[string]any
-			if err := json.Unmarshal([]byte(out), &decoded); err != nil {
-				t.Fatalf("output is not JSON: %v\n%s", err, out)
-			}
-			if decoded["label"] != "test.service" || decoded["plistPath"] != path || decoded["dryRun"] != true {
-				t.Fatalf("decoded = %#v", decoded)
+			if strings.TrimSpace(out) != "" {
+				t.Fatalf("command wrote stdout on failure: %q", out)
 			}
 		})
 	}

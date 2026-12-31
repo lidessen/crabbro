@@ -126,6 +126,19 @@ func TestAPITokenFileExplicitErrors(t *testing.T) {
 	}
 }
 
+func TestAPIExplicitEmptyTokenFileDoesNotFallBack(t *testing.T) {
+	isolateTokenEnv(t)
+	t.Setenv("CRABBRO_API_TOKEN", "env-token")
+	cfg := &clientConfig{TokenFileExplicit: true}
+	if _, err := cfg.apiToken(); err == nil || !strings.Contains(err.Error(), "requires a non-empty path") {
+		t.Fatalf("explicit empty --api-token-file error = %v", err)
+	}
+	cfg.TokenFile = "   "
+	if _, err := cfg.apiToken(); err == nil || !strings.Contains(err.Error(), "requires a non-empty path") {
+		t.Fatalf("explicit whitespace --api-token-file error = %v", err)
+	}
+}
+
 func TestRejectPlaintextAPITokenFlag(t *testing.T) {
 	for _, args := range [][]string{
 		{"--api-token", "super-secret"},

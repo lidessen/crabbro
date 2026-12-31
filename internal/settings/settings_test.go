@@ -70,7 +70,7 @@ func TestSaveLoadPrecedenceAndLegacyFallback(t *testing.T) {
 	if len(touched) != 4 {
 		t.Fatalf("expected 4 touched keys, got %v", touched)
 	}
-	if err := SaveFile(dir, doc); err != nil {
+	if _, err := SaveFile(dir, doc); err != nil {
 		t.Fatalf("SaveFile: %v", err)
 	}
 
@@ -146,10 +146,10 @@ func TestSaveFileDetectsConcurrentConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveFile(dir, docA); err != nil {
+	if _, err := SaveFile(dir, docA); err != nil {
 		t.Fatalf("first SaveFile: %v", err)
 	}
-	if err := SaveFile(dir, docB); !errors.Is(err, ErrConfigConflict) {
+	if _, err := SaveFile(dir, docB); !errors.Is(err, ErrConfigConflict) {
 		t.Fatalf("stale SaveFile error = %v, want ErrConfigConflict", err)
 	} else if !strings.Contains(err.Error(), "changed since it was loaded") {
 		t.Fatalf("conflict error = %v, want actionable message", err)
@@ -189,10 +189,10 @@ func TestSaveFileDetectsConcurrentConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveFile(dir, docC); err != nil {
+	if _, err := SaveFile(dir, docC); err != nil {
 		t.Fatalf("SaveFile C: %v", err)
 	}
-	if err := SaveFile(dir, docD); !errors.Is(err, ErrConfigConflict) {
+	if _, err := SaveFile(dir, docD); !errors.Is(err, ErrConfigConflict) {
 		t.Fatalf("stale SaveFile D error = %v, want ErrConfigConflict", err)
 	}
 	data, err = os.ReadFile(Path(dir))
@@ -201,6 +201,59 @@ func TestSaveFileDetectsConcurrentConflicts(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "preview") || strings.Contains(string(data), "7d") {
 		t.Fatalf("stale writer D overwrote config C:\n%s", data)
+	}
+}
+
+func TestSaveFileSequentialSaveRefreshesRevisionAndIsolatesSiblings(t *testing.T) {
+	dir := t.TempDir()
+	loaded, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _, err := ApplyPatch(loaded.File, map[string]any{KeyGatewayCaptureMode: "metadata-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibling, _, err := ApplyPatch(loaded.File, map[string]any{KeyGatewayCaptureMode: "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := SaveFile(dir, doc)
+	if err != nil {
+		t.Fatalf("first SaveFile: %v", err)
+	}
+	if saved.base == nil || !saved.base.exists {
+		t.Fatalf("saved base was not refreshed: %+v", saved.base)
+	}
+	if sibling.base != loaded.File.base {
+		t.Fatalf("sibling base pointer mutated by saving another clone")
+	}
+
+	next, _, err := ApplyPatch(saved, map[string]any{KeyHistoryRetention: "7d"})
+	if err != nil {
+		t.Fatalf("ApplyPatch after save: %v", err)
+	}
+	saved2, err := SaveFile(dir, next)
+	if err != nil {
+		t.Fatalf("sequential SaveFile: %v", err)
+	}
+	if saved2.base == nil || saved2.base == saved.base || !saved2.base.exists {
+		t.Fatalf("sequential save did not issue a fresh base revision: %+v", saved2.base)
+	}
+	final, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := Resolve(final, nil)
+	if res.Values.GatewayCaptureMode != "metadata-only" || res.Values.HistoryRetention != 7*24*time.Hour {
+		t.Fatalf("sequential saves lost values: %+v", res.Values)
+	}
+
+	if _, err := SaveFile(dir, sibling); !errors.Is(err, ErrConfigConflict) {
+		t.Fatalf("saved sibling error = %v, want ErrConfigConflict", err)
+	}
+	if sibling.base != loaded.File.base {
+		t.Fatalf("sibling base pointer mutated by conflict check")
 	}
 }
 
@@ -214,7 +267,7 @@ func TestSaveFileSerializesConcurrentWriters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveFile(dir, initial); err != nil {
+	if _, err := SaveFile(dir, initial); err != nil {
 		t.Fatal(err)
 	}
 
@@ -235,7 +288,8 @@ func TestSaveFileSerializesConcurrentWriters(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			errs <- SaveFile(dir, doc)
+			_, err := SaveFile(dir, doc)
+			errs <- err
 		}()
 	}
 	close(start)

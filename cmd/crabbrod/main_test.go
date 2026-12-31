@@ -29,8 +29,11 @@ func newTestGatewayController(root string, opts gateway.Options) *gatewayControl
 func TestGatewayControllerNonLoopbackFailClosed(t *testing.T) {
 	c := newTestGatewayController(t.TempDir(), gateway.Options{ListenAddr: "0.0.0.0:0"})
 	_, err := c.Start(context.Background(), api.GatewayStartRequest{ListenAddr: "0.0.0.0:0"})
-	if err == nil || !strings.Contains(err.Error(), "requires --gateway-token") {
+	if err == nil || !strings.Contains(err.Error(), "requires a gateway token") || !strings.Contains(err.Error(), "CRABBRO_GATEWAY_TOKEN") {
 		t.Fatalf("expected fail-closed non-loopback error, got %v", err)
+	}
+	if strings.Contains(err.Error(), "requires --gateway-token") {
+		t.Fatalf("error still recommends plaintext --gateway-token: %v", err)
 	}
 	if c.gw != nil {
 		t.Fatal("gateway should not be started")
@@ -97,6 +100,7 @@ func TestResolveGatewayStartupPrecedence(t *testing.T) {
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	addr := fs.String("gateway-addr", "127.0.0.1:23881", "")
 	tok := fs.String("gateway-token", "", "")
+	tokFile := fs.String("gateway-token-file", "", "")
 	tp := fs.String("gateway-trusted-proxies", "", "")
 	_ = fs.Parse(nil)
 	got, err := resolveGatewayStartup(fs, home, gwRoot, *addr, *tok, *tp)
@@ -107,18 +111,34 @@ func TestResolveGatewayStartupPrecedence(t *testing.T) {
 		t.Fatalf("unexpected startup config: %+v", got)
 	}
 
-	// Explicit flags override server.yaml + gateway.token
+	// Explicit flags override server.yaml + gateway.token; plaintext tokens are rejected.
+	explicitTokenPath := filepath.Join(home, "explicit.token")
+	if err := os.WriteFile(explicitTokenPath, []byte("cli-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CRABBRO_GATEWAY_TOKEN", "env-token")
 	fs2 := flag.NewFlagSet("test2", flag.ContinueOnError)
 	addr2 := fs2.String("gateway-addr", "127.0.0.1:23881", "")
 	tok2 := fs2.String("gateway-token", "", "")
+	tokFile2 := fs2.String("gateway-token-file", "", "")
 	tp2 := fs2.String("gateway-trusted-proxies", "", "")
-	_ = fs2.Parse([]string{"--gateway-addr", "127.0.0.1:23881", "--gateway-token", "cli-token", "--gateway-trusted-proxies", "10.0.0.0/8"})
+	_ = fs2.Parse([]string{"--gateway-addr", "127.0.0.1:23881", "--gateway-token-file", explicitTokenPath, "--gateway-trusted-proxies", "10.0.0.0/8"})
 	got2, err := resolveGatewayStartup(fs2, home, gwRoot, *addr2, *tok2, *tp2)
 	if err != nil {
 		t.Fatalf("resolveGatewayStartup override: %v", err)
 	}
 	if got2.Addr != "127.0.0.1:23881" || got2.Token != "cli-token" || len(got2.TrustedProxies) != 1 || got2.TrustedProxies[0] != "10.0.0.0/8" {
 		t.Fatalf("unexpected override config: %+v", got2)
+	}
+	_ = tokFile
+	_ = tokFile2
+
+	fs3 := flag.NewFlagSet("test3", flag.ContinueOnError)
+	addr3 := fs3.String("gateway-addr", "", "")
+	tok3 := fs3.String("gateway-token", "", "")
+	_ = fs3.Parse([]string{"--gateway-token", "plaintext-token"})
+	if _, err := resolveGatewayStartup(fs3, home, gwRoot, *addr3, *tok3, ""); err == nil || !strings.Contains(err.Error(), "plaintext --gateway-token is rejected") {
+		t.Fatalf("plaintext --gateway-token error = %v", err)
 	}
 }
 
@@ -173,18 +193,19 @@ func TestResolveDaemonStartupGatewayTokenChannels(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, gatewayTokenFile), []byte("file-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	newFlags := func() (*flag.FlagSet, *string) {
+	newFlags := func() (*flag.FlagSet, *string, *string) {
 		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		tokFile := fs.String("gateway-token-file", "", "")
 		tok := fs.String("gateway-token", "", "")
-		return fs, tok
+		return fs, tokFile, tok
 	}
 
 	// File fallback when env is unset.
 	t.Setenv("CRABBRO_GATEWAY_TOKEN", "")
-	fs, tok := newFlags()
+	fs, tokFile, _ := newFlags()
 	fv := daemonFlagValues{}
 	_ = fs.Parse(nil)
-	fv.gatewayToken = *tok
+	fv.gatewayTokenFile = *tokFile
 	got, err := resolveDaemonStartup(fs, home, fv)
 	if err != nil {
 		t.Fatal(err)
@@ -195,10 +216,10 @@ func TestResolveDaemonStartupGatewayTokenChannels(t *testing.T) {
 
 	// Controlled environment channel wins over the file.
 	t.Setenv("CRABBRO_GATEWAY_TOKEN", "env-token")
-	fs, tok = newFlags()
+	fs, tokFile, _ = newFlags()
 	fv = daemonFlagValues{}
 	_ = fs.Parse(nil)
-	fv.gatewayToken = *tok
+	fv.gatewayTokenFile = *tokFile
 	got, err = resolveDaemonStartup(fs, home, fv)
 	if err != nil {
 		t.Fatal(err)
@@ -207,16 +228,35 @@ func TestResolveDaemonStartupGatewayTokenChannels(t *testing.T) {
 		t.Fatalf("env token = %q", got.GatewayToken)
 	}
 
-	// Explicit flag still wins over env.
-	fs, tok = newFlags()
-	_ = fs.Parse([]string{"--gateway-token", "cli-token"})
-	fv = daemonFlagValues{gatewayToken: *tok}
+	// Explicit token file wins over env, and empty explicit paths fail closed.
+	explicitPath := filepath.Join(home, "explicit.token")
+	if err := os.WriteFile(explicitPath, []byte("cli-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fs, tokFile, _ = newFlags()
+	_ = fs.Parse([]string{"--gateway-token-file", explicitPath})
+	fv = daemonFlagValues{gatewayTokenFile: *tokFile}
 	got, err = resolveDaemonStartup(fs, home, fv)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.GatewayToken != "cli-token" {
-		t.Fatalf("flag token = %q", got.GatewayToken)
+		t.Fatalf("explicit file token = %q", got.GatewayToken)
+	}
+
+	fs, tokFile, _ = newFlags()
+	_ = fs.Parse([]string{"--gateway-token-file", ""})
+	fv = daemonFlagValues{gatewayTokenFile: *tokFile}
+	if _, err := resolveDaemonStartup(fs, home, fv); err == nil || !strings.Contains(err.Error(), "requires a path") {
+		t.Fatalf("empty --gateway-token-file error = %v", err)
+	}
+
+	// Plaintext --gateway-token is rejected outright.
+	fs, _, tok := newFlags()
+	_ = fs.Parse([]string{"--gateway-token", "cli-token"})
+	fv = daemonFlagValues{gatewayToken: *tok}
+	if _, err := resolveDaemonStartup(fs, home, fv); err == nil || !strings.Contains(err.Error(), "plaintext --gateway-token is rejected") {
+		t.Fatalf("plaintext --gateway-token error = %v", err)
 	}
 }
 

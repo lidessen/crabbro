@@ -300,7 +300,11 @@ func (g *Handler) askAdvisor(ctx context.Context, snap *config.Snapshot, profile
 
 	secrets := []string{g.Token}
 	if g.Executor.Secrets != nil {
-		secrets = append(secrets, g.Executor.Secrets.AllValues()...)
+		values, err := g.Executor.Secrets.AllValues()
+		if err != nil {
+			return advisorReply{code: "unavailable", detail: "The advisor is unavailable because credential scrubbing could not be initialized."}
+		}
+		secrets = append(secrets, values...)
 	}
 	body, failure := turn.advisorRequest(route, raw, before, secrets, g.MaxBody)
 	if failure.code != "" {

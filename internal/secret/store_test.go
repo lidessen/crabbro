@@ -136,3 +136,56 @@ func TestStoreRejectsSymlinkSecretRead(t *testing.T) {
 		t.Fatalf("Get symlink error = %v", err)
 	}
 }
+
+func TestAllValuesFailsClosedOnLoosePermissions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "secrets")
+	s := New(dir)
+	if err := s.Set("key", "super-secret-value"); err != nil {
+		t.Fatal(err)
+	}
+	values, err := s.AllValues()
+	if err != nil || len(values) != 1 || values[0] != "super-secret-value" {
+		t.Fatalf("AllValues = %v, %v; want secret value", values, err)
+	}
+
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if values, err := s.AllValues(); err == nil {
+		t.Fatalf("AllValues with loose directory = %v, nil; want security error", values)
+	} else if strings.Contains(err.Error(), "super-secret-value") {
+		t.Fatalf("AllValues error leaked secret value: %v", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(dir, "key")
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if values, err := s.AllValues(); err == nil {
+		t.Fatalf("AllValues with loose secret file = %v, nil; want security error", values)
+	} else if strings.Contains(err.Error(), "super-secret-value") {
+		t.Fatalf("AllValues error leaked secret value: %v", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	values, err = s.AllValues()
+	if err != nil || len(values) != 1 || values[0] != "super-secret-value" {
+		t.Fatalf("AllValues after tightening = %v, %v; want secret value", values, err)
+	}
+}
+
+func TestSetRejectsEmptyValueBeforeCreatingSecretsDirectory(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "missing")
+	s := New(filepath.Join(parent, "secrets"))
+	if err := s.Set("key", " \t\n "); err == nil {
+		t.Fatal("expected empty secret value error")
+	}
+	if _, err := os.Stat(parent); !os.IsNotExist(err) {
+		t.Fatalf("invalid Set created secrets directory tree: stat err = %v", err)
+	}
+}

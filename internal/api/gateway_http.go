@@ -456,7 +456,7 @@ var ErrGatewayRunning = errors.New("gateway already running")
 var ErrInvalidGatewayAddress = errors.New("invalid gateway listen address")
 
 // GatewayStartRequest is the /v1/gateway/start payload. The gateway bearer
-// token is always inherited from the daemon's --gateway-token configuration
+// token is always inherited from the daemon's configured gateway token
 // (or ~/.crabbro/gateway.token) and is never supplied over the control API.
 type GatewayStartRequest struct {
 	ListenAddr     string   `json:"listenAddr"`

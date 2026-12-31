@@ -36,6 +36,19 @@ func TestResolveWebAPITokenPrecedence(t *testing.T) {
 	}
 }
 
+func TestResolveWebAPITokenExplicitEmptyFileFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	uds := filepath.Join(dir, "proxy.sock")
+	writeWebToken(t, filepath.Join(dir, "api.token"), "default-token", 0o600)
+	env := func(string) string { return "env-token" }
+	if _, err := resolveWebAPITokenChecked(uds, "", true, env); err == nil || !strings.Contains(err.Error(), "requires a non-empty path") {
+		t.Fatalf("explicit empty --api-token-file error = %v", err)
+	}
+	if tok, err := resolveWebAPITokenChecked(uds, "", false, env); err != nil || tok != "env-token" {
+		t.Fatalf("non-explicit empty token file = %q, %v", tok, err)
+	}
+}
+
 func TestResolveWebAPITokenFailsClosed(t *testing.T) {
 	dir := t.TempDir()
 	uds := filepath.Join(dir, "proxy.sock")

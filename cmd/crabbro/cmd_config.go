@@ -285,11 +285,12 @@ func patchSettingsOnlineOrOffline(cfg *clientConfig, patch map[string]any) (shar
 	if err != nil {
 		return shared.SettingsPatchResponse{}, false, err
 	}
-	if err := settings.SaveFile(stateDir, nextDoc); err != nil {
+	savedDoc, err := settings.SaveFile(stateDir, nextDoc)
+	if err != nil {
 		return shared.SettingsPatchResponse{}, false, err
 	}
 	nextLoaded := loaded
-	nextLoaded.File = nextDoc
+	nextLoaded.File = savedDoc
 	nextLoaded.FileExists = true
 	res := settings.Resolve(nextLoaded, nil)
 	entries := make([]shared.SettingEntry, len(res.Entries))

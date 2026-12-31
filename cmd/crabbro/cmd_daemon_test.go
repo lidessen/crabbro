@@ -94,10 +94,11 @@ func TestDaemonStartArgsGatewayTokenFileFailClosed(t *testing.T) {
 		path string
 		want string
 	}{
-		"loose":   {loose, "chmod 600"},
-		"missing": {filepath.Join(dir, "missing.token"), "no such file"},
-		"empty":   {empty, "is empty"},
-		"symlink": {symlink, "regular file"},
+		"loose":      {loose, "chmod 600"},
+		"missing":    {filepath.Join(dir, "missing.token"), "no such file"},
+		"empty":      {empty, "is empty"},
+		"empty-path": {"", "requires a path"},
+		"symlink":    {symlink, "regular file"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := daemonStartSpecFor(cfg, []string{"--gateway-token-file", tc.path})
@@ -108,6 +109,21 @@ func TestDaemonStartArgsGatewayTokenFileFailClosed(t *testing.T) {
 				t.Fatalf("error leaked secret: %v", err)
 			}
 		})
+	}
+}
+
+func TestDaemonStartRejectsPlaintextTokenBeforeLoadingSettings(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("version: [invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &clientConfig{UDS: filepath.Join(dir, "proxy.sock")}
+	err := cmdDaemonStart(cfg, []string{"--gateway-token", "lan-secret-value"})
+	if err == nil || !strings.Contains(err.Error(), "plaintext --gateway-token is rejected") {
+		t.Fatalf("cmdDaemonStart error = %v, want plaintext token rejection before settings load", err)
+	}
+	if strings.Contains(err.Error(), "lan-secret-value") {
+		t.Fatalf("error echoed secret: %v", err)
 	}
 }
 

@@ -29,6 +29,7 @@ type daemonFlagValues struct {
 	mitmDeny              string
 	gatewayAddr           string
 	gatewayToken          string
+	gatewayTokenFile      string
 	gatewayTrustedProxies string
 	gatewayNoAuthCIDRs    string
 	gatewayCapture        string
@@ -46,6 +47,18 @@ type daemonStartup struct {
 }
 
 func resolveDaemonStartup(flags *flag.FlagSet, homeDir string, fv daemonFlagValues) (daemonStartup, error) {
+	plaintextToken := false
+	if flags != nil {
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "gateway-token" {
+				plaintextToken = true
+			}
+		})
+	}
+	if plaintextToken || strings.TrimSpace(fv.gatewayToken) != "" {
+		return daemonStartup{}, plaintextGatewayTokenError()
+	}
+
 	loaded, err := settings.Load(homeDir)
 	if err != nil {
 		return daemonStartup{}, err
@@ -53,7 +66,7 @@ func resolveDaemonStartup(flags *flag.FlagSet, homeDir string, fv daemonFlagValu
 
 	overrides := map[string]any{}
 	var historyCustomPath string
-	tokenExplicit := false
+	tokenFileExplicit := false
 
 	if flags != nil {
 		flags.Visit(func(f *flag.Flag) {
@@ -84,8 +97,8 @@ func resolveDaemonStartup(flags *flag.FlagSet, homeDir string, fv daemonFlagValu
 				overrides[settings.KeyMITMDeny] = splitMITMFlags(fv.mitmDeny)
 			case "gateway-addr":
 				overrides[settings.KeyGatewayListenAddr] = strings.TrimSpace(fv.gatewayAddr)
-			case "gateway-token":
-				tokenExplicit = true
+			case "gateway-token-file":
+				tokenFileExplicit = true
 			case "gateway-trusted-proxies":
 				overrides[settings.KeyGatewayTrustedProxies] = splitGatewayList(fv.gatewayTrustedProxies)
 			case "gateway-no-auth-cidrs":
@@ -113,8 +126,13 @@ func resolveDaemonStartup(flags *flag.FlagSet, homeDir string, fv daemonFlagValu
 
 	gwToken := ""
 	gwTokenFromFile := false
-	if tokenExplicit {
-		gwToken = strings.TrimSpace(fv.gatewayToken)
+	if tokenFileExplicit {
+		tok, err := loadGatewayTokenFile(fv.gatewayTokenFile)
+		if err != nil {
+			return daemonStartup{}, err
+		}
+		gwToken = tok
+		gwTokenFromFile = true
 	} else if env := strings.TrimSpace(os.Getenv("CRABBRO_GATEWAY_TOKEN")); env != "" {
 		gwToken = env
 	} else {
@@ -258,7 +276,7 @@ func (s *settingsController) Patch(ctx context.Context, patch map[string]any) (s
 	}
 
 	// Persist atomically to ~/.crabbro/config.yaml only after runtime changes succeeded.
-	if err := settings.SaveFile(s.homeDir, nextDoc); err != nil {
+	if _, err := settings.SaveFile(s.homeDir, nextDoc); err != nil {
 		return shared.SettingsPatchResponse{}, fmt.Errorf("save %s: %w", settings.FileName, err)
 	}
 	s.flagOverrides = nextOverrides
@@ -293,7 +311,7 @@ func (s *settingsController) PersistGatewayListener(listenAddr string, trustedPr
 	if err != nil {
 		return err
 	}
-	if err := settings.SaveFile(s.homeDir, nextDoc); err != nil {
+	if _, err := settings.SaveFile(s.homeDir, nextDoc); err != nil {
 		return err
 	}
 	delete(s.flagOverrides, settings.KeyGatewayListenAddr)
@@ -328,7 +346,7 @@ func (s *settingsController) PersistMITM(enabled bool, allow, deny []string) err
 	if err != nil {
 		return err
 	}
-	if err := settings.SaveFile(s.homeDir, nextDoc); err != nil {
+	if _, err := settings.SaveFile(s.homeDir, nextDoc); err != nil {
 		return err
 	}
 	delete(s.flagOverrides, settings.KeyMITMEnabled)

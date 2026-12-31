@@ -55,6 +55,9 @@ func main() {
 }
 
 func run() error {
+	if err := rejectPlaintextGatewayTokenArgs(os.Args[1:]); err != nil {
+		return err
+	}
 	// CLI flags.
 	proxyAddr := flag.String("proxy-addr", shared.DefaultProxyAddr, "Address for the HTTP proxy to listen on")
 	udsPath := flag.String("uds-path", shared.DefaultUDSPath, "Unix domain socket path for the control API")
@@ -70,7 +73,7 @@ func run() error {
 	historyRetention := flag.Duration("history-retention", shared.DefaultHistoryRetention, "How long to keep captured exchanges")
 	historyMax := flag.Int("history-max-rows", shared.DefaultHistoryMaxRows, "Maximum stored exchanges")
 	gatewayAddr := flag.String("gateway-addr", shared.DefaultGatewayAddr, "Listen address for the multi-protocol LLM/Decision gateway ('off' disables)")
-	gatewayToken := flag.String("gateway-token", "", "Bearer/API token for gateway requests (required when binding non-loopback)")
+	gatewayTokenFile := flag.String("gateway-token-file", "", "Path to a mode-0600 file containing the gateway bearer/API token (default: CRABBRO_GATEWAY_TOKEN or ~/.crabbro/gateway.token)")
 	gatewayTrustedProxies := flag.String("gateway-trusted-proxies", "", "Comma-separated trusted proxy IPs/CIDRs for gateway client IP extraction")
 	gatewayNoAuthCIDRs := flag.String("gateway-no-auth-cidrs", "", "Comma-separated client IPs/CIDRs allowed tokenless gateway access")
 	gatewayCapture := flag.String("gateway-capture", "preview", "Gateway exchange capture mode: preview, metadata-only, or off")
@@ -91,7 +94,7 @@ func run() error {
 		mitmAllow:             *mitmAllow,
 		mitmDeny:              *mitmDeny,
 		gatewayAddr:           *gatewayAddr,
-		gatewayToken:          *gatewayToken,
+		gatewayTokenFile:      *gatewayTokenFile,
 		gatewayTrustedProxies: *gatewayTrustedProxies,
 		gatewayNoAuthCIDRs:    *gatewayNoAuthCIDRs,
 		gatewayCapture:        *gatewayCapture,

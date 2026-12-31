@@ -27,6 +27,9 @@ type clientConfig struct {
 	// TokenFile is the --api-token-file path, a non-secret path to a mode-0600
 	// file containing the bearer token.
 	TokenFile string
+	// TokenFileExplicit records that --api-token-file was supplied on the CLI
+	// (including an explicitly empty value, which must fail closed).
+	TokenFileExplicit bool
 
 	// Global output/interaction mode resolved by Main's pre-scan. Machine JSON
 	// is the default; Pretty is only true when the caller explicitly passed
@@ -142,6 +145,9 @@ func (cfg *clientConfig) apiToken() (string, error) {
 	}
 	if cfg.Token != "" {
 		return cfg.Token, nil
+	}
+	if cfg.TokenFileExplicit && strings.TrimSpace(cfg.TokenFile) == "" {
+		return "", fmt.Errorf("--api-token-file requires a non-empty path")
 	}
 	if cfg.TokenFile != "" {
 		path := expandPath(cfg.TokenFile)

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/shared"
@@ -18,15 +19,17 @@ import (
 const defaultServiceLabel = "io.crabbro.daemon"
 
 type serviceOptions struct {
-	label string
-	path  string
-	json  bool
+	label  string
+	path   string
+	pretty bool
+	json   bool
 }
 
 func serviceFlags(fs *flag.FlagSet, o *serviceOptions) {
 	fs.StringVar(&o.label, "label", defaultServiceLabel, "LaunchAgent label")
 	fs.StringVar(&o.path, "plist-path", "", "LaunchAgent plist path")
-	fs.BoolVar(&o.json, "json", false, "Output JSON")
+	fs.BoolVar(&o.pretty, "pretty", false, "Human-readable output instead of JSON")
+	fs.BoolVar(&o.json, "json", false, "Output JSON (default; accepted for compatibility)")
 }
 
 func (o *serviceOptions) resolve() (string, error) {
@@ -75,8 +78,33 @@ func renderServicePlist(label, bin, stdout, stderr string) ([]byte, error) {
 }
 
 func serviceOutput(o serviceOptions, result map[string]interface{}) error {
-	// CLI output defaults to JSON; --json is accepted for explicit scripting.
-	return json.NewEncoder(cmdStdout()).Encode(result)
+	if !o.pretty {
+		return json.NewEncoder(cmdStdout()).Encode(result)
+	}
+	keys := make([]string, 0, len(result))
+	for key := range result {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		value := result[key]
+		switch v := value.(type) {
+		case nil:
+			fmt.Fprintf(cmdStdout(), "%s=\n", key)
+		case string:
+			if strings.Contains(v, "\n") {
+				fmt.Fprintf(cmdStdout(), "%s:\n%s", key, v)
+				if !strings.HasSuffix(v, "\n") {
+					fmt.Fprintln(cmdStdout())
+				}
+			} else {
+				fmt.Fprintf(cmdStdout(), "%s=%s\n", key, v)
+			}
+		default:
+			fmt.Fprintf(cmdStdout(), "%s=%v\n", key, v)
+		}
+	}
+	return nil
 }
 
 func launchctl(args ...string) error {
@@ -100,7 +128,7 @@ func serviceLoaded(label string) (bool, error) {
 	return false, fmt.Errorf("launchctl print: %w: %s", err, strings.TrimSpace(string(out)))
 }
 
-func cmdDaemonInstallService(args []string) error {
+func cmdDaemonInstallService(args []string) (err error) {
 	fs := flag.NewFlagSet("daemon install-service", flag.ContinueOnError)
 	var o serviceOptions
 	serviceFlags(fs, &o)
@@ -170,7 +198,7 @@ func cmdDaemonInstallService(args []string) error {
 	return serviceOutput(o, map[string]interface{}{"label": o.label, "plistPath": o.path, "installed": true, "loaded": loaded})
 }
 
-func cmdDaemonUninstallService(args []string) error {
+func cmdDaemonUninstallService(args []string) (err error) {
 	fs := flag.NewFlagSet("daemon uninstall-service", flag.ContinueOnError)
 	var o serviceOptions
 	serviceFlags(fs, &o)
@@ -204,7 +232,7 @@ func cmdDaemonUninstallService(args []string) error {
 	return serviceOutput(o, map[string]interface{}{"label": o.label, "plistPath": o.path, "uninstalled": true})
 }
 
-func cmdDaemonServiceStatus(args []string) error {
+func cmdDaemonServiceStatus(args []string) (err error) {
 	fs := flag.NewFlagSet("daemon service-status", flag.ContinueOnError)
 	var o serviceOptions
 	serviceFlags(fs, &o)
@@ -214,10 +242,10 @@ func cmdDaemonServiceStatus(args []string) error {
 	if fs.NArg() != 0 {
 		return usageErrorf("usage.invalid_arguments", "unexpected arguments: %v", fs.Args())
 	}
-	if _, err := o.resolve(); err != nil {
+	if _, err = o.resolve(); err != nil {
 		return err
 	}
-	_, err := os.Stat(o.path)
+	_, err = os.Stat(o.path)
 	exists := err == nil
 	if err != nil && !os.IsNotExist(err) {
 		return err

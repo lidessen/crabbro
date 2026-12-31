@@ -30,12 +30,18 @@ func main() {
 	generate := flag.String("generate-ts", "", "write TypeScript bindings and exit")
 	openView := flag.String("open-view", "", "open a workbench view, such as gateway/plans, offload, settings, or settings/plugins")
 	flag.Parse()
+	explicitTokenFile := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "api-token-file" {
+			explicitTokenFile = true
+		}
+	})
 	if *uds == "~" || strings.HasPrefix(*uds, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
 			*uds = filepath.Join(home, strings.TrimPrefix(*uds, "~/"))
 		}
 	}
-	token, err := resolveWebAPIToken(*uds, *tokenFile, os.Getenv)
+	token, err := resolveWebAPITokenChecked(*uds, *tokenFile, explicitTokenFile, os.Getenv)
 	if err != nil {
 		log.Fatal(err)
 	}
