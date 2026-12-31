@@ -60,10 +60,10 @@ func run() error {
 	}
 	// CLI flags.
 	proxyAddr := flag.String("proxy-addr", shared.DefaultProxyAddr, "Address for the HTTP proxy to listen on")
-	udsPath := flag.String("uds-path", shared.DefaultUDSPath, "Unix domain socket path for the control API")
+	udsPath := flag.String("uds-path", shared.DefaultUDSPathForHome(), "Unix domain socket path for the control API")
 	tcpAddr := flag.String("tcp-addr", shared.DefaultTCPAddr, "TCP address for the control API")
 	ringSize := flag.Int("ring-buffer-size", shared.DefaultRingBufferCapacity, "Number of requests to keep in the ring buffer")
-	fixtureDir := flag.String("fixture-dir", "", "Directory for fixture storage (default ~/.crabbro/fixtures/)")
+	fixtureDir := flag.String("fixture-dir", "", "Directory for fixture storage (default $CRABBRO_HOME/fixtures; default ~/.crabbro/fixtures/)")
 
 	// MITM flags (Milestone 3).
 	mitmEnabled := flag.Bool("mitm", false, "Enable HTTPS MITM interception on startup")
@@ -73,7 +73,7 @@ func run() error {
 	historyRetention := flag.Duration("history-retention", shared.DefaultHistoryRetention, "How long to keep captured exchanges")
 	historyMax := flag.Int("history-max-rows", shared.DefaultHistoryMaxRows, "Maximum stored exchanges")
 	gatewayAddr := flag.String("gateway-addr", shared.DefaultGatewayAddr, "Listen address for the multi-protocol LLM/Decision gateway ('off' disables)")
-	gatewayTokenFile := flag.String("gateway-token-file", "", "Path to a mode-0600 file containing the gateway bearer/API token (default: CRABBRO_GATEWAY_TOKEN or ~/.crabbro/gateway.token)")
+	gatewayTokenFile := flag.String("gateway-token-file", "", "Path to a mode-0600 file containing the gateway bearer/API token (default: CRABBRO_GATEWAY_TOKEN or $CRABBRO_HOME/gateway.token)")
 	gatewayTrustedProxies := flag.String("gateway-trusted-proxies", "", "Comma-separated trusted proxy IPs/CIDRs for gateway client IP extraction")
 	gatewayNoAuthCIDRs := flag.String("gateway-no-auth-cidrs", "", "Comma-separated client IPs/CIDRs allowed tokenless gateway access")
 	gatewayCapture := flag.String("gateway-capture", "preview", "Gateway exchange capture mode: preview, metadata-only, or off")
@@ -81,8 +81,9 @@ func run() error {
 	gatewayUsageRetention := flag.Duration("gateway-usage-retention", shared.DefaultGatewayUsageRetention, "How long to retain gateway usage records")
 	flag.Parse()
 
-	homeDir := filepath.Dir(expandDaemonPath(*udsPath))
-	defer setupDaemonLog(homeDir, os.Stderr)()
+	homeDir := shared.HomeDir()
+	udsDir := filepath.Dir(expandDaemonPath(*udsPath))
+	defer setupDaemonLog(udsDir, os.Stderr)()
 	startup, err := resolveDaemonStartup(flag.CommandLine, homeDir, daemonFlagValues{
 		proxyAddr:             *proxyAddr,
 		tcpAddr:               *tcpAddr,
@@ -133,7 +134,7 @@ func run() error {
 	// -----------------------------------------------------------------------
 	// MITM initialization (Milestone 3)
 	// -----------------------------------------------------------------------
-	mitmHandler, err := prepareMITM()
+	mitmHandler, err := prepareMITM(homeDir)
 	if err != nil {
 		if cfgVals.MITMEnabled || len(cfgVals.MITMAllow) > 0 || len(cfgVals.MITMDeny) > 0 {
 			return err
@@ -179,6 +180,9 @@ func run() error {
 	}
 
 	// Create stores.
+	if strings.TrimSpace(*fixtureDir) == "" {
+		*fixtureDir = filepath.Join(homeDir, "fixtures")
+	}
 	fixtureStore, err := fixture.New(*fixtureDir)
 	if err != nil {
 		pxy.Stop()
@@ -397,9 +401,9 @@ func loadOrCreateToken(path string) (string, error) {
 	return tok, nil
 }
 
-func prepareMITM() (*mitm.MITMHandler, error) {
-	certDir := mitm.DefaultCertDir
-	ca, err := mitm.LoadPEM(certDir+"/"+mitm.DefaultCertFile, certDir+"/"+mitm.DefaultKeyFile)
+func prepareMITM(homeDir string) (*mitm.MITMHandler, error) {
+	certDir := filepath.Join(homeDir, "certs")
+	ca, err := mitm.LoadPEM(filepath.Join(certDir, mitm.DefaultCertFile), filepath.Join(certDir, mitm.DefaultKeyFile))
 	if err == nil {
 		log.Printf("MITM: root CA loaded from %s", certDir)
 		return mitm.NewMITMHandler(ca, 1024), nil
@@ -410,7 +414,7 @@ func prepareMITM() (*mitm.MITMHandler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generating root CA: %w", err)
 	}
-	if err := mitm.SavePEM(ca, certDir+"/"+mitm.DefaultCertFile, certDir+"/"+mitm.DefaultKeyFile); err != nil {
+	if err := mitm.SavePEM(ca, filepath.Join(certDir, mitm.DefaultCertFile), filepath.Join(certDir, mitm.DefaultKeyFile)); err != nil {
 		return nil, fmt.Errorf("saving root CA: %w", err)
 	}
 	log.Printf("MITM: root CA generated and saved to %s", certDir)

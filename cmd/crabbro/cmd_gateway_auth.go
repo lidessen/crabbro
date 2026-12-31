@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -313,7 +312,7 @@ func offlineCLIProviderRegistry(includeInstalled bool) *provider.Registry {
 	if !includeInstalled {
 		return reg
 	}
-	installedPath := filepath.Join(expandPath("~/.crabbro"), "plugins", "installed.json")
+	installedPath := shared.HomePath("plugins", "installed.json")
 	b, err := os.ReadFile(installedPath)
 	if err != nil {
 		return reg
@@ -394,7 +393,7 @@ func gatewayAuthLogout(store siwc.Store, refs gatewaySIWCStatusEntry) error {
 }
 
 func gatewayAuthStore() siwc.Store {
-	return siwc.Store{Secrets: secret.New(filepath.Join(expandPath("~/.crabbro"), "secrets"))}
+	return siwc.Store{Secrets: secret.New(shared.HomePath("secrets"))}
 }
 
 func gatewayAuthPlan(cfg *clientConfig, id string) (gatewaySIWCStatusEntry, error) {

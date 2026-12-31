@@ -82,7 +82,7 @@ func printGatewayPlanPretty(w io.Writer, p shared.GatewayPlanStatus, now time.Ti
 		fmt.Fprintf(w, "  %s: %s\n", label, p.LastError)
 	}
 	if p.HistoricalLastError != "" {
-		fmt.Fprintf(w, "  historical error: %s (time & model not reported)\n", p.HistoricalLastError)
+		fmt.Fprintf(w, "  historical error: %s (time & model not reported)\n", humanText(p.HistoricalLastError))
 	}
 	fmt.Fprintf(w, "  direct: %s\n", direct)
 	fmt.Fprintf(w, "  supportsReset: %t", p.SupportsReset)

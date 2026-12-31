@@ -65,7 +65,7 @@ func (e *APIError) Error() string {
 // New returns a client. The daemon is not started; see EnsureDaemon.
 func New(opt Options) *Client {
 	if opt.UDS == "" && opt.TCP == "" && opt.BaseURL == "" {
-		opt.UDS = expandPath(api.DefaultUDSPath)
+		opt.UDS = defaultUDSPath()
 		opt.TCP = api.DefaultTCPAddr
 	} else if opt.UDS != "" {
 		opt.UDS = expandPath(opt.UDS)
@@ -215,6 +215,13 @@ func decode(resp *http.Response, out any) error {
 		return err
 	}
 	return nil
+}
+
+func defaultUDSPath() string {
+	if raw := strings.TrimSpace(os.Getenv("CRABBRO_HOME")); raw != "" {
+		return filepath.Join(expandPath(raw), "proxy.sock")
+	}
+	return expandPath(api.DefaultUDSPath)
 }
 
 func expandPath(path string) string {

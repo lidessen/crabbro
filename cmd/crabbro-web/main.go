@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/egoist/mygo"
+	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/pkg/api"
 	"github.com/lidessen/crabbro/pkg/client"
 )
@@ -24,7 +25,7 @@ func main() {
 	if err := rejectPlaintextAPITokenFlag(os.Args[1:]); err != nil {
 		log.Fatal(err)
 	}
-	uds := flag.String("uds-path", api.DefaultUDSPath, "control API Unix socket")
+	uds := flag.String("uds-path", shared.DefaultUDSPathForHome(), "control API Unix socket")
 	tcp := flag.String("tcp-addr", api.DefaultTCPAddr, "control API TCP fallback")
 	tokenFile := flag.String("api-token-file", "", "path to a mode-0600 file containing the bearer token for TCP fallback (default: CRABBRO_API_TOKEN or api.token next to the socket)")
 	generate := flag.String("generate-ts", "", "write TypeScript bindings and exit")

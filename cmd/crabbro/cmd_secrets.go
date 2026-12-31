@@ -51,10 +51,15 @@ func cmdSecrets(cfg *clientConfig, args []string) error {
 			fmt.Fprintln(cmdStdout(), "no secrets stored")
 			return nil
 		}
+		rows := make([][]string, 0, len(out.Secrets))
 		for _, s := range out.Secrets {
-			fmt.Fprintf(cmdStdout(), "%-28s %6dB  updated=%s\n", s.Name, s.SizeBytes, s.UpdatedAt.Local().Format("2006-01-02 15:04:05"))
+			rows = append(rows, []string{
+				s.Name,
+				fmt.Sprintf("%dB", s.SizeBytes),
+				s.UpdatedAt.Local().Format("2006-01-02 15:04:05"),
+			})
 		}
-		return nil
+		return writeHumanTable(cmdStdout(), []string{"NAME", "SIZE", "UPDATED"}, rows)
 	case "set":
 		fs := flag.NewFlagSet("secrets set", flag.ContinueOnError)
 		fromEnv := fs.String("from-env", "", "Read secret value from environment variable")
@@ -151,7 +156,7 @@ func cmdSecretsDeleteTo(cfg *clientConfig, args []string, out io.Writer) error {
 	if asJSON {
 		return writeSuccessJSON(out, "delete_secret", name, httpJSONAny(raw))
 	}
-	_, err = fmt.Fprintln(out, strings.TrimSpace(string(raw)))
+	_, err = fmt.Fprintln(out, humanText(strings.TrimSpace(string(raw))))
 	return err
 }
 

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/shared"
@@ -61,7 +60,7 @@ func cmdGatewayDispatch(cfg *clientConfig, args []string) error {
 			addr = fs.String("addr", "", "Gateway listen address")
 			trustedProxies = fs.String("trusted-proxies", "", "Comma-separated trusted proxy IPs/CIDRs")
 			restart = fs.Bool("restart", false, "Restart the gateway listener if already running")
-			save = fs.Bool("save", false, "Persist listenAddr and trustedProxies to ~/.crabbro/config.yaml")
+			save = fs.Bool("save", false, "Persist listenAddr and trustedProxies to $CRABBRO_HOME/config.yaml (default ~/.crabbro/config.yaml)")
 		}
 		if err := parseFlags(fs, args[1:]); err != nil {
 			return err
@@ -508,8 +507,7 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 		if err := json.Unmarshal(raw, &out); err != nil {
 			return err
 		}
-		tw := tabwriter.NewWriter(cmdStdout(), 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "PLAN\tWINDOW\tUSED%\tELAPSED%\tPROJECTED%\tRESET IN\tSTATUS\tBALANCE / COUPONS")
+		rows := [][]string{}
 		pct := func(p *float64) string {
 			if p == nil {
 				return "-"
@@ -560,7 +558,7 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 					}
 				}
 				detail := strings.TrimSpace(formatLocalWindowDetail(w) + " " + extra)
-				fmt.Fprintf(tw, "%s\t%s\t%.1f\t%.1f\t-\t%s\t%s\t%s\n", p.ID, name, usedPct, elapsedPct, reset, status, detail)
+				rows = append(rows, []string{p.ID, name, fmt.Sprintf("%.1f", usedPct), fmt.Sprintf("%.1f", elapsedPct), "-", reset, status, detail})
 				extra = ""
 			}
 		}
@@ -577,7 +575,7 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 				if len(p.Windows) > 0 {
 					printLocalWindows(p, coupons)
 				} else {
-					fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\tunknown\t%s\n", p.ID, coupons)
+					rows = append(rows, []string{p.ID, "-", "-", "-", "-", "-", "unknown", coupons})
 				}
 				continue
 			}
@@ -597,7 +595,7 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 				}
 			}
 			if len(q.Windows) == 0 && len(p.Windows) == 0 {
-				fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\tunknown\t%s\n", p.ID, details)
+				rows = append(rows, []string{p.ID, "-", "-", "-", "-", "-", "unknown", details})
 			}
 			for _, w := range q.Windows {
 				elapsed, projected, status, reset := "-", "-", "unknown", "-"
@@ -621,14 +619,14 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 						rowDetails = w.Note
 					}
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.ID, w.Name, pct(w.UsagePct), elapsed, projected, reset, status, rowDetails)
+				rows = append(rows, []string{p.ID, w.Name, pct(w.UsagePct), elapsed, projected, reset, status, rowDetails})
 				details = ""
 			}
 			if len(p.Windows) > 0 {
 				printLocalWindows(p, details)
 			}
 		}
-		if err := tw.Flush(); err != nil {
+		if err := writeHumanTable(cmdStdout(), []string{"PLAN", "WINDOW", "USED%", "ELAPSED%", "PROJECTED%", "RESET IN", "STATUS", "BALANCE / COUPONS"}, rows); err != nil {
 			return err
 		}
 		printed := false
@@ -643,7 +641,7 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 					if coupon.ExpiresAt != nil {
 						expiry = coupon.ExpiresAt.Format(time.RFC3339)
 					}
-					fmt.Fprintf(cmdStdout(), "  %s: scope=%s expires=%s\n", p.ID, coupon.Scope, expiry)
+					fmt.Fprintf(cmdStdout(), "  %s: scope=%s expires=%s\n", humanText(p.ID), humanText(coupon.Scope), expiry)
 				}
 			}
 		}
@@ -655,7 +653,7 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 						fmt.Fprintln(cmdStdout(), "REMINDERS:")
 						printed = true
 					}
-					fmt.Fprintf(cmdStdout(), "  %s: %s (%s)\n", reminder.PlanID, reminder.Message, reminder.ExpiresAt.Format(time.RFC3339))
+					fmt.Fprintf(cmdStdout(), "  %s: %s (%s)\n", humanText(reminder.PlanID), humanText(reminder.Message), reminder.ExpiresAt.Format(time.RFC3339))
 				}
 			}
 		}
@@ -716,7 +714,7 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 		}
 		fmt.Fprintln(cmdStdout())
 		if out.Error != "" {
-			fmt.Fprintf(cmdStdout(), "  error: %s\n", out.Error)
+			fmt.Fprintf(cmdStdout(), "  error: %s\n", humanText(out.Error))
 		}
 		if q := out.Status; q != nil && q.RemoteQuota != nil {
 			fmt.Fprintf(cmdStdout(), "  remote resets=%d source=%s stale=%t\n", q.RemoteQuota.ResetsRemaining, q.RemoteQuota.SyncSource, q.RemoteQuota.Stale)
@@ -724,7 +722,7 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 				if w.UsagePct != nil {
 					fmt.Fprintf(cmdStdout(), "  remote window %s used=%.0f%%\n", w.Name, *w.UsagePct)
 				} else if w.Note != "" {
-					fmt.Fprintf(cmdStdout(), "  remote window %s %s\n", w.Name, w.Note)
+					fmt.Fprintf(cmdStdout(), "  remote window %s %s\n", humanText(w.Name), humanText(w.Note))
 				}
 			}
 		}
@@ -766,8 +764,7 @@ func gatewayResetHistory(cfg *clientConfig, args []string, out io.Writer) error 
 		_, err := fmt.Fprintln(out, "No reset attempts.")
 		return err
 	}
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tPLAN\tSCOPE\tTRIGGER\tOUTCOME\tSTARTED\tCOMPLETED\tCOUPON EXPIRY")
+	rows := make([][]string, 0, len(history.Attempts))
 	for _, a := range history.Attempts {
 		trigger, completed, expiry := "manual", "-", "-"
 		if a.Automatic {
@@ -779,10 +776,18 @@ func gatewayResetHistory(cfg *clientConfig, args []string, out io.Writer) error 
 		if a.CouponExpiresAt != nil {
 			expiry = a.CouponExpiresAt.Format(time.RFC3339)
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			a.ID, a.Plan, a.Scope, trigger, a.Outcome, a.StartedAt.Format(time.RFC3339), completed, expiry)
+		rows = append(rows, []string{
+			fmt.Sprintf("%d", a.ID),
+			a.Plan,
+			a.Scope,
+			trigger,
+			a.Outcome,
+			a.StartedAt.Format(time.RFC3339),
+			completed,
+			expiry,
+		})
 	}
-	return tw.Flush()
+	return writeHumanTable(out, []string{"ID", "PLAN", "SCOPE", "TRIGGER", "OUTCOME", "STARTED", "COMPLETED", "COUPON EXPIRY"}, rows)
 }
 
 func gatewayResetGuards(cfg *clientConfig, args []string, out io.Writer) error {
@@ -833,12 +838,11 @@ func gatewayResetGuards(cfg *clientConfig, args []string, out io.Writer) error {
 		_, err := fmt.Fprintln(out, "No reset guards.")
 		return err
 	}
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tPLAN\tSCOPE\tACTIVE")
+	rows := make([][]string, 0, len(guards))
 	for _, guard := range guards {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%t\n", guard.ID, guard.Plan, guard.Scope, guard.Active)
+		rows = append(rows, []string{guard.ID, guard.Plan, guard.Scope, fmt.Sprintf("%t", guard.Active)})
 	}
-	return tw.Flush()
+	return writeHumanTable(out, []string{"ID", "PLAN", "SCOPE", "ACTIVE"}, rows)
 }
 
 func gatewayPlansJSON(cfg *clientConfig, args []string, render func([]byte)) error {
@@ -876,7 +880,7 @@ func renderGatewayStatus(raw []byte) {
 	fmt.Fprintf(cmdStdout(), "enabled=%t addr=%s generation=%d plans=%d routes=%d healthy=%d cooling=%d\n",
 		st.Enabled, st.ListenAddr, st.SnapshotGeneration, st.PlanCount, st.RouteCount, st.HealthyPlans, st.CoolingPlans)
 	for _, d := range st.Diagnostics {
-		fmt.Fprintf(cmdStdout(), "  diag %s %s: %s\n", d.File, d.Path, d.Message)
+		fmt.Fprintf(cmdStdout(), "  diag %s %s: %s\n", humanText(d.File), humanText(d.Path), humanText(d.Message))
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,5 +107,29 @@ func TestRequestsHistoryPoll(t *testing.T) {
 		if result.HiddenCount != 1 || len(result.Requests) != 2 || result.Requests[0].Status != 201 || result.Requests[1].GatewayModel != "model" || result.NextCursor != "req_gateway" {
 			t.Fatalf("unexpected poll result: %+v", result)
 		}
+	}
+}
+
+func TestRequestsDefaultLimitAndStructuredPagination(t *testing.T) {
+	s := &Server{RingBuffer: ring.NewRequestBuffer(200)}
+	now := time.Now()
+	for i := 0; i < 105; i++ {
+		req := s.RingBuffer.Add("GET", "https", "example.test", "/", "", "https://example.test/", "")
+		req.StartedAt = now.Add(time.Duration(i) * time.Millisecond)
+	}
+	w := httptest.NewRecorder()
+	s.handleRequests(w, httptest.NewRequest("GET", "/v1/requests", nil))
+	if w.Code != 200 {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
+	}
+	var result shared.ListRequestsResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Requests) != shared.DefaultRequestsListLimit || !result.Truncated || result.NextCursor == "" || result.NextCursorValue == nil || *result.NextCursorValue != result.NextCursor {
+		t.Fatalf("pagination result len=%d truncated=%v next=%q value=%v", len(result.Requests), result.Truncated, result.NextCursor, result.NextCursorValue)
+	}
+	if !strings.Contains(w.Body.String(), `"next_cursor"`) || !strings.Contains(w.Body.String(), `"truncated":true`) {
+		t.Fatalf("response JSON missing pagination fields: %s", w.Body.String())
 	}
 }

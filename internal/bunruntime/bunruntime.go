@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/lidessen/crabbro/internal/shared"
 )
 
 // PinnedVersion is the trusted Bun release used by default.
@@ -291,11 +293,7 @@ func (m *Manager) rootDir() (string, error) {
 	if dir := strings.TrimSpace(os.Getenv("CRABBRO_BUN_DIR")); dir != "" {
 		return filepath.Abs(dir)
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("resolve home directory for managed Bun: %w", err)
-	}
-	return filepath.Join(home, ".crabbro", "runtime", "bun"), nil
+	return shared.HomePath("runtime", "bun"), nil
 }
 
 func (m *Manager) baseURL() string {

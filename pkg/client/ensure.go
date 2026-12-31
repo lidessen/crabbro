@@ -29,7 +29,7 @@ func (c *Client) EnsureDaemon(ctx context.Context) error {
 	}
 	uds := c.uds
 	if uds == "" {
-		uds = expandPath(api.DefaultUDSPath)
+		uds = defaultUDSPath()
 	}
 	if err := os.MkdirAll(filepath.Dir(uds), 0o700); err != nil {
 		return err

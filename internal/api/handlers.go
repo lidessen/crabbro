@@ -144,7 +144,7 @@ func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 	}
 	limitStr := q.Get("limit")
 
-	limit := 0
+	limit := shared.DefaultRequestsListLimit
 	if limitStr != "" {
 		var err error
 		limit, err = strconv.Atoi(limitStr)
@@ -261,11 +261,17 @@ func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 		nextCursor = string(lastReq.ID)
 	}
 
+	var nextCursorValue *string
+	if nextCursor != "" {
+		nextCursorValue = &nextCursor
+	}
 	resp := shared.ListRequestsResponse{
-		Requests:    summaries,
-		NextCursor:  nextCursor,
-		HiddenCount: hiddenCount,
-		ScopeActive: s.scopeActive(),
+		Requests:        summaries,
+		NextCursor:      nextCursor,
+		NextCursorValue: nextCursorValue,
+		Truncated:       nextCursor != "",
+		HiddenCount:     hiddenCount,
+		ScopeActive:     s.scopeActive(),
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

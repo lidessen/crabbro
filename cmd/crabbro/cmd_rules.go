@@ -174,8 +174,7 @@ func printPrettyRules(rules []*shared.Rule) {
 		fmt.Fprintln(cmdStdout(), "No rules configured.")
 		return
 	}
-	fmt.Fprintf(cmdStdout(), "%-30s %-20s %-10s %-8s %s\n", "ID", "Name", "Priority", "Enabled", "Updated")
-	fmt.Fprintln(cmdStdout(), strings.Repeat("-", 90))
+	rows := make([][]string, 0, len(rules))
 	for _, r := range rules {
 		enabled := "yes"
 		if !r.Enabled {
@@ -185,8 +184,9 @@ func printPrettyRules(rules []*shared.Rule) {
 		if name == "" {
 			name = "-"
 		}
-		fmt.Fprintf(cmdStdout(), "%-30s %-20s %-10d %-8s %s\n", string(r.ID), name, r.Priority, enabled, r.UpdatedAt.Format("2006-01-02 15:04:05"))
+		rows = append(rows, []string{string(r.ID), name, fmt.Sprintf("%d", r.Priority), enabled, r.UpdatedAt.Format("2006-01-02 15:04:05")})
 	}
+	_ = writeHumanTable(cmdStdout(), []string{"ID", "NAME", "PRIORITY", "ENABLED", "UPDATED"}, rows)
 }
 
 // cmdRulesCreate handles `crabbro rules create <file> [--name <name>] [--priority <n>]`
@@ -271,12 +271,12 @@ func printPrettyRule(r *shared.Rule) {
 		enabled = "no"
 	}
 	fmt.Fprintf(cmdStdout(), "ID:        %s\n", string(r.ID))
-	fmt.Fprintf(cmdStdout(), "Name:      %s\n", r.Name)
+	fmt.Fprintf(cmdStdout(), "Name:      %s\n", humanText(r.Name))
 	fmt.Fprintf(cmdStdout(), "Priority:  %d\n", r.Priority)
 	fmt.Fprintf(cmdStdout(), "Enabled:   %s\n", enabled)
 	fmt.Fprintf(cmdStdout(), "Created:   %s\n", r.CreatedAt.Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(cmdStdout(), "Updated:   %s\n", r.UpdatedAt.Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(cmdStdout(), "Script:\n%s\n", r.Script)
+	fmt.Fprintf(cmdStdout(), "Script:\n%s\n", humanBlock(r.Script))
 }
 
 // cmdRulesEnable handles `crabbro rules enable <id>`
@@ -420,16 +420,16 @@ func printPrettyTestResult(r shared.TestRuleResponse) {
 	fmt.Fprintf(cmdStdout(), "Duration:   %d ms\n", r.DurationMs)
 	fmt.Fprintf(cmdStdout(), "Valid:      %t\n", r.SchemaValid)
 	if len(r.SchemaErrs) > 0 {
-		fmt.Fprintf(cmdStdout(), "Schema err: %s\n", strings.Join(r.SchemaErrs, "; "))
+		fmt.Fprintf(cmdStdout(), "Schema err: %s\n", humanText(strings.Join(r.SchemaErrs, "; ")))
 	}
 	if r.Error != "" {
-		fmt.Fprintf(cmdStdout(), "Error:      %s\n", r.Error)
+		fmt.Fprintf(cmdStdout(), "Error:      %s\n", humanText(r.Error))
 	}
 	if len(r.Actions) > 0 {
 		fmt.Fprintln(cmdStdout(), "Actions:")
 		for _, a := range r.Actions {
 			paramsJSON, _ := json.Marshal(a.Params)
-			fmt.Fprintf(cmdStdout(), "  - %s %s\n", a.Type, string(paramsJSON))
+			fmt.Fprintf(cmdStdout(), "  - %s %s\n", humanText(string(a.Type)), humanText(string(paramsJSON)))
 		}
 	}
 }
@@ -484,7 +484,7 @@ func cmdFixtureSave(cfg *clientConfig, args []string) error {
 	if cfg.isJSON(false) {
 		return json.NewEncoder(cmdStdout()).Encode(map[string]any{"name": pos[1], "saved": true})
 	}
-	fmt.Fprintf(cmdStdout(), "Fixture %q saved\n", pos[1])
+	fmt.Fprintf(cmdStdout(), "Fixture %q saved\n", humanText(pos[1]))
 	return nil
 }
 
@@ -519,11 +519,11 @@ func cmdFixtureList(cfg *clientConfig, args []string) error {
 			fmt.Fprintln(cmdStdout(), "No fixtures saved.")
 			return nil
 		}
-		fmt.Fprintf(cmdStdout(), "%-30s %-8s %-30s %s\n", "Name", "Method", "Host", "Path")
-		fmt.Fprintln(cmdStdout(), strings.Repeat("-", 80))
+		rows := make([][]string, 0, len(fixtures))
 		for _, f := range fixtures {
-			fmt.Fprintf(cmdStdout(), "%-30s %-8s %-30s %s\n", f.Name, f.Method, f.Host, f.Path)
+			rows = append(rows, []string{f.Name, f.Method, f.Host, f.Path})
 		}
+		_ = writeHumanTable(cmdStdout(), []string{"NAME", "METHOD", "HOST", "PATH"}, rows)
 	} else {
 		io.Copy(cmdStdout(), resp.Body)
 		fmt.Fprintln(cmdStdout())
@@ -572,7 +572,7 @@ func cmdFixtureDeleteTo(cfg *clientConfig, args []string, out io.Writer) error {
 	if asJSON {
 		return writeSuccessJSON(out, "delete_fixture", name, map[string]any{"deleted": true, "name": name})
 	}
-	_, err = fmt.Fprintf(out, "Fixture %q deleted\n", name)
+	_, err = fmt.Fprintf(out, "Fixture %q deleted\n", humanText(name))
 	return err
 }
 

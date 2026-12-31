@@ -220,9 +220,9 @@ func reportCLIError(err error) int {
 		writeErrorEnvelope(cmdStdout(), payload)
 		return code
 	}
-	fmt.Fprintf(cmdStderr(), "error: %s\n", payload.Message)
+	fmt.Fprintf(cmdStderr(), "error: %s\n", humanText(payload.Message))
 	if payload.Hint != "" {
-		fmt.Fprintf(cmdStderr(), "hint: %s\n", payload.Hint)
+		fmt.Fprintf(cmdStderr(), "hint: %s\n", humanText(payload.Hint))
 	}
 	return code
 }
@@ -481,7 +481,7 @@ func describeError(err error, exitCode int, secrets []string) errorPayload {
 	payload.Message = scrubMessage(payload.Message, secrets)
 	payload.Hint = scrubMessage(payload.Hint, secrets)
 	if payload.Details != nil {
-		if scrubbed, ok := scrub.ScrubAny(payload.Details, secrets...).(map[string]any); ok {
+		if scrubbed, ok := scrub.RedactAny(scrub.ScrubAny(payload.Details, secrets...)).(map[string]any); ok {
 			payload.Details = scrubbed
 		}
 	}
@@ -495,7 +495,7 @@ func describeError(err error, exitCode int, secrets []string) errorPayload {
 // scrubMessage applies secret substitution and strips credential query
 // parameters from URL-like tokens embedded in diagnostics.
 func scrubMessage(s string, secrets []string) string {
-	s = scrub.ScrubText(s, secrets...)
+	s = scrub.RedactPatterns(scrub.ScrubText(s, secrets...))
 	if s == "" {
 		return s
 	}

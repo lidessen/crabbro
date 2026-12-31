@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"sync"
@@ -16,6 +14,7 @@ import (
 
 	core "github.com/lidessen/crabbro/internal/gateway"
 	"github.com/lidessen/crabbro/internal/secret"
+	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/pkg/api"
 )
 
@@ -31,17 +30,11 @@ type Engine struct{ gateway *core.Gateway }
 
 // Open loads configuration and opens the usage ledger without binding a socket.
 func Open(opt Options) (*Engine, error) {
-	if opt.RootDir == "" || opt.SecretsDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		if opt.RootDir == "" {
-			opt.RootDir = filepath.Join(home, ".crabbro", "gateway")
-		}
-		if opt.SecretsDir == "" {
-			opt.SecretsDir = filepath.Join(home, ".crabbro", "secrets")
-		}
+	if opt.RootDir == "" {
+		opt.RootDir = shared.HomePath("gateway")
+	}
+	if opt.SecretsDir == "" {
+		opt.SecretsDir = shared.HomePath("secrets")
 	}
 	if opt.CaptureMode == "" {
 		opt.CaptureMode = "off"

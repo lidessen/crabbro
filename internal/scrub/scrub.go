@@ -25,6 +25,20 @@ var sensitiveQueryParams = []string{
 	"api_key",
 	"apikey",
 	"access_token",
+	"refresh_token",
+	"id_token",
+	"auth_token",
+	"token",
+	"secret",
+	"client_secret",
+	"password",
+	"passwd",
+	"pwd",
+	"signature",
+	"sig",
+	"session",
+	"session_id",
+	"cookie",
 }
 
 // IsSensitiveQueryParam reports whether name identifies a credential query parameter.

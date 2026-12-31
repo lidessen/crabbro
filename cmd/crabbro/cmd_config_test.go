@@ -16,6 +16,7 @@ import (
 func TestCmdConfigOfflineAndOnline(t *testing.T) {
 	// 1. Offline mode (unreachable UDS, empty TCP): directly reads/writes config.yaml.
 	dir := t.TempDir()
+	t.Setenv(shared.EnvHome, dir)
 	offlineCfg := &clientConfig{UDS: filepath.Join(dir, "proxy.sock"), Pretty: true}
 
 	var buf bytes.Buffer

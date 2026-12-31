@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/lidessen/crabbro/internal/shared"
 )
 
 // ---------------------------------------------------------------------------
@@ -74,11 +76,7 @@ type FixtureStore struct {
 // directory (and any missing parents) is created with 0755 permissions.
 func New(baseDir string) (*FixtureStore, error) {
 	if baseDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("fixture: cannot determine home directory: %w", err)
-		}
-		baseDir = filepath.Join(home, ".crabbro", "fixtures")
+		baseDir = shared.HomePath("fixtures")
 	}
 
 	// Expand a leading ~ to $HOME for convenience.

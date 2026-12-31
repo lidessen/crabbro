@@ -78,7 +78,7 @@ func Main(args []string, deps Deps) int {
 		Color:             opts.color,
 	}
 	if cfg.UDS == "" && !opts.udsExplicit {
-		cfg.UDS = expandPath(shared.DefaultUDSPath)
+		cfg.UDS = expandPath(shared.DefaultUDSPathForHome())
 	}
 	setCLIGateFlags(opts.json, opts.noInteractive)
 
@@ -142,9 +142,9 @@ func Main(args []string, deps Deps) int {
 	if cfg.machineOutput() {
 		writeErrorEnvelope(cmdStdout(), payload)
 	} else {
-		fmt.Fprintf(cmdStderr(), "error: %s\n", payload.Message)
+		fmt.Fprintf(cmdStderr(), "error: %s\n", humanText(payload.Message))
 		if payload.Hint != "" {
-			fmt.Fprintf(cmdStderr(), "hint: %s\n", payload.Hint)
+			fmt.Fprintf(cmdStderr(), "hint: %s\n", humanText(payload.Hint))
 		}
 		if exitCode == exitUsage {
 			fmt.Fprintln(cmdStderr(), "Usage: crabbro <command> [options]")
@@ -214,9 +214,9 @@ func writeHelpResult(cfg *clientConfig, rest []string, detailed bool) int {
 	if cfg.machineOutput() {
 		writeErrorEnvelope(cmdStdout(), payload)
 	} else {
-		fmt.Fprintf(cmdStderr(), "error: %s\n", payload.Message)
+		fmt.Fprintf(cmdStderr(), "error: %s\n", humanText(payload.Message))
 		if payload.Hint != "" {
-			fmt.Fprintf(cmdStderr(), "hint: %s\n", payload.Hint)
+			fmt.Fprintf(cmdStderr(), "hint: %s\n", humanText(payload.Hint))
 		}
 		if exitCode == exitUsage {
 			fmt.Fprintln(cmdStderr(), "Usage: crabbro <command> [options]")
@@ -257,53 +257,215 @@ func helpPath(target *helpNode) []string {
 	return walk(helpTree, nil)
 }
 
+type helpArgJSON struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Required    bool   `json:"required"`
+	Variadic    bool   `json:"variadic"`
+	Description string `json:"description,omitempty"`
+}
+
+type helpFlagRef struct {
+	Path  []string   `json:"path"`
+	Flags []flagJSON `json:"flags"`
+}
+
+type helpCommandJSON struct {
+	Path             []string          `json:"path"`
+	Summary          string            `json:"summary"`
+	Usage            string            `json:"usage"`
+	Args             []helpArgJSON     `json:"args"`
+	Flags            []flagJSON        `json:"flags"`
+	Aliases          []string          `json:"aliases"`
+	Deprecated       any               `json:"deprecated"`
+	ExitCodes        []int             `json:"exit_codes"`
+	Streaming        *bool             `json:"streaming,omitempty"`
+	ExitMode         string            `json:"exit_mode,omitempty"`
+	PrefixResolution *bool             `json:"prefix_resolution,omitempty"`
+	Interactive      string            `json:"interactive,omitempty"`
+	Subcommands      []helpCommandJSON `json:"subcommands,omitempty"`
+}
+
+var helpAliasesByPath = map[string][]string{
+	"requests list":   {"search"},
+	"requests get":    {"show"},
+	"gateway token":   {"tokens"},
+	"gateway lan on":  {"enable"},
+	"gateway lan off": {"disable"},
+}
+
+var helpInteractivePaths = map[string]string{
+	"secrets set":              "inline",
+	"gateway auth login":       "inline",
+	"rules delete":             "inline",
+	"rules fixture delete":     "inline",
+	"mitm install-ca":          "inline",
+	"mitm uninstall-ca":        "inline",
+	"history prune":            "inline",
+	"plugin uninstall":         "inline",
+	"plugin instance remove":   "inline",
+	"opencode uninstall":       "inline",
+	"secrets delete":           "inline",
+	"gateway token revoke":     "inline",
+	"daemon uninstall-service": "inline",
+}
+
+var helpExitCodeTable = map[string]string{
+	"0":   "success",
+	"1":   "runtime failure",
+	"2":   "usage or argument error",
+	"130": "interrupted by SIGINT",
+	"143": "terminated by SIGTERM",
+}
+
+func helpArgsForUsage(usage string) []helpArgJSON {
+	args := []helpArgJSON{}
+	// Extract simple positional placeholders such as <id> or [name] while
+	// skipping option groups and alternation placeholders like <list|get>.
+	for i := 0; i < len(usage); i++ {
+		open := usage[i]
+		if open != '<' && open != '[' {
+			continue
+		}
+		close := byte('>')
+		if open == '[' {
+			close = ']'
+		}
+		j := strings.IndexByte(usage[i+1:], close)
+		if j < 0 {
+			continue
+		}
+		raw := strings.TrimSpace(usage[i+1 : i+1+j])
+		i += j + 1
+		if raw == "" || strings.HasPrefix(raw, "-") || strings.Contains(raw, "|") ||
+			strings.Contains(raw, " ") || raw == "options" || raw == "filters" || raw == "expr..." {
+			continue
+		}
+		required := open == '<'
+		name := strings.TrimSuffix(strings.TrimSuffix(raw, "..."), " expr")
+		variadic := strings.HasSuffix(raw, "...")
+		if strings.Contains(raw, "command") || strings.Contains(raw, "path") {
+			continue
+		}
+		args = append(args, helpArgJSON{Name: name, Type: "string", Required: required, Variadic: variadic})
+	}
+	return args
+}
+
+func helpCommandForNode(n *helpNode, path []string) helpCommandJSON {
+	cmd := helpCommandJSON{
+		Path:       append([]string(nil), path...),
+		Summary:    n.summary,
+		Usage:      n.usage,
+		Args:       helpArgsForUsage(n.usage),
+		Flags:      parseHelpFlagsFor(n, path, n.flags),
+		Aliases:    append([]string(nil), helpAliasesByPath[strings.Join(path, " ")]...),
+		Deprecated: nil,
+		ExitCodes:  []int{0, 1, 2},
+	}
+	if cmd.Aliases == nil {
+		cmd.Aliases = []string{}
+	}
+	joined := strings.Join(path, " ")
+	if joined == "listen" {
+		streaming := true
+		cmd.Streaming = &streaming
+		cmd.ExitCodes = []int{0, 1, 2, 130, 143}
+	}
+	if joined == "requests get" || joined == "requests show" || joined == "gateway why" {
+		prefix := true
+		cmd.PrefixResolution = &prefix
+	}
+	if mode, ok := helpInteractivePaths[joined]; ok {
+		cmd.Interactive = mode
+	}
+	return cmd
+}
+
 func helpJSON(node *helpNode) string {
 	if node == nil {
 		node = helpTree
 	}
-	type cmdJSON struct {
-		Path    []string   `json:"path"`
-		Summary string     `json:"summary"`
-		Usage   string     `json:"usage"`
-		Flags   []flagJSON `json:"flags"`
+	rootVersion := versionTextValue()
+	globalFlagNames := []string{"--uds-path", "--tcp-addr", "--api-token", "--api-token-file", "--json", "--pretty", "--color", "--no-interactive", "--help", "-h", "--version"}
+	globalFlagLines := []string{
+		"--uds-path  Unix domain socket path",
+		"--tcp-addr  TCP address fallback",
+		"--api-token  Bearer token (sensitive; rejected on argv)",
+		"--api-token-file  Path to mode-0600 bearer token file",
+		"--json  Force machine-readable JSON output",
+		"--pretty  Human-readable output where supported",
+		"--color  Color policy: auto, always, or never",
+		"--no-interactive  Disable prompts and interactive UI",
+		"--help  Show detailed help",
+		"-h  Show concise help",
+		"--version  Show version",
 	}
+	globalFlagDefs := parseHelpFlagsFor(nil, nil, globalFlagLines)
+	for i := range globalFlagDefs {
+		if globalFlagDefs[i].Name == "--color" {
+			globalFlagDefs[i].Type = "string"
+			globalFlagDefs[i].Default = "auto"
+		}
+		if globalFlagDefs[i].Name == "--api-token-file" {
+			globalFlagDefs[i].Env = "CRABBRO_API_TOKEN"
+			globalFlagDefs[i].Default = ""
+		}
+		if globalFlagDefs[i].Name == "--uds-path" {
+			globalFlagDefs[i].Env = "CRABBRO_HOME"
+		}
+	}
+
 	doc := map[string]any{
-		"schema_version": 1,
-		"name":           "crabbro",
-		"version":        versionTextValue(),
+		"schema_version":      1,
+		"name":                "crabbro",
+		"version":             rootVersion,
+		"global_flags":        globalFlagNames,
+		"global_flag_details": globalFlagDefs,
+		"exit_codes":          helpExitCodeTable,
+		"global_exit_codes":   helpExitCodeTable,
 	}
 	if node == helpTree {
-		cmds := []cmdJSON{}
+		cmds := []helpCommandJSON{}
 		var flatten func(n *helpNode, prefix []string)
 		flatten = func(n *helpNode, prefix []string) {
 			for _, c := range n.sub {
 				path := append(append([]string(nil), prefix...), c.name)
-				cmds = append(cmds, cmdJSON{Path: path, Summary: c.summary, Usage: c.usage, Flags: parseHelpFlags(c.flags)})
+				cmds = append(cmds, helpCommandForNode(c, path))
 				flatten(c, path)
 			}
 		}
 		flatten(helpTree, nil)
 		doc["commands"] = cmds
-		doc["global_flags"] = []string{"--uds-path", "--tcp-addr", "--api-token", "--api-token-file", "--json", "--pretty", "--color", "--no-interactive", "--help", "-h", "--version"}
 	} else {
 		path := helpPath(node)
-		subs := []cmdJSON{}
+		cmd := helpCommandForNode(node, path)
+		// Preserve the node-level shape used by `help <command> --json` while
+		// exposing the same command metadata as the root command list.
+		doc["path"] = path
+		doc["summary"] = node.summary
+		doc["usage"] = node.usage
+		doc["args"] = cmd.Args
+		doc["flags"] = cmd.Flags
+		doc["aliases"] = cmd.Aliases
+		doc["deprecated"] = cmd.Deprecated
+		doc["exit_codes"] = cmd.ExitCodes
+		if cmd.Streaming != nil {
+			doc["streaming"] = *cmd.Streaming
+		}
+		if cmd.PrefixResolution != nil {
+			doc["prefix_resolution"] = *cmd.PrefixResolution
+		}
+		if cmd.Interactive != "" {
+			doc["interactive"] = cmd.Interactive
+		}
+		subs := []helpCommandJSON{}
 		for _, c := range node.sub {
-			subs = append(subs, cmdJSON{
-				Path:    append(append([]string(nil), path...), c.name),
-				Summary: c.summary,
-				Usage:   c.usage,
-				Flags:   parseHelpFlags(c.flags),
-			})
+			subPath := append(append([]string(nil), path...), c.name)
+			subs = append(subs, helpCommandForNode(c, subPath))
 		}
-		data := map[string]any{
-			"path":        path,
-			"summary":     node.summary,
-			"usage":       node.usage,
-			"flags":       parseHelpFlags(node.flags),
-			"subcommands": subs,
-		}
-		doc = data
+		doc["subcommands"] = subs
+		doc["commands"] = subs
 	}
 	b, err := json.MarshalIndent(map[string]any{"ok": true, "data": doc}, "", "  ")
 	if err != nil {
@@ -465,7 +627,7 @@ type globalOptions struct {
 // environment or configuration state.
 func scanGlobals(args []string) (globalOptions, []string, *cliError) {
 	opts := globalOptions{
-		udsPath: shared.DefaultUDSPath,
+		udsPath: shared.DefaultUDSPathForHome(),
 		tcpAddr: shared.DefaultTCPAddr,
 		color:   "auto",
 	}

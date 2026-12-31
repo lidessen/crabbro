@@ -172,7 +172,7 @@ func printDoctorPretty(r doctorResult) {
 	fmt.Fprintf(cmdStdout(), "Daemon Running:   %t\n", r.DaemonRunning)
 	fmt.Fprintf(cmdStdout(), "Proxy Listening:  %t\n", r.ProxyListening)
 	if r.ProxyAddr != "" {
-		fmt.Fprintf(cmdStdout(), "Proxy Address:    %s\n", r.ProxyAddr)
+		fmt.Fprintf(cmdStdout(), "Proxy Address:    %s\n", humanText(r.ProxyAddr))
 	}
 	fmt.Fprintf(cmdStdout(), "MITM Configured:  %t\n", r.MITMConfigured)
 	fmt.Fprintf(cmdStdout(), "MITM Enabled:     %t\n", r.MITMEnabled)
@@ -187,7 +187,7 @@ func printDoctorPretty(r doctorResult) {
 	fmt.Fprintln(cmdStdout())
 	fmt.Fprintln(cmdStdout(), "Issues:")
 	for _, issue := range r.Issues {
-		fmt.Fprintf(cmdStdout(), "  - %s\n", issue)
+		fmt.Fprintf(cmdStdout(), "  - %s\n", humanText(issue))
 	}
 }
 
@@ -220,7 +220,7 @@ func runDoctorFixes(cfg *clientConfig, result doctorResult) error {
 			if resp.StatusCode >= http.StatusBadRequest {
 				body := readBody(resp.Body)
 				resp.Body.Close()
-				fmt.Fprintf(cmdStderr(), "Failed to enable MITM: HTTP %d: %s\n", resp.StatusCode, body)
+				fmt.Fprintf(cmdStderr(), "Failed to enable MITM: HTTP %d: %s\n", resp.StatusCode, humanText(string(body)))
 				problems = append(problems, fmt.Sprintf("enable MITM: HTTP %d: %s", resp.StatusCode, body))
 				continue
 			}
@@ -262,7 +262,7 @@ func runDoctorFixes(cfg *clientConfig, result doctorResult) error {
 			}
 
 		default:
-			fmt.Fprintf(cmdStderr(), "No auto-fix available for: %s\n", issue)
+			fmt.Fprintf(cmdStderr(), "No auto-fix available for: %s\n", humanText(issue))
 			problems = append(problems, "no auto-fix available for: "+issue)
 		}
 	}

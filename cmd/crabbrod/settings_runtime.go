@@ -113,7 +113,10 @@ func resolveDaemonStartup(flags *flag.FlagSet, homeDir string, fv daemonFlagValu
 		})
 	}
 
-	resolved := settings.Resolve(loaded, overrides)
+	resolved, err := settings.ResolveEnv(loaded, overrides, nil)
+	if err != nil {
+		return daemonStartup{}, err
+	}
 
 	histPath := ""
 	if resolved.Values.HistoryEnabled {
@@ -189,7 +192,10 @@ func (s *settingsController) Get() (shared.SettingsResponse, error) {
 	if err != nil {
 		return shared.SettingsResponse{}, err
 	}
-	res := settings.Resolve(loaded, s.flagOverrides)
+	res, err := settings.ResolveEnv(loaded, s.flagOverrides, nil)
+	if err != nil {
+		return shared.SettingsResponse{}, err
+	}
 	return shared.SettingsResponse{
 		Path:     settings.Path(s.homeDir),
 		Settings: s.toAPIEntries(res.Entries),
@@ -233,7 +239,10 @@ func (s *settingsController) Patch(ctx context.Context, patch map[string]any) (s
 	nextLoaded := loaded
 	nextLoaded.File = nextDoc
 	nextLoaded.FileExists = true
-	nextRes := settings.Resolve(nextLoaded, nextOverrides)
+	nextRes, err := settings.ResolveEnv(nextLoaded, nextOverrides, nil)
+	if err != nil {
+		return shared.SettingsPatchResponse{}, err
+	}
 	nextVals := nextRes.Values
 
 	var applied []string

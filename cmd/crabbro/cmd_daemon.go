@@ -42,7 +42,7 @@ func cmdDaemon(cfg *clientConfig, args []string) error {
 
 func cmdDaemonStart(cfg *clientConfig, args []string) error {
 	if cfg == nil {
-		cfg = &clientConfig{UDS: expandPath(shared.DefaultUDSPath)}
+		cfg = &clientConfig{UDS: expandPath(shared.DefaultUDSPathForHome())}
 	}
 	if err := rejectPlaintextFlag(args, "gateway-token", "--gateway-token-file <path> or the CRABBRO_GATEWAY_TOKEN environment variable"); err != nil {
 		return err
@@ -53,7 +53,7 @@ func cmdDaemonStart(cfg *clientConfig, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := settings.Load(filepath.Dir(expandPath(cfg.UDS))); err != nil {
+	if _, err := settings.Load(shared.HomeDir()); err != nil {
 		return err
 	}
 	if err := stopDaemon(cfg); err != nil {

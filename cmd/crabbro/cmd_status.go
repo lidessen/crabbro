@@ -33,11 +33,11 @@ func cmdStatus(cfg *clientConfig, args []string) error {
 	}
 
 	if usePretty {
-		fmt.Fprintf(cmdStdout(), "Version:       %s\n", status.Version)
+		fmt.Fprintf(cmdStdout(), "Version:       %s\n", humanText(status.Version))
 		fmt.Fprintf(cmdStdout(), "PID:           %d\n", status.PID)
-		fmt.Fprintf(cmdStdout(), "Executable:    %s\n", status.Executable)
+		fmt.Fprintf(cmdStdout(), "Executable:    %s\n", humanText(status.Executable))
 		fmt.Fprintf(cmdStdout(), "Uptime:        %s\n", formatDuration(status.UptimeSeconds))
-		fmt.Fprintf(cmdStdout(), "Proxy Addr:    %s\n", status.ProxyAddr)
+		fmt.Fprintf(cmdStdout(), "Proxy Addr:    %s\n", humanText(status.ProxyAddr))
 		fmt.Fprintf(cmdStdout(), "Requests:      %d\n", status.RequestCount)
 		fmt.Fprintf(cmdStdout(), "Rules:         %d\n", status.RuleCount)
 	} else {

@@ -348,3 +348,57 @@ func TestLoadEmitsLegacyDeprecationWarnings(t *testing.T) {
 		t.Fatalf("expected warnings for both legacy files: %q", text)
 	}
 }
+
+func TestResolveEnvPrecedenceAndFailClosed(t *testing.T) {
+	doc, _, err := ApplyPatch(File{Version: 1}, map[string]any{
+		KeyProxyAddr:      "127.0.0.1:24880",
+		KeyHistoryMaxRows: 500,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := Loaded{File: doc}
+	env := map[string]string{
+		"CRABBRO_PROXY_ADDR":       "127.0.0.1:25880",
+		"CRABBRO_HISTORY_MAX_ROWS": "750",
+	}
+	lookup := func(key string) (string, bool) {
+		v, ok := env[key]
+		return v, ok
+	}
+	res, err := ResolveEnv(loaded, map[string]any{KeyProxyAddr: "127.0.0.1:26880"}, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Values.ProxyAddr != "127.0.0.1:26880" {
+		t.Fatalf("flag should beat env: %q", res.Values.ProxyAddr)
+	}
+	if res.Values.HistoryMaxRows != 750 || res.ByKey[KeyHistoryMaxRows].Source != SourceEnv {
+		t.Fatalf("env should beat config: %+v", res.ByKey[KeyHistoryMaxRows])
+	}
+	env["CRABBRO_PROXY_ADDR"] = "127.0.0.1:25880"
+	res, err = ResolveEnv(loaded, nil, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Values.ProxyAddr != "127.0.0.1:25880" || res.ByKey[KeyProxyAddr].Source != SourceEnv {
+		t.Fatalf("env should be effective without flag: %+v", res.ByKey[KeyProxyAddr])
+	}
+
+	env["CRABBRO_HISTORY_ENABLED"] = ""
+	if _, err := ResolveEnv(loaded, nil, lookup); err == nil {
+		t.Fatal("empty explicit env bool must fail closed")
+	}
+	env["CRABBRO_HISTORY_ENABLED"] = "maybe"
+	if _, err := ResolveEnv(loaded, nil, lookup); err == nil {
+		t.Fatal("invalid env bool must fail closed")
+	}
+	env["CRABBRO_HISTORY_ENABLED"] = "off"
+	res, err = ResolveEnv(loaded, nil, lookup)
+	if err != nil || res.Values.HistoryEnabled {
+		t.Fatalf("explicit false env not honored: %+v err=%v", res.Values, err)
+	}
+	if EnvVarForSetting(KeyProxyAddr) != "CRABBRO_PROXY_ADDR" {
+		t.Fatalf("EnvVarForSetting = %q", EnvVarForSetting(KeyProxyAddr))
+	}
+}

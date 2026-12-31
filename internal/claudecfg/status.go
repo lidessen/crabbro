@@ -77,7 +77,7 @@ func Inspect(home, proxyAddr string) Status {
 	if strings.HasPrefix(managedBundle, "~/") {
 		managedBundle = filepath.Join(home, managedBundle[2:])
 	}
-	if filepath.Clean(managedBundle) == filepath.Join(home, ".crabbro", "claude-offload-ca.pem") {
+	if filepath.Clean(managedBundle) == claudeCrabroHome(home, "claude-offload-ca.pem") {
 		status.Installed = true
 	}
 	upperValue, _ := readString("HTTPS_PROXY")
@@ -111,7 +111,7 @@ func Inspect(home, proxyAddr string) Status {
 		}
 		return status
 	}
-	root, err := os.ReadFile(filepath.Join(home, ".crabbro", "certs", "rootCA.pem"))
+	root, err := os.ReadFile(claudeCrabroHome(home, "certs", "rootCA.pem"))
 	if err != nil {
 		if status.Detail == "" {
 			status.Detail = "Crabbro root CA is missing or unreadable"

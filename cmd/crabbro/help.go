@@ -71,8 +71,8 @@ func buildHelpTree() *helpNode {
 		node("doctor", "Check system setup and diagnose issues.", "crabbro doctor [--fix] [--pretty]", []string{"--fix     Attempt to fix detected issues", "--pretty  Human-readable output"}),
 		node("listen", "Subscribe to live events as NDJSON.", "crabbro listen", nil),
 		node("requests", "Inspect captured requests.", "crabbro requests <list|get> [options]", nil,
-			node("list", "List captured requests (alias: search).", "crabbro requests list [filters] [--pretty]", []string{"--method --host --path --status --query --tag --since --limit --session --type --initiator --kind --client --all --pretty"}),
-			node("search", "Alias of list.", "crabbro requests search [filters] [--pretty]", []string{"--method --host --path --status --query --tag --since --limit --session --type --initiator --kind --client --all --pretty"}),
+			node("list", "List captured requests (alias: search).", "crabbro requests list [filters] [--limit n] [--cursor token] [--pretty]", []string{"--method --host --path --status --query --tag --since --cursor --limit --session --type --initiator --kind --client --all --pretty"}),
+			node("search", "Alias of list.", "crabbro requests search [filters] [--limit n] [--cursor token] [--pretty]", []string{"--method --host --path --status --query --tag --since --cursor --limit --session --type --initiator --kind --client --all --pretty"}),
 			node("get", "Get a single request by id or unique prefix (alias: show).", "crabbro requests get <id> [--include headers,body,rule-trace] [--pretty]", []string{"--include  Comma-separated: headers, body, rule-trace", "--pretty   Human-readable output"}),
 			node("show", "Alias of get.", "crabbro requests show <id> [options]", []string{"--include  Comma-separated: headers, body, rule-trace", "--pretty   Human-readable output"}),
 		),
@@ -252,8 +252,8 @@ func buildHelpTree() *helpNode {
 		node("help", "Show help for a command.", "crabbro help [command...]", nil),
 	}
 	registerValueFlags(root, map[string][]string{
-		"requests list":                {"method", "host", "path", "status", "query", "tag", "since", "limit", "session", "type", "initiator", "kind", "client"},
-		"requests search":              {"method", "host", "path", "status", "query", "tag", "since", "limit", "session", "type", "initiator", "kind", "client"},
+		"requests list":                {"method", "host", "path", "status", "query", "tag", "since", "cursor", "limit", "session", "type", "initiator", "kind", "client"},
+		"requests search":              {"method", "host", "path", "status", "query", "tag", "since", "cursor", "limit", "session", "type", "initiator", "kind", "client"},
 		"requests get":                 {"include"},
 		"requests show":                {"include"},
 		"rules migrate":                {"id"},
@@ -323,17 +323,26 @@ func renderHelpNode(w io.Writer, n *helpNode, path []string, detailed bool) {
 		return
 	}
 	fmt.Fprintf(w, "Usage: %s\n", n.usage)
+	if detailed {
+		if ex := helpExamplesFor(path, n); len(ex) > 0 {
+			fmt.Fprintln(w, "\nExamples:")
+			for _, line := range ex {
+				fmt.Fprintf(w, "  %s\n", line)
+			}
+		}
+	}
 	if n.summary != "" {
 		fmt.Fprintf(w, "\n%s\n", n.summary)
 	}
 	if len(n.flags) > 0 {
 		if detailed {
 			fmt.Fprintln(w, "\nOptions:")
-			for _, f := range n.flags {
-				fmt.Fprintf(w, "  %s\n", f)
+			for _, f := range parseHelpFlagsFor(n, path, n.flags) {
+				fmt.Fprintf(w, "  %s\n", formatHelpFlagDetailed(f))
 			}
 		} else {
 			fmt.Fprintln(w, "\nOptions: "+strings.Join(flagNames(n.flags), " "))
+			fmt.Fprintln(w, "Use --help for all flags, types, defaults, and environment variables.")
 		}
 	}
 	if len(n.sub) > 0 {
@@ -351,10 +360,97 @@ func renderHelpNode(w io.Writer, n *helpNode, path []string, detailed bool) {
 		}
 	}
 	if detailed {
+		if related := helpRelatedCommands(path, n); len(related) > 0 {
+			fmt.Fprintln(w, "\nRelated commands:")
+			for _, rel := range related {
+				fmt.Fprintf(w, "  %s\n", rel)
+			}
+		}
+		fmt.Fprintln(w, "\nExit codes: 0 success; 1 runtime failure; 2 usage error")
+		if strings.Join(path, " ") == "listen" {
+			fmt.Fprintln(w, "  130 interrupted by SIGINT; 143 terminated by SIGTERM")
+		}
 		fmt.Fprintf(w, "\nRun 'crabbro help %s' for detailed usage. Global flags --json/--pretty/--color/--no-interactive are accepted before or after the command.\n", strings.Join(path, " "))
 	} else {
 		fmt.Fprintf(w, "\nRun 'crabbro help %s' or 'crabbro %s --help' for detailed usage.\n", strings.Join(path, " "), strings.Join(path, " "))
 	}
+}
+
+func formatHelpFlagDetailed(f flagJSON) string {
+	typ := f.Type
+	if typ == "" {
+		typ = "string"
+	}
+	line := fmt.Sprintf("%-28s %s", f.Name, typ)
+	if f.Required {
+		line += " required"
+	}
+	if f.Env != "" {
+		line += " env=" + f.Env
+	}
+	if f.Sensitive {
+		line += " sensitive"
+	}
+	if f.Default != nil && f.Default != "" {
+		line += fmt.Sprintf(" default=%v", f.Default)
+	}
+	if f.Description != "" {
+		line += "  " + f.Description
+	}
+	return line
+}
+
+func helpExamplesFor(path []string, n *helpNode) []string {
+	joined := strings.Join(path, " ")
+	if ex := map[string][]string{
+		"status":             {"crabbro status --pretty"},
+		"doctor":             {"crabbro doctor --pretty"},
+		"listen":             {"crabbro listen"},
+		"requests list":      {"crabbro requests list --limit 20 --pretty", "crabbro requests list --cursor req_abc --pretty"},
+		"requests search":    {"crabbro requests search --limit 20 --pretty"},
+		"requests get":       {"crabbro requests get <id> --include headers,body --pretty"},
+		"requests show":      {"crabbro requests show <id> --pretty"},
+		"config list":        {"crabbro config list --json", "crabbro config list"},
+		"config set":         {"crabbro config set gateway.listen_addr 127.0.0.1:23881"},
+		"secrets set":        {"printf '%s' \"$SECRET\" | crabbro secrets set my-secret", "crabbro secrets set my-secret --from-env MY_SECRET"},
+		"gateway auth login": {"crabbro gateway auth login --method api-key --stdin"},
+		"gateway quotas":     {"crabbro gateway quotas --pretty"},
+		"rules list":         {"crabbro rules list --pretty"},
+		"version":            {"crabbro version --json"},
+		"help":               {"crabbro help requests list", "crabbro help --json"},
+	}[joined]; ex != nil {
+		return ex
+	}
+	if n != nil && n.usage != "" {
+		usage := strings.TrimSpace(strings.SplitN(n.usage, "\n", 2)[0])
+		if strings.Contains(usage, "<") || strings.Contains(usage, "[") {
+			// Keep examples safe: only include copyable forms without placeholders
+			// when the command requires no positional placeholder.
+			if !strings.Contains(usage, "<") {
+				return []string{usage}
+			}
+		} else {
+			return []string{usage}
+		}
+	}
+	return nil
+}
+
+func helpRelatedCommands(path []string, n *helpNode) []string {
+	joined := strings.Join(path, " ")
+	var out []string
+	if joined == "requests list" || joined == "requests search" {
+		out = append(out, "crabbro requests get <id> --pretty", "crabbro help requests")
+	} else if joined == "requests get" || joined == "requests show" {
+		out = append(out, "crabbro requests list --pretty")
+	} else if len(path) > 1 {
+		out = append(out, "crabbro "+strings.Join(path[:len(path)-1], " ")+" --help")
+	}
+	if len(path) == 1 && n != nil && len(n.sub) > 0 {
+		// Parent commands already list subcommands; still point at help JSON.
+		out = append(out, "crabbro help --json")
+	}
+	return out
 }
 
 // helpForPath resolves a help path and returns the node and canonical path.
@@ -376,6 +472,12 @@ func rootHelpTextFor(detailed bool) string {
 	var b strings.Builder
 	fmt.Fprintln(&b, rootHelpFirstLine)
 	fmt.Fprintln(&b, "Usage: crabbro <command> [options]")
+	if detailed {
+		fmt.Fprintln(&b, "\nExamples:")
+		fmt.Fprintln(&b, "  crabbro status --pretty")
+		fmt.Fprintln(&b, "  crabbro requests list --limit 20 --pretty")
+		fmt.Fprintln(&b, "  crabbro help --json")
+	}
 	fmt.Fprintln(&b, "\nCommands:")
 	for _, c := range helpTree.sub {
 		if detailed {
@@ -399,17 +501,22 @@ func rootHelpTextFor(detailed bool) string {
 		return b.String()
 	}
 	b.WriteString(`
-Global options (accepted before or after the command):
-  --uds-path <path>         Unix domain socket path (default: ~/.crabbro/proxy.sock)
+Global options (accepted before or after the command; flag > env > config > default):
+  --uds-path <path>         Unix domain socket path (default: $CRABBRO_HOME/proxy.sock or ~/.crabbro/proxy.sock; env: CRABBRO_HOME)
+  --no-interactive          Disable prompts and interactive UI (env: CRABBRO_NO_PROMPT)
   --tcp-addr <host:port>    TCP address fallback (default: localhost:16379)
-  --api-token <token>       Bearer token for the TCP control API (plaintext; rejected)
+  --api-token <token>       Bearer token for the TCP control API (sensitive; plaintext rejected; env: CRABBRO_API_TOKEN)
   --api-token-file <path>   Path to a mode-0600 file containing the API bearer token
   --json                    Force machine-readable JSON output
   --pretty                  Human-readable output where supported
-  --color <auto|always|never>  Color policy (--json always disables color)
-  --no-interactive          Disable prompts and interactive UI
+  --color <auto|always|never>  Color policy (default: auto; --json always disables color)
   -h, --help                Show concise/detailed help
   --version                 Show version
+
+Environment:
+  CRABBRO_HOME              Base directory for config, state, secrets, certs, and default proxy.sock
+  CRABBRO_NO_PROMPT         Disable interactive prompts when truthy
+  CRABBRO_API_TOKEN         Bearer token for the TCP control API (prefer --api-token-file or this env var)
 
 Exit codes:
   0    success
@@ -435,11 +542,20 @@ func flagNames(lines []string) []string {
 
 type flagJSON struct {
 	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	Type        string `json:"type"`
+	Required    bool   `json:"required"`
+	Default     any    `json:"default"`
+	Env         string `json:"env"`
+	Sensitive   bool   `json:"sensitive"`
+	Description string `json:"description"`
 }
 
 // parseHelpFlags parses help flag declaration lines into structured flags.
 func parseHelpFlags(lines []string) []flagJSON {
+	return parseHelpFlagsFor(nil, nil, lines)
+}
+
+func parseHelpFlagsFor(n *helpNode, path []string, lines []string) []flagJSON {
 	out := make([]flagJSON, 0, len(lines))
 	for _, line := range lines {
 		spec, desc := line, ""
@@ -457,15 +573,108 @@ func parseHelpFlags(lines []string) []flagJSON {
 			if !strings.HasPrefix(field, "-") {
 				continue
 			}
-			out = append(out, flagJSON{Name: field, Description: desc})
+			name := normalizeFlagName(field)
+			out = append(out, flagJSON{
+				Name:        field,
+				Type:        helpFlagType(name),
+				Required:    helpFlagRequired(path, name, desc),
+				Default:     helpFlagDefault(path, name),
+				Env:         helpFlagEnv(name),
+				Sensitive:   helpFlagSensitive(name),
+				Description: desc,
+			})
 		}
 	}
 	return out
 }
 
+func normalizeFlagName(field string) string {
+	name := strings.TrimLeft(field, "-")
+	if i := strings.IndexAny(name, " ,|<["); i >= 0 {
+		name = name[:i]
+	}
+	return name
+}
+
+func helpFlagType(name string) string {
+	switch name {
+	case "json", "pretty", "color", "no-interactive", "help", "h", "version",
+		"yes", "y", "dry-run", "n", "fix", "trust", "enable", "apply", "stdin",
+		"no-browser", "refresh", "save", "restart", "all", "no-load", "no-unload",
+		"clear-billing", "clear-plans", "clear-routes", "clear-limits", "clear-expiry",
+		"web-search", "vision", "thinking", "tools":
+		return "bool"
+	case "limit", "status", "priority", "port", "tokens", "expect-status":
+		return "integer"
+	case "since", "window", "expires-in":
+		return "duration"
+	default:
+		return "string"
+	}
+}
+
+func helpFlagSensitive(name string) bool {
+	switch name {
+	case "api-token", "token", "gateway-token", "gateway-token-file", "password", "secret":
+		return true
+	}
+	return strings.Contains(name, "token") || strings.Contains(name, "secret")
+}
+
+func helpFlagEnv(name string) string {
+	switch name {
+	case "api-token":
+		return "CRABBRO_API_TOKEN"
+	case "no-interactive":
+		return "CRABBRO_NO_PROMPT"
+	case "gateway-token":
+		return "CRABBRO_GATEWAY_TOKEN"
+	}
+	return ""
+}
+
+func helpFlagDefault(path []string, name string) any {
+	joined := strings.Join(path, " ")
+	if helpFlagType(name) == "bool" {
+		switch name {
+		case "enable", "apply":
+			return true
+		default:
+			return false
+		}
+	}
+	switch name {
+	case "limit":
+		if joined == "requests list" || joined == "requests search" {
+			return 100
+		}
+		return 100
+	case "color":
+		return "auto"
+	case "format":
+		return "all"
+	case "status", "priority", "port", "tokens", "expect-status":
+		return 0
+	default:
+		return ""
+	}
+}
+
+func helpFlagRequired(path []string, name, desc string) bool {
+	if strings.Contains(strings.ToLower(desc), "(required)") {
+		return true
+	}
+	joined := strings.Join(path, " ")
+	switch joined + " --" + name {
+	case "rules test --fixture", "gateway preview --model", "plugin invoke --arguments":
+		return true
+	}
+	return false
+}
+
 func versionText(asJSON bool) string {
 	if asJSON {
-		return fmt.Sprintf(`{"ok":true,"data":{"name":"crabbro","version":%q,"commit":%q}}`+"\n", version.Version, version.Commit)
+		return fmt.Sprintf(`{"ok":true,"data":{"schema_version":1,"name":"crabbro","version":%q,"commit":%q}}`+"\n", version.Version, version.Commit)
 	}
 	return fmt.Sprintf("crabbro %s\n", version.String())
 }

@@ -56,6 +56,10 @@ const (
 	// DefaultHistoryMaxRows is the cap on stored exchanges.
 	DefaultHistoryMaxRows = 10000
 
+	// DefaultRequestsListLimit is the documented bounded default page size for
+	// `crabbro requests list` and GET /v1/requests.
+	DefaultRequestsListLimit = 100
+
 	// MaxDelay is the longest response delay a rule may request.
 	MaxDelay = 30 * time.Second
 )

@@ -12,6 +12,62 @@ The loop the CLI is built for:
 4. Apply it.
 5. Verify the next attempt did what you wanted.
 
+## CLI specification level
+
+Crabbro targets the **Advanced** CLI contract in `standards/cli.md` on top of
+the Baseline rules. This repository explicitly matches these Advanced triggers
+(cli.md §2.2):
+
+- **Long-term compatibility and multiple exits:** one shared core serves the
+  `crabbro` CLI, the `crabbrod` daemon, the desktop host, and the local web
+  console.
+- **Security-sensitive behavior:** credentials are held in `0600` files or
+  `CRABBRO_*` environment variables, never printed in argv; human and TSV
+  output redacts credential patterns and strips terminal escape sequences.
+- **Long-running and streaming:** `crabbro listen` is an NDJSON event stream
+  with `type: "event"` records and a single terminal `type: "result"` or
+  `type: "error"` record.
+- **High-integration automation:** stable `help --json` command metadata,
+  `version --json`, structured pagination/truncation fields (`truncated`,
+  `next_cursor`), NDJSON streaming, and a typed settings/config transaction
+  layer (`config draft|validate|commit|discard`).
+
+### Environment and path contract
+
+`CRABBRO_HOME` is the single base-directory override for Crabbro state. It
+derives the default paths for `config.yaml`, `proxy.sock`, `api.token`,
+`secrets/`, `rules/`, `plugins/`, `gateway/`, `certs/`, and `fixtures/`. When
+unset or blank, the documented platform default is `~/.crabbro` (on macOS the
+managed LaunchAgent logs remain in the platform-native `~/Library/Logs/crabbro`
+directory). Do not mix `CRABBRO_HOME` with XDG overrides in one run.
+
+Settings precedence is consistently **explicit CLI flag > `CRABBRO_*`
+environment variable > `config.yaml` > legacy fallback > built-in default**.
+An explicitly provided higher-precedence value, including an empty string or
+`false`, is never silently replaced by a lower-precedence source; invalid
+values fail closed. Setting environment overrides include
+`CRABBRO_PROXY_ADDR`, `CRABBRO_API_TCP_ADDR`, `CRABBRO_RING_BUFFER_SIZE`,
+`CRABBRO_HISTORY_ENABLED`, `CRABBRO_HISTORY_RETENTION`,
+`CRABBRO_HISTORY_MAX_ROWS`, `CRABBRO_MITM_ENABLED`, `CRABBRO_MITM_ALLOW`,
+`CRABBRO_MITM_DENY`, `CRABBRO_GATEWAY_LISTEN_ADDR`,
+`CRABBRO_GATEWAY_TRUSTED_PROXIES`, `CRABBRO_GATEWAY_NO_AUTH_CIDRS`,
+`CRABBRO_GATEWAY_CAPTURE_MODE`, `CRABBRO_GATEWAY_MAX_REQUEST_BODY`, and
+`CRABBRO_GATEWAY_USAGE_RETENTION`. `CRABBRO_API_TOKEN` and
+`CRABBRO_NO_PROMPT` follow the same precedence conventions.
+
+### Bounded output and terminal safety
+
+`crabbro requests list` defaults to a bounded page of **100** requests
+(`--limit`, documented constant `DefaultRequestsListLimit`). Use `--cursor`
+(or the equivalent `--since` cursor) to fetch the next page. Truncation is
+never silent: with `--pretty` the receipt is written to `stderr` (for example
+`output truncated: showing 100 requests; next: --cursor <token>`), while JSON
+output carries structured `truncated` and `next_cursor` fields in the response
+document and never appends text to `stdout`. Non-TTY tabular output degrades to stable TSV
+with field escaping for backslash, tab, newline, and carriage return. External
+values are redacted and stripped/escaped for ANSI/OSC/control characters
+before terminal display.
+
 ## Install
 
 Requires Go 1.27.3 or newer, plus Bun (or Docker as a fallback) to build the default macOS desktop host. Plugins do not require system Node.js, npm, or system Bun: Crabbro uses its own private Bun runtime. From a checkout, one command builds the binaries and installs them:
@@ -83,7 +139,7 @@ in the desktop app or run `crabbro mitm enable`. An empty allowlist intercepts
 nothing; add a pattern with `crabbro mitm allow add <host>` (a bare `*` is explicit).
 
 For a policy that survives closing and reopening the desktop app, save
-`mitm.yaml` beside the daemon's control socket (normally `~/.crabbro/mitm.yaml`):
+`mitm.yaml` beside the daemon's control socket (normally `~/.crabbro/mitm.yaml` or `$CRABBRO_HOME/mitm.yaml`):
 
 ```yaml
 version: 1
@@ -278,7 +334,7 @@ Global flags, before the command:
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `--uds-path` | `~/.crabbro/proxy.sock` | Control API Unix socket |
+| `--uds-path` | `$CRABBRO_HOME/proxy.sock` (default `~/.crabbro/proxy.sock`) | Control API Unix socket (only overrides the socket, not the config home) |
 | `--tcp-addr` | `localhost:16379` | Control API TCP fallback |
 | `--api-token-file` | `CRABBRO_API_TOKEN` or `api.token` next to the socket | Mode-`0600` file containing the bearer token for TCP |
 
@@ -293,9 +349,9 @@ The Unix socket is mode `0600`. TCP requires `Authorization: Bearer`. Plaintext
 | `daemon stop` | Stop the background daemon |
 | `status` | Daemon status |
 | `doctor [--fix] [--pretty]` | Setup checks |
-| `listen` | Live events, one JSON object per line |
+| `listen` | Live NDJSON events (`type: "event"`) with a terminal `type: "result"` or `type: "error"` record |
 | `record start [--name N]` / `stop` / `status` | Recording session |
-| `requests list\|search [--kind proxy\|gateway]` | Filter captured flows |
+| `requests list\|search [--kind proxy\|gateway] [--limit N] [--cursor TOKEN]` | Filter captured flows (default limit: 100; JSON includes `truncated`/`next_cursor`) |
 | `requests get\|show ID [--include headers,body,rule-trace] [--pretty]` | One flow. ID may be a unique prefix |
 | `find "QUERY" [--pretty]` | Decision-route natural-language search |
 | `verify replay ID [--expect-status N] [--expect-body-contains TEXT]` | Replay through the proxy |
@@ -316,8 +372,11 @@ The Unix socket is mode `0600`. TCP requires `Authorization: Bearer`. Plaintext
 | `opencode install <source> --trust\|list\|inspect\|enable\|disable\|uninstall\|models\|accounts` | Manage explicitly trusted OpenCode-compatible provider packages (including `models` and `accounts`) |
 | `gateway auth providers\|login\|status\|logout` | Gateway and trusted OpenCode provider authentication |
 
-`requests list` filters: `--since` (request id, RFC3339, or a duration like `5m`),
-`--limit`, `--method`, `--host`, `--path`, `--status`, `--query`, `--tag`, `--session`.
+`requests list` filters: `--cursor`/`--since` (request id, RFC3339, or a duration
+like `5m`), `--limit` (positive integer, default **100**), `--method`, `--host`,
+`--path`, `--status`, `--query`, `--tag`, `--session`, `--kind`, `--type`, and
+`--initiator`. A truncated pretty listing reports the next cursor on `stderr`;
+JSON includes `truncated: boolean` and `next_cursor: string | null`.
 
 `crabbrod` flags: `--proxy-addr`, `--uds-path`, `--tcp-addr`, `--ring-buffer-size`,
 `--fixture-dir`, `--mitm`, `--mitm-allow`, `--mitm-deny`, `--history`, `--history-retention`,
@@ -325,7 +384,7 @@ The Unix socket is mode `0600`. TCP requires `Authorization: Bearer`. Plaintext
 
 ## Rule format
 
-`crabbro sources list` shows apps and pages. `crabbro scope pick`, `omit`, `off`, `on`, `reset`, and `bypass` narrow the current recording session. If none is recording, the first scope command opens one and says so. Omit hides rows from `requests list` (`hiddenCount`, `hiddenReason`) without stopping forwarding or rules. `requests list --all` shows the hidden rows. `requests list --type xhr --initiator <url>` and the same flags on `find` filter further. Durable lists are `~/.crabbro/scope/allow.yaml` and `deny.yaml`, edited with `config draft/validate/commit/discard --scope`. An empty allow list does not narrow.
+`crabbro sources list` shows apps and pages. `crabbro scope pick`, `omit`, `off`, `on`, `reset`, and `bypass` narrow the current recording session. If none is recording, the first scope command opens one and says so. Omit hides rows from `requests list` (`hiddenCount`, `hiddenReason`) without stopping forwarding or rules. `requests list --all` shows the hidden rows. `requests list --type xhr --initiator <url>` and the same flags on `find` filter further. Durable lists are `$CRABBRO_HOME/scope/allow.yaml` and `deny.yaml` (default `~/.crabbro/scope/...`), edited with `config draft/validate/commit/discard --scope`. An empty allow list does not narrow.
 
 Every rule is a YAML document — one file per rule in `rules/`, with a
 `pipeline` of `uses` stages. There is no JavaScript rule format anymore: a
@@ -447,7 +506,7 @@ Node.js or npm. Both native plugins and OpenCode-compatible provider packages
 use Crabbro's private, checksum-verified Bun runtime through `bunruntime.Ensure`
 (`internal/bunruntime`, pinned `1.5.0`):
 
-- Default root: `~/.crabbro/runtime/bun`; override with `CRABBRO_BUN_DIR`.
+- Default root: `$CRABBRO_HOME/runtime/bun` (default `~/.crabbro/runtime/bun`); override with `CRABBRO_BUN_DIR`.
 - Executable override: `CRABBRO_BUN` (validated directly, no silent fallback).
 - State: `current.json` (mode `0600`); binaries under
   `versions/<version>/<target>/<sha256-prefix>/bun`.
@@ -461,7 +520,7 @@ Storage is independent per subsystem:
 
 | Subsystem | Directories and state |
 |---|---|
-| Private Bun runtime | `~/.crabbro/runtime/bun/` (`current.json`, `versions/...`) |
+| Private Bun runtime | `$CRABBRO_HOME/runtime/bun/` (default `~/.crabbro/...`; `current.json`, `versions/...`) |
 | Native plugins | `~/.crabbro/plugins/` (`installed.json` mode `0600`, `packages/<id>/`, `data/<id>/`, `bun-cache/`, `bun-home/`, `runtime/`) |
 | OpenCode-compatible providers | `~/.crabbro/opencode-providers/` (`trusted.json` mode `0600`, `packages/<id>-rev-<12-hex>/`); install staging uses ephemeral isolated Bun home/cache dirs; the host uses a private temporary runtime directory |
 | Shared credentials | `~/.crabbro/secrets/<ref>` (directory `0700`, files `0600`); OpenCode refs use `opencode-<provider>-<plan>-<8-hex-sha256>` |

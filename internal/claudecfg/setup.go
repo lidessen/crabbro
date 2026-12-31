@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/lidessen/crabbro/internal/mitm"
+	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/pkg/client"
 )
 
@@ -77,7 +78,7 @@ func Uninstall(ctx context.Context, c *client.Client) error {
 }
 
 func uninstall(home, proxyAddr string) error {
-	bundlePath := filepath.Join(home, ".crabbro", "claude-offload-ca.pem")
+	bundlePath := claudeCrabroHome(home, "claude-offload-ca.pem")
 	if err := os.Remove(bundlePath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -194,8 +195,8 @@ func apply(home, proxyAddr, advisor string) error {
 		return err
 	}
 	configPath := filepath.Join(home, ".claude", "settings.json")
-	rootPath := filepath.Join(home, ".crabbro", "certs", "rootCA.pem")
-	bundlePath := filepath.Join(home, ".crabbro", "claude-offload-ca.pem")
+	rootPath := claudeCrabroHome(home, "certs", "rootCA.pem")
+	bundlePath := claudeCrabroHome(home, "claude-offload-ca.pem")
 
 	settings := make(map[string]json.RawMessage)
 	if data, err := os.ReadFile(configPath); err == nil {
@@ -360,4 +361,13 @@ func writeConfig(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(file.Name(), path)
+}
+
+func claudeCrabroHome(home string, parts ...string) string {
+	base := filepath.Join(home, ".crabbro")
+	if v := strings.TrimSpace(os.Getenv(shared.EnvHome)); v != "" {
+		base = shared.HomeDir()
+	}
+	all := append([]string{base}, parts...)
+	return filepath.Join(all...)
 }

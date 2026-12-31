@@ -10,9 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/lidessen/crabbro/internal/settings"
 	"github.com/lidessen/crabbro/internal/shared"
@@ -20,7 +18,7 @@ import (
 
 const configUsage = `usage: crabbro config <subcommand> [options]
 
-Daemon settings (~/.crabbro/config.yaml):
+Daemon settings ($CRABBRO_HOME/config.yaml; default ~/.crabbro/config.yaml):
   list [--json]                     List all settings, effective values, sources, and apply modes
   get <key> [--json]                Print one setting's effective value
   set <key> <value> [--json]        Update a setting (applies live/reloads when daemon is running)
@@ -183,10 +181,7 @@ func fileBase(path string) string {
 }
 
 func configStateDir(cfg *clientConfig) string {
-	if cfg != nil && strings.TrimSpace(cfg.UDS) != "" {
-		return filepath.Dir(expandPath(cfg.UDS))
-	}
-	return filepath.Dir(expandPath(shared.DefaultUDSPath))
+	return shared.HomeDir()
 }
 
 func isDaemonUnreachable(err error) bool {
@@ -232,7 +227,10 @@ func fetchSettingsOnlineOrOffline(cfg *clientConfig) (shared.SettingsResponse, b
 	if err != nil {
 		return shared.SettingsResponse{}, false, err
 	}
-	res := settings.Resolve(loaded, nil)
+	res, err := settings.ResolveEnv(loaded, nil, nil)
+	if err != nil {
+		return shared.SettingsResponse{}, false, err
+	}
 	entries := make([]shared.SettingEntry, len(res.Entries))
 	for i, e := range res.Entries {
 		entries[i] = shared.SettingEntry{
@@ -292,7 +290,10 @@ func patchSettingsOnlineOrOffline(cfg *clientConfig, patch map[string]any) (shar
 	nextLoaded := loaded
 	nextLoaded.File = savedDoc
 	nextLoaded.FileExists = true
-	res := settings.Resolve(nextLoaded, nil)
+	res, err := settings.ResolveEnv(nextLoaded, nil, nil)
+	if err != nil {
+		return shared.SettingsPatchResponse{}, false, err
+	}
 	entries := make([]shared.SettingEntry, len(res.Entries))
 	for i, e := range res.Entries {
 		entries[i] = shared.SettingEntry{
@@ -330,16 +331,15 @@ func cmdConfigList(cfg *clientConfig, args []string, out io.Writer) error {
 	if emitJSON {
 		return json.NewEncoder(out).Encode(resp)
 	}
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "KEY\tVALUE\tSOURCE\tAPPLY\tDESCRIPTION")
+	rows := make([][]string, 0, len(resp.Settings))
 	for _, e := range resp.Settings {
 		val := formatSettingValue(e.Value)
 		if e.Source == settings.SourceFlag && e.Saved != nil {
 			val += fmt.Sprintf(" (saved: %s)", formatSettingValue(e.Saved))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.Key, val, e.Source, e.ApplyMode, e.Description)
+		rows = append(rows, []string{e.Key, val, e.Source, e.ApplyMode, e.Description})
 	}
-	return tw.Flush()
+	return writeHumanTable(out, []string{"KEY", "VALUE", "SOURCE", "APPLY", "DESCRIPTION"}, rows)
 }
 
 func cmdConfigGet(cfg *clientConfig, args []string, out io.Writer) error {
@@ -366,7 +366,7 @@ func cmdConfigGet(cfg *clientConfig, args []string, out io.Writer) error {
 			if emitJSON {
 				return json.NewEncoder(out).Encode(e)
 			}
-			fmt.Fprintln(out, formatSettingValue(e.Value))
+			fmt.Fprintln(out, humanText(formatSettingValue(e.Value)))
 			return nil
 		}
 	}
@@ -404,14 +404,14 @@ func cmdConfigSet(cfg *clientConfig, args []string, out io.Writer) error {
 		}
 	}
 	if !online {
-		fmt.Fprintf(out, "%s = %s (saved to %s; daemon is not running)\n", key, formatSettingValue(current), resp.Path)
+		fmt.Fprintf(out, "%s = %s (saved to %s; daemon is not running)\n", humanText(key), humanText(formatSettingValue(current)), humanText(resp.Path))
 		return nil
 	}
 	if len(resp.RestartRequired) > 0 {
-		fmt.Fprintf(out, "%s = %s (saved to %s; restart crabbrod to apply)\n", key, formatSettingValue(current), resp.Path)
+		fmt.Fprintf(out, "%s = %s (saved to %s; restart crabbrod to apply)\n", humanText(key), humanText(formatSettingValue(current)), humanText(resp.Path))
 		return nil
 	}
-	fmt.Fprintf(out, "%s = %s (applied and saved to %s)\n", key, formatSettingValue(current), resp.Path)
+	fmt.Fprintf(out, "%s = %s (applied and saved to %s)\n", humanText(key), humanText(formatSettingValue(current)), humanText(resp.Path))
 	return nil
 }
 
@@ -445,14 +445,14 @@ func cmdConfigUnset(cfg *clientConfig, args []string, out io.Writer) error {
 		}
 	}
 	if !online {
-		fmt.Fprintf(out, "unset %s (default: %s; saved to %s; daemon is not running)\n", key, formatSettingValue(current), resp.Path)
+		fmt.Fprintf(out, "unset %s (default: %s; saved to %s; daemon is not running)\n", humanText(key), humanText(formatSettingValue(current)), humanText(resp.Path))
 		return nil
 	}
 	if len(resp.RestartRequired) > 0 {
-		fmt.Fprintf(out, "unset %s (default: %s; saved to %s; restart crabbrod to apply)\n", key, formatSettingValue(current), resp.Path)
+		fmt.Fprintf(out, "unset %s (default: %s; saved to %s; restart crabbrod to apply)\n", humanText(key), humanText(formatSettingValue(current)), humanText(resp.Path))
 		return nil
 	}
-	fmt.Fprintf(out, "unset %s (now: %s; applied and saved to %s)\n", key, formatSettingValue(current), resp.Path)
+	fmt.Fprintf(out, "unset %s (now: %s; applied and saved to %s)\n", humanText(key), humanText(formatSettingValue(current)), humanText(resp.Path))
 	return nil
 }
 

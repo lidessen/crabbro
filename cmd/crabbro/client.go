@@ -132,12 +132,12 @@ func (cfg *clientConfig) apiTokenFilePaths() []string {
 	if cfg != nil && cfg.UDS != "" {
 		candidates = append(candidates, filepath.Join(filepath.Dir(expandPath(cfg.UDS)), "api.token"))
 	}
-	return append(candidates, expandPath("~/.crabbro/api.token"))
+	return append(candidates, shared.HomePath("api.token"))
 }
 
 // apiToken resolves the control API bearer token using strict precedence:
 // programmatic value > --api-token-file > CRABBRO_API_TOKEN > api.token next to
-// the socket > ~/.crabbro/api.token. Token files fail closed when their
+// the socket > $CRABBRO_HOME/api.token (default ~/.crabbro/api.token). Token files fail closed when their
 // permissions allow group or other access.
 func (cfg *clientConfig) apiToken() (string, error) {
 	if cfg == nil {

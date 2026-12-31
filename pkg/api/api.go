@@ -22,11 +22,15 @@ type StatusResponse struct {
 }
 
 // ListRequestsResponse is returned by GET /v1/requests.
+// NextCursor is retained for compatibility; NextCursorValue (next_cursor) is
+// always present as null or a string for machine pagination contracts.
 type ListRequestsResponse struct {
-	Requests    []RequestSummary `json:"requests"`
-	NextCursor  string           `json:"nextCursor,omitempty"`
-	HiddenCount int              `json:"hiddenCount,omitempty"`
-	ScopeActive bool             `json:"scopeActive,omitempty"`
+	Requests        []RequestSummary `json:"requests"`
+	NextCursor      string           `json:"nextCursor,omitempty"`
+	NextCursorValue *string          `json:"next_cursor"`
+	Truncated       bool             `json:"truncated"`
+	HiddenCount     int              `json:"hiddenCount,omitempty"`
+	ScopeActive     bool             `json:"scopeActive,omitempty"`
 }
 
 // RequestSummary is a lightweight view of a request used in list responses.

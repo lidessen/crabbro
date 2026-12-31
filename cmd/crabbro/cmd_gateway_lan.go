@@ -17,8 +17,8 @@ const gatewayLANUsage = `usage: crabbro gateway lan <on|off|status> [options]
 
 Subcommands:
   on  [--addr 0.0.0.0:23881 | --port 23881] [--trusted-proxies ...]
-      Bind the gateway to LAN immediately and save to ~/.crabbro/config.yaml.
-      Requires at least one enabled gateway token or ~/.crabbro/gateway.token.
+      Bind the gateway to LAN immediately and save to $CRABBRO_HOME/config.yaml (default ~/.crabbro/config.yaml).
+      Requires at least one enabled gateway token or $CRABBRO_HOME/gateway.token.
   off
       Revert the gateway to loopback-only (127.0.0.1:23881) and save to config.yaml.
   status

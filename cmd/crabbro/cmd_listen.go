@@ -9,11 +9,14 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/lidessen/crabbro/internal/scrub"
+	"github.com/lidessen/crabbro/pkg/api"
 	"github.com/lidessen/crabbro/pkg/client"
 )
 
-// cmdListen prints the daemon's live event stream as JSON. It reconnects
-// until interrupted, resuming from the last event id it printed.
+// cmdListen prints the daemon's live event stream as NDJSON. Every record has
+// a stable top-level type: "event" for domain events, "result" for a normal
+// stream end, and "error" for failures/interruption (written by Main).
 func cmdListen(cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("listen", flag.ContinueOnError)
 	if err := parseFlags(fs, args); err != nil {
@@ -40,12 +43,47 @@ func cmdListen(cfg *clientConfig, args []string) error {
 		}
 		return fmt.Errorf("failed to connect to daemon: %w", err)
 	}
+	count := 0
 	for event := range events {
-		data, err := json.Marshal(event)
+		record := ndjsonEventRecord(event)
+		data, err := json.Marshal(record)
 		if err != nil {
 			continue
 		}
 		fmt.Fprintln(cmdStdout(), string(data))
+		count++
 	}
-	return nil
+	if ctx.Err() != nil {
+		// Main writes the single terminal error record for signal interruption.
+		return nil
+	}
+	return writeNDJSONResult(cmdStdout(), map[string]any{"events": count})
+}
+
+func ndjsonEventRecord(event api.Event) map[string]any {
+	record := map[string]any{
+		"type":       "event",
+		"ok":         true,
+		"id":         event.ID,
+		"event_type": string(event.Type),
+		"requestId":  event.RequestID,
+		"timestamp":  event.Timestamp,
+	}
+	if event.Payload != nil {
+		record["payload"] = scrub.RedactAny(scrub.ScrubAny(event.Payload))
+	}
+	return record
+}
+
+func writeNDJSONResult(w interface{ Write([]byte) (int, error) }, data any) error {
+	_, err := fmt.Fprintln(w, mustJSONLine(map[string]any{"type": "result", "ok": true, "data": data}))
+	return err
+}
+
+func mustJSONLine(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return `{"type":"result","ok":true,"data":{}}`
+	}
+	return string(b)
 }

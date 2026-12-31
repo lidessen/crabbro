@@ -15,6 +15,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/secret"
+	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/siwc"
 	"go.yaml.in/yaml/v4"
 )
@@ -605,7 +606,7 @@ func readGatewayAuthLine(input io.Reader, limit int) ([]byte, error) {
 }
 
 func gatewayAuthPlanPath(id string) string {
-	return filepath.Join(expandPath("~/.crabbro"), "gateway", "plans", id+".yaml")
+	return shared.HomePath("gateway", "plans", id+".yaml")
 }
 
 func gatewayAuthSummary(out io.Writer, id, providerID string, method provider.AuthKind, path string, placeholder bool) error {
@@ -629,7 +630,7 @@ func gatewayAuthSummary(out io.Writer, id, providerID string, method provider.Au
 }
 
 func createGatewayAuthPlan(ctx context.Context, id string, body []byte, pendingDir, secretDir string, refs []string) (err error) {
-	dir := filepath.Join(expandPath("~/.crabbro"), "gateway", "plans")
+	dir := shared.HomePath("gateway", "plans")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return errors.New("create gateway plan directory failed")
 	}

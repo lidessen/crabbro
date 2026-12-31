@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -67,20 +66,12 @@ func cmdMITM(cfg *clientConfig, args []string) error {
 
 // defaultCertPath returns the default path to the root CA PEM file.
 func defaultCertPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "~/.crabbro/certs/rootCA.pem"
-	}
-	return filepath.Join(home, ".crabbro", "certs", "rootCA.pem")
+	return shared.HomePath("certs", "rootCA.pem")
 }
 
 // caCertDir returns the directory where the root CA cert is stored.
 func caCertDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "~/.crabbro/certs"
-	}
-	return filepath.Join(home, ".crabbro", "certs")
+	return shared.HomePath("certs")
 }
 
 // confirm asks for confirmation with No selected by default. It prompts on

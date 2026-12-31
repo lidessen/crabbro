@@ -48,6 +48,7 @@ const (
 	SourceDefault = "default"
 	SourceFile    = "file"
 	SourceLegacy  = "legacy"
+	SourceEnv     = "env"
 	SourceFlag    = "flag"
 
 	// Canonical dot-separated setting keys.
@@ -613,11 +614,70 @@ type Resolved struct {
 	Values  Values
 	Entries []Entry
 	ByKey   map[string]Entry
+	// Err records an invalid environment value encountered by Resolve. Callers
+	// that need fail-closed behavior use ResolveEnv and check the returned error.
+	Err error
 }
 
 // Resolve computes effective daemon values and per-key metadata using strict
-// precedence: flagOverrides > loaded.File > legacy fallback > DefaultValues.
+// precedence: flagOverrides > environment > loaded.File > legacy fallback >
+// DefaultValues. Invalid environment values are recorded in Resolved.Err; use
+// ResolveEnv when the caller must fail closed.
 func Resolve(loaded Loaded, flagOverrides map[string]any) Resolved {
+	res, err := ResolveEnv(loaded, flagOverrides, os.LookupEnv)
+	if err != nil {
+		res.Err = err
+	}
+	return res
+}
+
+// EnvVarForSetting returns the documented CRABBRO_* environment variable for a
+// canonical setting key, or an empty string when the key has no environment
+// override. Environment values sit between CLI flags and config.yaml.
+func EnvVarForSetting(key string) string {
+	for _, spec := range settingEnvVars {
+		if spec.Key == key {
+			return spec.Name
+		}
+	}
+	return ""
+}
+
+type settingEnvVar struct {
+	Name string
+	Key  string
+}
+
+var settingEnvVars = []settingEnvVar{
+	{"CRABBRO_PROXY_ADDR", KeyProxyAddr},
+	{"CRABBRO_API_TCP_ADDR", KeyAPITCPAddr},
+	{"CRABBRO_RING_BUFFER_SIZE", KeyRingBufferSize},
+	{"CRABBRO_HISTORY_ENABLED", KeyHistoryEnabled},
+	{"CRABBRO_HISTORY_RETENTION", KeyHistoryRetention},
+	{"CRABBRO_HISTORY_MAX_ROWS", KeyHistoryMaxRows},
+	{"CRABBRO_MITM_ENABLED", KeyMITMEnabled},
+	{"CRABBRO_MITM_ALLOW", KeyMITMAllow},
+	{"CRABBRO_MITM_DENY", KeyMITMDeny},
+	{"CRABBRO_GATEWAY_LISTEN_ADDR", KeyGatewayListenAddr},
+	{"CRABBRO_GATEWAY_TRUSTED_PROXIES", KeyGatewayTrustedProxies},
+	{"CRABBRO_GATEWAY_NO_AUTH_CIDRS", KeyGatewayNoAuthCIDRs},
+	{"CRABBRO_GATEWAY_CAPTURE_MODE", KeyGatewayCaptureMode},
+	{"CRABBRO_GATEWAY_MAX_REQUEST_BODY", KeyGatewayMaxRequestBody},
+	{"CRABBRO_GATEWAY_USAGE_RETENTION", KeyGatewayUsageRetention},
+}
+
+// ResolveEnv computes effective daemon values with an injected environment
+// lookup. Any present environment variable (including an empty string) is an
+// explicit higher-precedence source and must parse successfully; invalid
+// values fail closed instead of silently falling back.
+func ResolveEnv(loaded Loaded, flagOverrides map[string]any, lookupEnv func(string) (string, bool)) (Resolved, error) {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	envOverrides, err := parseSettingEnv(lookupEnv)
+	if err != nil {
+		return Resolved{}, err
+	}
 	defs := DefaultValues()
 	vals := defs
 
@@ -729,7 +789,18 @@ func Resolve(loaded Loaded, flagOverrides map[string]any) Resolved {
 		}
 	}
 
-	// 3. Explicit CLI flags take highest precedence (process-local).
+	// 3. Environment overrides config/legacy/defaults and loses only to flags.
+	for key, v := range envOverrides {
+		if _, ok := keySpecByName[key]; !ok {
+			continue
+		}
+		m := metas[key]
+		m.source = SourceEnv
+		metas[key] = m
+		applyResolvedValue(&vals, key, v)
+	}
+
+	// 4. Explicit CLI flags take highest precedence (process-local).
 	for key, v := range flagOverrides {
 		if _, ok := keySpecByName[key]; !ok {
 			continue
@@ -737,68 +808,7 @@ func Resolve(loaded Loaded, flagOverrides map[string]any) Resolved {
 		m := metas[key]
 		m.source = SourceFlag
 		metas[key] = m
-		switch key {
-		case KeyProxyAddr:
-			if s, ok := v.(string); ok {
-				vals.ProxyAddr = s
-			}
-		case KeyAPITCPAddr:
-			if s, ok := v.(string); ok {
-				vals.APITCPAddr = s
-			}
-		case KeyRingBufferSize:
-			if n, ok := v.(int); ok {
-				vals.RingBufferSize = n
-			}
-		case KeyHistoryEnabled:
-			if b, ok := v.(bool); ok {
-				vals.HistoryEnabled = b
-			}
-		case KeyHistoryRetention:
-			if d, ok := v.(time.Duration); ok {
-				vals.HistoryRetention = d
-			}
-		case KeyHistoryMaxRows:
-			if n, ok := v.(int); ok {
-				vals.HistoryMaxRows = n
-			}
-		case KeyMITMEnabled:
-			if b, ok := v.(bool); ok {
-				vals.MITMEnabled = b
-			}
-		case KeyMITMAllow:
-			if s, ok := v.([]string); ok {
-				vals.MITMAllow = nonNilSlice(s)
-			}
-		case KeyMITMDeny:
-			if s, ok := v.([]string); ok {
-				vals.MITMDeny = nonNilSlice(s)
-			}
-		case KeyGatewayListenAddr:
-			if s, ok := v.(string); ok {
-				vals.GatewayListenAddr = s
-			}
-		case KeyGatewayTrustedProxies:
-			if s, ok := v.([]string); ok {
-				vals.GatewayTrustedProxies = nonNilSlice(s)
-			}
-		case KeyGatewayNoAuthCIDRs:
-			if s, ok := v.([]string); ok {
-				vals.GatewayNoAuthCIDRs = nonNilSlice(s)
-			}
-		case KeyGatewayCaptureMode:
-			if s, ok := v.(string); ok {
-				vals.GatewayCaptureMode = s
-			}
-		case KeyGatewayMaxRequestBody:
-			if n, ok := v.(int64); ok {
-				vals.GatewayMaxRequestBody = n
-			}
-		case KeyGatewayUsageRetention:
-			if d, ok := v.(time.Duration); ok {
-				vals.GatewayUsageRetention = d
-			}
-		}
+		applyResolvedValue(&vals, key, v)
 	}
 
 	entries := make([]Entry, 0, len(keySpecs))
@@ -818,7 +828,233 @@ func Resolve(loaded Loaded, flagOverrides map[string]any) Resolved {
 		entries = append(entries, e)
 		byKey[spec.Key] = e
 	}
-	return Resolved{Values: vals, Entries: entries, ByKey: byKey}
+	return Resolved{Values: vals, Entries: entries, ByKey: byKey}, nil
+}
+
+func applyResolvedValue(vals *Values, key string, v any) {
+	switch key {
+	case KeyProxyAddr:
+		if s, ok := v.(string); ok {
+			vals.ProxyAddr = s
+		}
+	case KeyAPITCPAddr:
+		if s, ok := v.(string); ok {
+			vals.APITCPAddr = s
+		}
+	case KeyRingBufferSize:
+		if n, ok := v.(int); ok {
+			vals.RingBufferSize = n
+		}
+	case KeyHistoryEnabled:
+		if b, ok := v.(bool); ok {
+			vals.HistoryEnabled = b
+		}
+	case KeyHistoryRetention:
+		if d, ok := v.(time.Duration); ok {
+			vals.HistoryRetention = d
+		}
+	case KeyHistoryMaxRows:
+		if n, ok := v.(int); ok {
+			vals.HistoryMaxRows = n
+		}
+	case KeyMITMEnabled:
+		if b, ok := v.(bool); ok {
+			vals.MITMEnabled = b
+		}
+	case KeyMITMAllow:
+		if s, ok := v.([]string); ok {
+			vals.MITMAllow = nonNilSlice(s)
+		}
+	case KeyMITMDeny:
+		if s, ok := v.([]string); ok {
+			vals.MITMDeny = nonNilSlice(s)
+		}
+	case KeyGatewayListenAddr:
+		if s, ok := v.(string); ok {
+			vals.GatewayListenAddr = s
+		}
+	case KeyGatewayTrustedProxies:
+		if s, ok := v.([]string); ok {
+			vals.GatewayTrustedProxies = nonNilSlice(s)
+		}
+	case KeyGatewayNoAuthCIDRs:
+		if s, ok := v.([]string); ok {
+			vals.GatewayNoAuthCIDRs = nonNilSlice(s)
+		}
+	case KeyGatewayCaptureMode:
+		if s, ok := v.(string); ok {
+			vals.GatewayCaptureMode = s
+		}
+	case KeyGatewayMaxRequestBody:
+		if n, ok := v.(int64); ok {
+			vals.GatewayMaxRequestBody = n
+		}
+	case KeyGatewayUsageRetention:
+		if d, ok := v.(time.Duration); ok {
+			vals.GatewayUsageRetention = d
+		}
+	}
+}
+
+func parseSettingEnv(lookupEnv func(string) (string, bool)) (map[string]any, error) {
+	out := map[string]any{}
+	for _, spec := range settingEnvVars {
+		raw, ok := lookupEnv(spec.Name)
+		if !ok {
+			continue
+		}
+		val, err := parseSettingEnvValue(spec.Name, spec.Key, raw)
+		if err != nil {
+			return nil, err
+		}
+		out[spec.Key] = val
+	}
+	return out, nil
+}
+
+func parseSettingEnvValue(name, key, raw string) (any, error) {
+	trimmed := strings.TrimSpace(raw)
+	bad := func(format string, args ...any) (any, error) {
+		return nil, fmt.Errorf("invalid %s: %s", name, fmt.Sprintf(format, args...))
+	}
+	switch key {
+	case KeyProxyAddr:
+		if trimmed == "" {
+			return bad("address cannot be empty")
+		}
+		if err := validateHostPort(trimmed, false); err != nil {
+			return bad("%v", err)
+		}
+		return trimmed, nil
+	case KeyAPITCPAddr:
+		if trimmed != "" {
+			if err := validateHostPort(trimmed, false); err != nil {
+				return bad("%v", err)
+			}
+		}
+		return trimmed, nil
+	case KeyRingBufferSize:
+		n, err := strconv.Atoi(trimmed)
+		if err != nil || n < 1 {
+			return bad("expected an integer >= 1")
+		}
+		return n, nil
+	case KeyHistoryEnabled, KeyMITMEnabled:
+		b, ok := parseEnvBool(trimmed)
+		if !ok {
+			return bad("expected a boolean value (true/false, 1/0, yes/no, on/off)")
+		}
+		return b, nil
+	case KeyHistoryRetention, KeyGatewayUsageRetention:
+		d, err := parsePositiveDuration(trimmed)
+		if err != nil {
+			return bad("invalid duration %q", trimmed)
+		}
+		return d, nil
+	case KeyHistoryMaxRows:
+		n, err := strconv.Atoi(trimmed)
+		if err != nil || n < 1 {
+			return bad("expected an integer >= 1")
+		}
+		return n, nil
+	case KeyMITMAllow, KeyMITMDeny:
+		patterns, err := parseEnvStringList(trimmed)
+		if err != nil {
+			return bad("%v", err)
+		}
+		if key == KeyMITMAllow {
+			norm, err := normalizeMITMPatterns(key, patterns)
+			if err != nil {
+				return bad("%v", err)
+			}
+			return norm, nil
+		}
+		norm, err := normalizeMITMPatterns(key, patterns)
+		if err != nil {
+			return bad("%v", err)
+		}
+		return norm, nil
+	case KeyGatewayListenAddr:
+		if trimmed == "" {
+			return bad("address cannot be empty")
+		}
+		if err := validateHostPort(trimmed, true); err != nil {
+			return bad("%v", err)
+		}
+		if strings.EqualFold(trimmed, "disabled") {
+			trimmed = "off"
+		}
+		return trimmed, nil
+	case KeyGatewayTrustedProxies:
+		list, err := parseEnvStringList(trimmed)
+		if err != nil {
+			return bad("%v", err)
+		}
+		cleaned := cleanStringList(list)
+		if _, err := reqattr.ParseTrustedProxies(cleaned); err != nil {
+			return bad("%v", err)
+		}
+		return cleaned, nil
+	case KeyGatewayNoAuthCIDRs:
+		list, err := parseEnvStringList(trimmed)
+		if err != nil {
+			return bad("%v", err)
+		}
+		cleaned := cleanStringList(list)
+		if err := validateNoAuthCIDRs(cleaned); err != nil {
+			return bad("%v", err)
+		}
+		return cleaned, nil
+	case KeyGatewayCaptureMode:
+		m := strings.ToLower(trimmed)
+		switch m {
+		case "preview", "metadata-only", "off":
+			return m, nil
+		default:
+			return bad("expected preview, metadata-only, or off")
+		}
+	case KeyGatewayMaxRequestBody:
+		n, err := strconv.ParseInt(trimmed, 10, 64)
+		if err != nil || n < 1024 {
+			return bad("expected an integer >= 1024 bytes")
+		}
+		return n, nil
+	default:
+		return trimmed, nil
+	}
+}
+
+func parseEnvBool(s string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "yes", "on":
+		return true, true
+	case "0", "false", "no", "off":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func parseEnvStringList(raw string) ([]string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "[]" {
+		return []string{}, nil
+	}
+	if strings.HasPrefix(s, "[") {
+		var arr []string
+		if err := json.Unmarshal([]byte(s), &arr); err != nil {
+			return nil, fmt.Errorf("invalid JSON string array: %w", err)
+		}
+		return arr, nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if v := strings.TrimSpace(p); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out, nil
 }
 
 func nonNilSlice(in []string) []string {
