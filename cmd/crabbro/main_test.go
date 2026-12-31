@@ -67,6 +67,7 @@ func decodeEnvelope(t *testing.T, stdout string) testEnvelope {
 }
 
 func TestMainVersionAndHelp(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	t.Run("version flag and command", func(t *testing.T) {
 		for _, args := range [][]string{{"--version"}, {"version"}} {
 			res := runCLI(t, args, "", nil)
@@ -203,6 +204,7 @@ func TestMainVersionAndHelp(t *testing.T) {
 }
 
 func TestMainGlobalFlagsBeforeAndAfterSubcommand(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/status" {
 			w.WriteHeader(http.StatusNotFound)
@@ -282,6 +284,7 @@ func TestMainGlobalFlagsBeforeAndAfterSubcommand(t *testing.T) {
 }
 
 func TestMainExitCodesAndErrorEnvelope(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	t.Run("unknown command default JSON and pretty human mode", func(t *testing.T) {
 		res := runCLI(t, []string{"bogus"}, "", nil)
 		if res.code != 2 {
@@ -422,6 +425,7 @@ func TestMainExitCodesAndErrorEnvelope(t *testing.T) {
 }
 
 func TestMainRejectsUnknownFlagsAcrossCommands(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	cases := [][]string{
 		{"status", "--bogus"},
 		{"record", "start", "--bogus"},
@@ -481,6 +485,7 @@ func TestMainRejectsUnknownFlagsAcrossCommands(t *testing.T) {
 }
 
 func TestMainValidationRunsBeforeConfigAndFileReads(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	t.Run("daemon start validates argv before loading config", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(":\nnot: [valid\n"), 0600); err != nil {
@@ -528,23 +533,23 @@ func TestMainValidationRunsBeforeConfigAndFileReads(t *testing.T) {
 }
 
 func TestMainMitmAndDoctorFailuresDoNotExitZero(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	t.Run("mitm uninstall-ca fails closed without confirmation", func(t *testing.T) {
-		home := t.TempDir()
-		t.Setenv("HOME", home)
+		t.Setenv("HOME", t.TempDir())
 		res := runCLI(t, []string{"--json", "mitm", "uninstall-ca"}, "y\n", nil)
-		if res.code != 1 {
-			t.Fatalf("exit = %d, want 1 (stdout=%q stderr=%q)", res.code, res.stdout, res.stderr)
+		if res.code != 2 {
+			t.Fatalf("exit = %d, want 2 (stdout=%q stderr=%q)", res.code, res.stdout, res.stderr)
 		}
 		env := decodeEnvelope(t, res.stdout)
-		if env.Error.Code != "operation_canceled" || env.Error.ExitCode != 1 {
+		if env.Error.Code != "confirmation_required" || env.Error.ExitCode != 2 {
 			t.Fatalf("unexpected envelope: %+v", env.Error)
 		}
 	})
 
 	t.Run("mitm install-ca reports download failure", func(t *testing.T) {
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		res := runCLI(t, []string{"--json", "--tcp-addr", "127.0.0.1:1", "mitm", "install-ca"}, "", nil)
+		t.Setenv("HOME", t.TempDir())
+		setupMitmSeams(t, 0, nil)
+		res := runCLI(t, []string{"--json", "--tcp-addr", "127.0.0.1:1", "mitm", "install-ca", "--yes"}, "", nil)
 		if res.code != 1 {
 			t.Fatalf("exit = %d, want 1 (stdout=%q stderr=%q)", res.code, res.stdout, res.stderr)
 		}
@@ -570,6 +575,7 @@ func TestMainMitmAndDoctorFailuresDoNotExitZero(t *testing.T) {
 }
 
 func TestMainListenSignalExitCodes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	runSignal := func(t *testing.T, sig os.Signal) cliResult {
 		t.Helper()
 		sigCh := make(chan os.Signal, 1)
@@ -636,6 +642,7 @@ func TestMainListenSignalExitCodes(t *testing.T) {
 }
 
 func TestMainListenJSONSignalTerminationRecord(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	sigCh := make(chan os.Signal, 1)
 	done := make(chan cliResult, 1)
 	go func() {
@@ -682,6 +689,7 @@ func TestMainListenJSONSignalTerminationRecord(t *testing.T) {
 }
 
 func TestErrorEnvelopeScrubsSecrets(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	payload := describeError(errors.New("request failed with token supersecret-value"), 1, []string{"supersecret-value"})
 	if strings.Contains(payload.Message, "supersecret-value") {
 		t.Fatalf("secret leaked in message: %q", payload.Message)
@@ -692,6 +700,7 @@ func TestErrorEnvelopeScrubsSecrets(t *testing.T) {
 }
 
 func TestMainGlobalJSONPropagatesToCommands(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/gateway/plans", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"plans":[]}`))

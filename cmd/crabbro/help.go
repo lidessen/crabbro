@@ -88,12 +88,12 @@ func buildHelpTree() *helpNode {
 			node("get", "Get a rule's details.", "crabbro rules get <id> [--pretty]", []string{"--pretty  Human-readable output"}),
 			node("enable", "Enable a rule.", "crabbro rules enable <id>", nil),
 			node("disable", "Disable a rule.", "crabbro rules disable <id>", nil),
-			node("delete", "Delete a rule.", "crabbro rules delete <id>", nil),
+			node("delete", "Delete a rule.", "crabbro rules delete <id> [--yes|-y] [--dry-run|-n] [--json]", []string{"--yes  Skip interactive confirmation", "--y  Skip interactive confirmation (shorthand)", "--dry-run  Report what would change without side effects", "--n  Report what would change without side effects (shorthand)", "--json  Emit JSON output"}),
 			node("test", "Test a rule against a fixture.", "crabbro rules test <file> --fixture <name> [--pretty]", []string{"--fixture  Fixture name (required)", "--pretty   Human-readable output"}),
 			node("fixture", "Manage saved fixtures.", "crabbro rules fixture <save|list|delete> ...", nil,
 				node("save", "Save a captured request as a fixture.", "crabbro rules fixture save <request-id> <name>", nil),
 				node("list", "List saved fixtures.", "crabbro rules fixture list [--pretty]", []string{"--pretty  Human-readable output"}),
-				node("delete", "Delete a fixture.", "crabbro rules fixture delete <name>", nil),
+				node("delete", "Delete a fixture.", "crabbro rules fixture delete <name> [--yes|-y] [--dry-run|-n] [--json]", []string{"--yes  Skip interactive confirmation", "--y  Skip interactive confirmation (shorthand)", "--dry-run  Report what would change without side effects", "--n  Report what would change without side effects (shorthand)", "--json  Emit JSON output"}),
 			),
 		),
 		node("mitm", "Enable and manage HTTPS MITM interception.", "crabbro mitm <command> [options]", nil,
@@ -101,8 +101,8 @@ func buildHelpTree() *helpNode {
 			node("disable", "Disable HTTPS MITM interception.", "crabbro mitm disable", nil),
 			node("status", "Show MITM status and domain patterns.", "crabbro mitm status [--pretty]", []string{"--pretty  Human-readable output"}),
 			node("cert", "Download the root CA certificate.", "crabbro mitm cert [--output <file>]", []string{"--output  Write the certificate to a file"}),
-			node("install-ca", "Install the root CA into the system trust store.", "crabbro mitm install-ca", nil),
-			node("uninstall-ca", "Remove the root CA from the system trust store.", "crabbro mitm uninstall-ca", nil),
+			node("install-ca", "Install the root CA into the system trust store.", "crabbro mitm install-ca [--yes|-y] [--dry-run|-n] [--json]", []string{"--yes  Skip interactive confirmation", "--y  Skip interactive confirmation (shorthand)", "--dry-run  Report what would change without side effects", "--n  Report what would change without side effects (shorthand)", "--json  Emit JSON output"}),
+			node("uninstall-ca", "Remove the root CA from the system trust store.", "crabbro mitm uninstall-ca [--yes|-y] [--dry-run|-n] [--json]", []string{"--yes  Skip interactive confirmation", "--y  Skip interactive confirmation (shorthand)", "--dry-run  Report what would change without side effects", "--n  Report what would change without side effects (shorthand)", "--json  Emit JSON output"}),
 			node("setup-claude", "Configure Claude Code to use the local proxy.", "crabbro mitm setup-claude", nil),
 			node("allow", "Manage allowed MITM domain patterns.", "crabbro mitm allow <list|add|remove> [pattern]", nil,
 				node("list", "List allowed domain patterns.", "crabbro mitm allow list", nil),
@@ -116,10 +116,10 @@ func buildHelpTree() *helpNode {
 			),
 		),
 		node("daemon", "Manage the background crabbrod daemon.", "crabbro daemon <start|stop|install-service|uninstall-service|service-status>", nil,
-			node("start", "Start crabbrod in the background.", "crabbro daemon start [options]", []string{"--proxy-addr --gateway-addr --mitm --mitm-allow --mitm-deny --gateway-token --gateway-trusted-proxies --gateway-no-auth-cidrs"}),
+			node("start", "Start crabbrod in the background.", "crabbro daemon start [options]", []string{"--proxy-addr --gateway-addr --mitm --mitm-allow --mitm-deny --gateway-token --gateway-token-file --gateway-trusted-proxies --gateway-no-auth-cidrs"}),
 			node("stop", "Stop the background daemon.", "crabbro daemon stop", nil),
-			node("install-service", "Install a per-user LaunchAgent.", "crabbro daemon install-service [--bin path] [--dry-run] [--no-load] [--label label] [--plist-path path] [--json]", []string{"--bin         Path to crabbrod", "--label       LaunchAgent label", "--plist-path  LaunchAgent plist path", "--dry-run     Render without writing or loading", "--no-load     Do not load the service", "--json        Output JSON"}),
-			node("uninstall-service", "Uninstall the per-user LaunchAgent.", "crabbro daemon uninstall-service [--no-unload] [--label label] [--plist-path path] [--json]", []string{"--no-unload   Do not unload the service", "--label       LaunchAgent label", "--plist-path  LaunchAgent plist path", "--json        Output JSON"}),
+			node("install-service", "Install a per-user LaunchAgent.", "crabbro daemon install-service [--bin path] [--dry-run|-n] [--no-load] [--label label] [--plist-path path] [--json]", []string{"--bin         Path to crabbrod", "--label       LaunchAgent label", "--plist-path  LaunchAgent plist path", "--dry-run     Render without writing or loading", "--n           Render without writing or loading (shorthand)", "--no-load     Do not load the service", "--json        Output JSON"}),
+			node("uninstall-service", "Uninstall the per-user LaunchAgent.", "crabbro daemon uninstall-service [--no-unload] [--yes|-y] [--dry-run|-n] [--label label] [--plist-path path] [--json]", []string{"--no-unload   Do not unload the service", "--label       LaunchAgent label", "--plist-path  LaunchAgent plist path", "--yes         Skip interactive confirmation", "--y           Skip interactive confirmation (shorthand)", "--dry-run     Report what would change without side effects", "--n           Report what would change without side effects (shorthand)", "--json        Output JSON"}),
 			node("service-status", "Report LaunchAgent installation status.", "crabbro daemon service-status [--label label] [--plist-path path] [--json]", []string{"--label       LaunchAgent label", "--plist-path  LaunchAgent plist path", "--json        Output JSON"}),
 		),
 		node("record", "Open and manage recording sessions.", "crabbro record <start|stop|status>", nil,
@@ -134,7 +134,7 @@ func buildHelpTree() *helpNode {
 		node("decision", "Show decision API status.", "crabbro decision status", nil),
 		node("history", "Inspect the SQLite history store.", "crabbro history <status|prune>", nil,
 			node("status", "Show the SQLite history.", "crabbro history status", nil),
-			node("prune", "Drop expired exchanges.", "crabbro history prune", nil),
+			node("prune", "Drop expired exchanges.", "crabbro history prune [--yes|-y] [--dry-run|-n] [--json]", []string{"--yes  Skip interactive confirmation", "--y  Skip interactive confirmation (shorthand)", "--dry-run  Report what would change without side effects", "--n  Report what would change without side effects (shorthand)", "--json  Emit JSON output"}),
 		),
 		node("plugin", "Manage installed plugins.", "crabbro plugin <install|list|inspect|tools|invoke|enable|disable|uninstall|instance|host>", nil,
 			node("list", "List installed plugins.", "crabbro plugin list [--format all|native|opencode] [--pretty]", []string{"--format  Filter by format: all, native, or opencode", "--pretty  Human-readable output"}),
@@ -142,7 +142,7 @@ func buildHelpTree() *helpNode {
 			node("inspect", "Inspect a plugin.", "crabbro plugin inspect <id> [--format native|opencode] [--pretty]", []string{"--format  Plugin format to inspect: native or opencode", "--pretty  Human-readable output"}),
 			node("enable", "Enable a plugin.", "crabbro plugin enable <id> [--format native|opencode] [--pretty]", []string{"--format  Plugin format: native or opencode", "--pretty  Human-readable output"}),
 			node("disable", "Disable a plugin.", "crabbro plugin disable <id> [--format native|opencode] [--pretty]", []string{"--format  Plugin format: native or opencode", "--pretty  Human-readable output"}),
-			node("uninstall", "Uninstall a plugin.", "crabbro plugin uninstall <id> [--format native|opencode] [--pretty]", []string{"--format  Plugin format: native or opencode", "--pretty  Human-readable output"}),
+			node("uninstall", "Uninstall a plugin.", "crabbro plugin uninstall <id> [--format native|opencode] [--yes|-y] [--dry-run|-n] [--json] [--pretty]", []string{"--format  Plugin format: native or opencode", "--pretty  Human-readable output", "--yes  Skip interactive confirmation", "--y  Skip interactive confirmation (shorthand)", "--dry-run  Report what would change without side effects", "--n  Report what would change without side effects (shorthand)", "--json  Emit JSON output"}),
 			node("tools", "List tools exposed by a plugin.", "crabbro plugin tools <id>", nil),
 			node("invoke", "Invoke a plugin tool.", "crabbro plugin invoke <plugin> <instance> <tool> --arguments <json>", []string{"--arguments  JSON arguments"}),
 			node("instance", "Manage plugin instances.", "crabbro plugin instance <add|list|enable|disable|remove> ...", nil,
@@ -150,7 +150,7 @@ func buildHelpTree() *helpNode {
 				node("list", "List plugin instances.", "crabbro plugin instance list <plugin>", nil),
 				node("enable", "Enable a plugin instance.", "crabbro plugin instance enable <plugin> <instance>", nil),
 				node("disable", "Disable a plugin instance.", "crabbro plugin instance disable <plugin> <instance>", nil),
-				node("remove", "Remove a plugin instance.", "crabbro plugin instance remove <plugin> <instance>", nil),
+				node("remove", "Remove a plugin instance.", "crabbro plugin instance remove <plugin> <instance> [--yes|-y] [--dry-run|-n] [--json]", []string{"--yes  Skip interactive confirmation", "--y  Skip interactive confirmation (shorthand)", "--dry-run  Report what would change without side effects", "--n  Report what would change without side effects (shorthand)", "--json  Emit JSON output"}),
 			),
 			node("host", "Show plugin host info.", "crabbro plugin host", nil),
 		),
@@ -160,14 +160,14 @@ func buildHelpTree() *helpNode {
 			node("inspect", "Inspect an OpenCode provider.", "crabbro opencode inspect <id> [--pretty]", []string{"--pretty  Human-readable output"}),
 			node("enable", "Enable an OpenCode provider.", "crabbro opencode enable <id> [--pretty]", []string{"--pretty  Human-readable output"}),
 			node("disable", "Disable an OpenCode provider.", "crabbro opencode disable <id> [--pretty]", []string{"--pretty  Human-readable output"}),
-			node("uninstall", "Uninstall an OpenCode provider.", "crabbro opencode uninstall <id> [--pretty]", []string{"--pretty  Human-readable output"}),
+			node("uninstall", "Uninstall an OpenCode provider.", "crabbro opencode uninstall <id> [--yes|-y] [--dry-run|-n] [--json] [--pretty]", []string{"--pretty  Human-readable output", "--yes  Skip interactive confirmation", "--y  Skip interactive confirmation (shorthand)", "--dry-run  Report what would change without side effects", "--n  Report what would change without side effects (shorthand)", "--json  Emit JSON output"}),
 			node("models", "List provider models.", "crabbro opencode models <provider-or-id> [--plan <plan-id>] [--refresh] [--pretty]", []string{"--plan     Gateway plan ID", "--refresh  Refresh the provider model catalog", "--pretty   Human-readable output"}),
 			node("accounts", "List OpenCode accounts.", "crabbro opencode accounts [--pretty]", []string{"--pretty  Human-readable output"}),
 		),
 		node("secrets", "Manage mode-0600 credentials under ~/.crabbro/secrets/.", "crabbro secrets <list|set|delete>", nil,
 			node("list", "List stored secret names.", "crabbro secrets list [--pretty]", []string{"--pretty  Human-readable output"}),
 			node("set", "Store or replace a secret from env or stdin.", "crabbro secrets set <name> [--from-env VAR]", []string{"--from-env  Read secret value from environment variable"}),
-			node("delete", "Delete a stored secret.", "crabbro secrets delete <name>", nil),
+			node("delete", "Delete a stored secret.", "crabbro secrets delete <name> [--yes|-y] [--dry-run|-n] [--json]", []string{"--yes  Skip interactive confirmation", "--y  Skip interactive confirmation (shorthand)", "--dry-run  Report what would change without side effects", "--n  Report what would change without side effects (shorthand)", "--json  Emit JSON output"}),
 		),
 		node("gateway", "Control the LLM and Decision gateway.", "crabbro gateway <start|stop|status|lan|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>", nil,
 			node("start", "Start the gateway listener.", "crabbro gateway start [--addr host:port] [--trusted-proxies list] [--restart] [--save] [--pretty]", []string{"--addr             Gateway listen address", "--trusted-proxies  Comma-separated trusted proxy IPs/CIDRs", "--restart          Restart the gateway listener if already running", "--save             Persist listenAddr and trustedProxies to config.yaml", "--pretty           Human-readable output"}),
@@ -190,10 +190,10 @@ func buildHelpTree() *helpNode {
 				node("off", "Revert the gateway to loopback-only.", "crabbro gateway lan off [--addr addr] [--json]", []string{"--addr  Gateway listen address", "--json  Emit raw JSON response"}),
 				node("status", "Show live and saved LAN status.", "crabbro gateway lan status [--json]", []string{"--json  Emit raw JSON response"}),
 			),
-			node("quotas", "Inspect and reset provider quotas.", "crabbro gateway quotas [trend] [--json]\n  crabbro gateway quotas refresh\n  crabbro gateway quotas reset <plan> [--scope scope] [--dry-run] [--pretty]\n  crabbro gateway quotas reset-history [--plan id] [--before id] [--limit n] [--json]\n  crabbro gateway quotas reset-guards [list | clear <id>] [--json]", []string{"--json  JSON output", "--pretty  Human-readable output"},
+			node("quotas", "Inspect and reset provider quotas.", "crabbro gateway quotas [trend] [--json]\n  crabbro gateway quotas refresh\n  crabbro gateway quotas reset <plan> [--scope scope] [--dry-run|-n] [--pretty]\n  crabbro gateway quotas reset-history [--plan id] [--before id] [--limit n] [--json]\n  crabbro gateway quotas reset-guards [list | clear <id>] [--json]", []string{"--json  JSON output", "--pretty  Human-readable output"},
 				node("trend", "Show quota trend table.", "crabbro gateway quotas trend [--json]", []string{"--json  JSON output", "--pretty  Human-readable output"}),
 				node("refresh", "Refresh provider quotas.", "crabbro gateway quotas refresh", nil),
-				node("reset", "Reset a plan quota.", "crabbro gateway quotas reset <plan> [--scope scope] [--dry-run] [--pretty]", []string{"--scope  Provider reset scope", "--dry-run  Select a coupon without redeeming it", "--pretty  Human-readable output"}),
+				node("reset", "Reset a plan quota.", "crabbro gateway quotas reset <plan> [--scope scope] [--dry-run|-n] [--pretty]", []string{"--scope  Provider reset scope", "--dry-run  Select a coupon without redeeming it", "--pretty  Human-readable output"}),
 				node("reset-history", "Show quota reset history.", "crabbro gateway quotas reset-history [--plan id] [--before id] [--limit n] [--json]", []string{"--plan  Filter attempts by plan ID", "--before  Show attempts before this history ID", "--limit  Maximum number of attempts", "--json  JSON output"}),
 				node("reset-guards", "List or clear reset guards.", "crabbro gateway quotas reset-guards [list | clear <id>] [--json]", []string{"--json  JSON output"},
 					node("list", "List active reset guards.", "crabbro gateway quotas reset-guards list [--json]", []string{"--json  JSON output"}),
@@ -208,11 +208,11 @@ func buildHelpTree() *helpNode {
 				node("enable", "Enable a gateway token.", "crabbro gateway token enable <id> [--json]", []string{"--json  Emit raw JSON"}),
 				node("disable", "Disable a gateway token.", "crabbro gateway token disable <id> [--json]", []string{"--json  Emit raw JSON"}),
 				node("rotate", "Rotate a gateway token secret.", "crabbro gateway token rotate <id> [--json]", []string{"--json  Emit raw JSON"}),
-				node("revoke", "Revoke a gateway token.", "crabbro gateway token revoke <id> [--json]", []string{"--json  Emit raw JSON"}),
+				node("revoke", "Revoke a gateway token.", "crabbro gateway token revoke <id> [--yes|-y] [--dry-run|-n] [--json]", []string{"--json  Emit raw JSON", "--yes  Skip interactive confirmation", "--y  Skip interactive confirmation (shorthand)", "--dry-run  Report what would change without side effects", "--n  Report what would change without side effects (shorthand)"}),
 			),
 			node("auth", "Manage gateway account authentication.", "crabbro gateway auth <providers|login|status|logout> [options]", nil,
 				node("providers", "List providers.", "crabbro gateway auth providers [--pretty]", []string{"--pretty  Human-readable output"}),
-				node("login", "Authenticate a provider or plan.", "crabbro gateway auth login [provider-or-plan] [--method oauth|api-key] [--plan plan-id] [--stdin] [--no-browser] [--pretty] [--yes]", []string{"--method  Authentication method", "--plan  Plan ID for a provider", "--stdin  Read API key from standard input", "--no-browser  Print the URL without opening a browser", "--pretty  Human-readable output", "--yes  Confirm access disclosure without prompting"}),
+				node("login", "Authenticate a provider or plan.", "crabbro gateway auth login [provider-or-plan] [--method oauth|api-key] [--plan plan-id] [--stdin] [--no-browser] [--pretty] [--yes|-y]", []string{"--method  Authentication method", "--plan  Plan ID for a provider", "--stdin  Read API key from standard input", "--no-browser  Print the URL without opening a browser", "--pretty  Human-readable output", "--yes  Confirm access disclosure without prompting", "--y  Confirm access disclosure without prompting (shorthand)"}),
 				node("status", "Show authentication status.", "crabbro gateway auth status [--pretty]", []string{"--pretty  Human-readable output"}),
 				node("logout", "Remove authentication for a plan.", "crabbro gateway auth logout <plan-id>", nil),
 			),
@@ -263,7 +263,7 @@ func buildHelpTree() *helpNode {
 		"rules draft":                  {"from"},
 		"rules test":                   {"fixture"},
 		"mitm cert":                    {"output"},
-		"daemon start":                 {"proxy-addr", "gateway-addr", "gateway-token", "gateway-trusted-proxies", "gateway-no-auth-cidrs", "mitm-allow", "mitm-deny"},
+		"daemon start":                 {"proxy-addr", "gateway-addr", "gateway-token", "gateway-token-file", "gateway-trusted-proxies", "gateway-no-auth-cidrs", "mitm-allow", "mitm-deny"},
 		"daemon install-service":       {"label", "plist-path", "bin"},
 		"daemon uninstall-service":     {"label", "plist-path"},
 		"daemon service-status":        {"label", "plist-path"},
@@ -394,7 +394,7 @@ func rootHelpTextFor(detailed bool) string {
 		}
 	}
 	if !detailed {
-		fmt.Fprintln(&b, "\nGlobal options: --uds-path --tcp-addr --api-token --json --pretty --color --no-interactive -h --help --version")
+		fmt.Fprintln(&b, "\nGlobal options: --uds-path --tcp-addr --api-token --api-token-file --json --pretty --color --no-interactive -h --help --version")
 		fmt.Fprintln(&b, "\nRun 'crabbro --help' for detailed usage or 'crabbro help <command>' for one command.")
 		return b.String()
 	}
@@ -402,7 +402,8 @@ func rootHelpTextFor(detailed bool) string {
 Global options (accepted before or after the command):
   --uds-path <path>         Unix domain socket path (default: ~/.crabbro/proxy.sock)
   --tcp-addr <host:port>    TCP address fallback (default: localhost:16379)
-  --api-token <token>       Bearer token for the TCP control API
+  --api-token <token>       Bearer token for the TCP control API (plaintext; rejected)
+  --api-token-file <path>   Path to a mode-0600 file containing the API bearer token
   --json                    Force machine-readable JSON output
   --pretty                  Human-readable output where supported
   --color <auto|always|never>  Color policy (--json always disables color)

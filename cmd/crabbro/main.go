@@ -284,7 +284,7 @@ func helpJSON(node *helpNode) string {
 		}
 		flatten(helpTree, nil)
 		doc["commands"] = cmds
-		doc["global_flags"] = []string{"--uds-path", "--tcp-addr", "--api-token", "--json", "--pretty", "--color", "--no-interactive", "--help", "-h", "--version"}
+		doc["global_flags"] = []string{"--uds-path", "--tcp-addr", "--api-token", "--api-token-file", "--json", "--pretty", "--color", "--no-interactive", "--help", "-h", "--version"}
 	} else {
 		path := helpPath(node)
 		subs := []cmdJSON{}

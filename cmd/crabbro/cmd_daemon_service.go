@@ -147,6 +147,7 @@ func cmdDaemonInstallServiceTo(args []string, out io.Writer) error {
 	serviceFlags(fs, &o)
 	bin := fs.String("bin", "", "Path to crabbrod")
 	dry := fs.Bool("dry-run", false, "Render without writing or loading")
+	fs.BoolVar(dry, "n", false, "Render without writing or loading (shorthand)")
 	noLoad := fs.Bool("no-load", false, "Do not load the service")
 	if err := parseFlags(fs, args); err != nil {
 		return err

@@ -675,6 +675,7 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 		fs := flag.NewFlagSet("gateway quotas reset", flag.ContinueOnError)
 		scope := fs.String("scope", "", "Provider reset scope (default soonest-expiring)")
 		dryRun := fs.Bool("dry-run", false, "Select a coupon without redeeming it")
+		fs.BoolVar(dryRun, "n", false, "Select a coupon without redeeming it (shorthand)")
 		pretty := fs.Bool("pretty", false, "Human-readable output")
 		if err := parseFlags(fs, reorderFlags(fs, args[1:])); err != nil {
 			return err
