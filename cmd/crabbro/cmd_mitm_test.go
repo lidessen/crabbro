@@ -447,9 +447,9 @@ func TestCmdMITMStatus_APIError(t *testing.T) {
 	}
 }
 
-func TestCmdMITMStatus_PrettyIgnoredOnNonPrettyArgs(t *testing.T) {
+func TestCmdMITMStatus_RejectsUnknownFlagAndDefaultsToJSON(t *testing.T) {
 
-	// Verify that non-pretty args produce raw JSON.
+	// Verify unknown flags are rejected instead of silently ignored.
 	status := shared.MITMStatusResponse{Enabled: true}
 	s, cfg := newTestServer(map[string]http.HandlerFunc{
 		"/v1/mitm/status": func(w http.ResponseWriter, r *http.Request) {
@@ -458,17 +458,20 @@ func TestCmdMITMStatus_PrettyIgnoredOnNonPrettyArgs(t *testing.T) {
 	})
 	defer s.Close()
 
+	if err := cmdMITMStatus(cfg, []string{"--other"}); err == nil {
+		t.Fatal("expected unknown flag error, got nil")
+	}
 	out := captureStdout(func() {
-		if err := cmdMITMStatus(cfg, []string{"--other"}); err != nil {
+		if err := cmdMITMStatus(cfg, nil); err != nil {
 			t.Fatal(err)
 		}
 	})
 	if !strings.Contains(out, `"enabled":true`) {
 		t.Errorf("expected JSON output, got %q", out)
 	}
-	// Pretty-print header should NOT appear.
+	// Pretty-print header should NOT appear by default.
 	if strings.Contains(out, "Enabled:") {
-		t.Errorf("pretty-print header should not appear for non-pretty args, got %q", out)
+		t.Errorf("pretty-print header should not appear without --pretty, got %q", out)
 	}
 }
 
@@ -539,27 +542,9 @@ func TestCmdMITMCert_WithOutput(t *testing.T) {
 }
 
 func TestCmdMITMCert_WithOutputFlagLastArg(t *testing.T) {
-
-	// Test that --output at the end of args without a following arg
-	// results in outputPath being "" (flag parsing checks i+1 < len(args)).
-	// This means the function will print to stdout instead.
-	s, cfg := newTestServer(map[string]http.HandlerFunc{
-		"/v1/mitm/cert": func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/x-pem-file")
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(testCertPEM))
-		},
-	})
-	defer s.Close()
-
-	// --output as the last arg with no value → outputPath stays "" → prints PEM to stdout.
-	out := captureStdout(func() {
-		if err := cmdMITMCert(cfg, []string{"--output"}); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if out != testCertPEM {
-		t.Errorf("expected cert on stdout when --output has no path, got %q", out)
+	// --output as the last arg with no value is a usage error.
+	if err := cmdMITMCert(&clientConfig{}, []string{"--output"}); err == nil {
+		t.Fatal("expected missing flag value error, got nil")
 	}
 }
 
@@ -1128,11 +1113,13 @@ func TestCmdMITM_DispatchesInstallCA(t *testing.T) {
 	// doesn't exist, it tries to download from daemon and fails.
 	// Both outcomes are valid — we just verify it's not an unknown command.
 	err := cmdMITM(&clientConfig{TCP: "127.0.0.1:1"}, []string{"install-ca"})
-	if err != nil {
-		if !strings.Contains(err.Error(), "cannot reach daemon") &&
-			!strings.Contains(err.Error(), "unsupported platform") {
-			t.Errorf("unexpected error: %v", err)
-		}
+	if err == nil {
+		t.Fatal("expected install-ca to fail or be canceled")
+	}
+	if !strings.Contains(err.Error(), "cannot reach daemon") &&
+		!strings.Contains(err.Error(), "unsupported platform") &&
+		!strings.Contains(err.Error(), "canceled") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }
 
@@ -1142,9 +1129,11 @@ func TestCmdMITM_DispatchesUninstallCA(t *testing.T) {
 	// confirm returns false, so we get "cancelled" output.
 	cfg := &clientConfig{TCP: "127.0.0.1:1"}
 	err := cmdMITMUninstallCA(cfg, nil)
-	// Confirm returns false when stdin is closed → nil error (cancelled).
-	if err != nil {
-		t.Errorf("expected nil (cancelled), got: %v", err)
+	if err == nil {
+		t.Fatal("expected cancellation error, got nil")
+	}
+	if !strings.Contains(err.Error(), "canceled") && !strings.Contains(err.Error(), "unsupported platform") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }
 
@@ -1155,13 +1144,11 @@ func TestCmdMITM_UninstallCA_UnsupportedPlatform(t *testing.T) {
 	// Minimal test: call the function on current platform - it should find
 	// the cert missing and attempt uninstall anyway.
 	err := cmdMITMUninstallCA(&clientConfig{TCP: "127.0.0.1:1"}, nil)
-	if err != nil {
-		// On unsupported platform, it returns an error.
-		// On supported platform, it asks confirmation and gets cancelled (nil).
-		// Either is acceptable.
-		if !strings.Contains(err.Error(), "unsupported platform") {
-			t.Errorf("expected nil or 'unsupported platform', got: %v", err)
-		}
+	if err == nil {
+		t.Fatal("expected cancellation or unsupported platform error, got nil")
+	}
+	if !strings.Contains(err.Error(), "unsupported platform") && !strings.Contains(err.Error(), "canceled") {
+		t.Errorf("expected cancellation or 'unsupported platform', got: %v", err)
 	}
 }
 

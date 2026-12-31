@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
+	"net/url"
 	"strings"
 	"time"
 
@@ -16,7 +16,7 @@ import (
 // cmdRequests dispatches to request subcommands.
 func cmdRequests(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro requests <list|get> [options]")
+		return usageErrorf("usage.missing_argument", "usage: crabbro requests <list|get> [options]")
 	}
 
 	sub := args[0]
@@ -26,7 +26,7 @@ func cmdRequests(cfg *clientConfig, args []string) error {
 	case "get", "show":
 		return cmdRequestsGet(cfg, args[1:])
 	default:
-		return fmt.Errorf("unknown requests subcommand: %s", sub)
+		return unknownCommandError("requests", sub, []string{"list", "search", "get", "show"})
 	}
 }
 
@@ -49,14 +49,17 @@ func cmdRequestsList(cfg *clientConfig, args []string) error {
 	clientFilter := fs.String("client", "", "Filter by client ID or name")
 	all := fs.Bool("all", false, "Include exchanges hidden by the current scope")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro requests list [options]")
+	}
+	usePretty := cfg.isPretty(*pretty)
 	path := "/v1/requests"
 	params := []string{}
 	if *since != "" {
-		params = append(params, "since="+*since)
+		params = append(params, fmt.Sprintf("since=%s", url.QueryEscape(*since)))
 	}
 	if *limit > 0 {
 		params = append(params, fmt.Sprintf("limit=%d", *limit))
@@ -112,15 +115,15 @@ func cmdRequestsList(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("failed to decode response: %w", err)
 	}
 
-	if *pretty && len(listResp.Requests) > 0 {
+	if usePretty && len(listResp.Requests) > 0 {
 		for _, req := range listResp.Requests {
-			fmt.Printf("%s %s %s (%d, %dms)\n", req.ID, req.Method, req.URL, req.Status, req.DurationMs)
+			fmt.Fprintf(cmdStdout(), "%s %s %s (%d, %dms)\n", req.ID, req.Method, req.URL, req.Status, req.DurationMs)
 		}
 		if listResp.NextCursor != "" {
-			fmt.Printf("--- next cursor: %s ---\n", listResp.NextCursor)
+			fmt.Fprintf(cmdStdout(), "--- next cursor: %s ---\n", listResp.NextCursor)
 		}
 	} else {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(cmdStdout())
 		enc.SetIndent("", "  ")
 		enc.Encode(listResp)
 	}
@@ -133,12 +136,14 @@ func cmdRequestsGet(cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("requests get", flag.ContinueOnError)
 	include := fs.String("include", "", "Comma-separated: headers, body, rule-trace")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	fs.Parse(args)
-
-	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: crabbro requests get <id> [options]")
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+		return usageErrorf("usage.missing_argument", "usage: crabbro requests get <id> [options]")
 	}
 	id := fs.Arg(0)
+	usePretty := cfg.isPretty(*pretty)
 
 	path := "/v1/requests/" + id
 	if *include != "" {
@@ -164,39 +169,39 @@ func cmdRequestsGet(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("failed to decode response: %w", err)
 	}
 
-	if *pretty {
+	if usePretty {
 		req := detailResp.Request
-		fmt.Printf("ID:        %s\n", req.ID)
-		fmt.Printf("Started:   %s\n", req.StartedAt.Format(time.RFC3339))
+		fmt.Fprintf(cmdStdout(), "ID:        %s\n", req.ID)
+		fmt.Fprintf(cmdStdout(), "Started:   %s\n", req.StartedAt.Format(time.RFC3339))
 		if req.CompletedAt != nil {
-			fmt.Printf("Completed: %s\n", req.CompletedAt.Format(time.RFC3339))
+			fmt.Fprintf(cmdStdout(), "Completed: %s\n", req.CompletedAt.Format(time.RFC3339))
 		}
-		fmt.Printf("Method:    %s\n", req.Method)
-		fmt.Printf("URL:       %s\n", req.URL)
+		fmt.Fprintf(cmdStdout(), "Method:    %s\n", req.Method)
+		fmt.Fprintf(cmdStdout(), "URL:       %s\n", req.URL)
 		if req.Status > 0 {
-			fmt.Printf("Status:    %d\n", req.Status)
+			fmt.Fprintf(cmdStdout(), "Status:    %d\n", req.Status)
 		}
 		if req.DurationMs > 0 {
-			fmt.Printf("Duration:  %dms\n", req.DurationMs)
+			fmt.Fprintf(cmdStdout(), "Duration:  %dms\n", req.DurationMs)
 		}
-		fmt.Printf("Client:    %s\n", req.ClientAddr)
+		fmt.Fprintf(cmdStdout(), "Client:    %s\n", req.ClientAddr)
 		if len(req.Tags) > 0 {
-			fmt.Printf("Tags:      %s\n", strings.Join(req.Tags, ", "))
+			fmt.Fprintf(cmdStdout(), "Tags:      %s\n", strings.Join(req.Tags, ", "))
 		}
 		if len(req.RuleTrace) > 0 {
-			fmt.Println("Rule Traces:")
+			fmt.Fprintln(cmdStdout(), "Rule Traces:")
 			for _, trace := range req.RuleTrace {
-				fmt.Printf("  Rule %s: matched=%v, duration=%dms\n", trace.RuleID, trace.Matched, trace.DurationMs)
+				fmt.Fprintf(cmdStdout(), "  Rule %s: matched=%v, duration=%dms\n", trace.RuleID, trace.Matched, trace.DurationMs)
 				if trace.Error != "" {
-					fmt.Printf("    Error: %s\n", trace.Error)
+					fmt.Fprintf(cmdStdout(), "    Error: %s\n", trace.Error)
 				}
 			}
 		}
 		if detailResp.Body != nil {
-			fmt.Printf("Body:\n%s\n", *detailResp.Body)
+			fmt.Fprintf(cmdStdout(), "Body:\n%s\n", *detailResp.Body)
 		}
 	} else {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(cmdStdout())
 		enc.SetIndent("", "  ")
 		enc.Encode(detailResp)
 	}

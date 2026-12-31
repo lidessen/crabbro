@@ -17,11 +17,11 @@ import (
 )
 
 func cmdPlugin(cfg *clientConfig, args []string) error {
-	return cmdPluginToIO(cfg, args, os.Stdout, os.Stderr)
+	return cmdPluginToIO(cfg, args, cmdStdout(), cmdStderr())
 }
 
 func cmdPluginTo(cfg *clientConfig, args []string, out io.Writer) error {
-	return cmdPluginToIO(cfg, args, out, os.Stderr)
+	return cmdPluginToIO(cfg, args, out, cmdStderr())
 }
 
 const pluginUsage = `usage: crabbro plugin <install|list|inspect|tools|invoke|enable|disable|uninstall|instance|host>
@@ -40,7 +40,7 @@ Commands:
 
 func cmdPluginToIO(cfg *clientConfig, args []string, out, errOut io.Writer) error {
 	if len(args) < 1 {
-		return errors.New("usage: crabbro plugin <install|list|inspect|tools|invoke|enable|disable|uninstall|instance|host>")
+		return usageErrorf("usage.missing_argument", "usage: crabbro plugin <install|list|inspect|tools|invoke|enable|disable|uninstall|instance|host>")
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -57,10 +57,11 @@ func cmdPluginToIO(cfg *clientConfig, args []string, out, errOut io.Writer) erro
 	case "uninstall":
 		return pluginUninstallUnified(cfg, args[1:], out)
 	case "tools":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: crabbro plugin tools <id>")
+		pos, err := parsePositionals("plugin tools", "crabbro plugin tools <id>", args[1:], 1)
+		if err != nil {
+			return err
 		}
-		return printAPI(cfg, http.MethodGet, "/v1/plugins/"+args[1]+"/tools", nil)
+		return printAPI(cfg, http.MethodGet, "/v1/plugins/"+pos[0]+"/tools", nil)
 	case "invoke":
 		return cmdPluginInvoke(cfg, args[1:])
 	case "instance":
@@ -68,7 +69,7 @@ func cmdPluginToIO(cfg *clientConfig, args []string, out, errOut io.Writer) erro
 	case "host":
 		return printAPI(cfg, http.MethodGet, "/v1/plugins/host", nil)
 	default:
-		return fmt.Errorf("unknown plugin command: %s", args[0])
+		return unknownCommandError("plugin", args[0], []string{"install", "list", "inspect", "tools", "invoke", "enable", "disable", "uninstall", "instance", "host"})
 	}
 }
 
@@ -79,7 +80,7 @@ func parsePluginFlags(fs *flag.FlagSet, usage string, args []string, out io.Writ
 			_, printErr := fmt.Fprintln(out, usage)
 			return true, printErr
 		}
-		return false, errors.New(usage)
+		return false, flagUsageError(err)
 	}
 	return false, nil
 }
@@ -103,7 +104,7 @@ func pluginListFormatFilter(raw string) (string, error) {
 	case "opencode":
 		return api.PluginInterfaceOpenCode, nil
 	default:
-		return "", fmt.Errorf("invalid --format %q: expected all, native, or opencode", raw)
+		return "", usageErrorf("usage.invalid_value", "invalid --format %q: expected all, native, or opencode", raw)
 	}
 }
 
@@ -116,8 +117,9 @@ func pluginListUnified(cfg *clientConfig, args []string, out io.Writer) error {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New(usage)
+		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
+	usePretty := cfg.isPretty(*pretty)
 	filter, err := pluginListFormatFilter(*formatFilter)
 	if err != nil {
 		return err
@@ -132,7 +134,7 @@ func pluginListUnified(cfg *clientConfig, args []string, out io.Writer) error {
 	if resp.Items == nil {
 		resp.Items = []api.UnifiedPluginJSON{}
 	}
-	if !*pretty {
+	if !usePretty {
 		return json.NewEncoder(out).Encode(resp)
 	}
 	return writeUnifiedPluginList(out, resp.Items)
@@ -307,8 +309,9 @@ func pluginInspectUnified(cfg *clientConfig, args []string, out io.Writer) error
 		return err
 	}
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		return errors.New(usage)
+		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
+	usePretty := cfg.isPretty(*pretty)
 	filter := ""
 	if flagVisited(fs, "format") {
 		var err error
@@ -333,7 +336,7 @@ func pluginInspectUnified(cfg *clientConfig, args []string, out io.Writer) error
 		return ambiguousPluginError(id, "inspect")
 	}
 	item := matches[0]
-	if !*pretty {
+	if !usePretty {
 		return json.NewEncoder(out).Encode(item)
 	}
 	return writeUnifiedPluginDetail(out, item)
@@ -346,7 +349,7 @@ func pluginFormatChoice(raw string) (string, error) {
 	case "opencode":
 		return api.PluginInterfaceOpenCode, nil
 	default:
-		return "", fmt.Errorf("invalid --format %q: expected native or opencode", raw)
+		return "", usageErrorf("usage.invalid_value", "invalid --format %q: expected native or opencode", raw)
 	}
 }
 
@@ -361,8 +364,9 @@ func pluginInstallUnified(cfg *clientConfig, args []string, out, errOut io.Write
 		return err
 	}
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		return errors.New(usage)
+		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
+	usePretty := cfg.isPretty(*pretty)
 	iface, err := pluginFormatChoice(*formatFlag)
 	if err != nil {
 		return err
@@ -371,7 +375,7 @@ func pluginInstallUnified(cfg *clientConfig, args []string, out, errOut io.Write
 	if iface == api.PluginInterfaceOpenCode {
 		heading := fmt.Sprintf("Access disclosure before installing OpenCode compatible plugin %q:", source)
 		disclosureOut := errOut
-		if *pretty {
+		if usePretty {
 			disclosureOut = out
 		}
 		if err := writeOpenCodeAccessDisclosure(disclosureOut, heading); err != nil {
@@ -388,7 +392,7 @@ func pluginInstallUnified(cfg *clientConfig, args []string, out, errOut io.Write
 		if err != nil {
 			return err
 		}
-		if *pretty {
+		if usePretty {
 			return writeOpenCodeProviderDetail(out, provider)
 		}
 		return encodeOpenCodeJSON(out, provider)
@@ -398,7 +402,7 @@ func pluginInstallUnified(cfg *clientConfig, args []string, out, errOut io.Write
 	if err != nil {
 		return err
 	}
-	if *pretty {
+	if usePretty {
 		return writeIndentedRawJSON(out, raw)
 	}
 	_, err = fmt.Fprintln(out, strings.TrimSpace(string(raw)))
@@ -444,8 +448,9 @@ func pluginSetEnabledUnified(cfg *clientConfig, action string, args []string, ou
 		return err
 	}
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		return errors.New(usage)
+		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
+	usePretty := cfg.isPretty(*pretty)
 	if flagVisited(fs, "format") {
 		if _, err := pluginFormatChoice(*formatFlag); err != nil {
 			return err
@@ -467,7 +472,7 @@ func pluginSetEnabledUnified(cfg *clientConfig, action string, args []string, ou
 		if err != nil {
 			return err
 		}
-		if *pretty {
+		if usePretty {
 			_, err = fmt.Fprintf(out, "id=%s enabled=%t\n", resolvedID, enabled)
 			return err
 		}
@@ -478,7 +483,7 @@ func pluginSetEnabledUnified(cfg *clientConfig, action string, args []string, ou
 	if err != nil {
 		return err
 	}
-	if *pretty {
+	if usePretty {
 		_, err = fmt.Fprintf(out, "id=%s enabled=%t\n", resolvedID, enabled)
 		return err
 	}
@@ -495,8 +500,9 @@ func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) err
 		return err
 	}
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		return errors.New(usage)
+		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
+	usePretty := cfg.isPretty(*pretty)
 	if flagVisited(fs, "format") {
 		if _, err := pluginFormatChoice(*formatFlag); err != nil {
 			return err
@@ -511,7 +517,7 @@ func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) err
 		if err := cfg.apiClient().UninstallOpenCodeProvider(context.Background(), resolvedID); err != nil {
 			return err
 		}
-		if *pretty {
+		if usePretty {
 			_, err := fmt.Fprintf(out, "removed=%s\n", resolvedID)
 			return err
 		}
@@ -521,7 +527,7 @@ func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) err
 	if err != nil {
 		return err
 	}
-	if *pretty {
+	if usePretty {
 		_, err = fmt.Fprintf(out, "removed=%s\n", resolvedID)
 		return err
 	}
@@ -563,9 +569,11 @@ func resolvePluginMutationTarget(cfg *clientConfig, id, formatRaw, action string
 func cmdPluginInvoke(cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("plugin invoke", flag.ContinueOnError)
 	raw := fs.String("arguments", "{}", "JSON arguments")
-	fs.Parse(args)
-	if fs.NArg() < 3 {
-		return fmt.Errorf("usage: crabbro plugin invoke <plugin> <instance> <tool> --arguments <json>")
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() != 3 {
+		return usageErrorf("usage.missing_argument", "usage: crabbro plugin invoke <plugin> <instance> <tool> --arguments <json>")
 	}
 	var arguments map[string]any
 	if err := json.Unmarshal([]byte(*raw), &arguments); err != nil {
@@ -578,20 +586,23 @@ func cmdPluginInvoke(cfg *clientConfig, args []string) error {
 
 func cmdPluginInstance(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro plugin instance <add|list|remove>")
+		return usageErrorf("usage.missing_argument", "usage: crabbro plugin instance <add|list|enable|disable|remove>")
 	}
 	switch args[0] {
 	case "list":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: crabbro plugin instance list <plugin>")
+		pos, err := parsePositionals("plugin instance list", "crabbro plugin instance list <plugin>", args[1:], 1)
+		if err != nil {
+			return err
 		}
-		return printAPI(cfg, http.MethodGet, "/v1/plugins/"+args[1]+"/instances", nil)
+		return printAPI(cfg, http.MethodGet, "/v1/plugins/"+pos[0]+"/instances", nil)
 	case "add":
 		fs := flag.NewFlagSet("plugin instance add", flag.ContinueOnError)
 		configPath := fs.String("config", "", "JSON config file")
-		fs.Parse(args[1:])
-		if fs.NArg() < 2 {
-			return fmt.Errorf("usage: crabbro plugin instance add <plugin> <instance> [--config file]")
+		if err := parseFlags(fs, reorderFlags(fs, args[1:])); err != nil {
+			return err
+		}
+		if fs.NArg() != 2 {
+			return usageErrorf("usage.missing_argument", "usage: crabbro plugin instance add <plugin> <instance> [--config file]")
 		}
 		cfgObj := map[string]any{}
 		if *configPath != "" {
@@ -606,16 +617,18 @@ func cmdPluginInstance(cfg *clientConfig, args []string) error {
 		body, _ := json.Marshal(map[string]any{"name": fs.Arg(1), "config": cfgObj})
 		return printAPI(cfg, http.MethodPost, "/v1/plugins/"+fs.Arg(0)+"/instances", bytes.NewReader(body))
 	case "enable", "disable":
-		if len(args) < 3 {
-			return fmt.Errorf("usage: crabbro plugin instance %s <plugin> <instance>", args[0])
+		pos, err := parsePositionals("plugin instance "+args[0], "crabbro plugin instance "+args[0]+" <plugin> <instance>", args[1:], 2)
+		if err != nil {
+			return err
 		}
-		return printAPI(cfg, http.MethodPost, "/v1/plugins/"+args[1]+"/instances/"+args[2]+"/"+args[0], nil)
+		return printAPI(cfg, http.MethodPost, "/v1/plugins/"+pos[0]+"/instances/"+pos[1]+"/"+args[0], nil)
 	case "remove":
-		if len(args) < 3 {
-			return fmt.Errorf("usage: crabbro plugin instance remove <plugin> <instance>")
+		pos, err := parsePositionals("plugin instance remove", "crabbro plugin instance remove <plugin> <instance>", args[1:], 2)
+		if err != nil {
+			return err
 		}
-		return printAPI(cfg, http.MethodDelete, "/v1/plugins/"+args[1]+"/instances/"+args[2], nil)
+		return printAPI(cfg, http.MethodDelete, "/v1/plugins/"+pos[0]+"/instances/"+pos[1], nil)
 	default:
-		return fmt.Errorf("unknown instance command: %s", args[0])
+		return unknownCommandError("instance", args[0], []string{"add", "list", "enable", "disable", "remove"})
 	}
 }

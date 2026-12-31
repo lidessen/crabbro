@@ -54,7 +54,7 @@ func TestDaemonHelper(t *testing.T) {
 }
 
 func TestDaemonDetachAndStop(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "crabbro-test-")
+	dir, err := os.MkdirTemp("", "crabbro-test-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestDaemonDetachAndStop(t *testing.T) {
 }
 
 func TestDaemonStopRejectsMismatchedPID(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "crabbro-test-")
+	dir, err := os.MkdirTemp("", "crabbro-test-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestDaemonStartSnapshotHelper(t *testing.T) {
 func TestDaemonStartSnapshot(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
-			dir, err := os.MkdirTemp("/tmp", "cb-*")
+			dir, err := os.MkdirTemp("", "cb-*")
 			if err != nil {
 				t.Fatal(err)
 			}

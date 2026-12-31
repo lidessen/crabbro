@@ -76,7 +76,7 @@ func renderServicePlist(label, bin, stdout, stderr string) ([]byte, error) {
 
 func serviceOutput(o serviceOptions, result map[string]interface{}) error {
 	// CLI output defaults to JSON; --json is accepted for explicit scripting.
-	return json.NewEncoder(os.Stdout).Encode(result)
+	return json.NewEncoder(cmdStdout()).Encode(result)
 }
 
 func launchctl(args ...string) error {
@@ -107,11 +107,11 @@ func cmdDaemonInstallService(args []string) error {
 	bin := fs.String("bin", "", "Path to crabbrod")
 	dry := fs.Bool("dry-run", false, "Render without writing or loading")
 	noLoad := fs.Bool("no-load", false, "Do not load the service")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+		return usageErrorf("usage.invalid_arguments", "unexpected arguments: %v", fs.Args())
 	}
 	home, err := o.resolve()
 	if err != nil {
@@ -175,11 +175,11 @@ func cmdDaemonUninstallService(args []string) error {
 	var o serviceOptions
 	serviceFlags(fs, &o)
 	noUnload := fs.Bool("no-unload", false, "Do not unload the service")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+		return usageErrorf("usage.invalid_arguments", "unexpected arguments: %v", fs.Args())
 	}
 	if _, err := o.resolve(); err != nil {
 		return err
@@ -208,11 +208,11 @@ func cmdDaemonServiceStatus(args []string) error {
 	fs := flag.NewFlagSet("daemon service-status", flag.ContinueOnError)
 	var o serviceOptions
 	serviceFlags(fs, &o)
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+		return usageErrorf("usage.invalid_arguments", "unexpected arguments: %v", fs.Args())
 	}
 	if _, err := o.resolve(); err != nil {
 		return err

@@ -48,7 +48,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 	_, reg := resolveCLIProviders(cfg)
 	if target == "" {
 		if fromStdin || !gatewayAuthIsTerminal(input) {
-			return errors.New(gatewayAuthLoginFullUsage)
+			return usageErrorf("usage.missing_argument", "%s", gatewayAuthLoginFullUsage)
 		}
 		target, err = selectGatewayAuthProviderFromRegistry(reg, method, input, out, prompt)
 		if err != nil {
@@ -56,7 +56,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 		}
 	}
 	if !gatewayPlanID.MatchString(target) || (planID != "" && !gatewayPlanID.MatchString(planID)) {
-		return errors.New("invalid gateway plan or provider ID")
+		return usageErrorf("usage.invalid_value", "invalid gateway plan or provider ID")
 	}
 	loginExisting := func(refs gatewaySIWCStatusEntry) error {
 		if err := login(gatewayAuthStore(), refs); err != nil {
@@ -109,7 +109,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 				return errors.New("existing plan uses oauth authentication")
 			}
 			if fromStdin {
-				return errors.New("--stdin requires api-key authentication")
+				return usageErrorf("usage.invalid_arguments", "--stdin requires api-key authentication")
 			}
 			if err := loginExisting(refs); err != nil {
 				return err
@@ -124,7 +124,7 @@ func gatewayAuthProvision(ctx context.Context, cfg *clientConfig, target, planID
 	}
 
 	if !gatewayPlanID.MatchString(planID) {
-		return errors.New("invalid gateway plan ID")
+		return usageErrorf("usage.invalid_value", "invalid gateway plan ID")
 	}
 	existing, _, err := readGatewayAuthPlanWithRegistry(planID, reg)
 	if err != nil {
@@ -414,7 +414,7 @@ func validateGatewayAuthMethod(method provider.AuthKind) error {
 	if method == provider.OAuthSIWC || method == provider.APIKey {
 		return nil
 	}
-	return fmt.Errorf("invalid --method %q; valid options are %s, %s", method, provider.OAuthSIWC, provider.APIKey)
+	return usageErrorf("usage.invalid_value", "invalid --method %q; valid options are %s, %s", method, provider.OAuthSIWC, provider.APIKey)
 }
 
 func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, fromStdin bool, input io.Reader, out io.Writer, prompt *tuiPrompt) (provider.AuthKind, error) {
@@ -424,12 +424,12 @@ func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, 
 			return "", err
 		}
 		if !slices.Contains(choices, method) {
-			return "", errors.New("no matching login method is supported by provider")
+			return "", usageErrorf("usage.invalid_value", "no matching login method is supported by provider")
 		}
 		choices = []provider.AuthKind{method}
 	}
 	if len(choices) == 0 {
-		return "", errors.New("no matching login method is supported by provider")
+		return "", usageErrorf("usage.invalid_value", "no matching login method is supported by provider")
 	}
 	if fromStdin {
 		for _, choice := range choices {
@@ -437,7 +437,7 @@ func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, 
 				return choice, nil
 			}
 		}
-		return "", errors.New("--stdin requires api-key authentication")
+		return "", usageErrorf("usage.invalid_arguments", "--stdin requires api-key authentication")
 	}
 	if len(choices) == 1 {
 		return choices[0], nil
@@ -451,7 +451,7 @@ func selectGatewayAuthMethod(p provider.ProviderSpec, method provider.AuthKind, 
 	}
 
 	if !gatewayAuthIsTerminal(input) {
-		return "", errors.New("choose an authentication method with --method: oauth, api-key")
+		return "", usageErrorf("usage.missing_argument", "choose an authentication method with --method: oauth, api-key")
 	}
 	if _, err := fmt.Fprint(out, "Select an authentication method:\n  1) OAuth (Sign in with ChatGPT)\n  2) API Key (api-key)\nChoice [1/2]: "); err != nil {
 		return "", err
@@ -502,7 +502,7 @@ func loginGatewayExisting(p *config.Plan, method provider.AuthKind, fromStdin bo
 	switch existingMethod {
 	case provider.OAuthSIWC:
 		if fromStdin {
-			return errors.New("--stdin requires api-key authentication")
+			return usageErrorf("usage.invalid_arguments", "--stdin requires api-key authentication")
 		}
 		return login(gatewaySIWCStatusEntry{PlanID: p.ID, SessionRef: p.SIWC.SessionRef, HostIDRef: p.SIWC.HostIDRef})
 	case provider.APIKey:

@@ -18,12 +18,15 @@ import (
 
 func cmdDaemon(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro daemon <start|stop|install-service|uninstall-service|service-status>")
+		return usageErrorf("usage.missing_argument", "usage: crabbro daemon <start|stop|install-service|uninstall-service|service-status>")
 	}
 	switch args[0] {
 	case "start":
 		return cmdDaemonStart(cfg, args[1:])
 	case "stop":
+		if err := parseNoArgs("daemon stop", "crabbro daemon stop", args[1:]); err != nil {
+			return err
+		}
 		return cmdDaemonStop(cfg)
 	case "install-service":
 		return cmdDaemonInstallService(args[1:])
@@ -32,16 +35,21 @@ func cmdDaemon(cfg *clientConfig, args []string) error {
 	case "service-status":
 		return cmdDaemonServiceStatus(args[1:])
 	default:
-		return fmt.Errorf("unknown daemon command: %s", args[0])
+		return unknownCommandError("daemon", args[0], []string{"start", "stop", "install-service", "uninstall-service", "service-status"})
 	}
 }
 
 func cmdDaemonStart(cfg *clientConfig, args []string) error {
-	if _, err := settings.Load(filepath.Dir(expandPath(cfg.UDS))); err != nil {
-		return err
+	if cfg == nil {
+		cfg = &clientConfig{UDS: expandPath(shared.DefaultUDSPath)}
 	}
+	// Validate argv before reading configuration: a usage error must win over
+	// a missing or malformed config file.
 	argv, err := daemonStartArgs(cfg, args)
 	if err != nil {
+		return err
+	}
+	if _, err := settings.Load(filepath.Dir(expandPath(cfg.UDS))); err != nil {
 		return err
 	}
 	if err := stopDaemon(cfg); err != nil {
@@ -100,7 +108,7 @@ func cmdDaemonStart(cfg *clientConfig, args []string) error {
 				if !status.GatewayEnabled {
 					status.GatewayAddr = ""
 				}
-				return json.NewEncoder(os.Stdout).Encode(struct {
+				return json.NewEncoder(cmdStdout()).Encode(struct {
 					PID            int    `json:"pid"`
 					ProxyAddr      string `json:"proxyAddr"`
 					UDS            string `json:"uds"`
@@ -133,8 +141,11 @@ func daemonStartArgs(cfg *clientConfig, args []string) ([]string, error) {
 	gatewayToken := fs.String("gateway-token", "", "Gateway bearer/API token (required for non-loopback listen)")
 	gatewayTrustedProxies := fs.String("gateway-trusted-proxies", "", "Comma-separated trusted proxy IPs/CIDRs for gateway client IP extraction")
 	gatewayNoAuthCIDRs := fs.String("gateway-no-auth-cidrs", "", "Comma-separated client IPs/CIDRs allowed tokenless gateway access")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return nil, err
+	}
+	if fs.NArg() != 0 {
+		return nil, usageErrorf("usage.invalid_arguments", "usage: crabbro daemon start [options]")
 	}
 	argv := []string{"--uds-path", cfg.UDS}
 	if cfg.TCPExplicit {
@@ -175,7 +186,7 @@ func stopDaemon(cfg *clientConfig) error {
 		return status.PID, err
 	})
 	if err == nil && pid != 0 {
-		fmt.Printf("{\"stopped\":true,\"pid\":%d}\n", pid)
+		fmt.Fprintf(cmdStdout(), "{\"stopped\":true,\"pid\":%d}\n", pid)
 	}
 	return err
 }

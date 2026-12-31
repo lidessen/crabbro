@@ -35,12 +35,12 @@ Declarative YAML documents (rules, scope, gateway plans/routes/policies):
   discard <id> [--gateway-plan|--gateway-route|--gateway-policies|--scope]`
 
 func cmdConfig(cfg *clientConfig, args []string) error {
-	return cmdConfigTo(cfg, args, os.Stdout)
+	return cmdConfigTo(cfg, args, cmdStdout())
 }
 
 func cmdConfigTo(cfg *clientConfig, args []string, out io.Writer) error {
 	if len(args) < 1 {
-		return fmt.Errorf("%s", configUsage)
+		return usageErrorf("usage.missing_argument", "usage: crabbro config <subcommand> [options]")
 	}
 	switch args[0] {
 	case "help", "--help", "-h":
@@ -55,56 +55,106 @@ func cmdConfigTo(cfg *clientConfig, args []string, out io.Writer) error {
 	case "unset":
 		return cmdConfigUnset(cfg, args[1:], out)
 	case "path":
-		fmt.Fprintln(out, settings.Path(configStateDir(cfg)))
+		if err := parseNoArgs("config path", "crabbro config path", args[1:]); err != nil {
+			return err
+		}
+		path := settings.Path(configStateDir(cfg))
+		if cfg.isJSON(false) {
+			return json.NewEncoder(out).Encode(map[string]string{"path": path})
+		}
+		fmt.Fprintln(out, path)
 		return nil
 	case "status":
-		kind := strings.TrimPrefix(configKind(args[1:]), "&")
-		path := "/v1/config/status"
-		if kind != "" {
-			path += "?" + kind
-		}
-		return printAPI(cfg, http.MethodGet, path, nil)
-	case "validate":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: crabbro config validate <id> [--gateway-plan|--gateway-route|--gateway-policies|--scope]")
-		}
-		return printAPI(cfg, http.MethodPost, "/v1/config/validate?id="+args[1]+configKind(args[2:]), nil)
-	case "commit":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: crabbro config commit <id> [--gateway-plan|--gateway-route|--gateway-policies|--scope]")
-		}
-		return printAPI(cfg, http.MethodPost, "/v1/config/commit?id="+args[1]+configKind(args[2:]), nil)
-	case "discard":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: crabbro config discard <id> [--gateway-plan|--gateway-route|--gateway-policies|--scope]")
-		}
-		return printAPI(cfg, http.MethodPost, "/v1/config/discard?id="+args[1]+configKind(args[2:]), nil)
-	case "draft":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: crabbro config draft <file> [--gateway-plan|--gateway-route|--gateway-policies|--scope]")
-		}
-		b, err := os.ReadFile(args[1])
+		kind, rest, err := parseConfigKindFlags(args[1:])
 		if err != nil {
 			return err
 		}
-		id := strings.TrimSuffix(strings.TrimSuffix(fileBase(args[1]), ".draft"), ".yaml")
-		kind := configKind(args[2:])
+		if len(rest) == 1 && (rest[0] == "allow" || rest[0] == "deny") && kind == "" {
+			kind = "&kind=scope"
+		}
+		if len(rest) != 0 && !(len(rest) == 1 && kind == "&kind=scope") {
+			return usageErrorf("usage.invalid_arguments", "usage: crabbro config status [--gateway|--gateway-plan|--gateway-route|--gateway-policies|--scope]")
+		}
+		path := "/v1/config/status"
+		if kind != "" {
+			path += "?" + strings.TrimPrefix(kind, "&")
+		}
+		return printAPI(cfg, http.MethodGet, path, nil)
+	case "validate", "commit", "discard":
+		kind, rest, err := parseConfigKindFlags(args[1:])
+		if err != nil {
+			return err
+		}
+		if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
+			return usageErrorf("usage.missing_argument", "usage: crabbro config %s <id> [--gateway-plan|--gateway-route|--gateway-policies|--scope]", args[0])
+		}
+		return printAPI(cfg, http.MethodPost, "/v1/config/"+args[0]+"?id="+rest[0]+kind, nil)
+	case "draft":
+		// Validate argv before touching the filesystem: stage-1 flag errors
+		// must win over missing files or unreadable paths.
+		kind, rest, err := parseConfigKindFlags(args[1:])
+		if err != nil {
+			return err
+		}
+		if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
+			return usageErrorf("usage.missing_argument", "usage: crabbro config draft <file> [--gateway-plan|--gateway-route|--gateway-policies|--scope]")
+		}
+		filePath := rest[0]
+		b, err := os.ReadFile(filePath)
+		if err != nil {
+			return err
+		}
+		id := strings.TrimSuffix(strings.TrimSuffix(fileBase(filePath), ".draft"), ".yaml")
 		if kind == "" {
 			switch {
-			case strings.Contains(args[1], "/gateway/plans/") || strings.Contains(args[1], "/plans/"):
+			case strings.Contains(filePath, "/gateway/plans/") || strings.Contains(filePath, "/plans/"):
 				kind = "&kind=gateway-plan"
-			case strings.Contains(args[1], "/gateway/routes/") || strings.Contains(args[1], "/routes/"):
+			case strings.Contains(filePath, "/gateway/routes/") || strings.Contains(filePath, "/routes/"):
 				kind = "&kind=gateway-route"
-			case id == "policies" && (strings.Contains(args[1], "/gateway/") || strings.HasSuffix(args[1], "policies.yaml")):
+			case id == "policies" && (strings.Contains(filePath, "/gateway/") || strings.HasSuffix(filePath, "policies.yaml")):
 				kind = "&kind=gateway-policies"
-			case strings.Contains(args[1], "/scope/"):
+			case strings.Contains(filePath, "/scope/"):
 				kind = "&kind=scope"
 			}
 		}
 		return printAPI(cfg, http.MethodPost, "/v1/config/draft?id="+id+kind, bytes.NewReader(b))
 	default:
-		return fmt.Errorf("unknown config command %q\n%s", args[0], configUsage)
+		return unknownCommandError("config", args[0], []string{"list", "get", "set", "unset", "path", "status", "draft", "validate", "commit", "discard"})
 	}
+}
+
+// parseConfigKindFlags validates declarative document kind flags and returns
+// the resulting API query fragment plus remaining positional arguments.
+func parseConfigKindFlags(args []string) (kind string, rest []string, err error) {
+	fs := flag.NewFlagSet("config", flag.ContinueOnError)
+	fs.Bool("gateway", false, "Select the gateway document kind")
+	fs.Bool("gateway-plan", false, "Select the gateway plan document kind")
+	fs.Bool("gateway-route", false, "Select the gateway route document kind")
+	fs.Bool("gateway-policies", false, "Select the gateway policies document kind")
+	fs.Bool("scope", false, "Select the scope document kind")
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return "", nil, err
+	}
+	selected := 0
+	fs.Visit(func(f *flag.Flag) {
+		selected++
+		switch f.Name {
+		case "gateway":
+			kind = "&kind=gateway"
+		case "gateway-plan":
+			kind = "&kind=gateway-plan"
+		case "gateway-route":
+			kind = "&kind=gateway-route"
+		case "gateway-policies":
+			kind = "&kind=gateway-policies"
+		case "scope":
+			kind = "&kind=scope"
+		}
+	})
+	if selected > 1 {
+		return "", nil, usageErrorf("usage.invalid_arguments", "specify at most one config kind flag")
+	}
+	return kind, fs.Args(), nil
 }
 
 func configKind(args []string) string {
@@ -265,17 +315,18 @@ func patchSettingsOnlineOrOffline(cfg *clientConfig, patch map[string]any) (shar
 func cmdConfigList(cfg *clientConfig, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("config list", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Emit raw JSON")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro config list [--json]")
 	}
+	emitJSON := cfg.isJSON(*asJSON)
 	resp, _, err := fetchSettingsOnlineOrOffline(cfg)
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if emitJSON {
 		return json.NewEncoder(out).Encode(resp)
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
@@ -294,9 +345,10 @@ func cmdConfigGet(cfg *clientConfig, args []string, out io.Writer) error {
 	leading, rest := splitPositionalID(args)
 	fs := flag.NewFlagSet("config get", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Emit raw JSON")
-	if err := fs.Parse(rest); err != nil {
+	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
+	emitJSON := cfg.isJSON(*asJSON)
 	key, err := resolvePositionalID(leading, fs, "crabbro config get <key> [--json]")
 	if err != nil {
 		return err
@@ -310,7 +362,7 @@ func cmdConfigGet(cfg *clientConfig, args []string, out io.Writer) error {
 	}
 	for _, e := range resp.Settings {
 		if e.Key == key {
-			if *asJSON {
+			if emitJSON {
 				return json.NewEncoder(out).Encode(e)
 			}
 			fmt.Fprintln(out, formatSettingValue(e.Value))
@@ -321,26 +373,16 @@ func cmdConfigGet(cfg *clientConfig, args []string, out io.Writer) error {
 }
 
 func cmdConfigSet(cfg *clientConfig, args []string, out io.Writer) error {
-	var pos []string
-	var flagArgs []string
-	for _, a := range args {
-		if strings.HasPrefix(a, "-") && len(pos) < 2 {
-			flagArgs = append(flagArgs, a)
-		} else if len(pos) < 2 {
-			pos = append(pos, a)
-		} else {
-			flagArgs = append(flagArgs, a)
-		}
-	}
 	fs := flag.NewFlagSet("config set", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Emit raw JSON")
-	if err := fs.Parse(flagArgs); err != nil {
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
 		return err
 	}
-	pos = append(pos, fs.Args()...)
+	pos := fs.Args()
 	if len(pos) != 2 {
-		return fmt.Errorf("usage: crabbro config set <key> <value> [--json]")
+		return usageErrorf("usage.missing_argument", "usage: crabbro config set <key> <value> [--json]")
 	}
+	emitJSON := cfg.isJSON(*asJSON)
 	key, rawVal := strings.TrimSpace(pos[0]), pos[1]
 	typedVal, err := settings.ParseCLIValue(key, rawVal)
 	if err != nil {
@@ -350,7 +392,7 @@ func cmdConfigSet(cfg *clientConfig, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if emitJSON {
 		return json.NewEncoder(out).Encode(resp)
 	}
 	var current any = typedVal
@@ -376,9 +418,10 @@ func cmdConfigUnset(cfg *clientConfig, args []string, out io.Writer) error {
 	leading, rest := splitPositionalID(args)
 	fs := flag.NewFlagSet("config unset", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Emit raw JSON")
-	if err := fs.Parse(rest); err != nil {
+	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
+	emitJSON := cfg.isJSON(*asJSON)
 	key, err := resolvePositionalID(leading, fs, "crabbro config unset <key> [--json]")
 	if err != nil {
 		return err
@@ -390,7 +433,7 @@ func cmdConfigUnset(cfg *clientConfig, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if emitJSON {
 		return json.NewEncoder(out).Encode(resp)
 	}
 	var current any

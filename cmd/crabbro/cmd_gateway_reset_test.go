@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -274,26 +272,14 @@ func TestGatewayQuotasResetGuardsCommand(t *testing.T) {
 }
 
 func TestGatewayQuotasHelp(t *testing.T) {
-	var out bytes.Buffer
-	old := os.Stderr
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stderr = writer
-	defer func() { os.Stderr = old }()
-	defer reader.Close()
-	err = cmdGateway(nil, []string{"quotas", "--help"})
-	writer.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := out.ReadFrom(reader); err != nil {
-		t.Fatal(err)
-	}
+	out := captureStdout(func() {
+		if err := cmdGateway(nil, []string{"quotas", "--help"}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	for _, want := range []string{"quotas reset-history", "--before <id>", "quotas reset-guards [list | clear <id>]"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("quota help missing %q:\n%s", want, out.String())
+		if !strings.Contains(out, want) {
+			t.Errorf("quota help missing %q:\n%s", want, out)
 		}
 	}
 }

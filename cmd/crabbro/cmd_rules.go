@@ -23,7 +23,7 @@ import (
 
 func cmdRules(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro rules <command> [options]\n\nCommands: list, diagnose, create, get, enable, disable, delete, test, fixture")
+		return usageErrorf("usage.missing_argument", "usage: crabbro rules <command> [options]\n\nCommands: list, diagnose, create, get, enable, disable, delete, test, fixture")
 	}
 
 	sub := args[0]
@@ -51,8 +51,12 @@ func cmdRules(cfg *clientConfig, args []string) error {
 	case "from":
 		return cmdRulesFrom(cfg, subArgs)
 	case "draft":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
+		ctx := commandContext()
+		if currentRun() == nil {
+			var stop func()
+			ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+		}
 		return cmdRulesDraft(ctx, cfg, subArgs)
 	case "validate":
 		return cmdRulesValidate(subArgs)
@@ -61,32 +65,33 @@ func cmdRules(cfg *clientConfig, args []string) error {
 	case "preview":
 		return cmdRulesPreview(cfg, subArgs)
 	default:
-		return fmt.Errorf("unknown rules command: %s", sub)
+		return unknownCommandError("rules", sub, []string{"list", "diagnose", "create", "get", "enable", "disable", "delete", "test", "fixture", "from", "draft", "validate", "migrate", "preview"})
 	}
 }
 
 func cmdRulesDiagnose(cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("rules diagnose", flag.ContinueOnError)
 	jsonOutput := fs.Bool("json", false, "JSON output")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("usage: crabbro rules diagnose [--json]")
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro rules diagnose [--json]")
 	}
+	emitJSON := cfg.isJSON(*jsonOutput)
 	raw, err := gatewayFetch(cfg, http.MethodGet, "/v1/rules/diagnose", nil)
 	if err != nil {
 		return err
 	}
-	if *jsonOutput {
-		fmt.Println(string(raw))
+	if emitJSON {
+		fmt.Fprintln(cmdStdout(), string(raw))
 		return nil
 	}
 	var result rulesDiagnoseResponse
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return fmt.Errorf("decode response: %w", err)
 	}
-	printRulesDiagnose(os.Stdout, result)
+	printRulesDiagnose(cmdStdout(), result)
 	return nil
 }
 
@@ -130,12 +135,15 @@ func boundedText(s string) string {
 
 // cmdRulesList handles `crabbro rules list [--json|--pretty]`
 func cmdRulesList(cfg *clientConfig, args []string) error {
-	pretty := false
-	for _, a := range args {
-		if a == "--pretty" {
-			pretty = true
-		}
+	fs := flag.NewFlagSet("rules list", flag.ContinueOnError)
+	pretty := fs.Bool("pretty", false, "Human-readable output")
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro rules list [--pretty]")
+	}
+	usePretty := cfg.isPretty(*pretty)
 
 	resp, err := doRequest(cfg, http.MethodGet, "/v1/rules", nil)
 	if err != nil {
@@ -147,26 +155,26 @@ func cmdRulesList(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
 
-	if pretty {
+	if usePretty {
 		var data shared.ListRulesResponse
 		if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
 			return fmt.Errorf("decode response: %w", err)
 		}
 		printPrettyRules(data.Rules)
 	} else {
-		io.Copy(os.Stdout, resp.Body)
-		fmt.Println()
+		io.Copy(cmdStdout(), resp.Body)
+		fmt.Fprintln(cmdStdout())
 	}
 	return nil
 }
 
 func printPrettyRules(rules []*shared.Rule) {
 	if len(rules) == 0 {
-		fmt.Println("No rules configured.")
+		fmt.Fprintln(cmdStdout(), "No rules configured.")
 		return
 	}
-	fmt.Printf("%-30s %-20s %-10s %-8s %s\n", "ID", "Name", "Priority", "Enabled", "Updated")
-	fmt.Println(strings.Repeat("-", 90))
+	fmt.Fprintf(cmdStdout(), "%-30s %-20s %-10s %-8s %s\n", "ID", "Name", "Priority", "Enabled", "Updated")
+	fmt.Fprintln(cmdStdout(), strings.Repeat("-", 90))
 	for _, r := range rules {
 		enabled := "yes"
 		if !r.Enabled {
@@ -176,43 +184,31 @@ func printPrettyRules(rules []*shared.Rule) {
 		if name == "" {
 			name = "-"
 		}
-		fmt.Printf("%-30s %-20s %-10d %-8s %s\n", string(r.ID), name, r.Priority, enabled, r.UpdatedAt.Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(cmdStdout(), "%-30s %-20s %-10d %-8s %s\n", string(r.ID), name, r.Priority, enabled, r.UpdatedAt.Format("2006-01-02 15:04:05"))
 	}
 }
 
 // cmdRulesCreate handles `crabbro rules create <file> [--name <name>] [--priority <n>]`
 func cmdRulesCreate(cfg *clientConfig, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro rules create <script-file> [--name <name>] [--priority <n>]")
+	fs := flag.NewFlagSet("rules create", flag.ContinueOnError)
+	name := fs.String("name", "", "Rule name")
+	priority := fs.Int("priority", 0, "Rule priority")
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return usageErrorf("usage.missing_argument", "usage: crabbro rules create <script-file> [--name <name>] [--priority <n>]")
 	}
 
-	filePath := args[0]
-	name := ""
-	priority := 0
-
-	for i := 1; i < len(args); i++ {
-		switch args[i] {
-		case "--name":
-			if i+1 < len(args) {
-				i++
-				name = args[i]
-			}
-		case "--priority":
-			if i+1 < len(args) {
-				i++
-				fmt.Sscanf(args[i], "%d", &priority)
-			}
-		}
-	}
-
+	filePath := fs.Arg(0)
 	script, err := readRuleFile(filePath)
 	if err != nil {
 		return err
 	}
 
 	body := shared.CreateRuleRequest{
-		Name:     name,
-		Priority: priority,
+		Name:     *name,
+		Priority: *priority,
 		Script:   string(script),
 	}
 
@@ -227,24 +223,23 @@ func cmdRulesCreate(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
 
-	io.Copy(os.Stdout, resp.Body)
-	fmt.Println()
+	io.Copy(cmdStdout(), resp.Body)
+	fmt.Fprintln(cmdStdout())
 	return nil
 }
 
 // cmdRulesGet handles `crabbro rules get <id> [--json|--pretty]`
 func cmdRulesGet(cfg *clientConfig, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro rules get <id> [--pretty]")
+	fs := flag.NewFlagSet("rules get", flag.ContinueOnError)
+	pretty := fs.Bool("pretty", false, "Human-readable output")
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return err
 	}
-
-	id := args[0]
-	pretty := false
-	for _, a := range args[1:] {
-		if a == "--pretty" {
-			pretty = true
-		}
+	if fs.NArg() != 1 {
+		return usageErrorf("usage.missing_argument", "usage: crabbro rules get <id> [--pretty]")
 	}
+	id := fs.Arg(0)
+	usePretty := cfg.isPretty(*pretty)
 
 	resp, err := doRequest(cfg, http.MethodGet, "/v1/rules/"+id, nil)
 	if err != nil {
@@ -256,15 +251,15 @@ func cmdRulesGet(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
 
-	if pretty {
+	if usePretty {
 		var data shared.GetRuleResponse
 		if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
 			return fmt.Errorf("decode response: %w", err)
 		}
 		printPrettyRule(&data.Rule)
 	} else {
-		io.Copy(os.Stdout, resp.Body)
-		fmt.Println()
+		io.Copy(cmdStdout(), resp.Body)
+		fmt.Fprintln(cmdStdout())
 	}
 	return nil
 }
@@ -274,31 +269,31 @@ func printPrettyRule(r *shared.Rule) {
 	if !r.Enabled {
 		enabled = "no"
 	}
-	fmt.Printf("ID:        %s\n", string(r.ID))
-	fmt.Printf("Name:      %s\n", r.Name)
-	fmt.Printf("Priority:  %d\n", r.Priority)
-	fmt.Printf("Enabled:   %s\n", enabled)
-	fmt.Printf("Created:   %s\n", r.CreatedAt.Format("2006-01-02 15:04:05"))
-	fmt.Printf("Updated:   %s\n", r.UpdatedAt.Format("2006-01-02 15:04:05"))
-	fmt.Printf("Script:\n%s\n", r.Script)
+	fmt.Fprintf(cmdStdout(), "ID:        %s\n", string(r.ID))
+	fmt.Fprintf(cmdStdout(), "Name:      %s\n", r.Name)
+	fmt.Fprintf(cmdStdout(), "Priority:  %d\n", r.Priority)
+	fmt.Fprintf(cmdStdout(), "Enabled:   %s\n", enabled)
+	fmt.Fprintf(cmdStdout(), "Created:   %s\n", r.CreatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(cmdStdout(), "Updated:   %s\n", r.UpdatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(cmdStdout(), "Script:\n%s\n", r.Script)
 }
 
 // cmdRulesEnable handles `crabbro rules enable <id>`
 func cmdRulesEnable(cfg *clientConfig, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro rules enable <id>")
+	pos, err := parsePositionals("rules enable", "crabbro rules enable <id>", args, 1)
+	if err != nil {
+		return err
 	}
-
-	return toggleRule(cfg, args[0], true)
+	return toggleRule(cfg, pos[0], true)
 }
 
 // cmdRulesDisable handles `crabbro rules disable <id>`
 func cmdRulesDisable(cfg *clientConfig, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro rules disable <id>")
+	pos, err := parsePositionals("rules disable", "crabbro rules disable <id>", args, 1)
+	if err != nil {
+		return err
 	}
-
-	return toggleRule(cfg, args[0], false)
+	return toggleRule(cfg, pos[0], false)
 }
 
 func toggleRule(cfg *clientConfig, id string, enabled bool) error {
@@ -315,17 +310,22 @@ func toggleRule(cfg *clientConfig, id string, enabled bool) error {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
 
-	fmt.Printf("Rule %s %s\n", id, map[bool]string{true: "enabled", false: "disabled"}[enabled])
+	if cfg.isJSON(false) {
+		return json.NewEncoder(cmdStdout()).Encode(map[string]any{"id": id, "enabled": enabled})
+	}
+	fmt.Fprintf(cmdStdout(), "Rule %s %s\n", id, map[bool]string{true: "enabled", false: "disabled"}[enabled])
 	return nil
 }
 
 // cmdRulesDelete handles `crabbro rules delete <id>`
 func cmdRulesDelete(cfg *clientConfig, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro rules delete <id>")
+	pos, err := parsePositionals("rules delete", "crabbro rules delete <id>", args, 1)
+	if err != nil {
+		return err
 	}
+	id := pos[0]
 
-	resp, err := doRequest(cfg, http.MethodDelete, "/v1/rules/"+args[0], nil)
+	resp, err := doRequest(cfg, http.MethodDelete, "/v1/rules/"+id, nil)
 	if err != nil {
 		return err
 	}
@@ -335,34 +335,28 @@ func cmdRulesDelete(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
 
-	fmt.Printf("Rule %s deleted\n", args[0])
+	if cfg.isJSON(false) {
+		return json.NewEncoder(cmdStdout()).Encode(map[string]any{"id": id, "deleted": true})
+	}
+	fmt.Fprintf(cmdStdout(), "Rule %s deleted\n", id)
 	return nil
 }
 
 // cmdRulesTest handles `crabbro rules test <rule-file> --fixture <name> [--json|--pretty]`
 func cmdRulesTest(cfg *clientConfig, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro rules test <rule-file> --fixture <name> [--pretty]")
+	fs := flag.NewFlagSet("rules test", flag.ContinueOnError)
+	fixture := fs.String("fixture", "", "Fixture name (required)")
+	pretty := fs.Bool("pretty", false, "Human-readable output")
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return err
 	}
-
-	filePath := args[0]
-	fixtureName := ""
-	pretty := false
-
-	for i := 1; i < len(args); i++ {
-		switch args[i] {
-		case "--fixture":
-			if i+1 < len(args) {
-				i++
-				fixtureName = args[i]
-			}
-		case "--pretty":
-			pretty = true
-		}
+	if fs.NArg() != 1 {
+		return usageErrorf("usage.missing_argument", "usage: crabbro rules test <rule-file> --fixture <name> [--pretty]")
 	}
-
-	if fixtureName == "" {
-		return fmt.Errorf("--fixture <name> is required")
+	filePath := fs.Arg(0)
+	usePretty := cfg.isPretty(*pretty)
+	if *fixture == "" {
+		return usageErrorf("usage.missing_argument", "--fixture <name> is required")
 	}
 
 	script, err := readRuleFile(filePath)
@@ -372,7 +366,7 @@ func cmdRulesTest(cfg *clientConfig, args []string) error {
 
 	body := shared.TestRuleRequest{
 		RuleScript: string(script),
-		Fixture:    fixtureName,
+		Fixture:    *fixture,
 	}
 
 	jsonBody, _ := json.Marshal(body)
@@ -386,34 +380,34 @@ func cmdRulesTest(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
 
-	if pretty {
+	if usePretty {
 		var data shared.TestRuleResponse
 		if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
 			return fmt.Errorf("decode response: %w", err)
 		}
 		printPrettyTestResult(data)
 	} else {
-		io.Copy(os.Stdout, resp.Body)
-		fmt.Println()
+		io.Copy(cmdStdout(), resp.Body)
+		fmt.Fprintln(cmdStdout())
 	}
 	return nil
 }
 
 func printPrettyTestResult(r shared.TestRuleResponse) {
-	fmt.Printf("Matched:    %t\n", r.Matched)
-	fmt.Printf("Duration:   %d ms\n", r.DurationMs)
-	fmt.Printf("Valid:      %t\n", r.SchemaValid)
+	fmt.Fprintf(cmdStdout(), "Matched:    %t\n", r.Matched)
+	fmt.Fprintf(cmdStdout(), "Duration:   %d ms\n", r.DurationMs)
+	fmt.Fprintf(cmdStdout(), "Valid:      %t\n", r.SchemaValid)
 	if len(r.SchemaErrs) > 0 {
-		fmt.Printf("Schema err: %s\n", strings.Join(r.SchemaErrs, "; "))
+		fmt.Fprintf(cmdStdout(), "Schema err: %s\n", strings.Join(r.SchemaErrs, "; "))
 	}
 	if r.Error != "" {
-		fmt.Printf("Error:      %s\n", r.Error)
+		fmt.Fprintf(cmdStdout(), "Error:      %s\n", r.Error)
 	}
 	if len(r.Actions) > 0 {
-		fmt.Println("Actions:")
+		fmt.Fprintln(cmdStdout(), "Actions:")
 		for _, a := range r.Actions {
 			paramsJSON, _ := json.Marshal(a.Params)
-			fmt.Printf("  - %s %s\n", a.Type, string(paramsJSON))
+			fmt.Fprintf(cmdStdout(), "  - %s %s\n", a.Type, string(paramsJSON))
 		}
 	}
 }
@@ -424,7 +418,7 @@ func printPrettyTestResult(r shared.TestRuleResponse) {
 
 func cmdRulesFixture(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro rules fixture <command> [options]\n\nCommands: save, list, delete")
+		return usageErrorf("usage.missing_argument", "usage: crabbro rules fixture <command> [options]\n\nCommands: save, list, delete")
 	}
 
 	sub := args[0]
@@ -438,19 +432,20 @@ func cmdRulesFixture(cfg *clientConfig, args []string) error {
 	case "delete":
 		return cmdFixtureDelete(cfg, subArgs)
 	default:
-		return fmt.Errorf("unknown fixture command: %s", sub)
+		return unknownCommandError("fixture", sub, []string{"save", "list", "delete"})
 	}
 }
 
 // cmdFixtureSave handles `crabbro rules fixture save <request-id> <name>`
 func cmdFixtureSave(cfg *clientConfig, args []string) error {
-	if len(args) < 2 {
-		return fmt.Errorf("usage: crabbro rules fixture save <request-id> <name>")
+	pos, err := parsePositionals("rules fixture save", "crabbro rules fixture save <request-id> <name>", args, 2)
+	if err != nil {
+		return err
 	}
 
 	body := map[string]string{
-		"requestId": args[0],
-		"name":      args[1],
+		"requestId": pos[0],
+		"name":      pos[1],
 	}
 	jsonBody, _ := json.Marshal(body)
 
@@ -464,18 +459,24 @@ func cmdFixtureSave(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
 
-	fmt.Printf("Fixture %q saved\n", args[1])
+	if cfg.isJSON(false) {
+		return json.NewEncoder(cmdStdout()).Encode(map[string]any{"name": pos[1], "saved": true})
+	}
+	fmt.Fprintf(cmdStdout(), "Fixture %q saved\n", pos[1])
 	return nil
 }
 
 // cmdFixtureList handles `crabbro rules fixture list [--json|--pretty]`
 func cmdFixtureList(cfg *clientConfig, args []string) error {
-	pretty := false
-	for _, a := range args {
-		if a == "--pretty" {
-			pretty = true
-		}
+	fs := flag.NewFlagSet("rules fixture list", flag.ContinueOnError)
+	pretty := fs.Bool("pretty", false, "Human-readable output")
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro rules fixture list [--pretty]")
+	}
+	usePretty := cfg.isPretty(*pretty)
 
 	resp, err := doRequest(cfg, http.MethodGet, "/v1/fixtures", nil)
 	if err != nil {
@@ -487,34 +488,34 @@ func cmdFixtureList(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
 
-	if pretty {
+	if usePretty {
 		var fixtures []shared.FixtureSummary
 		if err := json.NewDecoder(resp.Body).Decode(&fixtures); err != nil {
 			return fmt.Errorf("decode response: %w", err)
 		}
 		if len(fixtures) == 0 {
-			fmt.Println("No fixtures saved.")
+			fmt.Fprintln(cmdStdout(), "No fixtures saved.")
 			return nil
 		}
-		fmt.Printf("%-30s %-8s %-30s %s\n", "Name", "Method", "Host", "Path")
-		fmt.Println(strings.Repeat("-", 80))
+		fmt.Fprintf(cmdStdout(), "%-30s %-8s %-30s %s\n", "Name", "Method", "Host", "Path")
+		fmt.Fprintln(cmdStdout(), strings.Repeat("-", 80))
 		for _, f := range fixtures {
-			fmt.Printf("%-30s %-8s %-30s %s\n", f.Name, f.Method, f.Host, f.Path)
+			fmt.Fprintf(cmdStdout(), "%-30s %-8s %-30s %s\n", f.Name, f.Method, f.Host, f.Path)
 		}
 	} else {
-		io.Copy(os.Stdout, resp.Body)
-		fmt.Println()
+		io.Copy(cmdStdout(), resp.Body)
+		fmt.Fprintln(cmdStdout())
 	}
 	return nil
 }
 
 // cmdFixtureDelete handles `crabbro rules fixture delete <name>`
 func cmdFixtureDelete(cfg *clientConfig, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro rules fixture delete <name>")
+	pos, err := parsePositionals("rules fixture delete", "crabbro rules fixture delete <name>", args, 1)
+	if err != nil {
+		return err
 	}
-
-	name := args[0]
+	name := pos[0]
 	resp, err := doRequest(cfg, http.MethodDelete, "/v1/fixtures/"+name, nil)
 	if err != nil {
 		return err
@@ -525,7 +526,10 @@ func cmdFixtureDelete(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
 
-	fmt.Printf("Fixture %q deleted\n", name)
+	if cfg.isJSON(false) {
+		return json.NewEncoder(cmdStdout()).Encode(map[string]any{"name": name, "deleted": true})
+	}
+	fmt.Fprintf(cmdStdout(), "Fixture %q deleted\n", name)
 	return nil
 }
 
@@ -534,9 +538,11 @@ func cmdRulesFrom(cfg *clientConfig, args []string) error {
 	action := fs.String("action", "mock", "mock, block, header, rewrite, or tag")
 	name := fs.String("name", "", "Rule name")
 	apply := fs.Bool("apply", true, "Create the rule on the daemon")
-	fs.Parse(args)
-	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: crabbro rules from <request-id> [--action mock] [--name n] [--apply=false]")
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return usageErrorf("usage.missing_argument", "usage: crabbro rules from <request-id> [--action mock] [--name n] [--apply=false]")
 	}
 	id := fs.Arg(0)
 	resp, err := doRequest(cfg, http.MethodGet, "/v1/requests/"+id+"?include=body", nil)
@@ -565,7 +571,7 @@ func cmdRulesFrom(cfg *clientConfig, args []string) error {
 		ruleName = "from-" + string(detail.Request.ID)
 	}
 	if !*apply {
-		fmt.Print(script)
+		fmt.Fprint(cmdStdout(), script)
 		return nil
 	}
 	payload, _ := json.Marshal(shared.CreateRuleRequest{Name: ruleName, Script: script})
@@ -576,10 +582,12 @@ func cmdRulesDraft(ctx context.Context, cfg *clientConfig, args []string) error 
 	fs := flag.NewFlagSet("rules draft", flag.ContinueOnError)
 	from := fs.String("from", "", "Captured request id to use as context")
 	apply := fs.Bool("apply", false, "Create the drafted rule")
-	fs.Parse(args)
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return err
+	}
 	desc := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if desc == "" {
-		return fmt.Errorf("usage: crabbro rules draft \"<description>\" [--from <id>] [--apply]")
+		return usageErrorf("usage.missing_argument", "usage: crabbro rules draft \"<description>\" [--from <id>] [--apply]")
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"description": desc,
@@ -593,20 +601,21 @@ func cmdRulesDraft(ctx context.Context, cfg *clientConfig, args []string) error 
 	if status >= 400 {
 		return fmt.Errorf("%s", strings.TrimSpace(string(raw)))
 	}
-	fmt.Println(strings.TrimSpace(string(raw)))
+	fmt.Fprintln(cmdStdout(), strings.TrimSpace(string(raw)))
 	return nil
 }
 
 func cmdRulesValidate(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro rules validate <file>")
+	pos, err := parsePositionals("rules validate", "crabbro rules validate <file>", args, 1)
+	if err != nil {
+		return err
 	}
-	b, err := os.ReadFile(args[0])
+	b, err := os.ReadFile(pos[0])
 	if err != nil {
 		return err
 	}
 	diags := rule.Validate(string(b), true, nil)
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(cmdStdout())
 	enc.SetIndent("", "  ")
 	return enc.Encode(map[string]any{"ok": len(diags) == 0, "diagnostics": diags})
 }
@@ -614,9 +623,11 @@ func cmdRulesValidate(args []string) error {
 func cmdRulesMigrate(args []string) error {
 	fs := flag.NewFlagSet("rules migrate", flag.ContinueOnError)
 	id := fs.String("id", "migrated", "Rule id for the wrapper")
-	fs.Parse(args)
-	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: crabbro rules migrate <file.js> [--id name]")
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return usageErrorf("usage.missing_argument", "usage: crabbro rules migrate <file.js> [--id name]")
 	}
 	b, err := os.ReadFile(fs.Arg(0))
 	if err != nil {
@@ -626,7 +637,7 @@ func cmdRulesMigrate(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Print(out)
+	fmt.Fprint(cmdStdout(), out)
 	return nil
 }
 
@@ -635,7 +646,12 @@ func cmdRulesPreview(cfg *clientConfig, args []string) error {
 	method := fs.String("method", "GET", "Request method")
 	host := fs.String("host", "", "Host")
 	path := fs.String("path", "/", "Path")
-	fs.Parse(args)
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro rules preview [--method GET] [--host H] [--path /]")
+	}
 	payload, _ := json.Marshal(map[string]any{"method": *method, "host": *host, "path": *path})
 	return printAPI(cfg, http.MethodPost, "/v1/rules/preview", bytes.NewReader(payload))
 }

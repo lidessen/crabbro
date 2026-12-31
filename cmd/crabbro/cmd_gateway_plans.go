@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -20,13 +19,13 @@ func cmdGatewayPlans(cfg *clientConfig, args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
 		case "show":
-			return gatewayPlanShow(cfg, args[1:], os.Stdout)
+			return gatewayPlanShow(cfg, args[1:], cmdStdout())
 		case "set":
-			return gatewayPlanSet(cfg, args[1:], os.Stdout)
+			return gatewayPlanSet(cfg, args[1:], cmdStdout())
 		}
 	}
 	return gatewayPlansJSON(cfg, args, func(raw []byte) {
-		printGatewayPlansPretty(os.Stdout, raw, time.Now())
+		printGatewayPlansPretty(cmdStdout(), raw, time.Now())
 	})
 }
 
@@ -173,12 +172,13 @@ func gatewayPlanShow(cfg *clientConfig, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("gateway plans show", flag.ContinueOnError)
 	fs.SetOutput(out)
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: crabbro gateway plans show <plan> [--pretty]")
+		return usageErrorf("usage.missing_argument", "usage: crabbro gateway plans show <plan> [--pretty]")
 	}
+	usePretty := cfg.isPretty(*pretty)
 	planID := fs.Arg(0)
 	raw, err := gatewayFetch(cfg, http.MethodGet, "/v1/gateway/plans", nil)
 	if err != nil {
@@ -192,7 +192,7 @@ func gatewayPlanShow(cfg *clientConfig, args []string, out io.Writer) error {
 		if p.ID != planID {
 			continue
 		}
-		if *pretty {
+		if usePretty {
 			printGatewayPlanPretty(out, p, time.Now())
 			return nil
 		}
@@ -216,21 +216,22 @@ func gatewayPlanSet(cfg *clientConfig, args []string, out io.Writer) error {
 	expiresAt := fs.String("expires-at", "", "Expiry timestamp in RFC3339 format (empty clears)")
 	clearBilling := fs.Bool("clear-billing", false, "Remove all structured billing metadata")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: crabbro gateway plans set <plan> [--description text] [--kind ...] [--cycle ...] [--allowance ...] [--expires-at rfc3339] [--clear-billing] [--pretty]")
+		return usageErrorf("usage.missing_argument", "usage: crabbro gateway plans set <plan> [--description text] [--kind ...] [--cycle ...] [--allowance ...] [--expires-at rfc3339] [--clear-billing] [--pretty]")
 	}
+	usePretty := cfg.isPretty(*pretty)
 	seen := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
 
 	billingChanged := seen["kind"] || seen["cycle"] || seen["allowance"] || seen["expires-at"]
 	if *clearBilling && billingChanged {
-		return fmt.Errorf("--clear-billing cannot be combined with --kind, --cycle, --allowance, or --expires-at")
+		return usageErrorf("usage.invalid_arguments", "--clear-billing cannot be combined with --kind, --cycle, --allowance, or --expires-at")
 	}
 	if !seen["description"] && !*clearBilling && !billingChanged {
-		return fmt.Errorf("specify at least one field to update (--description, --kind, --cycle, --allowance, --expires-at, or --clear-billing)")
+		return usageErrorf("usage.missing_argument", "specify at least one field to update (--description, --kind, --cycle, --allowance, --expires-at, or --clear-billing)")
 	}
 
 	planID := fs.Arg(0)
@@ -280,7 +281,7 @@ func gatewayPlanSet(cfg *clientConfig, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if !*pretty {
+	if !usePretty {
 		fmt.Fprintln(out, strings.TrimSpace(string(raw)))
 		return nil
 	}

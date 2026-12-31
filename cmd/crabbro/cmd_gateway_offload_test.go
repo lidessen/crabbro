@@ -51,7 +51,7 @@ type offloadFixture struct {
 
 func newOffloadServer(t *testing.T, f *offloadFixture) *clientConfig {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "cb-off-*")
+	dir, err := os.MkdirTemp("", "cb-off-*")
 	if err != nil {
 		t.Fatal(err)
 	}

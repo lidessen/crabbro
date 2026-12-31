@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/lidessen/crabbro/pkg/api"
@@ -48,16 +47,16 @@ Commands:
   opencode accounts [--pretty]`
 
 func cmdOpenCode(cfg *clientConfig, args []string) error {
-	return cmdOpenCodeToIO(cfg, args, os.Stdout, os.Stderr)
+	return cmdOpenCodeToIO(cfg, args, cmdStdout(), cmdStderr())
 }
 
 func cmdOpenCodeTo(cfg *clientConfig, args []string, out io.Writer) error {
-	return cmdOpenCodeToIO(cfg, args, out, os.Stderr)
+	return cmdOpenCodeToIO(cfg, args, out, cmdStderr())
 }
 
 func cmdOpenCodeToIO(cfg *clientConfig, args []string, out, errOut io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: crabbro opencode <install|list|inspect|enable|disable|uninstall|models|accounts>")
+		return usageErrorf("usage.missing_argument", "usage: crabbro opencode <install|list|inspect|enable|disable|uninstall|models|accounts>")
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -78,7 +77,7 @@ func cmdOpenCodeToIO(cfg *clientConfig, args []string, out, errOut io.Writer) er
 	case "accounts":
 		return openCodeAccounts(cfg, args[1:], out)
 	default:
-		return fmt.Errorf("unknown opencode command: %s", args[0])
+		return unknownCommandError("opencode", args[0], []string{"install", "list", "inspect", "enable", "disable", "uninstall", "models", "accounts"})
 	}
 }
 
@@ -93,7 +92,7 @@ func parseOpenCodeFlags(fs *flag.FlagSet, usage string, args []string, out io.Wr
 			_, printErr := fmt.Fprintln(out, usage)
 			return true, printErr
 		}
-		return false, errors.New(usage)
+		return false, flagUsageError(err)
 	}
 	return false, nil
 }
@@ -107,13 +106,14 @@ func openCodeInstall(cfg *clientConfig, args []string, out, errOut io.Writer) er
 	if helped, err := parseOpenCodeFlags(fs, usage, args, out); helped || err != nil {
 		return err
 	}
+	usePretty := cfg.isPretty(*pretty)
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		return errors.New(usage)
+		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
 	source := strings.TrimSpace(fs.Arg(0))
 	heading := fmt.Sprintf("Access disclosure before installing OpenCode compatible plugin %q:", source)
 	disclosureOut := errOut
-	if *pretty {
+	if usePretty {
 		disclosureOut = out
 	}
 	if err := writeOpenCodeAccessDisclosure(disclosureOut, heading); err != nil {
@@ -130,7 +130,7 @@ func openCodeInstall(cfg *clientConfig, args []string, out, errOut io.Writer) er
 	if err != nil {
 		return err
 	}
-	if *pretty {
+	if usePretty {
 		return writeOpenCodeProviderDetail(out, provider)
 	}
 	return encodeOpenCodeJSON(out, provider)
@@ -143,14 +143,15 @@ func openCodeList(cfg *clientConfig, args []string, out io.Writer) error {
 	if helped, err := parseOpenCodeFlags(fs, usage, args, out); helped || err != nil {
 		return err
 	}
+	usePretty := cfg.isPretty(*pretty)
 	if fs.NArg() != 0 {
-		return errors.New(usage)
+		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
 	providers, err := cfg.apiClient().ListOpenCodeProviders(context.Background())
 	if err != nil {
 		return err
 	}
-	if *pretty {
+	if usePretty {
 		if len(providers) == 0 {
 			_, err := fmt.Fprintln(out, "no OpenCode providers installed")
 			return err
@@ -175,14 +176,15 @@ func openCodeInspect(cfg *clientConfig, args []string, out io.Writer) error {
 	if helped, err := parseOpenCodeFlags(fs, usage, args, out); helped || err != nil {
 		return err
 	}
+	usePretty := cfg.isPretty(*pretty)
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		return errors.New(usage)
+		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
 	provider, err := cfg.apiClient().GetOpenCodeProvider(context.Background(), fs.Arg(0))
 	if err != nil {
 		return err
 	}
-	if *pretty {
+	if usePretty {
 		return writeOpenCodeProviderDetail(out, provider)
 	}
 	return encodeOpenCodeJSON(out, provider)
@@ -195,8 +197,9 @@ func openCodeSetEnabled(cfg *clientConfig, action string, args []string, out io.
 	if helped, err := parseOpenCodeFlags(fs, usage, args, out); helped || err != nil {
 		return err
 	}
+	usePretty := cfg.isPretty(*pretty)
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		return errors.New(usage)
+		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
 	id := fs.Arg(0)
 	enabled := action == "enable"
@@ -209,7 +212,7 @@ func openCodeSetEnabled(cfg *clientConfig, action string, args []string, out io.
 	if err != nil {
 		return err
 	}
-	if *pretty {
+	if usePretty {
 		_, err = fmt.Fprintf(out, "id=%s enabled=%t\n", id, enabled)
 		return err
 	}
@@ -223,14 +226,15 @@ func openCodeUninstall(cfg *clientConfig, args []string, out io.Writer) error {
 	if helped, err := parseOpenCodeFlags(fs, usage, args, out); helped || err != nil {
 		return err
 	}
+	usePretty := cfg.isPretty(*pretty)
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		return errors.New(usage)
+		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
 	id := fs.Arg(0)
 	if err := cfg.apiClient().UninstallOpenCodeProvider(context.Background(), id); err != nil {
 		return err
 	}
-	if *pretty {
+	if usePretty {
 		_, err := fmt.Fprintf(out, "removed=%s\n", id)
 		return err
 	}
@@ -246,8 +250,9 @@ func openCodeModels(cfg *clientConfig, args []string, out io.Writer) error {
 	if helped, err := parseOpenCodeFlags(fs, usage, args, out); helped || err != nil {
 		return err
 	}
+	usePretty := cfg.isPretty(*pretty)
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		return errors.New(usage)
+		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
 	resp, err := cfg.apiClient().GetOpenCodeModels(context.Background(), fs.Arg(0), *planID, *refresh)
 	if err != nil {
@@ -256,7 +261,7 @@ func openCodeModels(cfg *clientConfig, args []string, out io.Writer) error {
 	if resp.Models == nil {
 		resp.Models = []string{}
 	}
-	if *pretty {
+	if usePretty {
 		if _, err := fmt.Fprintf(out, "providerId=%s planId=%s models=%d\n", resp.ProviderID, resp.PlanID, len(resp.Models)); err != nil {
 			return err
 		}
@@ -277,8 +282,9 @@ func openCodeAccounts(cfg *clientConfig, args []string, out io.Writer) error {
 	if helped, err := parseOpenCodeFlags(fs, usage, args, out); helped || err != nil {
 		return err
 	}
+	usePretty := cfg.isPretty(*pretty)
 	if fs.NArg() != 0 {
-		return errors.New(usage)
+		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
 	accounts, err := cfg.apiClient().ListOpenCodeAccounts(context.Background())
 	if err != nil {
@@ -287,7 +293,7 @@ func openCodeAccounts(cfg *clientConfig, args []string, out io.Writer) error {
 	if accounts == nil {
 		accounts = []api.OpenCodeAccountStatusJSON{}
 	}
-	if *pretty {
+	if usePretty {
 		if len(accounts) == 0 {
 			_, err := fmt.Fprintln(out, "no OpenCode accounts signed in")
 			return err

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"os"
 
 	"github.com/lidessen/crabbro/internal/shared"
 )
@@ -14,7 +13,13 @@ import (
 func cmdStatus(cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro status [--pretty]")
+	}
+	usePretty := cfg.isPretty(*pretty)
 
 	resp, err := doRequest(cfg, "GET", "/v1/status", nil)
 	if err != nil {
@@ -27,16 +32,16 @@ func cmdStatus(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("failed to decode response: %w", err)
 	}
 
-	if *pretty {
-		fmt.Printf("Version:       %s\n", status.Version)
-		fmt.Printf("PID:           %d\n", status.PID)
-		fmt.Printf("Executable:    %s\n", status.Executable)
-		fmt.Printf("Uptime:        %s\n", formatDuration(status.UptimeSeconds))
-		fmt.Printf("Proxy Addr:    %s\n", status.ProxyAddr)
-		fmt.Printf("Requests:      %d\n", status.RequestCount)
-		fmt.Printf("Rules:         %d\n", status.RuleCount)
+	if usePretty {
+		fmt.Fprintf(cmdStdout(), "Version:       %s\n", status.Version)
+		fmt.Fprintf(cmdStdout(), "PID:           %d\n", status.PID)
+		fmt.Fprintf(cmdStdout(), "Executable:    %s\n", status.Executable)
+		fmt.Fprintf(cmdStdout(), "Uptime:        %s\n", formatDuration(status.UptimeSeconds))
+		fmt.Fprintf(cmdStdout(), "Proxy Addr:    %s\n", status.ProxyAddr)
+		fmt.Fprintf(cmdStdout(), "Requests:      %d\n", status.RequestCount)
+		fmt.Fprintf(cmdStdout(), "Rules:         %d\n", status.RuleCount)
 	} else {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(cmdStdout())
 		enc.SetIndent("", "  ")
 		enc.Encode(status)
 	}

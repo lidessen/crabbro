@@ -3,195 +3,562 @@
 // commands for querying status, listing requests, and subscribing to events.
 //
 // Output defaults to JSON for agent consumption. Use --pretty for human-friendly
-// output where available.
+// output where available, or --json to explicitly select machine output.
 package main
 
 import (
-	"context"
-	"flag"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
-	"os/signal"
-	"syscall"
+	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/lidessen/crabbro/internal/shared"
 )
 
 func main() {
-	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
-	}
+	os.Exit(Main(os.Args[1:], DefaultDeps()))
 }
 
-func run() error {
-	// Global flags (must appear before the subcommand).
-	udsPath := flag.String("uds-path", shared.DefaultUDSPath, "Unix domain socket path")
-	tcpAddr := flag.String("tcp-addr", shared.DefaultTCPAddr, "TCP address fallback")
-	apiToken := flag.String("api-token", "", "Control API bearer token (default: api.token next to the socket)")
-	flag.Usage = printUsage
-	flag.Parse()
+// Main is the dependency-injectable CLI entry point. It parses global flags,
+// dispatches the command, renders output/errors, and returns the process exit
+// code without terminating the process itself.
+func Main(args []string, deps Deps) int {
+	mainMu.Lock()
+	defer mainMu.Unlock()
 
-	if flag.NArg() < 1 {
-		printUsage()
-		return nil
-	}
+	prevStreams := activeStreams.Swap(&streamSet{in: deps.Stdin, out: deps.Stdout, err: deps.Stderr})
+	defer activeStreams.Store(prevStreams)
 
-	explicitUDS := false
-	explicitTCP := false
-	flag.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "uds-path":
-			explicitUDS = true
-		case "tcp-addr":
-			explicitTCP = true
-		}
-	})
-	cmd := flag.Arg(0)
+	restoreRun := installRunState(deps)
+	defer restoreRun()
+
+	opts, rest, scanErr := scanGlobals(args)
 	cfg := &clientConfig{
-		UDSExplicit: explicitUDS,
-		TCPExplicit: explicitTCP,
-		UDS:         expandPath(*udsPath),
-		TCP:         *tcpAddr,
-		Token:       *apiToken,
+		UDSExplicit:   opts.udsExplicit,
+		TCPExplicit:   opts.tcpExplicit,
+		UDS:           expandPath(opts.udsPath),
+		TCP:           opts.tcpAddr,
+		Token:         opts.apiToken,
+		JSON:          opts.json,
+		Pretty:        opts.pretty,
+		NoInteractive: opts.noInteractive,
+		Color:         opts.color,
+	}
+	if cfg.UDS == "" && !opts.udsExplicit {
+		cfg.UDS = expandPath(shared.DefaultUDSPath)
 	}
 
-	switch cmd {
-	case "status":
-		return cmdStatus(cfg, flag.Args()[1:])
-	case "doctor":
-		return cmdDoctor(cfg, flag.Args()[1:])
-	case "listen":
-		return cmdListen(cfg, flag.Args()[1:])
-	case "requests":
-		return cmdRequests(cfg, flag.Args()[1:])
-	case "rules":
-		return cmdRules(cfg, flag.Args()[1:])
-	case "mitm":
-		return cmdMITM(cfg, flag.Args()[1:])
-	case "daemon":
-		return cmdDaemon(cfg, flag.Args()[1:])
-	case "record":
-		return cmdRecord(cfg, flag.Args()[1:])
-	case "find":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return cmdFind(ctx, cfg, flag.Args()[1:])
-	case "verify":
-		return cmdVerify(cfg, flag.Args()[1:])
-	case "decision":
-		return cmdDecision(cfg, flag.Args()[1:])
-	case "history":
-		return cmdHistory(cfg, flag.Args()[1:])
-	case "plugin":
-		return cmdPlugin(cfg, flag.Args()[1:])
-	case "opencode":
-		return cmdOpenCode(cfg, flag.Args()[1:])
-	case "secrets":
-		return cmdSecrets(cfg, flag.Args()[1:])
-	case "gateway":
-		return cmdGateway(cfg, flag.Args()[1:])
-	case "sources":
-		return cmdSources(cfg, flag.Args()[1:])
-	case "scope":
-		return cmdScope(cfg, flag.Args()[1:])
-	case "config":
-		return cmdConfig(cfg, flag.Args()[1:])
-	case "help", "--help", "-h":
-		printUsage()
+	// Handle early-exit global flags before any command executes. Help wins
+	// over version; both are offline, side-effect-free, and read no config.
+	if scanErr == nil && opts.help {
+		return writeHelpResult(cfg, rest)
+	}
+	if scanErr == nil && opts.version {
+		_, _ = io.WriteString(cmdStdout(), versionText(cfg.JSON))
+		return exitOK
+	}
+
+	var err error
+	command := ""
+	if scanErr != nil {
+		err = scanErr
+	} else {
+		rest = stripLeadingTerminator(rest)
+		if len(rest) == 0 {
+			_, _ = io.WriteString(cmdStdout(), helpOutputFor(nil, cfg))
+			return exitOK
+		}
+		command = rest[0]
+		if command == "help" {
+			return writeHelpResult(cfg, append([]string{"help"}, rest[1:]...))
+		}
+		if command == "version" {
+			err = runVersionCommand(cfg, rest[1:])
+		} else {
+			err = dispatchCommand(cfg, command, rest[1:])
+		}
+	}
+
+	if sig := commandSignal(); sig != nil {
+		err = newSignalError(sig)
+	}
+	if err == nil || errors.Is(err, errHelpRequested) {
+		return exitOK
+	}
+
+	exitCode := exitCodeForError(err)
+	payload := describeError(err, exitCode, collectErrorSecrets(cfg))
+	var se *signalError
+	if errors.As(err, &se) {
+		if cfg.JSON {
+			if command == "listen" {
+				writeNDJSONError(cmdStdout(), payload)
+			} else {
+				writeErrorEnvelope(cmdStdout(), payload)
+			}
+		}
+		return exitCode
+	}
+	if cfg.JSON {
+		writeErrorEnvelope(cmdStdout(), payload)
+	} else {
+		fmt.Fprintf(cmdStderr(), "error: %s\n", payload.Message)
+		if payload.Hint != "" {
+			fmt.Fprintf(cmdStderr(), "hint: %s\n", payload.Hint)
+		}
+		if exitCode == exitUsage {
+			fmt.Fprintln(cmdStderr(), "Usage: crabbro <command> [options]")
+		}
+	}
+	return exitCode
+}
+
+func writeNDJSONError(w io.Writer, payload errorPayload) {
+	enc := json.NewEncoder(w)
+	_ = enc.Encode(struct {
+		Type  string       `json:"type"`
+		OK    bool         `json:"ok"`
+		Error errorPayload `json:"error"`
+	}{Type: "error", OK: false, Error: payload})
+}
+
+func runVersionCommand(cfg *clientConfig, args []string) error {
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			return flagUsageError(fmt.Errorf("flag provided but not defined: %s", a))
+		}
+	}
+	if len(args) != 0 {
+		return usageErrorf("usage.invalid_arguments", "version takes no arguments")
+	}
+	_, _ = io.WriteString(cmdStdout(), versionText(cfg.JSON))
+	return nil
+}
+
+// writeHelpResult renders root or command help for `help [path]` and
+// `<command> --help`. Unknown command tokens are usage errors (exit 2).
+func writeHelpResult(cfg *clientConfig, rest []string) int {
+	tokens := append([]string(nil), rest...)
+	if len(tokens) > 0 && tokens[0] == "help" {
+		tokens = tokens[1:]
+	}
+	// `help` itself accepts no unknown flags; global flags were pre-scanned.
+	var unknownFlag string
+	clean := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if strings.HasPrefix(tok, "-") {
+			if unknownFlag == "" {
+				unknownFlag = tok
+			}
+			continue
+		}
+		clean = append(clean, tok)
+	}
+	var err error
+	if unknownFlag != "" {
+		err = flagUsageError(fmt.Errorf("flag provided but not defined: %s", unknownFlag))
+	} else {
+		node, path, unknown := resolveHelpPath(clean)
+		if unknown != "" && len(path) == 0 {
+			err = unknownCommandError("", unknown, topLevelCommandNames())
+		} else if unknown != "" && restWasHelpCommand(rest) {
+			err = unknownCommandError(strings.Join(path, " "), unknown, helpChildNames(node))
+		} else if unknown != "" && len(path) == 0 && strings.HasPrefix(unknown, "-") {
+			err = flagUsageError(fmt.Errorf("flag provided but not defined: %s", unknown))
+		} else {
+			_, _ = io.WriteString(cmdStdout(), helpOutputFor(node, cfg))
+			return exitOK
+		}
+	}
+	exitCode := exitCodeForError(err)
+	payload := describeError(err, exitCode, collectErrorSecrets(cfg))
+	if cfg.JSON {
+		writeErrorEnvelope(cmdStdout(), payload)
+	} else {
+		fmt.Fprintf(cmdStderr(), "error: %s\n", payload.Message)
+		if payload.Hint != "" {
+			fmt.Fprintf(cmdStderr(), "hint: %s\n", payload.Hint)
+		}
+		if exitCode == exitUsage {
+			fmt.Fprintln(cmdStderr(), "Usage: crabbro <command> [options]")
+		}
+	}
+	return exitCode
+}
+
+// restWasHelpCommand reports whether the help request came from the "help"
+// subcommand (where unknown trailing tokens are errors) rather than the
+// --help/-h flag (where trailing positional arguments may be operands).
+func restWasHelpCommand(rest []string) bool {
+	return len(rest) > 0 && rest[0] == "help"
+}
+
+func helpOutputFor(node *helpNode, cfg *clientConfig) string {
+	if cfg != nil && cfg.JSON {
+		return helpJSON(node)
+	}
+	if node == nil || node == helpTree {
+		return rootHelpText()
+	}
+	var b strings.Builder
+	renderHelpNode(&b, node, helpPath(node))
+	return b.String()
+}
+
+func helpPath(target *helpNode) []string {
+	if target == nil || target == helpTree {
 		return nil
+	}
+	var walk func(n *helpNode, path []string) []string
+	walk = func(n *helpNode, path []string) []string {
+		for _, c := range n.sub {
+			p := append(append([]string(nil), path...), c.name)
+			if c == target {
+				return p
+			}
+			if found := walk(c, p); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+	return walk(helpTree, nil)
+}
+
+func helpJSON(node *helpNode) string {
+	if node == nil {
+		node = helpTree
+	}
+	type flagJSON struct {
+		Name string `json:"name"`
+	}
+	type cmdJSON struct {
+		Path    []string `json:"path"`
+		Summary string   `json:"summary"`
+		Usage   string   `json:"usage"`
+	}
+	doc := map[string]any{
+		"schema_version": 1,
+		"name":           "crabbro",
+		"version":        versionTextValue(),
+	}
+	if node == helpTree {
+		var cmds []cmdJSON
+		var flatten func(n *helpNode, prefix []string)
+		flatten = func(n *helpNode, prefix []string) {
+			for _, c := range n.sub {
+				path := append(append([]string(nil), prefix...), c.name)
+				cmds = append(cmds, cmdJSON{Path: path, Summary: c.summary, Usage: c.usage})
+				flatten(c, path)
+			}
+		}
+		flatten(helpTree, nil)
+		doc["commands"] = cmds
+		doc["global_flags"] = []string{"--uds-path", "--tcp-addr", "--api-token", "--json", "--pretty", "--color", "--no-interactive", "--help", "-h", "--version"}
+	} else {
+		path := helpPath(node)
+		var subs []cmdJSON
+		for _, c := range node.sub {
+			subs = append(subs, cmdJSON{Path: append(append([]string(nil), path...), c.name), Summary: c.summary, Usage: c.usage})
+		}
+		data := map[string]any{
+			"path":        path,
+			"summary":     node.summary,
+			"usage":       node.usage,
+			"subcommands": subs,
+		}
+		doc = data
+	}
+	b, err := json.MarshalIndent(map[string]any{"ok": true, "data": doc}, "", "  ")
+	if err != nil {
+		return "{}\n"
+	}
+	return string(b) + "\n"
+}
+
+func versionTextValue() string {
+	return strings.TrimSpace(strings.TrimPrefix(versionText(false), "crabbro "))
+}
+
+func dispatchCommand(cfg *clientConfig, command string, args []string) error {
+	switch command {
+	case "status":
+		return cmdStatus(cfg, args)
+	case "doctor":
+		return cmdDoctor(cfg, args)
+	case "listen":
+		return cmdListen(cfg, args)
+	case "requests":
+		return cmdRequests(cfg, args)
+	case "rules":
+		return cmdRules(cfg, args)
+	case "mitm":
+		return cmdMITM(cfg, args)
+	case "daemon":
+		return cmdDaemon(cfg, args)
+	case "record":
+		return cmdRecord(cfg, args)
+	case "find":
+		return cmdFind(commandContext(), cfg, args)
+	case "verify":
+		return cmdVerify(cfg, args)
+	case "decision":
+		return cmdDecision(cfg, args)
+	case "history":
+		return cmdHistory(cfg, args)
+	case "plugin":
+		return cmdPlugin(cfg, args)
+	case "opencode":
+		return cmdOpenCode(cfg, args)
+	case "secrets":
+		return cmdSecrets(cfg, args)
+	case "gateway":
+		return cmdGateway(cfg, args)
+	case "sources":
+		return cmdSources(cfg, args)
+	case "scope":
+		return cmdScope(cfg, args)
+	case "config":
+		return cmdConfig(cfg, args)
 	default:
-		return fmt.Errorf("unknown command: %s", cmd)
+		if strings.HasPrefix(command, "-") {
+			return flagUsageError(fmt.Errorf("flag provided but not defined: %s", command))
+		}
+		return unknownCommandError("", command, topLevelCommandNames())
 	}
 }
 
-func printUsage() {
-	fmt.Println(`Usage: crabbro <command> [options]
+func topLevelCommandNames() []string {
+	names := make([]string, 0, len(helpTree.sub))
+	for _, c := range helpTree.sub {
+		names = append(names, c.name)
+	}
+	sort.Strings(names)
+	return names
+}
 
-Commands:
-  status                    Show daemon status
-  doctor                    Check system setup and diagnose issues
-    --fix                     Attempt to fix detected issues
-    --pretty                  Human-readable output
-  listen                    Subscribe to live events (SSE stream)
-  daemon start              Start crabbrod in the background
-  daemon stop               Stop the background daemon
-  record start [--name]     Open a recording session
-  record stop               Stop the current recording session
-  record status             Show the current recording session
-  requests list             List captured requests
-    --method --host --path --status --query --tag --since --limit
-  requests search           Same filters as list
-  requests get <id>         Get a single request (prefix ok if unique)
-  requests show <id>        Alias of get
-  find "<query>"            Natural-language search via Jev or OpenAI
-  verify replay <id>        Replay a captured request through the proxy
-  decision status           Show whether a decision API is configured
-  history status            Show the SQLite history
-  history prune             Drop expired exchanges
-  sources list              List apps and pages the proxy has seen
-  scope status              Show the session view filter
-  scope pick|omit|off|on|reset|bypass
-  plugin list [--format all|native|opencode] [--pretty]
-                            List installed plugins (does not start a worker)
-  plugin install <source> [--format native|opencode] [--trust] [--enable=true] [--pretty]
-                            Install a native or OpenCode-compatible plugin
-  plugin inspect <id> [--format native|opencode] [--pretty]
-                            Inspect a plugin (starts worker for native plugins)
-  plugin enable|disable|uninstall <id> [--format native|opencode] [--pretty]
-                            Manage an installed plugin
-  plugin invoke <p> <i> <t> Call a tool
-  opencode <install|list|inspect|enable|disable|uninstall|models|accounts>
-                            Manage trusted OpenCode v1 providers
-  secrets list|set|delete   Manage mode-0600 credentials under ~/.crabbro/secrets/
-  gateway start [--addr <host:port>] [--restart] [--save] [--pretty]  Start the gateway
-  gateway stop [--pretty]   Stop the gateway
-  gateway lan <on|off|status>  Toggle persistent LAN exposure in config.yaml
-  gateway token <list|show|create|update|enable|disable|rotate|revoke>
-                            Manage scoped gateway access tokens (stored in usage.db)
-  gateway status|plans|routes    Inspect multi-protocol LLM & Decision gateway
-  gateway auth <login|status|logout>  Manage gateway account authentication
-  gateway usage|preview|reload  View quota usage, dry-run router, or reload config
-  gateway offload [status|setup-claude|enable|disable]  Manage offload readiness
-  gateway why <request-id>  Explain a recorded gateway route
-  gateway cooldown-clear <plan> Clear an active plan cooldown
-  config list|get|set|unset|path  Manage persistent daemon settings (~/.crabbro/config.yaml)
-  config status|draft|validate|commit|discard  Manage declarative YAML files and drafts
-  rules list                List rules
-  rules diagnose [--json]   Diagnose rule files
-  rules validate <file>     Check a YAML rule without loading it
-  rules migrate <file.js>   Wrap a legacy script as a run stage
-  rules preview             Match rules without applying them
-  rules create <file>       Create a rule from a JS file
-  rules from <id>           Scaffold a rule from a captured request
-  rules draft "<text>"      Ask the decision API to draft a rule
-  rules get <id>            Get a rule's details
-  rules enable <id>         Enable a rule
-  rules disable <id>        Disable a rule
-  rules delete <id>         Delete a rule
-  rules test <file>         Test a rule script against a fixture
-    --fixture <name>          Fixture name (required)
-    --pretty                  Human-readable output
-  rules fixture save ...    Save a captured request as a fixture
-  rules fixture list        List saved fixtures
-  rules fixture delete      Delete a fixture
-  mitm enable               Enable HTTPS MITM interception
-  mitm disable              Disable HTTPS MITM interception
-  mitm status               Show MITM status and domain patterns
-  mitm cert [--output <file>] Download the root CA certificate
-  mitm install-ca           Install the root CA into the system trust store
-  mitm uninstall-ca         Remove the root CA from the system trust store
-  mitm allow list           List allowed domain patterns
-  mitm allow add <pattern>  Add a domain to the allowlist
-  mitm allow remove <pattern> Remove a domain from the allowlist
-  mitm deny list            List denied domain patterns
-  mitm deny add <pattern>   Add a domain to the denylist
-  mitm deny remove <pattern> Remove a domain from the denylist
+func helpChildNames(n *helpNode) []string {
+	if n == nil {
+		return nil
+	}
+	names := make([]string, 0, len(n.sub))
+	for _, c := range n.sub {
+		names = append(names, c.name)
+	}
+	sort.Strings(names)
+	return names
+}
 
-Global options:
-  --uds-path    Unix domain socket path (default: ~/.crabbro/proxy.sock)
-  --tcp-addr    TCP address fallback (default: localhost:16379)
-  --api-token   Bearer token for the TCP control API
+func unknownCommandError(group, name string, candidates []string) *cliError {
+	if strings.HasPrefix(name, "-") {
+		flagName := name
+		if strings.HasPrefix(flagName, "--") {
+			flagName = flagName[1:]
+		}
+		return flagUsageError(fmt.Errorf("flag provided but not defined: %s", flagName))
+	}
+	subject := fmt.Sprintf("unknown command %q", name)
+	if group != "" {
+		subject = fmt.Sprintf("unknown %s command %q", group, name)
+	}
+	hint := "Run 'crabbro help' for available commands."
+	if suggestion := closestCommand(name, candidates); suggestion != "" {
+		hint = fmt.Sprintf("Did you mean %q? Run 'crabbro help' for available commands.", suggestion)
+	}
+	return &cliError{
+		Code:     "usage.unknown_command",
+		Message:  subject,
+		Hint:     hint,
+		Details:  map[string]any{"command": name},
+		ExitCode: exitUsage,
+	}
+}
 
-Use "crabbro help" for more information.`)
+func closestCommand(name string, candidates []string) string {
+	best, bestDist := "", 3
+	for _, c := range candidates {
+		d := editDistance(strings.ToLower(name), strings.ToLower(c))
+		if d < bestDist {
+			best, bestDist = c, d
+		}
+	}
+	if bestDist <= 2 {
+		return best
+	}
+	return ""
+}
+
+func editDistance(a, b string) int {
+	ar, br := []rune(a), []rune(b)
+	prev := make([]int, len(br)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ar); i++ {
+		cur := make([]int, len(br)+1)
+		cur[0] = i
+		for j := 1; j <= len(br); j++ {
+			cost := 1
+			if ar[i-1] == br[j-1] {
+				cost = 0
+			}
+			cur[j] = min(cur[j-1]+1, min(prev[j]+1, prev[j-1]+cost))
+		}
+		prev = cur
+	}
+	return prev[len(br)]
+}
+
+type globalOptions struct {
+	udsPath       string
+	tcpAddr       string
+	apiToken      string
+	udsExplicit   bool
+	tcpExplicit   bool
+	json          bool
+	pretty        bool
+	noInteractive bool
+	help          bool
+	version       bool
+	color         string
+}
+
+// scanGlobals pre-scans global flags anywhere before "--". Recognized global
+// flags are removed from the returned command arguments. Scanning never reads
+// environment or configuration state.
+func scanGlobals(args []string) (globalOptions, []string, *cliError) {
+	opts := globalOptions{
+		udsPath: shared.DefaultUDSPath,
+		tcpAddr: shared.DefaultTCPAddr,
+		color:   "auto",
+	}
+	rest := make([]string, 0, len(args))
+	var firstErr *cliError
+	setErr := func(err *cliError) {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	terminated := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if terminated {
+			rest = append(rest, arg)
+			continue
+		}
+		if arg == "--" {
+			terminated = true
+			rest = append(rest, arg)
+			continue
+		}
+		name, val, hasVal := splitFlagToken(arg)
+		if name == "" {
+			rest = append(rest, arg)
+			continue
+		}
+		takeValue := func(flagName string) (string, bool) {
+			if hasVal {
+				return val, true
+			}
+			if i+1 >= len(args) {
+				setErr(flagUsageError(fmt.Errorf("flag needs an argument: -%s", flagName)))
+				return "", false
+			}
+			i++
+			return args[i], true
+		}
+		takeBool := func(flagName string) bool {
+			if !hasVal {
+				return true
+			}
+			parsed, err := strconv.ParseBool(val)
+			if err != nil {
+				setErr(usageError("usage.invalid_value", fmt.Sprintf("invalid boolean value %q for -%s", val, flagName), "Run 'crabbro help' for usage."))
+				return false
+			}
+			return parsed
+		}
+		switch name {
+		case "uds-path":
+			if v, ok := takeValue(name); ok {
+				opts.udsPath = v
+				opts.udsExplicit = true
+			}
+		case "tcp-addr":
+			if v, ok := takeValue(name); ok {
+				opts.tcpAddr = v
+				opts.tcpExplicit = true
+			}
+		case "api-token":
+			if v, ok := takeValue(name); ok {
+				opts.apiToken = v
+			}
+		case "color":
+			v, ok := takeValue(name)
+			if !ok {
+				continue
+			}
+			switch v {
+			case "auto", "always", "never":
+				opts.color = v
+			default:
+				setErr(usageError("usage.invalid_value", fmt.Sprintf("invalid value %q for -color: expected auto, always, or never", v), "Pass --color auto|always|never."))
+			}
+		case "json":
+			if takeBool(name) {
+				opts.json = true
+			}
+		case "pretty":
+			if takeBool(name) {
+				opts.pretty = true
+			}
+		case "no-interactive":
+			if takeBool(name) {
+				opts.noInteractive = true
+			}
+		case "help", "h":
+			if takeBool(name) {
+				opts.help = true
+			}
+		case "version":
+			if takeBool(name) {
+				opts.version = true
+			}
+		default:
+			rest = append(rest, arg)
+		}
+	}
+	return opts, rest, firstErr
+}
+
+// splitFlagToken splits a flag token into its name and optional "=value".
+// It returns an empty name for non-flag tokens.
+func splitFlagToken(arg string) (name, value string, hasValue bool) {
+	if len(arg) < 2 || arg[0] != '-' || arg == "--" {
+		return "", "", false
+	}
+	s := arg[1:]
+	if strings.HasPrefix(s, "-") {
+		s = s[1:]
+	}
+	if s == "" || strings.HasPrefix(s, "-") {
+		return "", "", false
+	}
+	if i := strings.IndexByte(s, '='); i >= 0 {
+		return s[:i], s[i+1:], true
+	}
+	return s, "", false
+}
+
+// stripLeadingTerminator removes a leading "--" so `crabbro -- status` still
+// resolves status as the command while subsequent tokens remain operands.
+func stripLeadingTerminator(args []string) []string {
+	for len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	return args
 }

@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 
@@ -21,11 +20,11 @@ func gatewayClientEnv(cfg *clientConfig, args []string) error {
 	base := fs.String("base-url", "", "Gateway base URL")
 	token := fs.String("token", "", "Gateway token")
 	asJSON := fs.Bool("json", false, "JSON output")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 || (fs.Arg(0) != "claude" && fs.Arg(0) != "codex") {
-		return fmt.Errorf("usage: crabbro gateway client-env <claude|codex> [--model target] [--base-url url] [--token token] [--json]")
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro gateway client-env <claude|codex> [--model target] [--base-url url] [--token token] [--json]")
 	}
 	if *base == "" {
 		addr, err := discoverGatewayAddr(cfg)
@@ -36,7 +35,7 @@ func gatewayClientEnv(cfg *clientConfig, args []string) error {
 	}
 	u, err := url.Parse(*base)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("invalid gateway base URL")
+		return usageErrorf("usage.invalid_value", "invalid gateway base URL")
 	}
 	*base = strings.TrimRight(*base, "/")
 	placeholder := *token == ""
@@ -54,17 +53,17 @@ func gatewayClientEnv(cfg *clientConfig, args []string) error {
 	if *model != "" {
 		values[modelKey] = *model
 	}
-	if *asJSON {
-		return json.NewEncoder(os.Stdout).Encode(values)
+	if cfg.isJSON(*asJSON) {
+		return json.NewEncoder(cmdStdout()).Encode(values)
 	}
-	fmt.Printf("export %s=%s\n", baseKey, gatewayShellQuote(*base))
+	fmt.Fprintf(cmdStdout(), "export %s=%s\n", baseKey, gatewayShellQuote(*base))
 	if placeholder {
-		fmt.Printf("export %s=\"$CRABBRO_GATEWAY_TOKEN\"\n", tokenKey)
+		fmt.Fprintf(cmdStdout(), "export %s=\"$CRABBRO_GATEWAY_TOKEN\"\n", tokenKey)
 	} else {
-		fmt.Printf("export %s=%s\n", tokenKey, gatewayShellQuote(*token))
+		fmt.Fprintf(cmdStdout(), "export %s=%s\n", tokenKey, gatewayShellQuote(*token))
 	}
 	if *model != "" {
-		fmt.Printf("export %s=%s\n", modelKey, gatewayShellQuote(*model))
+		fmt.Fprintf(cmdStdout(), "export %s=%s\n", modelKey, gatewayShellQuote(*model))
 	}
 	return nil
 }

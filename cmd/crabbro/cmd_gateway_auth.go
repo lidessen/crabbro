@@ -39,14 +39,14 @@ const gatewayAuthSessionSaved = "Gateway authentication session saved."
 
 func gatewayAuth(cfg *clientConfig, args []string) error {
 	if len(args) == 0 {
-		return errors.New(gatewayAuthUsage)
+		return usageErrorf("usage.missing_argument", "%s", gatewayAuthUsage)
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
-		fmt.Println(gatewayAuthUsage + "\n  providers [--pretty]\n  " + gatewayAuthLoginUsage + "\n  status [--pretty]\n  logout <plan-id>")
+		fmt.Fprintln(cmdStdout(), gatewayAuthUsage+"\n  providers [--pretty]\n  "+gatewayAuthLoginUsage+"\n  status [--pretty]\n  logout <plan-id>")
 		return nil
 	case "providers":
-		return gatewayAuthProvidersFor(cfg, args[1:], os.Stdout)
+		return gatewayAuthProvidersFor(cfg, args[1:], cmdStdout())
 	case "status":
 		return gatewayAuthStatus(cfg, args[1:])
 	case "login":
@@ -57,25 +57,25 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		stdin := fs.Bool("stdin", false, "Read API key from standard input")
 		pretty := fs.Bool("pretty", false, "Human-readable output")
 		yes := fs.Bool("yes", false, "Confirm access disclosure without prompting")
-		fs.SetOutput(io.Discard)
 		// The public syntax permits flags on either side of the plan ID.
-		if err := fs.Parse(reorderFlags(fs, args[1:])); err != nil {
-			if errors.Is(err, flag.ErrHelp) {
-				fmt.Println(gatewayAuthLoginFullUsage)
+		if err := parseFlags(fs, reorderFlags(fs, args[1:])); err != nil {
+			if errors.Is(err, errHelpRequested) {
+				fmt.Fprintln(cmdStdout(), gatewayAuthLoginFullUsage)
 				return nil
 			}
-			return errors.New("invalid gateway auth login options")
+			return err
 		}
 		if fs.NArg() > 1 || (fs.NArg() == 1 && fs.Arg(0) == "") {
-			return errors.New(gatewayAuthLoginFullUsage)
+			return usageErrorf("usage.invalid_arguments", "%s", gatewayAuthLoginFullUsage)
 		}
+		usePretty := cfg.isPretty(*pretty)
 		var planSet, methodSet bool
 		fs.Visit(func(f *flag.Flag) {
 			planSet = planSet || f.Name == "plan"
 			methodSet = methodSet || f.Name == "method"
 		})
 		if planSet && *planID == "" {
-			return errors.New("invalid gateway plan ID")
+			return usageErrorf("usage.invalid_value", "invalid gateway plan ID")
 		}
 		authKind := provider.AuthKind(*method)
 		if authKind != "" || (fs.NArg() == 0 && methodSet) {
@@ -83,7 +83,7 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 				return err
 			}
 		}
-		interactive := !*stdin && tuiIsTerminal(os.Stdin) && tuiIsTerminal(os.Stdout)
+		interactive := !*stdin && !isNonInteractive(cfg) && tuiIsTerminal(cmdStdin()) && tuiIsTerminal(cmdStdout())
 		signals := []os.Signal{os.Interrupt}
 		if interactive {
 			signals = tuiPromptSignals()
@@ -93,26 +93,26 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		if target := fs.Arg(0); target != "" {
-			if handled, err := gatewayAuthOpenCodeLogin(ctx, cfg, target, *planID, authKind, *noBrowser, *pretty, os.Stdin, os.Stdout, *yes); handled {
+			if handled, err := gatewayAuthOpenCodeLogin(ctx, cfg, target, *planID, authKind, *noBrowser, usePretty, cmdStdin(), cmdStdout(), *yes); handled {
 				return err
 			}
 		}
-		return gatewayAuthProvision(ctx, cfg, fs.Arg(0), *planID, authKind, *stdin, os.Stdin, os.Stdout, func(store siwc.Store, refs gatewaySIWCStatusEntry) error {
-			return gatewayAuthLogin(ctx, siwc.Client{}, store, refs, os.Stdout, interactive, !*noBrowser, openGatewayAuthBrowser, net.Listen)
+		return gatewayAuthProvision(ctx, cfg, fs.Arg(0), *planID, authKind, *stdin, cmdStdin(), cmdStdout(), func(store siwc.Store, refs gatewaySIWCStatusEntry) error {
+			return gatewayAuthLogin(ctx, siwc.Client{}, store, refs, cmdStdout(), interactive, !*noBrowser, openGatewayAuthBrowser, net.Listen)
 		})
 	case "logout":
 		if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
-			fmt.Println("usage: crabbro gateway auth logout <plan-id>")
+			fmt.Fprintln(cmdStdout(), "usage: crabbro gateway auth logout <plan-id>")
 			return nil
 		}
 		if len(args) != 2 || args[1] == "" || args[1][0] == '-' {
-			return errors.New("usage: crabbro gateway auth logout <plan-id>")
+			return usageErrorf("usage.missing_argument", "usage: crabbro gateway auth logout <plan-id>")
 		}
 		if handled, err := gatewayAuthOpenCodeLogout(cfg, args[1]); handled {
 			if err != nil {
 				return err
 			}
-			fmt.Println("OpenCode authentication session removed.")
+			fmt.Fprintln(cmdStdout(), "OpenCode authentication session removed.")
 			return nil
 		}
 		refs, err := gatewayAuthPlan(cfg, args[1])
@@ -122,10 +122,10 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 		if err := gatewayAuthLogout(gatewayAuthStore(), refs); err != nil {
 			return err
 		}
-		fmt.Println("Gateway authentication session removed; host ID preserved.")
+		fmt.Fprintln(cmdStdout(), "Gateway authentication session removed; host ID preserved.")
 		return nil
 	default:
-		return errors.New(gatewayAuthUsage)
+		return unknownCommandError("gateway auth", args[0], []string{"providers", "login", "status", "logout"})
 	}
 }
 
@@ -135,14 +135,17 @@ func gatewayAuthProviders(args []string, out io.Writer) error {
 
 func gatewayAuthProvidersFor(cfg *clientConfig, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("gateway auth providers", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
-		_, err = fmt.Fprintln(out, "usage: crabbro gateway auth providers [--pretty]")
+	if err := parseFlags(fs, args); err != nil {
+		if errors.Is(err, errHelpRequested) {
+			_, printErr := fmt.Fprintln(out, "usage: crabbro gateway auth providers [--pretty]")
+			return printErr
+		}
 		return err
-	} else if err != nil || fs.NArg() != 0 {
-		return errors.New("usage: crabbro gateway auth providers [--pretty]")
+	} else if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro gateway auth providers [--pretty]")
 	}
+	usePretty := cfg.isPretty(*pretty)
 	providers, _ := resolveCLIProviders(cfg)
 	type entry struct {
 		ID               string   `json:"id"`
@@ -173,7 +176,7 @@ func gatewayAuthProvidersFor(cfg *clientConfig, args []string, out io.Writer) er
 		list = append(list, e)
 	}
 	enc := json.NewEncoder(out)
-	if *pretty {
+	if usePretty {
 		enc.SetIndent("", "  ")
 	}
 	return enc.Encode(list)
@@ -181,16 +184,19 @@ func gatewayAuthProvidersFor(cfg *clientConfig, args []string, out io.Writer) er
 
 func gatewayProvidersCmd(cfg *clientConfig, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("gateway providers", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
-		_, err = fmt.Fprintln(out, "usage: crabbro gateway providers [--pretty]")
+	if err := parseFlags(fs, args); err != nil {
+		if errors.Is(err, errHelpRequested) {
+			_, printErr := fmt.Fprintln(out, "usage: crabbro gateway providers [--pretty]")
+			return printErr
+		}
 		return err
-	} else if err != nil || fs.NArg() != 0 {
-		return errors.New("usage: crabbro gateway providers [--pretty]")
+	} else if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro gateway providers [--pretty]")
 	}
+	usePretty := cfg.isPretty(*pretty)
 	providers, _ := resolveCLIProviders(cfg)
-	if !*pretty {
+	if !usePretty {
 		return json.NewEncoder(out).Encode(shared.GatewayProviderListResponse{Providers: providers})
 	}
 	for _, p := range providers {
@@ -850,16 +856,13 @@ type gatewayOpenCodeStatusEntry struct {
 func gatewayAuthStatus(cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("gateway auth status", flag.ContinueOnError)
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	fs.SetOutput(io.Discard)
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("usage: crabbro gateway auth status [--pretty]")
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro gateway auth status [--pretty]")
 	}
+	usePretty := cfg.isPretty(*pretty)
 	resp, err := gatewayAuthRequest(cfg, http.MethodGet, "/v1/gateway/plans", nil)
 	if err != nil {
 		return fmt.Errorf("fetch gateway plans: %w", err)
@@ -872,7 +875,7 @@ func gatewayAuthStatus(cfg *clientConfig, args []string) error {
 	if err != nil {
 		return fmt.Errorf("list OpenCode accounts: %w", err)
 	}
-	return renderGatewayAuthStatus(os.Stdout, resp.Body, accounts, *pretty)
+	return renderGatewayAuthStatus(cmdStdout(), resp.Body, accounts, usePretty)
 }
 
 func fetchOpenCodeAccounts(cfg *clientConfig) ([]wireapi.OpenCodeAccountStatusJSON, error) {

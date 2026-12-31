@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/lidessen/crabbro/internal/shared"
@@ -103,12 +104,15 @@ func TestCmdDoctor_JSONOutput(t *testing.T) {
 }
 
 func TestCmdDoctor_FixFlag(t *testing.T) {
-	// With --fix but daemon unreachable, it prints issues and attempts fixes.
+	// With --fix and an unreachable daemon there is no auto-fix available;
+	// unresolved issues must be reported as an error rather than exit 0.
 	cfg := &clientConfig{TCP: "127.0.0.1:1"}
 	err := cmdDoctor(cfg, []string{"--fix"})
-	// Should not error on unreachable daemon.
-	if err != nil {
-		t.Fatalf("cmdDoctor --fix should not error on unreachable daemon: %v", err)
+	if err == nil {
+		t.Fatal("cmdDoctor --fix should fail when issues remain unresolved")
+	}
+	if !strings.Contains(err.Error(), "no auto-fix available") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 

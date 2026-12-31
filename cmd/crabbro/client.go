@@ -20,6 +20,30 @@ type clientConfig struct {
 	UDS         string
 	TCP         string
 	Token       string
+
+	// Global output/interaction mode resolved by Main's pre-scan.
+	JSON          bool
+	Pretty        bool
+	NoInteractive bool
+	Color         string
+}
+
+// isJSON reports whether machine output was explicitly requested either
+// globally or by the command's local --json flag.
+func (cfg *clientConfig) isJSON(local bool) bool {
+	return local || (cfg != nil && cfg.JSON)
+}
+
+// isPretty reports whether human-readable output was requested. Global --json
+// always wins over --pretty.
+func (cfg *clientConfig) isPretty(local bool) bool {
+	if cfg == nil {
+		return local
+	}
+	if cfg.JSON {
+		return false
+	}
+	return local || cfg.Pretty
 }
 
 func (cfg *clientConfig) apiToken() string {

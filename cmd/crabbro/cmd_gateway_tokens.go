@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -69,7 +68,7 @@ Scope & limit options (create / update):
   --json                            Emit raw JSON response`
 
 func gatewayTokensCmd(cfg *clientConfig, args []string) error {
-	return gatewayTokensCmdTo(cfg, args, os.Stdout)
+	return gatewayTokensCmdTo(cfg, args, cmdStdout())
 }
 
 func gatewayTokensCmdTo(cfg *clientConfig, args []string, out io.Writer) error {
@@ -97,7 +96,7 @@ func gatewayTokensCmdTo(cfg *clientConfig, args []string, out io.Writer) error {
 	case "revoke", "delete", "rm":
 		return gatewayTokenRevoke(cfg, args[1:], out)
 	default:
-		return fmt.Errorf("unknown gateway token subcommand %q\n%s", args[0], gatewayTokenUsage)
+		return unknownCommandError("gateway token", args[0], []string{"list", "show", "create", "update", "enable", "disable", "rotate", "revoke"})
 	}
 }
 
@@ -114,33 +113,33 @@ func resolvePositionalID(leading string, fs *flag.FlagSet, usage string) (string
 	switch fs.NArg() {
 	case 0:
 		if id == "" {
-			return "", fmt.Errorf("usage: %s", usage)
+			return "", usageErrorf("usage.missing_argument", "usage: %s", usage)
 		}
 		return id, nil
 	case 1:
 		if id != "" {
-			return "", fmt.Errorf("unexpected extra argument %q\nusage: %s", fs.Arg(0), usage)
+			return "", usageErrorf("usage.invalid_arguments", "unexpected extra argument %q\nusage: %s", fs.Arg(0), usage)
 		}
 		return strings.TrimSpace(fs.Arg(0)), nil
 	default:
-		return "", fmt.Errorf("unexpected arguments: %s\nusage: %s", strings.Join(fs.Args(), " "), usage)
+		return "", usageErrorf("usage.invalid_arguments", "unexpected arguments: %s\nusage: %s", strings.Join(fs.Args(), " "), usage)
 	}
 }
 
 func gatewayTokenList(cfg *clientConfig, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("gateway token list", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Emit raw JSON")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+		return usageErrorf("usage.invalid_arguments", "unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
 	raw, err := gatewayFetch(cfg, http.MethodGet, "/v1/gateway/tokens", nil)
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if cfg.isJSON(*asJSON) {
 		fmt.Fprintln(out, string(raw))
 		return nil
 	}
@@ -174,7 +173,7 @@ func gatewayTokenShow(cfg *clientConfig, args []string, out io.Writer) error {
 	leading, rest := splitPositionalID(args)
 	fs := flag.NewFlagSet("gateway token show", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Emit raw JSON")
-	if err := fs.Parse(rest); err != nil {
+	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
 	id, err := resolvePositionalID(leading, fs, "crabbro gateway token show <id> [--json]")
@@ -185,7 +184,7 @@ func gatewayTokenShow(cfg *clientConfig, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if cfg.isJSON(*asJSON) {
 		fmt.Fprintln(out, string(raw))
 		return nil
 	}
@@ -213,7 +212,7 @@ func gatewayTokenCreate(cfg *clientConfig, args []string, out io.Writer) error {
 	expiresIn := fs.String("expires-in", "", "Relative expiration duration (e.g. 24h, 7d)")
 	expiresAt := fs.String("expires-at", "", "Absolute expiration RFC3339 timestamp")
 	asJSON := fs.Bool("json", false, "Emit raw JSON")
-	if err := fs.Parse(rest); err != nil {
+	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
 	id, err := resolvePositionalID(leading, fs, "crabbro gateway token create <id> [--plans p1,p2] [--routes r1,r2] [--all] [--limit $5/24h]")
@@ -221,14 +220,14 @@ func gatewayTokenCreate(cfg *clientConfig, args []string, out io.Writer) error {
 		return err
 	}
 	if *allowAll && (len(plans) > 0 || len(routes) > 0) {
-		return fmt.Errorf("cannot combine --all with --plans or --routes")
+		return usageErrorf("usage.invalid_arguments", "cannot combine --all with --plans or --routes")
 	}
 	if !*allowAll && len(plans) == 0 && len(routes) == 0 {
-		return fmt.Errorf("scope is required: specify --plans, --routes, or explicit --all")
+		return usageErrorf("usage.missing_argument", "scope is required: specify --plans, --routes, or explicit --all")
 	}
 	limits, err := parseTokenLimitSpecs(rawLimits)
 	if err != nil {
-		return err
+		return usageErrorf("usage.invalid_value", "%v", err)
 	}
 	description := strings.TrimSpace(*desc)
 	if description == "" {
@@ -253,7 +252,7 @@ func gatewayTokenCreate(cfg *clientConfig, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if cfg.isJSON(*asJSON) {
 		fmt.Fprintln(out, string(raw))
 		return nil
 	}
@@ -287,7 +286,7 @@ func gatewayTokenUpdate(cfg *clientConfig, args []string, out io.Writer) error {
 	expiresAt := fs.String("expires-at", "", "Set absolute expiration RFC3339 timestamp")
 	clearExpiry := fs.Bool("clear-expiry", false, "Remove token expiration")
 	asJSON := fs.Bool("json", false, "Emit raw JSON")
-	if err := fs.Parse(rest); err != nil {
+	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
 	id, err := resolvePositionalID(leading, fs, "crabbro gateway token update <id> [options]")
@@ -337,7 +336,7 @@ func gatewayTokenUpdate(cfg *clientConfig, args []string, out io.Writer) error {
 		if !*clearLimits {
 			lims, err = parseTokenLimitSpecs(rawLimits)
 			if err != nil {
-				return err
+				return usageErrorf("usage.invalid_value", "%v", err)
 			}
 		} else {
 			lims = []shared.GatewayTokenLimit{}
@@ -361,7 +360,7 @@ func gatewayTokenUpdate(cfg *clientConfig, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if cfg.isJSON(*asJSON) {
 		fmt.Fprintln(out, string(raw))
 		return nil
 	}
@@ -383,7 +382,7 @@ func gatewayTokenToggle(cfg *clientConfig, args []string, enabled bool, out io.W
 	leading, rest := splitPositionalID(args)
 	fs := flag.NewFlagSet("gateway token "+verb, flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Emit raw JSON")
-	if err := fs.Parse(rest); err != nil {
+	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
 	id, err := resolvePositionalID(leading, fs, fmt.Sprintf("crabbro gateway token %s <id> [--json]", verb))
@@ -398,7 +397,7 @@ func gatewayTokenToggle(cfg *clientConfig, args []string, enabled bool, out io.W
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if cfg.isJSON(*asJSON) {
 		fmt.Fprintln(out, string(raw))
 		return nil
 	}
@@ -419,7 +418,7 @@ func gatewayTokenRotate(cfg *clientConfig, args []string, out io.Writer) error {
 	leading, rest := splitPositionalID(args)
 	fs := flag.NewFlagSet("gateway token rotate", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Emit raw JSON")
-	if err := fs.Parse(rest); err != nil {
+	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
 	id, err := resolvePositionalID(leading, fs, "crabbro gateway token rotate <id> [--json]")
@@ -430,7 +429,7 @@ func gatewayTokenRotate(cfg *clientConfig, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if cfg.isJSON(*asJSON) {
 		fmt.Fprintln(out, string(raw))
 		return nil
 	}
@@ -448,7 +447,7 @@ func gatewayTokenRevoke(cfg *clientConfig, args []string, out io.Writer) error {
 	leading, rest := splitPositionalID(args)
 	fs := flag.NewFlagSet("gateway token revoke", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Emit raw JSON")
-	if err := fs.Parse(rest); err != nil {
+	if err := parseFlags(fs, rest); err != nil {
 		return err
 	}
 	id, err := resolvePositionalID(leading, fs, "crabbro gateway token revoke <id> [--json]")
@@ -459,7 +458,7 @@ func gatewayTokenRevoke(cfg *clientConfig, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if cfg.isJSON(*asJSON) {
 		fmt.Fprintln(out, string(raw))
 		return nil
 	}

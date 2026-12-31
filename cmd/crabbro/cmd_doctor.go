@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -32,9 +33,13 @@ func cmdDoctor(cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fix := fs.Bool("fix", false, "Attempt to fix detected issues")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro doctor [--fix] [--pretty]")
+	}
+	usePretty := cfg.isPretty(*pretty)
 
 	result := doctorResult{
 		Issues: []string{},
@@ -98,17 +103,25 @@ func cmdDoctor(cfg *clientConfig, args []string) error {
 		}
 	}
 
-	if *pretty {
-		printDoctorPretty(result)
-	} else {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		enc.Encode(result)
+	// Handle --fix before rendering the diagnostic result so a failed fix
+	// returns a single error envelope instead of mixing result JSON with an
+	// error document.
+	if *fix && len(result.Issues) > 0 {
+		if err := runDoctorFixes(cfg, result); err != nil {
+			var ce *cliError
+			if errors.As(err, &ce) && ce.Details == nil {
+				ce.Details = map[string]any{"daemonRunning": result.DaemonRunning, "issues": result.Issues}
+			}
+			return err
+		}
 	}
 
-	// Handle --fix flag.
-	if *fix && len(result.Issues) > 0 {
-		return runDoctorFixes(cfg, result)
+	if usePretty {
+		printDoctorPretty(result)
+	} else {
+		enc := json.NewEncoder(cmdStdout())
+		enc.SetIndent("", "  ")
+		enc.Encode(result)
 	}
 
 	return nil
@@ -154,32 +167,35 @@ func checkCertInstalledDirect() bool {
 
 // printDoctorPretty prints the doctor results in human-readable format.
 func printDoctorPretty(r doctorResult) {
-	fmt.Println("=== crabbro Doctor ===")
-	fmt.Println()
-	fmt.Printf("Daemon Running:   %t\n", r.DaemonRunning)
-	fmt.Printf("Proxy Listening:  %t\n", r.ProxyListening)
+	fmt.Fprintln(cmdStdout(), "=== crabbro Doctor ===")
+	fmt.Fprintln(cmdStdout())
+	fmt.Fprintf(cmdStdout(), "Daemon Running:   %t\n", r.DaemonRunning)
+	fmt.Fprintf(cmdStdout(), "Proxy Listening:  %t\n", r.ProxyListening)
 	if r.ProxyAddr != "" {
-		fmt.Printf("Proxy Address:    %s\n", r.ProxyAddr)
+		fmt.Fprintf(cmdStdout(), "Proxy Address:    %s\n", r.ProxyAddr)
 	}
-	fmt.Printf("MITM Configured:  %t\n", r.MITMConfigured)
-	fmt.Printf("MITM Enabled:     %t\n", r.MITMEnabled)
-	fmt.Printf("MITM Cert Exists: %t\n", r.MITMCertExists)
-	fmt.Printf("MITM Cert Installed: %t\n", r.MITMCertInstalled)
+	fmt.Fprintf(cmdStdout(), "MITM Configured:  %t\n", r.MITMConfigured)
+	fmt.Fprintf(cmdStdout(), "MITM Enabled:     %t\n", r.MITMEnabled)
+	fmt.Fprintf(cmdStdout(), "MITM Cert Exists: %t\n", r.MITMCertExists)
+	fmt.Fprintf(cmdStdout(), "MITM Cert Installed: %t\n", r.MITMCertInstalled)
 	if r.RulesCount > 0 {
-		fmt.Printf("Rules:            %d\n", r.RulesCount)
+		fmt.Fprintf(cmdStdout(), "Rules:            %d\n", r.RulesCount)
 	}
 	if r.RequestsCaptured > 0 {
-		fmt.Printf("Requests:         %d\n", r.RequestsCaptured)
+		fmt.Fprintf(cmdStdout(), "Requests:         %d\n", r.RequestsCaptured)
 	}
-	fmt.Println()
-	fmt.Println("Issues:")
+	fmt.Fprintln(cmdStdout())
+	fmt.Fprintln(cmdStdout(), "Issues:")
 	for _, issue := range r.Issues {
-		fmt.Printf("  - %s\n", issue)
+		fmt.Fprintf(cmdStdout(), "  - %s\n", issue)
 	}
 }
 
-// runDoctorFixes attempts to fix detected issues automatically.
+// runDoctorFixes attempts to fix detected issues automatically. Every failed
+// or unavailable fix is returned to the caller so `doctor --fix` never exits 0
+// with unresolved issues.
 func runDoctorFixes(cfg *clientConfig, result doctorResult) error {
+	var problems []string
 	for _, issue := range result.Issues {
 		if issue == "All checks passed." || issue == "No issues detected locally. Start the daemon for a full check." {
 			continue
@@ -187,38 +203,63 @@ func runDoctorFixes(cfg *clientConfig, result doctorResult) error {
 
 		switch {
 		case strings.Contains(issue, "CA certificate is installed but MITM is disabled"):
-			if confirm("MITM is disabled. Enable it?") {
-				resp, err := doRequest(cfg, http.MethodPost, "/v1/mitm/enable", nil)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Failed to enable MITM: %v\n", err)
-				} else {
-					resp.Body.Close()
-					fmt.Println("MITM enabled.")
-				}
+			if !confirmWithCfg(cfg, "MITM is disabled. Enable it?") {
+				problems = append(problems, "fix canceled: "+issue)
+				continue
 			}
+			resp, err := doRequest(cfg, http.MethodPost, "/v1/mitm/enable", nil)
+			if err != nil {
+				fmt.Fprintf(cmdStderr(), "Failed to enable MITM: %v\n", err)
+				problems = append(problems, "enable MITM: "+err.Error())
+				continue
+			}
+			if resp.StatusCode >= http.StatusBadRequest {
+				body := readBody(resp.Body)
+				resp.Body.Close()
+				fmt.Fprintf(cmdStderr(), "Failed to enable MITM: HTTP %d: %s\n", resp.StatusCode, body)
+				problems = append(problems, fmt.Sprintf("enable MITM: HTTP %d: %s", resp.StatusCode, body))
+				continue
+			}
+			resp.Body.Close()
+			fmt.Fprintln(cmdStderr(), "MITM enabled.")
 
 		case strings.Contains(issue, "MITM is enabled but the CA certificate is not installed"):
-			if confirm("Install the root CA certificate into the system trust store?") {
-				if err := cmdMITMInstallCA(cfg, nil); err != nil {
-					fmt.Fprintf(os.Stderr, "Failed to install CA: %v\n", err)
-				}
+			if !confirmWithCfg(cfg, "Install the root CA certificate into the system trust store?") {
+				problems = append(problems, "fix canceled: "+issue)
+				continue
+			}
+			if err := cmdMITMInstallCA(cfg, nil); err != nil {
+				fmt.Fprintf(cmdStderr(), "Failed to install CA: %v\n", err)
+				problems = append(problems, "install CA: "+err.Error())
 			}
 
 		case strings.Contains(issue, "MITM CA certificate file not found"):
-			fmt.Println("Start the daemon with --mitm to generate the CA certificate.")
-			if confirm("Start daemon now?") {
-				// Launch crabbrod in background with mitm enabled.
-				cmd := exec.Command("crabbrod", "--mitm")
-				if err := cmd.Start(); err != nil {
-					fmt.Fprintf(os.Stderr, "Failed to start daemon: %v\n", err)
-					fmt.Printf("Run manually: crabbrod --mitm\n")
-				} else {
-					fmt.Println("Daemon started. Check status with 'crabbro doctor'.")
-				}
+			fmt.Fprintln(cmdStderr(), "Start the daemon with --mitm to generate the CA certificate.")
+			if !confirmWithCfg(cfg, "Start daemon now?") {
+				problems = append(problems, "fix canceled: "+issue)
+				continue
+			}
+			// Launch crabbrod in background with mitm enabled.
+			cmd := exec.Command("crabbrod", "--mitm")
+			if err := cmd.Start(); err != nil {
+				fmt.Fprintf(cmdStderr(), "Failed to start daemon: %v\n", err)
+				fmt.Fprintf(cmdStderr(), "Run manually: crabbrod --mitm\n")
+				problems = append(problems, "start daemon: "+err.Error())
+			} else {
+				fmt.Fprintln(cmdStderr(), "Daemon started. Check status with 'crabbro doctor'.")
 			}
 
 		default:
-			fmt.Printf("No auto-fix available for: %s\n", issue)
+			fmt.Fprintf(cmdStderr(), "No auto-fix available for: %s\n", issue)
+			problems = append(problems, "no auto-fix available for: "+issue)
+		}
+	}
+	if len(problems) > 0 {
+		return &cliError{
+			Code:     "doctor.fix_failed",
+			Message:  strings.Join(problems, "; "),
+			Hint:     "Resolve the reported issues manually and rerun 'crabbro doctor'.",
+			ExitCode: exitRuntime,
 		}
 	}
 	return nil

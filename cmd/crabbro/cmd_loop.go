@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-
 	"io"
 	"net/http"
 	"strings"
@@ -16,17 +15,25 @@ import (
 
 func cmdRecord(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro record <start|stop|status>")
+		return usageErrorf("usage.missing_argument", "usage: crabbro record <start|stop|status>")
 	}
 	switch args[0] {
 	case "start":
 		name := ""
 		fs := flag.NewFlagSet("record start", flag.ContinueOnError)
 		fs.StringVar(&name, "name", "", "Session name")
-		fs.Parse(args[1:])
+		if err := parseFlags(fs, args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return usageErrorf("usage.invalid_arguments", "usage: crabbro record start [--name name]")
+		}
 		body, _ := json.Marshal(map[string]string{"name": name})
 		return printAPI(cfg, http.MethodPost, "/v1/sessions", bytes.NewReader(body))
 	case "stop":
+		if len(args) > 1 {
+			return usageErrorf("usage.invalid_arguments", "usage: crabbro record stop")
+		}
 		cur, err := getJSON(cfg, "/v1/sessions/current")
 		if err != nil {
 			return err
@@ -38,9 +45,12 @@ func cmdRecord(cfg *clientConfig, args []string) error {
 		id, _ := sess["id"].(string)
 		return printAPI(cfg, http.MethodPost, "/v1/sessions/"+id+"/stop", nil)
 	case "status":
+		if len(args) > 1 {
+			return usageErrorf("usage.invalid_arguments", "usage: crabbro record status")
+		}
 		return printAPI(cfg, http.MethodGet, "/v1/sessions/current", nil)
 	default:
-		return fmt.Errorf("unknown record command: %s", args[0])
+		return unknownCommandError("record", args[0], []string{"start", "stop", "status"})
 	}
 }
 
@@ -49,11 +59,14 @@ func cmdFind(ctx context.Context, cfg *clientConfig, args []string) error {
 	pretty := fs.Bool("pretty", false, "Human-readable output")
 	typ := fs.String("type", "", "Only flows of this resource type")
 	initiator := fs.String("initiator", "", "Only flows with this initiator URL")
-	fs.Parse(args)
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return err
+	}
 	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if query == "" {
-		return fmt.Errorf("usage: crabbro find \"<what you are looking for>\"")
+		return usageErrorf("usage.missing_argument", "usage: crabbro find \"<what you are looking for>\"")
 	}
+	usePretty := cfg.isPretty(*pretty)
 	body, _ := json.Marshal(map[string]any{"query": query, "type": *typ, "initiator": *initiator})
 	status, raw, err := modelResponse(ctx, cfg, "/v1/find", bytes.NewReader(body))
 	if err != nil {
@@ -62,21 +75,21 @@ func cmdFind(ctx context.Context, cfg *clientConfig, args []string) error {
 	if status != http.StatusOK {
 		return fmt.Errorf("%s", strings.TrimSpace(string(raw)))
 	}
-	if !*pretty {
-		fmt.Println(string(raw))
+	if !usePretty {
+		fmt.Fprintln(cmdStdout(), string(raw))
 		return nil
 	}
 	var parsed sharedFind
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		fmt.Println(string(raw))
+		fmt.Fprintln(cmdStdout(), string(raw))
 		return nil
 	}
 	if len(parsed.Hits) == 0 {
-		fmt.Println("no matching flows")
+		fmt.Fprintln(cmdStdout(), "no matching flows")
 		return nil
 	}
 	for _, h := range parsed.Hits {
-		fmt.Printf("%s  score=%.2f  %s\n", h.RequestID, h.Score, h.Reason)
+		fmt.Fprintf(cmdStdout(), "%s  score=%.2f  %s\n", h.RequestID, h.Score, h.Reason)
 	}
 	return nil
 }
@@ -91,14 +104,16 @@ type sharedFind struct {
 
 func cmdVerify(cfg *clientConfig, args []string) error {
 	if len(args) < 1 || args[0] != "replay" {
-		return fmt.Errorf("usage: crabbro verify replay <request-id> [--expect-status N] [--expect-body-contains TEXT]")
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro verify replay <request-id> [--expect-status N] [--expect-body-contains TEXT]")
 	}
 	fs := flag.NewFlagSet("verify replay", flag.ContinueOnError)
 	status := fs.Int("expect-status", 0, "Expected HTTP status")
 	contains := fs.String("expect-body-contains", "", "Substring expected in the response body")
-	fs.Parse(args[1:])
-	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: crabbro verify replay <request-id>")
+	if err := parseFlags(fs, reorderFlags(fs, args[1:])); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+		return usageErrorf("usage.missing_argument", "usage: crabbro verify replay <request-id>")
 	}
 	body, _ := json.Marshal(shared.VerifyRequest{
 		RequestID:          fs.Arg(0),
@@ -110,21 +125,33 @@ func cmdVerify(cfg *clientConfig, args []string) error {
 
 func cmdHistory(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro history <status|prune>")
+		return usageErrorf("usage.missing_argument", "usage: crabbro history <status|prune>")
 	}
 	switch args[0] {
 	case "status":
+		if len(args) > 1 {
+			return usageErrorf("usage.invalid_arguments", "usage: crabbro history status")
+		}
 		return printAPI(cfg, http.MethodGet, "/v1/history", nil)
 	case "prune":
+		if len(args) > 1 {
+			return usageErrorf("usage.invalid_arguments", "usage: crabbro history prune")
+		}
 		return printAPI(cfg, http.MethodPost, "/v1/history/prune", nil)
 	default:
-		return fmt.Errorf("unknown history command: %s", args[0])
+		return unknownCommandError("history", args[0], []string{"status", "prune"})
 	}
 }
 
 func cmdDecision(cfg *clientConfig, args []string) error {
 	if len(args) > 0 && args[0] != "status" {
-		return fmt.Errorf("usage: crabbro decision status")
+		if strings.HasPrefix(args[0], "-") {
+			return flagUsageError(fmt.Errorf("flag provided but not defined: %s", args[0]))
+		}
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro decision status")
+	}
+	if len(args) > 1 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro decision status")
 	}
 	return printAPI(cfg, http.MethodGet, "/v1/decision", nil)
 }
@@ -139,7 +166,7 @@ func printAPI(cfg *clientConfig, method, path string, body io.Reader) error {
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("%s", strings.TrimSpace(string(raw)))
 	}
-	fmt.Println(strings.TrimSpace(string(raw)))
+	fmt.Fprintln(cmdStdout(), strings.TrimSpace(string(raw)))
 	return nil
 }
 

@@ -16,14 +16,24 @@ import (
 // until interrupted, resuming from the last event id it printed.
 func cmdListen(cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("listen", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro listen")
+	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	ctx := commandContext()
+	if currentRun() == nil {
+		var stop func()
+		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
 	events, err := cfg.apiClient().Subscribe(ctx, client.EventFilter{})
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		return fmt.Errorf("failed to connect to daemon: %w", err)
 	}
 	for event := range events {
@@ -31,7 +41,7 @@ func cmdListen(cfg *clientConfig, args []string) error {
 		if err != nil {
 			continue
 		}
-		fmt.Println(string(data))
+		fmt.Fprintln(cmdStdout(), string(data))
 	}
 	return nil
 }

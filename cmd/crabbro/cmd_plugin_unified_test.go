@@ -633,8 +633,11 @@ func TestPluginUnifiedFormatValidationHelpAndRejectsOldFlags(t *testing.T) {
 				append([]string{base[0], oldFlag + "=opencode"}, base[1:]...),
 			} {
 				err := cmdPluginTo(cfg, oldFlagArgs, &bytes.Buffer{})
-				if err == nil || !strings.Contains(err.Error(), "--format") || strings.Contains(err.Error(), oldFlag) {
-					t.Fatalf("old flag cmd %v must be rejected with --format usage, got: %v", oldFlagArgs, err)
+				if err == nil {
+					t.Fatalf("old flag cmd %v must be rejected, got nil", oldFlagArgs)
+				}
+				if !strings.Contains(err.Error(), "not defined") && !strings.Contains(err.Error(), "unknown flag") {
+					t.Fatalf("old flag cmd %v must be rejected as an unknown flag, got: %v", oldFlagArgs, err)
 				}
 			}
 		}

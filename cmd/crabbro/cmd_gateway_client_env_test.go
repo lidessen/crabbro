@@ -69,7 +69,7 @@ func TestGatewayDiscovery(t *testing.T) {
 		{"legacy disabled", `{}`, `{"enabled":false}`, "", "disabled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, err := os.MkdirTemp("/tmp", "cb-*")
+			dir, err := os.MkdirTemp("", "cb-*")
 			if err != nil {
 				t.Fatal(err)
 			}

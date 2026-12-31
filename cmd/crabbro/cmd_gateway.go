@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -30,12 +29,16 @@ func splitTrustedProxies(raw string) []string {
 }
 
 func cmdGateway(cfg *clientConfig, args []string) error {
+	return swallowHelp(cmdGatewayDispatch(cfg, args))
+}
+
+func cmdGatewayDispatch(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro gateway <start|stop|status|lan|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>")
+		return usageErrorf("usage.missing_argument", "usage: crabbro gateway <start|stop|status|lan|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>")
 	}
 	switch args[0] {
 	case "help", "--help", "-h":
-		fmt.Println("usage: crabbro gateway <start|stop|status|lan|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>")
+		fmt.Fprintln(cmdStdout(), "usage: crabbro gateway <start|stop|status|lan|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>")
 		return nil
 	case "lan":
 		return gatewayLANCmd(cfg, args[1:])
@@ -46,7 +49,7 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 	case "client-env":
 		return gatewayClientEnv(cfg, args[1:])
 	case "providers":
-		return gatewayProvidersCmd(cfg, args[1:], os.Stdout)
+		return gatewayProvidersCmd(cfg, args[1:], cmdStdout())
 	case "auth":
 		return gatewayAuth(cfg, args[1:])
 	case "start", "stop":
@@ -60,12 +63,13 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 			restart = fs.Bool("restart", false, "Restart the gateway listener if already running")
 			save = fs.Bool("save", false, "Persist listenAddr and trustedProxies to ~/.crabbro/config.yaml")
 		}
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() != 0 {
-			return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+			return usageErrorf("usage.invalid_arguments", "unexpected arguments: %s", strings.Join(fs.Args(), " "))
 		}
+		usePretty := cfg.isPretty(*pretty)
 		var body io.Reader
 		if addr != nil {
 			var tp []string
@@ -89,7 +93,7 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 			body = bytes.NewReader(encoded)
 		}
 		path := "/v1/gateway/" + args[0]
-		if !*pretty {
+		if !usePretty {
 			return printAPI(cfg, http.MethodPost, path, body)
 		}
 		raw, err := gatewayFetch(cfg, http.MethodPost, path, body)
@@ -106,11 +110,11 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		return gatewayGetJSON(cfg, args[1:], "/v1/gateway/routes", func(raw []byte) {
 			var out shared.GatewayRouteListResponse
 			if json.Unmarshal(raw, &out) != nil {
-				fmt.Println(string(raw))
+				fmt.Fprintln(cmdStdout(), string(raw))
 				return
 			}
 			if len(out.Routes) == 0 {
-				fmt.Println("no gateway routes configured")
+				fmt.Fprintln(cmdStdout(), "no gateway routes configured")
 				return
 			}
 			for _, rt := range out.Routes {
@@ -118,7 +122,7 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 				for _, t := range rt.Targets {
 					tgts = append(tgts, t.Plan+"/"+t.Model)
 				}
-				fmt.Printf("%-18s family=%-10s preset=%-16s enabled=%t models=%v targets=%s\n",
+				fmt.Fprintf(cmdStdout(), "%-18s family=%-10s preset=%-16s enabled=%t models=%v targets=%s\n",
 					rt.ID, rt.Family, rt.Preset, rt.Enabled, rt.Models, strings.Join(tgts, ", "))
 			}
 		})
@@ -132,9 +136,13 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		plan := fs.String("plan", "", "Filter by plan ID")
 		clientID := fs.String("client", "", "Filter by client ID (e.g. claude-code, pi, codex)")
 		pretty := fs.Bool("pretty", false, "Human-readable output")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return err
 		}
+		if fs.NArg() != 0 {
+			return usageErrorf("usage.invalid_arguments", "usage: crabbro gateway usage [--window 24h] [--plan id] [--client id] [--pretty]")
+		}
+		usePretty := cfg.isPretty(*pretty)
 		q := url.Values{}
 		q.Set("window", *window)
 		if *plan != "" {
@@ -144,7 +152,7 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 			q.Set("client", *clientID)
 		}
 		path := "/v1/gateway/usage?" + q.Encode()
-		if !*pretty {
+		if !usePretty {
 			return printAPI(cfg, http.MethodGet, path, nil)
 		}
 		raw, err := gatewayFetch(cfg, http.MethodGet, path, nil)
@@ -153,33 +161,34 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		}
 		var out shared.GatewayUsageResponse
 		if json.Unmarshal(raw, &out) != nil {
-			fmt.Println(string(raw))
+			fmt.Fprintln(cmdStdout(), string(raw))
 			return nil
 		}
-		fmt.Printf("window=%s total_requests=%d errors=%d retries=%d total_tokens=%d in=%d out=%d cache_read=%d avg_ttft=%.0fms avg_duration=%.0fms avg_tok_per_sec=%s\n",
+		fmt.Fprintf(cmdStdout(), "window=%s total_requests=%d errors=%d retries=%d total_tokens=%d in=%d out=%d cache_read=%d avg_ttft=%.0fms avg_duration=%.0fms avg_tok_per_sec=%s\n",
 			out.Window, out.Totals.Requests, out.Totals.Errors, out.Totals.Retries, out.Totals.TotalTokens,
 			out.Totals.InputTokens, out.Totals.OutputTokens, out.Totals.CacheReadTokens, out.Totals.AvgTTFTMs, out.Totals.AvgDurationMs, gatewayTokensPerSec(out.Totals.AvgTokensPerSec))
 		for _, b := range out.Buckets {
-			fmt.Printf("  %-18s %-24s requests=%d errors=%d retries=%d tokens=%d hit=%.0f%% ttft=%.0fms duration=%.0fms tok_per_sec=%s\n",
+			fmt.Fprintf(cmdStdout(), "  %-18s %-24s requests=%d errors=%d retries=%d tokens=%d hit=%.0f%% ttft=%.0fms duration=%.0fms tok_per_sec=%s\n",
 				b.Plan, b.Model, b.Requests, b.Errors, b.Retries, b.TotalTokens, b.CacheHitRatio*100, b.AvgTTFTMs, b.AvgDurationMs, gatewayTokensPerSec(b.AvgTokensPerSec))
 		}
 		if len(out.ClientBuckets) > 0 {
-			fmt.Println("clients:")
+			fmt.Fprintln(cmdStdout(), "clients:")
 			for _, b := range out.ClientBuckets {
 				label := b.ClientName
 				if label == "" {
 					label = b.Client
 				}
-				fmt.Printf("  %-16s %-16s %-22s requests=%d tokens=%d hit=%.0f%%\n",
+				fmt.Fprintf(cmdStdout(), "  %-16s %-16s %-22s requests=%d tokens=%d hit=%.0f%%\n",
 					label, b.Plan, b.Model, b.Requests, b.TotalTokens, b.CacheHitRatio*100)
 			}
 		}
 		return nil
 	case "cooldown-clear":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: crabbro gateway cooldown-clear <plan>")
+		pos, err := parsePositionals("gateway cooldown-clear", "crabbro gateway cooldown-clear <plan>", args[1:], 1)
+		if err != nil {
+			return err
 		}
-		path := "/v1/gateway/plans/" + url.PathEscape(args[1]) + "/reset-cooldown"
+		path := "/v1/gateway/plans/" + url.PathEscape(pos[0]) + "/reset-cooldown"
 		return printAPI(cfg, http.MethodPost, path, nil)
 	case "preview":
 		fs := flag.NewFlagSet("gateway preview", flag.ContinueOnError)
@@ -195,11 +204,15 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		vision := fs.Bool("vision", false, "Request includes image parts")
 		thinking := fs.Bool("thinking", false, "Request enables extended thinking")
 		pretty := fs.Bool("pretty", false, "Human-readable output")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return err
 		}
+		if fs.NArg() != 0 {
+			return usageErrorf("usage.invalid_arguments", "usage: crabbro gateway preview --model <model> [options] [--pretty]")
+		}
+		usePretty := cfg.isPretty(*pretty)
 		if *model == "" {
-			return fmt.Errorf("--model is required for gateway preview")
+			return usageErrorf("usage.missing_argument", "--model is required for gateway preview")
 		}
 		body, _ := json.Marshal(shared.GatewayPreviewRequest{
 			Profile:              *profile,
@@ -214,7 +227,7 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 			Vision:               *vision,
 			Thinking:             *thinking,
 		})
-		if !*pretty {
+		if !usePretty {
 			return printAPI(cfg, http.MethodPost, "/v1/gateway/preview", bytes.NewReader(body))
 		}
 		raw, err := gatewayFetch(cfg, http.MethodPost, "/v1/gateway/preview", bytes.NewReader(body))
@@ -223,27 +236,30 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 		}
 		var out shared.GatewayPreviewResponse
 		if json.Unmarshal(raw, &out) != nil {
-			fmt.Println(string(raw))
+			fmt.Fprintln(cmdStdout(), string(raw))
 			return nil
 		}
-		fmt.Printf("matched=%t route=%s family=%s chosen=%s error=%s\n", out.Matched, out.RouteID, out.Family, out.Chosen, out.Error)
+		fmt.Fprintf(cmdStdout(), "matched=%t route=%s family=%s chosen=%s error=%s\n", out.Matched, out.RouteID, out.Family, out.Chosen, out.Error)
 		if out.Decision != nil {
-			fmt.Printf("  resolution=%s\n", out.Decision.Resolution)
+			fmt.Fprintf(cmdStdout(), "  resolution=%s\n", out.Decision.Resolution)
 			for _, c := range out.Decision.Candidates {
-				fmt.Printf("  %-18s model=%-22s protocol=%-14s eligible=%t total=%.3f (Q=%.2f C=%.2f continuity=%.2f U=%.2f P=%.2f W=%.2f H=%.2f) %s\n",
+				fmt.Fprintf(cmdStdout(), "  %-18s model=%-22s protocol=%-14s eligible=%t total=%.3f (Q=%.2f C=%.2f continuity=%.2f U=%.2f P=%.2f W=%.2f H=%.2f) %s\n",
 					c.Plan, c.Model, c.Protocol, c.Eligible, c.Scores.Total,
 					c.Scores.Quality, c.Scores.Cache, c.Scores.Continuity, c.Scores.Quota, c.Scores.Protocol, c.Scores.Weight, c.Scores.Health, c.RejectReason)
 				if n := c.Nav; n != nil {
-					fmt.Printf("    nav profile=%s congestion=%s eta=%.1fs queue=%.1fs quota_toll=%+.1fs incident=%.1fs cache=%.1fs tier_guard=%.1fs total_cost=%.1fs%s\n",
+					fmt.Fprintf(cmdStdout(), "    nav profile=%s congestion=%s eta=%.1fs queue=%.1fs quota_toll=%+.1fs incident=%.1fs cache=%.1fs tier_guard=%.1fs total_cost=%.1fs%s\n",
 						n.Profile, n.Congestion, n.BaseETASec, n.QueueSec, n.QuotaTollSec, n.IncidentSec, n.CacheSavingSec, n.TierGuardSec, n.TotalCostSec, formatNavQuotaMeta(n))
 				}
 			}
 		}
 		return nil
 	case "reload":
+		if err := parseNoArgs("gateway reload", "crabbro gateway reload", args[1:]); err != nil {
+			return err
+		}
 		return printAPI(cfg, http.MethodPost, "/v1/gateway/reload", nil)
 	default:
-		return fmt.Errorf("unknown gateway subcommand: %s", args[0])
+		return unknownCommandError("gateway", args[0], []string{"start", "stop", "status", "lan", "plans", "providers", "auth", "routes", "quotas", "usage", "token", "why", "cooldown-clear", "preview", "reload", "client-env", "offload"})
 	}
 }
 
@@ -257,15 +273,13 @@ type gatewaySIWCStatusEntry struct {
 func gatewaySIWCStatus(cfg *clientConfig, args []string) error {
 	fs := flag.NewFlagSet("gateway auth status", flag.ContinueOnError)
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	if err := fs.Parse(args); err != nil {
-		if err == flag.ErrHelp {
-			return nil
-		}
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("usage: crabbro gateway auth status [--pretty]")
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro gateway auth status [--pretty]")
 	}
+	usePretty := cfg.isPretty(*pretty)
 	resp, err := gatewayAuthRequest(cfg, http.MethodGet, "/v1/gateway/plans", nil)
 	if err != nil {
 		return fmt.Errorf("fetch gateway plans: %w", err)
@@ -274,7 +288,7 @@ func gatewaySIWCStatus(cfg *clientConfig, args []string) error {
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("fetch gateway plans: HTTP %d", resp.StatusCode)
 	}
-	return renderGatewaySIWCStatus(os.Stdout, resp.Body, *pretty)
+	return renderGatewaySIWCStatus(cmdStdout(), resp.Body, usePretty)
 }
 
 func renderGatewaySIWCStatus(w io.Writer, body io.Reader, pretty bool) error {
@@ -323,10 +337,11 @@ func renderGatewaySIWCStatus(w io.Writer, body io.Reader, pretty bool) error {
 }
 
 func gatewayWhy(cfg *clientConfig, args []string) error {
-	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
-		return fmt.Errorf("usage: crabbro gateway why <request-id>")
+	pos, err := parsePositionals("gateway why", "crabbro gateway why <request-id>", args, 1)
+	if err != nil {
+		return err
 	}
-	raw, err := gatewayFetch(cfg, http.MethodGet, "/v1/requests/"+url.PathEscape(args[0]), nil)
+	raw, err := gatewayFetch(cfg, http.MethodGet, "/v1/requests/"+url.PathEscape(pos[0]), nil)
 	if err != nil {
 		return err
 	}
@@ -338,12 +353,15 @@ func gatewayWhy(cfg *clientConfig, args []string) error {
 	if trace == nil {
 		return fmt.Errorf("request has no gateway trace")
 	}
+	if cfg.isJSON(false) {
+		return json.NewEncoder(cmdStdout()).Encode(trace)
+	}
 	var plans shared.GatewayPlanListResponse
 	planRaw, planErr := gatewayFetch(cfg, http.MethodGet, "/v1/gateway/plans", nil)
 	if planErr == nil {
 		planErr = json.Unmarshal(planRaw, &plans)
 	}
-	printGatewayWhy(os.Stdout, trace, plans.Plans, planErr)
+	printGatewayWhy(cmdStdout(), trace, plans.Plans, planErr)
 	return nil
 }
 
@@ -472,15 +490,14 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 		fs := flag.NewFlagSet("gateway quotas", flag.ContinueOnError)
 		fs.Usage = func() { fmt.Fprintln(fs.Output(), gatewayQuotasUsage) }
 		asJSON := fs.Bool("json", false, "JSON output")
-		if err := fs.Parse(args); err == flag.ErrHelp {
-			return nil
-		} else if err != nil {
+		if err := parseFlags(fs, args); err != nil {
 			return err
 		}
 		if fs.NArg() != 0 {
-			return fmt.Errorf("unexpected quota arguments")
+			return usageErrorf("usage.invalid_arguments", "unexpected quota arguments")
 		}
-		if *asJSON {
+		emitJSON := cfg.isJSON(*asJSON)
+		if emitJSON {
 			return printAPI(cfg, http.MethodGet, "/v1/gateway/plans", nil)
 		}
 		raw, err := gatewayFetch(cfg, http.MethodGet, "/v1/gateway/plans", nil)
@@ -491,7 +508,7 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 		if err := json.Unmarshal(raw, &out); err != nil {
 			return err
 		}
-		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		tw := tabwriter.NewWriter(cmdStdout(), 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "PLAN\tWINDOW\tUSED%\tELAPSED%\tPROJECTED%\tRESET IN\tSTATUS\tBALANCE / COUPONS")
 		pct := func(p *float64) string {
 			if p == nil {
@@ -619,14 +636,14 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 			if p.Enabled && p.RemoteQuota != nil {
 				for _, coupon := range p.RemoteQuota.Resets {
 					if !printed {
-						fmt.Println("RESET COUPONS:")
+						fmt.Fprintln(cmdStdout(), "RESET COUPONS:")
 						printed = true
 					}
 					expiry := "unknown"
 					if coupon.ExpiresAt != nil {
 						expiry = coupon.ExpiresAt.Format(time.RFC3339)
 					}
-					fmt.Printf("  %s: scope=%s expires=%s\n", p.ID, coupon.Scope, expiry)
+					fmt.Fprintf(cmdStdout(), "  %s: scope=%s expires=%s\n", p.ID, coupon.Scope, expiry)
 				}
 			}
 		}
@@ -635,10 +652,10 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 			if p.Enabled && p.RemoteQuota != nil {
 				for _, reminder := range p.RemoteQuota.Reminders {
 					if !printed {
-						fmt.Println("REMINDERS:")
+						fmt.Fprintln(cmdStdout(), "REMINDERS:")
 						printed = true
 					}
-					fmt.Printf("  %s: %s (%s)\n", reminder.PlanID, reminder.Message, reminder.ExpiresAt.Format(time.RFC3339))
+					fmt.Fprintf(cmdStdout(), "  %s: %s (%s)\n", reminder.PlanID, reminder.Message, reminder.ExpiresAt.Format(time.RFC3339))
 				}
 			}
 		}
@@ -646,28 +663,35 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 	}
 	switch args[0] {
 	case "refresh":
+		if err := parseNoArgs("gateway quotas refresh", "crabbro gateway quotas refresh", args[1:]); err != nil {
+			return err
+		}
 		return printAPI(cfg, http.MethodPost, "/v1/gateway/quotas/refresh", nil)
 	case "reset-history":
-		return gatewayResetHistory(cfg, args[1:], os.Stdout)
+		return gatewayResetHistory(cfg, args[1:], cmdStdout())
 	case "reset-guards":
-		return gatewayResetGuards(cfg, args[1:], os.Stdout)
+		return gatewayResetGuards(cfg, args[1:], cmdStdout())
 	case "reset":
 		fs := flag.NewFlagSet("gateway quotas reset", flag.ContinueOnError)
 		scope := fs.String("scope", "", "Provider reset scope (default soonest-expiring)")
 		dryRun := fs.Bool("dry-run", false, "Select a coupon without redeeming it")
 		pretty := fs.Bool("pretty", false, "Human-readable output")
-		if err := fs.Parse(reorderFlags(fs, args[1:])); err != nil {
+		if err := parseFlags(fs, reorderFlags(fs, args[1:])); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: crabbro gateway quotas reset <plan> [--scope <scope>] [--dry-run]")
+			return usageErrorf("usage.missing_argument", "usage: crabbro gateway quotas reset <plan> [--scope <scope>] [--dry-run]")
 		}
+		if fs.NArg() > 1 {
+			return usageErrorf("usage.invalid_arguments", "usage: crabbro gateway quotas reset <plan> [--scope <scope>] [--dry-run]")
+		}
+		usePretty := cfg.isPretty(*pretty)
 		body, _ := json.Marshal(shared.GatewayQuotaResetRequest{
 			Plan:   fs.Arg(0),
 			Scope:  *scope,
 			DryRun: *dryRun,
 		})
-		if !*pretty {
+		if !usePretty {
 			return printAPI(cfg, http.MethodPost, "/v1/gateway/quotas/reset", bytes.NewReader(body))
 		}
 		raw, err := gatewayFetch(cfg, http.MethodPost, "/v1/gateway/quotas/reset", bytes.NewReader(body))
@@ -676,7 +700,7 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 		}
 		var out shared.GatewayQuotaResetResponse
 		if json.Unmarshal(raw, &out) != nil {
-			fmt.Println(string(raw))
+			fmt.Fprintln(cmdStdout(), string(raw))
 			return nil
 		}
 		action := "redeemed"
@@ -685,27 +709,27 @@ func gatewayQuotas(cfg *clientConfig, args []string) error {
 		} else if !out.Redeemed {
 			action = "not redeemed"
 		}
-		fmt.Printf("plan=%s scope=%s %s coupons=%d", out.Plan, out.Scope, action, out.CouponsAvailable)
+		fmt.Fprintf(cmdStdout(), "plan=%s scope=%s %s coupons=%d", out.Plan, out.Scope, action, out.CouponsAvailable)
 		if out.CouponExpiresAt != nil {
-			fmt.Printf(" expires=%s", out.CouponExpiresAt.Format(time.RFC3339))
+			fmt.Fprintf(cmdStdout(), " expires=%s", out.CouponExpiresAt.Format(time.RFC3339))
 		}
-		fmt.Println()
+		fmt.Fprintln(cmdStdout())
 		if out.Error != "" {
-			fmt.Printf("  error: %s\n", out.Error)
+			fmt.Fprintf(cmdStdout(), "  error: %s\n", out.Error)
 		}
 		if q := out.Status; q != nil && q.RemoteQuota != nil {
-			fmt.Printf("  remote resets=%d source=%s stale=%t\n", q.RemoteQuota.ResetsRemaining, q.RemoteQuota.SyncSource, q.RemoteQuota.Stale)
+			fmt.Fprintf(cmdStdout(), "  remote resets=%d source=%s stale=%t\n", q.RemoteQuota.ResetsRemaining, q.RemoteQuota.SyncSource, q.RemoteQuota.Stale)
 			for _, w := range q.RemoteQuota.Windows {
 				if w.UsagePct != nil {
-					fmt.Printf("  remote window %s used=%.0f%%\n", w.Name, *w.UsagePct)
+					fmt.Fprintf(cmdStdout(), "  remote window %s used=%.0f%%\n", w.Name, *w.UsagePct)
 				} else if w.Note != "" {
-					fmt.Printf("  remote window %s %s\n", w.Name, w.Note)
+					fmt.Fprintf(cmdStdout(), "  remote window %s %s\n", w.Name, w.Note)
 				}
 			}
 		}
 		return nil
 	default:
-		return fmt.Errorf("unknown gateway quotas subcommand: %s", args[0])
+		return unknownCommandError("gateway quotas", args[0], []string{"trend", "refresh", "reset", "reset-history", "reset-guards"})
 	}
 }
 
@@ -716,14 +740,13 @@ func gatewayResetHistory(cfg *clientConfig, args []string, out io.Writer) error 
 	before := fs.Int64("before", 0, "Show attempts before this history ID")
 	limit := fs.Int("limit", 0, "Maximum number of attempts (daemon default when omitted)")
 	asJSON := fs.Bool("json", false, "JSON output")
-	if err := fs.Parse(args); err == flag.ErrHelp {
-		return nil
-	} else if err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("unexpected reset-history arguments")
+		return usageErrorf("usage.invalid_arguments", "unexpected reset-history arguments")
 	}
+	emitJSON := cfg.isJSON(*asJSON)
 	if cfg.UDSExplicit && cfg.UDS == "" {
 		return fmt.Errorf("explicit Unix socket path is empty")
 	}
@@ -731,7 +754,7 @@ func gatewayResetHistory(cfg *clientConfig, args []string, out io.Writer) error 
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if emitJSON {
 		return json.NewEncoder(out).Encode(history)
 	}
 	if len(history.Attempts) == 0 {
@@ -763,16 +786,15 @@ func gatewayResetGuards(cfg *clientConfig, args []string, out io.Writer) error {
 	fs.SetOutput(out)
 	fs.Usage = func() { fmt.Fprintln(out, "Usage:", usage) }
 	asJSON := fs.Bool("json", false, "JSON output")
-	if err := fs.Parse(reorderFlags(fs, args)); err == flag.ErrHelp {
-		return nil
-	} else if err != nil {
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	list := fs.NArg() == 0 || fs.NArg() == 1 && fs.Arg(0) == "list"
 	clear := fs.NArg() == 2 && fs.Arg(0) == "clear" && fs.Arg(1) != ""
 	if !list && !clear {
-		return fmt.Errorf("usage: %s", usage)
+		return usageErrorf("usage.invalid_arguments", "usage: %s", usage)
 	}
+	emitJSON := cfg.isJSON(*asJSON)
 	if cfg.UDSExplicit && cfg.UDS == "" {
 		return fmt.Errorf("explicit Unix socket path is empty")
 	}
@@ -782,7 +804,7 @@ func gatewayResetGuards(cfg *clientConfig, args []string, out io.Writer) error {
 		if err := c.ClearGatewayResetGuard(ctx, id); err != nil {
 			return err
 		}
-		if *asJSON {
+		if emitJSON {
 			return json.NewEncoder(out).Encode(struct {
 				ID      string `json:"id"`
 				Cleared bool   `json:"cleared"`
@@ -795,7 +817,7 @@ func gatewayResetGuards(cfg *clientConfig, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if emitJSON {
 		return json.NewEncoder(out).Encode(api.GatewayResetGuardsResponse{Guards: guards})
 	}
 	if len(guards) == 0 {
@@ -814,14 +836,18 @@ func gatewayPlansJSON(cfg *clientConfig, args []string, render func([]byte)) err
 	fs := flag.NewFlagSet("gateway plans", flag.ContinueOnError)
 	pretty := fs.Bool("pretty", false, "Human-readable output")
 	refresh := fs.Bool("refresh", false, "Refresh provider quotas")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro gateway plans [--pretty] [--refresh]")
+	}
+	usePretty := cfg.isPretty(*pretty)
 	method, path := http.MethodGet, "/v1/gateway/plans"
 	if *refresh {
 		method, path = http.MethodPost, "/v1/gateway/quotas/refresh"
 	}
-	if !*pretty {
+	if !usePretty {
 		return printAPI(cfg, method, path, nil)
 	}
 	raw, err := gatewayFetch(cfg, method, path, nil)
@@ -835,23 +861,26 @@ func gatewayPlansJSON(cfg *clientConfig, args []string, render func([]byte)) err
 func renderGatewayStatus(raw []byte) {
 	var st shared.GatewayStatusResponse
 	if json.Unmarshal(raw, &st) != nil {
-		fmt.Println(string(raw))
+		fmt.Fprintln(cmdStdout(), string(raw))
 		return
 	}
-	fmt.Printf("enabled=%t addr=%s generation=%d plans=%d routes=%d healthy=%d cooling=%d\n",
+	fmt.Fprintf(cmdStdout(), "enabled=%t addr=%s generation=%d plans=%d routes=%d healthy=%d cooling=%d\n",
 		st.Enabled, st.ListenAddr, st.SnapshotGeneration, st.PlanCount, st.RouteCount, st.HealthyPlans, st.CoolingPlans)
 	for _, d := range st.Diagnostics {
-		fmt.Printf("  diag %s %s: %s\n", d.File, d.Path, d.Message)
+		fmt.Fprintf(cmdStdout(), "  diag %s %s: %s\n", d.File, d.Path, d.Message)
 	}
 }
 
 func gatewayGetJSON(cfg *clientConfig, args []string, path string, render func([]byte)) error {
 	fs := flag.NewFlagSet("gateway", flag.ContinueOnError)
 	pretty := fs.Bool("pretty", false, "Human-readable output")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	if !*pretty {
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	if !cfg.isPretty(*pretty) {
 		return printAPI(cfg, http.MethodGet, path, nil)
 	}
 	raw, err := gatewayFetch(cfg, http.MethodGet, path, nil)

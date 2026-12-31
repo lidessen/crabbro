@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +20,7 @@ import (
 // cmdMITM dispatches mitm subcommands.
 func cmdMITM(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro mitm <command> [options]\n\nCommands: enable, disable, status, cert, install-ca, uninstall-ca, setup-claude, allow, deny")
+		return usageErrorf("usage.missing_argument", "usage: crabbro mitm <command> [options]\n\nCommands: enable, disable, status, cert, install-ca, uninstall-ca, setup-claude, allow, deny")
 	}
 
 	sub := args[0]
@@ -27,13 +28,17 @@ func cmdMITM(cfg *clientConfig, args []string) error {
 
 	switch sub {
 	case "setup-claude":
-		if len(subArgs) != 0 {
-			return fmt.Errorf("usage: crabbro mitm setup-claude")
+		if err := parseNoArgs("mitm setup-claude", "crabbro mitm setup-claude", subArgs); err != nil {
+			return err
 		}
 		if err := claudecfg.Setup(context.Background(), cfg.apiClient()); err != nil {
 			return err
 		}
-		fmt.Println("Claude Code proxy, Worker model, and separate Auto mode classifier requests configured. Restart Claude Code to apply.")
+		if cfg.isJSON(false) {
+			fmt.Fprintln(cmdStdout(), `{"configured":true}`)
+		} else {
+			fmt.Fprintln(cmdStdout(), "Claude Code proxy, Worker model, and separate Auto mode classifier requests configured. Restart Claude Code to apply.")
+		}
 		return nil
 	case "enable":
 		return cmdMITMEnable(cfg, subArgs)
@@ -52,7 +57,7 @@ func cmdMITM(cfg *clientConfig, args []string) error {
 	case "deny":
 		return cmdMITMAllowDeny(cfg, "deny", subArgs)
 	default:
-		return fmt.Errorf("unknown mitm command: %s", sub)
+		return unknownCommandError("mitm", sub, []string{"enable", "disable", "status", "cert", "install-ca", "uninstall-ca", "setup-claude", "allow", "deny"})
 	}
 }
 
@@ -76,7 +81,30 @@ func caCertDir() string {
 
 // confirm asks for confirmation with No selected by default.
 func confirm(prompt string) bool {
-	return tuiConfirm(context.Background(), os.Stdin, os.Stdout, prompt, false)
+	return tuiConfirm(context.Background(), cmdStdin(), cmdStderr(), prompt, false)
+}
+
+// isNonInteractive evaluates the unified non-interactive gate.
+func isNonInteractive(cfg *clientConfig) bool {
+	if cfg != nil && (cfg.JSON || cfg.NoInteractive) {
+		return true
+	}
+	if os.Getenv("CI") != "" {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CRABBRO_NO_PROMPT"))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return !tuiIsTerminal(cmdStdin()) || !tuiIsTerminal(cmdStderr())
+}
+
+// confirmWithCfg enforces the non-interactive gate before prompting.
+func confirmWithCfg(cfg *clientConfig, prompt string) bool {
+	if isNonInteractive(cfg) {
+		return false
+	}
+	return confirm(prompt)
 }
 
 // osInstallCertCommand returns the OS-specific command to install a root CA.
@@ -107,12 +135,15 @@ func osUninstallCertCommand(certPath string) (string, []string) {
 
 // cmdMITMInstallCA installs the root CA into the system trust store.
 func cmdMITMInstallCA(cfg *clientConfig, args []string) error {
+	if err := parseNoArgs("mitm install-ca", "crabbro mitm install-ca", args); err != nil {
+		return err
+	}
 	certPath := defaultCertPath()
 
 	// Check if the cert file exists locally. If not, try to download from daemon.
 	if _, err := os.Stat(certPath); os.IsNotExist(err) {
-		fmt.Printf("CA certificate not found at %s\n", certPath)
-		fmt.Println("Attempting to download from daemon...")
+		fmt.Fprintf(cmdStderr(), "CA certificate not found at %s\n", certPath)
+		fmt.Fprintln(cmdStderr(), "Attempting to download from daemon...")
 
 		// Ensure cert directory exists.
 		if err := os.MkdirAll(caCertDir(), 0755); err != nil {
@@ -137,11 +168,11 @@ func cmdMITMInstallCA(cfg *clientConfig, args []string) error {
 		if err := os.WriteFile(certPath, certPEM, 0644); err != nil {
 			return fmt.Errorf("writing certificate to %s: %w", certPath, err)
 		}
-		fmt.Printf("Certificate saved to %s\n", certPath)
+		fmt.Fprintf(cmdStderr(), "Certificate saved to %s\n", certPath)
 	} else if err != nil {
 		return fmt.Errorf("checking certificate at %s: %w", certPath, err)
 	} else {
-		fmt.Printf("Certificate found at %s\n", certPath)
+		fmt.Fprintf(cmdStderr(), "Certificate found at %s\n", certPath)
 	}
 
 	cmdName, cmdArgs := osInstallCertCommand(certPath)
@@ -149,35 +180,40 @@ func cmdMITMInstallCA(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("unsupported platform: %s\n\nInstall the certificate manually:\n  %s", runtime.GOOS, certPath)
 	}
 
-	fmt.Println()
-	fmt.Println("The following command will modify your system trust store:")
-	fmt.Printf("  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
-	fmt.Println()
-	fmt.Println("WARNING: Installing a custom root CA authorizes the crabbro proxy to")
-	fmt.Println("decrypt HTTPS traffic. Only proceed if you understand the security")
-	fmt.Println("implications.")
+	fmt.Fprintln(cmdStderr())
+	fmt.Fprintln(cmdStderr(), "The following command will modify your system trust store:")
+	fmt.Fprintf(cmdStderr(), "  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
+	fmt.Fprintln(cmdStderr())
+	fmt.Fprintln(cmdStderr(), "WARNING: Installing a custom root CA authorizes the crabbro proxy to")
+	fmt.Fprintln(cmdStderr(), "decrypt HTTPS traffic. Only proceed if you understand the security")
+	fmt.Fprintln(cmdStderr(), "implications.")
 
-	if !confirm("Proceed with installation?") {
-		fmt.Println("Installation cancelled.")
-		fmt.Printf("To install manually, run:\n  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
-		return nil
+	manualHint := fmt.Sprintf("Install manually: %s %s", cmdName, strings.Join(cmdArgs, " "))
+	if !confirmWithCfg(cfg, "Proceed with installation?") {
+		fmt.Fprintln(cmdStderr(), "Installation cancelled.")
+		fmt.Fprintf(cmdStderr(), "To install manually, run:\n  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
+		return &cliError{Code: "operation_canceled", Message: "root CA installation canceled", Hint: manualHint, ExitCode: exitRuntime}
 	}
 
 	cmd := exec.Command(cmdName, cmdArgs...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stdout = cmdStdout()
+	cmd.Stderr = cmdStderr()
 	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "Installation command failed: %v\n", err)
-		fmt.Printf("\nTo install manually, run:\n  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
-		return nil
+		fmt.Fprintf(cmdStderr(), "Installation command failed: %v\n", err)
+		fmt.Fprintf(cmdStderr(), "\nTo install manually, run:\n  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
+		return &cliError{Code: "mitm.install_failed", Message: fmt.Sprintf("root CA installation failed: %v", err), Hint: manualHint, ExitCode: exitRuntime, Err: err}
 	}
 
-	fmt.Println("Root CA certificate installed successfully.")
+	if cfg.isJSON(false) {
+		fmt.Fprintf(cmdStdout(), "{\"installed\":true,\"certPath\":%q}\n", certPath)
+	} else {
+		fmt.Fprintln(cmdStdout(), "Root CA certificate installed successfully.")
+	}
 
 	// Notify daemon best-effort.
 	resp, err := doRequest(cfg, http.MethodPost, "/v1/mitm/cert-installed", strings.NewReader(`{"installed":true}`))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not notify daemon: %v\n", err)
+		fmt.Fprintf(cmdStderr(), "Warning: could not notify daemon: %v\n", err)
 		return nil
 	}
 	resp.Body.Close()
@@ -187,11 +223,14 @@ func cmdMITMInstallCA(cfg *clientConfig, args []string) error {
 
 // cmdMITMUninstallCA removes the root CA from the system trust store.
 func cmdMITMUninstallCA(cfg *clientConfig, args []string) error {
+	if err := parseNoArgs("mitm uninstall-ca", "crabbro mitm uninstall-ca", args); err != nil {
+		return err
+	}
 	certPath := defaultCertPath()
 
 	// Check if the cert file exists.
 	if _, err := os.Stat(certPath); os.IsNotExist(err) {
-		fmt.Printf("CA certificate not found at %s. Attempting uninstall anyway.\n", certPath)
+		fmt.Fprintf(cmdStderr(), "CA certificate not found at %s. Attempting uninstall anyway.\n", certPath)
 	}
 
 	cmdName, cmdArgs := osUninstallCertCommand(certPath)
@@ -199,34 +238,39 @@ func cmdMITMUninstallCA(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("unsupported platform: %s\n\nRemove the certificate manually:\n  %s", runtime.GOOS, certPath)
 	}
 
-	fmt.Println()
-	fmt.Println("The following command will modify your system trust store:")
-	fmt.Printf("  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
-	fmt.Println()
-	fmt.Println("WARNING: The crabbro proxy will no longer be able to decrypt HTTPS")
-	fmt.Println("traffic without browser certificate warnings.")
+	fmt.Fprintln(cmdStderr())
+	fmt.Fprintln(cmdStderr(), "The following command will modify your system trust store:")
+	fmt.Fprintf(cmdStderr(), "  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
+	fmt.Fprintln(cmdStderr())
+	fmt.Fprintln(cmdStderr(), "WARNING: The crabbro proxy will no longer be able to decrypt HTTPS")
+	fmt.Fprintln(cmdStderr(), "traffic without browser certificate warnings.")
 
-	if !confirm("Proceed with uninstallation?") {
-		fmt.Println("Uninstallation cancelled.")
-		fmt.Printf("To uninstall manually, run:\n  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
-		return nil
+	manualHint := fmt.Sprintf("Uninstall manually: %s %s", cmdName, strings.Join(cmdArgs, " "))
+	if !confirmWithCfg(cfg, "Proceed with uninstallation?") {
+		fmt.Fprintln(cmdStderr(), "Uninstallation cancelled.")
+		fmt.Fprintf(cmdStderr(), "To uninstall manually, run:\n  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
+		return &cliError{Code: "operation_canceled", Message: "root CA uninstallation canceled", Hint: manualHint, ExitCode: exitRuntime}
 	}
 
 	cmd := exec.Command(cmdName, cmdArgs...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stdout = cmdStdout()
+	cmd.Stderr = cmdStderr()
 	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "Uninstall command failed: %v\n", err)
-		fmt.Printf("\nTo uninstall manually, run:\n  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
-		return nil
+		fmt.Fprintf(cmdStderr(), "Uninstall command failed: %v\n", err)
+		fmt.Fprintf(cmdStderr(), "\nTo uninstall manually, run:\n  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
+		return &cliError{Code: "mitm.uninstall_failed", Message: fmt.Sprintf("root CA uninstallation failed: %v", err), Hint: manualHint, ExitCode: exitRuntime, Err: err}
 	}
 
-	fmt.Println("Root CA certificate uninstalled successfully.")
+	if cfg.isJSON(false) {
+		fmt.Fprintf(cmdStdout(), "{\"installed\":false,\"certPath\":%q}\n", certPath)
+	} else {
+		fmt.Fprintln(cmdStdout(), "Root CA certificate uninstalled successfully.")
+	}
 
 	// Notify daemon best-effort.
 	resp, err := doRequest(cfg, http.MethodPost, "/v1/mitm/cert-installed", strings.NewReader(`{"installed":false}`))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not notify daemon: %v\n", err)
+		fmt.Fprintf(cmdStderr(), "Warning: could not notify daemon: %v\n", err)
 		return nil
 	}
 	resp.Body.Close()
@@ -239,6 +283,9 @@ func cmdMITMUninstallCA(cfg *clientConfig, args []string) error {
 // ---------------------------------------------------------------------------
 
 func cmdMITMEnable(cfg *clientConfig, args []string) error {
+	if err := parseNoArgs("mitm enable", "crabbro mitm enable", args); err != nil {
+		return err
+	}
 	resp, err := doRequest(cfg, http.MethodPost, "/v1/mitm/enable", nil)
 	if err != nil {
 		return err
@@ -247,11 +294,18 @@ func cmdMITMEnable(cfg *clientConfig, args []string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
-	fmt.Println("MITM enabled")
+	if cfg.isJSON(false) {
+		fmt.Fprintln(cmdStdout(), `{"enabled":true}`)
+	} else {
+		fmt.Fprintln(cmdStdout(), "MITM enabled")
+	}
 	return nil
 }
 
 func cmdMITMDisable(cfg *clientConfig, args []string) error {
+	if err := parseNoArgs("mitm disable", "crabbro mitm disable", args); err != nil {
+		return err
+	}
 	resp, err := doRequest(cfg, http.MethodPost, "/v1/mitm/disable", nil)
 	if err != nil {
 		return err
@@ -260,17 +314,24 @@ func cmdMITMDisable(cfg *clientConfig, args []string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
-	fmt.Println("MITM disabled")
+	if cfg.isJSON(false) {
+		fmt.Fprintln(cmdStdout(), `{"enabled":false}`)
+	} else {
+		fmt.Fprintln(cmdStdout(), "MITM disabled")
+	}
 	return nil
 }
 
 func cmdMITMStatus(cfg *clientConfig, args []string) error {
-	pretty := false
-	for _, a := range args {
-		if a == "--pretty" {
-			pretty = true
-		}
+	fs := flag.NewFlagSet("mitm status", flag.ContinueOnError)
+	pretty := fs.Bool("pretty", false, "Human-readable output")
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro mitm status [--pretty]")
+	}
+	usePretty := cfg.isPretty(*pretty)
 
 	resp, err := doRequest(cfg, http.MethodGet, "/v1/mitm/status", nil)
 	if err != nil {
@@ -282,28 +343,30 @@ func cmdMITMStatus(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
 
-	if pretty {
+	if usePretty {
 		var status shared.MITMStatusResponse
 		if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
 			return fmt.Errorf("decode response: %w", err)
 		}
-		fmt.Printf("Enabled:       %t\n", status.Enabled)
-		fmt.Printf("Cert Installed: %t\n", status.CertInstalled)
-		fmt.Printf("Allow Patterns: %s\n", formatPatterns(status.AllowPatterns))
-		fmt.Printf("Deny Patterns:  %s\n", formatPatterns(status.DenyPatterns))
+		fmt.Fprintf(cmdStdout(), "Enabled:       %t\n", status.Enabled)
+		fmt.Fprintf(cmdStdout(), "Cert Installed: %t\n", status.CertInstalled)
+		fmt.Fprintf(cmdStdout(), "Allow Patterns: %s\n", formatPatterns(status.AllowPatterns))
+		fmt.Fprintf(cmdStdout(), "Deny Patterns:  %s\n", formatPatterns(status.DenyPatterns))
 	} else {
-		io.Copy(os.Stdout, resp.Body)
-		fmt.Println()
+		io.Copy(cmdStdout(), resp.Body)
+		fmt.Fprintln(cmdStdout())
 	}
 	return nil
 }
 
 func cmdMITMCert(cfg *clientConfig, args []string) error {
-	outputPath := ""
-	for i, a := range args {
-		if a == "--output" && i+1 < len(args) {
-			outputPath = args[i+1]
-		}
+	fs := flag.NewFlagSet("mitm cert", flag.ContinueOnError)
+	outputPath := fs.String("output", "", "Write the root CA certificate to a file")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro mitm cert [--output <file>]")
 	}
 
 	resp, err := doRequest(cfg, http.MethodGet, "/v1/mitm/cert", nil)
@@ -321,20 +384,24 @@ func cmdMITMCert(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("read cert response: %w", err)
 	}
 
-	if outputPath != "" {
-		if err := os.WriteFile(outputPath, certPEM, 0644); err != nil {
-			return fmt.Errorf("write cert to %s: %w", outputPath, err)
+	if *outputPath != "" {
+		if err := os.WriteFile(*outputPath, certPEM, 0644); err != nil {
+			return fmt.Errorf("write cert to %s: %w", *outputPath, err)
 		}
-		fmt.Printf("Root CA certificate saved to %s\n", outputPath)
+		if cfg.isJSON(false) {
+			fmt.Fprintf(cmdStdout(), "{\"output\":%q}\n", *outputPath)
+		} else {
+			fmt.Fprintf(cmdStdout(), "Root CA certificate saved to %s\n", *outputPath)
+		}
 	} else {
-		os.Stdout.Write(certPEM)
+		cmdStdout().Write(certPEM)
 	}
 	return nil
 }
 
 func cmdMITMAllowDeny(cfg *clientConfig, listType string, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: crabbro mitm %s <command> [options]\n\nCommands: list, add <pattern>, remove <pattern>", listType)
+		return usageErrorf("usage.missing_argument", "usage: crabbro mitm %s <command> [options]\n\nCommands: list, add <pattern>, remove <pattern>", listType)
 	}
 
 	sub := args[0]
@@ -342,19 +409,28 @@ func cmdMITMAllowDeny(cfg *clientConfig, listType string, args []string) error {
 
 	switch sub {
 	case "list":
+		if err := parseNoArgs("mitm "+listType+" list", "crabbro mitm "+listType+" list", subArgs); err != nil {
+			return err
+		}
 		return cmdMITMList(cfg, listType)
 	case "add":
-		if len(subArgs) < 1 {
-			return fmt.Errorf("usage: crabbro mitm %s add <pattern>", listType)
+		if len(subArgs) < 1 || strings.TrimSpace(subArgs[0]) == "" {
+			return usageErrorf("usage.missing_argument", "usage: crabbro mitm %s add <pattern>", listType)
+		}
+		if err := parseNoArgs("mitm "+listType+" add", "crabbro mitm "+listType+" add <pattern>", subArgs[1:]); err != nil {
+			return err
 		}
 		return cmdMITMAdd(cfg, listType, subArgs[0])
 	case "remove":
-		if len(subArgs) < 1 {
-			return fmt.Errorf("usage: crabbro mitm %s remove <pattern>", listType)
+		if len(subArgs) < 1 || strings.TrimSpace(subArgs[0]) == "" {
+			return usageErrorf("usage.missing_argument", "usage: crabbro mitm %s remove <pattern>", listType)
+		}
+		if err := parseNoArgs("mitm "+listType+" remove", "crabbro mitm "+listType+" remove <pattern>", subArgs[1:]); err != nil {
+			return err
 		}
 		return cmdMITMRemove(cfg, listType, subArgs[0])
 	default:
-		return fmt.Errorf("unknown %s command: %s", listType, sub)
+		return unknownCommandError(listType, sub, []string{"list", "add", "remove"})
 	}
 }
 
@@ -375,13 +451,19 @@ func cmdMITMList(cfg *clientConfig, listType string) error {
 	}
 
 	patterns := result["patterns"]
+	if cfg.isJSON(false) {
+		if patterns == nil {
+			patterns = []string{}
+		}
+		return json.NewEncoder(cmdStdout()).Encode(map[string]any{"list": listType, "patterns": patterns})
+	}
 	if len(patterns) == 0 {
-		fmt.Printf("No %s patterns configured.\n", listType)
+		fmt.Fprintf(cmdStdout(), "No %s patterns configured.\n", listType)
 		return nil
 	}
-	fmt.Printf("%s patterns:\n", listType)
+	fmt.Fprintf(cmdStdout(), "%s patterns:\n", listType)
 	for _, p := range patterns {
-		fmt.Printf("  - %s\n", p)
+		fmt.Fprintf(cmdStdout(), "  - %s\n", p)
 	}
 	return nil
 }
@@ -398,7 +480,10 @@ func cmdMITMAdd(cfg *clientConfig, listType string, pattern string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
-	fmt.Printf("Pattern %q added to %s list\n", pattern, listType)
+	if cfg.isJSON(false) {
+		return json.NewEncoder(cmdStdout()).Encode(map[string]any{"list": listType, "pattern": pattern, "added": true})
+	}
+	fmt.Fprintf(cmdStdout(), "Pattern %q added to %s list\n", pattern, listType)
 	return nil
 }
 
@@ -412,7 +497,10 @@ func cmdMITMRemove(cfg *clientConfig, listType, pattern string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
-	fmt.Printf("Pattern %q removed from %s list\n", pattern, listType)
+	if cfg.isJSON(false) {
+		return json.NewEncoder(cmdStdout()).Encode(map[string]any{"list": listType, "pattern": pattern, "removed": true})
+	}
+	fmt.Fprintf(cmdStdout(), "Pattern %q removed from %s list\n", pattern, listType)
 	return nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -307,24 +308,34 @@ func buildGatewayOffloadStatus(cfg *clientConfig, home string) (offloadStatus, e
 func gatewayOffload(cfg *clientConfig, args []string) error {
 	if len(args) == 0 {
 		args = []string{"status"}
-	} else if args[0] == "--pretty" {
-		args = append([]string{"status"}, args...)
+	} else if strings.HasPrefix(args[0], "-") {
+		if args[0] == "--pretty" {
+			args = append([]string{"status"}, args...)
+		} else {
+			return flagUsageError(fmt.Errorf("flag provided but not defined: %s", args[0]))
+		}
 	}
 	switch args[0] {
 	case "status":
-		if len(args) > 2 || (len(args) == 2 && args[1] != "--pretty") {
-			return fmt.Errorf("%s", offloadUsage)
+		fs := flag.NewFlagSet("gateway offload status", flag.ContinueOnError)
+		pretty := fs.Bool("pretty", false, "Human-readable output")
+		if err := parseFlags(fs, args[1:]); err != nil {
+			return err
 		}
+		if fs.NArg() != 0 {
+			return usageErrorf("usage.invalid_arguments", "%s", offloadUsage)
+		}
+		usePretty := cfg.isPretty(*pretty)
 		out, err := buildGatewayOffloadStatus(cfg, "")
 		if err != nil {
 			return err
 		}
-		if len(args) == 1 {
+		if !usePretty {
 			b, err := json.Marshal(out)
 			if err != nil {
 				return err
 			}
-			fmt.Println(string(b))
+			fmt.Fprintln(cmdStdout(), string(b))
 			return nil
 		}
 		check := func(ok bool, label, detail string) {
@@ -332,7 +343,7 @@ func gatewayOffload(cfg *clientConfig, args []string) error {
 			if ok {
 				mark = "[ok]"
 			}
-			fmt.Printf("%s %s: %s\n", mark, label, detail)
+			fmt.Fprintf(cmdStdout(), "%s %s: %s\n", mark, label, detail)
 		}
 		check(out.GatewayEnabled, "Gateway", out.GatewayAddr)
 		mitmDetail := "enabled"
@@ -361,23 +372,23 @@ func gatewayOffload(cfg *clientConfig, args []string) error {
 		}
 		check(!claudeUsed || out.ClaudeCode.Configured, "Claude Code", detail)
 		for _, issue := range out.Issues {
-			fmt.Println("  " + issue)
+			fmt.Fprintln(cmdStdout(), "  "+issue)
 		}
 		if len(out.NextSteps) > 0 {
-			fmt.Println("Next steps:")
+			fmt.Fprintln(cmdStdout(), "Next steps:")
 			for _, s := range out.NextSteps {
-				fmt.Println("  " + s)
+				fmt.Fprintln(cmdStdout(), "  "+s)
 			}
 		}
 		return nil
 	case "setup-claude":
-		if len(args) != 1 {
-			return fmt.Errorf("%s", offloadUsage)
+		if err := parseNoArgs("gateway offload setup-claude", offloadUsage, args[1:]); err != nil {
+			return err
 		}
 		if err := claudecfg.Setup(context.Background(), cfg.apiClient()); err != nil {
 			return err
 		}
-		fmt.Println("Claude Code proxy, Worker model, and separate Auto mode classifier requests configured. Restart Claude Code to apply.")
+		fmt.Fprintln(cmdStdout(), "Claude Code proxy, Worker model, and separate Auto mode classifier requests configured. Restart Claude Code to apply.")
 		if rules, err := offloadRules(cfg); err == nil {
 			enabled := false
 			for _, r := range rules {
@@ -385,16 +396,25 @@ func gatewayOffload(cfg *clientConfig, args []string) error {
 			}
 			if !enabled {
 				if len(rules) == 0 {
-					fmt.Println("Note: no enabled offload rule found. Create one with: " + offloadCreate)
+					fmt.Fprintln(cmdStdout(), "Note: no enabled offload rule found. Create one with: "+offloadCreate)
 				} else {
-					fmt.Println("Note: no enabled offload rule found. Enable one with: crabbro gateway offload enable " + string(rules[0].ID))
+					fmt.Fprintln(cmdStdout(), "Note: no enabled offload rule found. Enable one with: crabbro gateway offload enable "+string(rules[0].ID))
 				}
 			}
 		}
 		return nil
 	case "enable", "disable":
-		if len(args) > 2 {
-			return fmt.Errorf("%s", offloadUsage)
+		fs := flag.NewFlagSet("gateway offload "+args[0], flag.ContinueOnError)
+		if err := parseFlags(fs, reorderFlags(fs, args[1:])); err != nil {
+			return err
+		}
+		if fs.NArg() > 1 {
+			return usageErrorf("usage.invalid_arguments", "%s", offloadUsage)
+		}
+		if fs.NArg() == 1 {
+			args = []string{args[0], fs.Arg(0)}
+		} else {
+			args = args[:1]
 		}
 		rules, err := offloadRules(cfg)
 		if err != nil {
@@ -427,6 +447,6 @@ func gatewayOffload(cfg *clientConfig, args []string) error {
 		body, _ := json.Marshal(shared.ToggleRuleRequest{Enabled: args[0] == "enable"})
 		return printAPI(cfg, http.MethodPost, "/v1/rules/"+url.PathEscape(id)+"/toggle", bytes.NewReader(body))
 	default:
-		return fmt.Errorf("%s", offloadUsage)
+		return unknownCommandError("gateway offload", args[0], []string{"status", "setup-claude", "enable", "disable"})
 	}
 }
