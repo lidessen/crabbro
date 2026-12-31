@@ -135,8 +135,14 @@ func fetchLiveGatewayQuotas(ctx context.Context, cfg *clientConfig) []api.Gatewa
 		return nil
 	}
 	var plans []api.GatewayPlanStatus
-	if err := json.Unmarshal(raw, &plans); err != nil {
-		return nil
+	if err := json.Unmarshal(raw, &plans); err == nil {
+		return plans
 	}
-	return plans
+	var envelope struct {
+		Plans []api.GatewayPlanStatus `json:"plans"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err == nil && len(envelope.Plans) > 0 {
+		return envelope.Plans
+	}
+	return nil
 }

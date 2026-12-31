@@ -504,6 +504,12 @@ func LoadQuotaProfile(path string) (*QuotaProfile, error) {
 		}
 		return QuotaProfileFromStatuses(statuses), nil
 	}
+	var envelope struct {
+		Plans []api.GatewayPlanStatus `json:"plans"`
+	}
+	if err := json.Unmarshal(trimmed, &envelope); err == nil && envelope.Plans != nil {
+		return QuotaProfileFromStatuses(envelope.Plans), nil
+	}
 	var prof QuotaProfile
 	if err := json.Unmarshal(trimmed, &prof); err != nil {
 		return nil, fmt.Errorf("parse quota profile %q: %w", path, err)
