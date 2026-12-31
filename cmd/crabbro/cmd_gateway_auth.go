@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -83,14 +82,8 @@ func gatewayAuth(cfg *clientConfig, args []string) error {
 				return err
 			}
 		}
-		interactive := !*stdin && !isNonInteractive(cfg) && tuiIsTerminal(cmdStdin()) && tuiIsTerminal(cmdStdout())
-		signals := []os.Signal{os.Interrupt}
-		if interactive {
-			signals = tuiPromptSignals()
-		}
-		ctx, stop := signal.NotifyContext(context.Background(), signals...)
-		defer stop()
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		interactive := !*stdin && nonInteractiveReason(false) == ""
+		ctx, cancel := context.WithTimeout(commandContext(), 5*time.Minute)
 		defer cancel()
 		if target := fs.Arg(0); target != "" {
 			if handled, err := gatewayAuthOpenCodeLogin(ctx, cfg, target, *planID, authKind, *noBrowser, usePretty, cmdStdin(), cmdStdout(), *yes); handled {
@@ -469,7 +462,7 @@ func openGatewayAuthBrowser(ctx context.Context, authURL string) error {
 	return nil
 }
 
-func gatewayAuthLogin(ctx context.Context, client siwc.Client, store siwc.Store, refs gatewaySIWCStatusEntry, out io.Writer, animate, launch bool, openBrowser func(context.Context, string) error, listen func(string, string) (net.Listener, error)) error {
+func gatewayAuthLogin(ctx context.Context, client siwc.Client, store siwc.Store, refs gatewaySIWCStatusEntry, out io.Writer, animate, launch bool, openBrowser func(context.Context, string) error, listen func(string, string) (net.Listener, error)) (err error) {
 	hostID, err := store.HostID(refs.HostIDRef)
 	if err != nil {
 		return errors.New("prepare gateway host ID failed")
@@ -518,20 +511,21 @@ func gatewayAuthLogin(ctx context.Context, client siwc.Client, store siwc.Store,
 	if launch && openBrowser(ctx, authURL) != nil {
 		fmt.Fprintln(out, "Could not open a browser; open the URL above manually.")
 	}
-	stopWaiting := tuiSpinner(ctx, out, animate, "Waiting for browser authorization...")
-	defer stopWaiting()
+	spinner := tuiSpinnerStart(ctx, tuiPromptWriter(out), animate, "Waiting for browser authorization...")
+	defer func() {
+		spinner.Finish(err)
+	}()
 	select {
 	case <-ctx.Done():
 		return errors.New("gateway authentication canceled or timed out")
 	case <-serveErr:
 		return errors.New("authentication callback listener stopped")
 	case result := <-callbacks:
-		stopWaiting()
-		tokens, err := client.Exchange(ctx, d, attempt, result.callback)
-		if err != nil || tokens.IDToken == "" || !tokens.GrantedDirect() {
+		tokens, exchangeErr := client.Exchange(ctx, d, attempt, result.callback)
+		if exchangeErr != nil || tokens.IDToken == "" || !tokens.GrantedDirect() {
 			return errors.New("gateway authentication exchange or verification failed")
 		}
-		if err := store.Save(refs.SessionRef, tokens); err != nil {
+		if saveErr := store.Save(refs.SessionRef, tokens); saveErr != nil {
 			return errors.New("save gateway authentication session failed")
 		}
 		return nil
@@ -737,7 +731,7 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 		return true, err
 	}
 	if firstAuthorization && !assumeYes && gatewayAuthConfirmInteractive(input) {
-		if _, err := fmt.Fprint(out, "Continue with authorization? [y/N] "); err != nil {
+		if _, err := fmt.Fprint(tuiPromptWriter(out), "Continue with authorization? [y/N] "); err != nil {
 			return true, err
 		}
 		line, canceled, readErr := readGatewayAuthLineContext(ctx, input, 16)
@@ -799,7 +793,7 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 		PlanID:    effectivePlan,
 	}
 	if mode == "code" {
-		if _, err := fmt.Fprint(out, "Paste the redirect URL or authorization code: "); err != nil {
+		if _, err := fmt.Fprint(tuiPromptWriter(out), "Paste the redirect URL or authorization code: "); err != nil {
 			return true, err
 		}
 		line, canceled, readErr := readGatewayAuthLineContext(ctx, input, 65536)

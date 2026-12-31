@@ -32,7 +32,7 @@ Commands:
   plugin inspect <id> [--format native|opencode] [--pretty]
   plugin enable <id> [--format native|opencode] [--pretty]
   plugin disable <id> [--format native|opencode] [--pretty]
-  plugin uninstall <id> [--format native|opencode] [--pretty]
+  plugin uninstall <id> [--format native|opencode] [--pretty] [--yes|-y] [--dry-run|-n]
   plugin tools <id>
   plugin invoke <plugin> <instance> <tool> --arguments <json>
   plugin instance <add|list|enable|disable|remove> ...
@@ -510,10 +510,11 @@ func pluginSetEnabledUnified(cfg *clientConfig, action string, args []string, ou
 }
 
 func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) error {
-	const usage = "usage: crabbro plugin uninstall <id> [--format native|opencode] [--pretty]"
+	const usage = "usage: crabbro plugin uninstall <id> [--format native|opencode] [--pretty] [--yes|-y] [--dry-run|-n]"
 	fs := flag.NewFlagSet("plugin uninstall", flag.ContinueOnError)
 	formatFlag := fs.String("format", "", "Plugin format: native or opencode")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
+	opts := addDestructiveJSONFlags(fs)
 	if helped, err := parsePluginFlags(fs, usage, args, out); helped || err != nil {
 		return err
 	}
@@ -527,8 +528,14 @@ func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) err
 		}
 	}
 	id := strings.TrimSpace(fs.Arg(0))
+	if opts.DryRun {
+		return writeDryRunResult(out, opts.JSON, "uninstall_plugin", id, fmt.Sprintf("uninstall plugin %q", id))
+	}
 	iface, resolvedID, err := resolvePluginMutationTarget(cfg, id, *formatFlag, "uninstall")
 	if err != nil {
+		return err
+	}
+	if err := opts.requireConfirmation(fmt.Sprintf("uninstall plugin %q", resolvedID)); err != nil {
 		return err
 	}
 	if iface == api.PluginInterfaceOpenCode {

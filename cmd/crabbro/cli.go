@@ -112,6 +112,121 @@ func runtimeError(code, message string) *cliError {
 	return &cliError{Code: code, Message: message, ExitCode: exitRuntime}
 }
 
+// usageErrorFrom wraps flag/argument syntax errors with exit code 2.
+func usageErrorFrom(err error) *cliError {
+	if err == nil {
+		return nil
+	}
+	return &cliError{Code: "usage.invalid_arguments", Message: err.Error(), ExitCode: exitUsage, Err: err}
+}
+
+// usageMessage marks a usage failure with exit code 2.
+func usageMessage(message string) *cliError {
+	return &cliError{Code: "usage.invalid_arguments", Message: message, ExitCode: exitUsage}
+}
+
+// confirmationRequiredError is the fail-closed error for destructive commands
+// invoked without --yes in a non-interactive context.
+func confirmationRequiredError(action, reason string) error {
+	details := map[string]any{"action": action}
+	if reason != "" {
+		details["reason"] = reason
+	}
+	return &cliError{
+		Code:     "confirmation_required",
+		Message:  fmt.Sprintf("%s requires confirmation", action),
+		Hint:     "Re-run with --yes (-y) to confirm, or run in an interactive terminal. Use --dry-run (-n) to preview without side effects.",
+		Details:  details,
+		ExitCode: exitUsage,
+	}
+}
+
+func canceledError(action string) error {
+	return &cliError{
+		Code:     "canceled",
+		Message:  fmt.Sprintf("%s canceled; no changes were made", action),
+		ExitCode: exitRuntime,
+	}
+}
+
+func interruptedCLIError() *cliError {
+	code := signalExitCode()
+	if code == 0 {
+		code = exitSIGINTCode
+	}
+	return &cliError{
+		Code:     "interrupted",
+		Message:  "interrupted",
+		Hint:     "No changes were made. Re-run when ready.",
+		ExitCode: code,
+	}
+}
+
+// asCLIError normalizes any error into a cliError with a stable contract.
+func asCLIError(err error) *cliError {
+	if err == nil {
+		return nil
+	}
+	if sigCode := signalExitCode(); sigCode != 0 {
+		return interruptedCLIError()
+	}
+	var ce *cliError
+	if errors.As(err, &ce) {
+		if ce.ExitCode == 0 {
+			ce.ExitCode = exitRuntime
+		}
+		if ce.Code == "" {
+			ce.Code = "runtime.error"
+		}
+		return ce
+	}
+	if errors.Is(err, errTUIInterrupted) {
+		return interruptedCLIError()
+	}
+	if errors.Is(err, errTUICanceled) {
+		return &cliError{Code: "canceled", Message: "operation canceled; no changes were made", ExitCode: exitRuntime}
+	}
+	if errors.Is(err, context.Canceled) {
+		return &cliError{Code: "canceled", Message: "operation canceled; no changes were made", ExitCode: exitRuntime}
+	}
+	return &cliError{Code: "runtime.error", Message: err.Error(), ExitCode: exitRuntime}
+}
+
+func exitCodeFor(err error) int {
+	if err == nil {
+		return exitOK
+	}
+	if sigCode := signalExitCode(); sigCode != 0 {
+		return sigCode
+	}
+	return asCLIError(err).ExitCode
+}
+
+// reportCLIError writes the canonical error output and returns the exit code.
+func reportCLIError(err error) int {
+	ce := asCLIError(err)
+	if ce == nil {
+		return exitOK
+	}
+	code := ce.ExitCode
+	if code == 0 {
+		code = exitRuntime
+	}
+	payload := describeError(ce, code, nil)
+	cliFlagsMu.Lock()
+	jsonOut := cliJSONOutput
+	cliFlagsMu.Unlock()
+	if jsonOut {
+		writeErrorEnvelope(cmdStdout(), payload)
+		return code
+	}
+	fmt.Fprintf(cmdStderr(), "error: %s\n", payload.Message)
+	if payload.Hint != "" {
+		fmt.Fprintf(cmdStderr(), "hint: %s\n", payload.Hint)
+	}
+	return code
+}
+
 // errHelpRequested signals that help was rendered and the command must stop
 // successfully without returning a failure envelope.
 var errHelpRequested = errors.New("help requested")
@@ -223,7 +338,7 @@ func commandContext() context.Context {
 	if r := currentRun(); r != nil {
 		return r.ctx
 	}
-	return context.Background()
+	return rootCtx
 }
 
 // commandSignal reports the first signal observed by Main, if any.

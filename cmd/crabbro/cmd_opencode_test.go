@@ -320,13 +320,17 @@ func (m *openCodeMockDaemon) handle(w http.ResponseWriter, r *http.Request) {
 
 func captureOpenCodeStdout(t *testing.T, fn func() error) (string, error) {
 	t.Helper()
-	old := os.Stdout
+	oldOut, oldErr := os.Stdout, os.Stderr
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	os.Stdout = w
-	defer func() { os.Stdout = old }()
+	os.Stderr = w
+	defer func() {
+		os.Stdout = oldOut
+		os.Stderr = oldErr
+	}()
 	runErr := fn()
 	_ = w.Close()
 	data, readErr := io.ReadAll(r)

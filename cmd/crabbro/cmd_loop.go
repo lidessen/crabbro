@@ -134,13 +134,28 @@ func cmdHistory(cfg *clientConfig, args []string) error {
 		}
 		return printAPI(cfg, http.MethodGet, "/v1/history", nil)
 	case "prune":
-		if len(args) > 1 {
-			return usageErrorf("usage.invalid_arguments", "usage: crabbro history prune")
-		}
-		return printAPI(cfg, http.MethodPost, "/v1/history/prune", nil)
+		return cmdHistoryPrune(cfg, args[1:])
 	default:
 		return unknownCommandError("history", args[0], []string{"status", "prune"})
 	}
+}
+
+func cmdHistoryPrune(cfg *clientConfig, args []string) error {
+	fs := flag.NewFlagSet("history prune", flag.ContinueOnError)
+	opts := addDestructiveJSONFlags(fs)
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro history prune [--yes|-y] [--dry-run|-n]")
+	}
+	if opts.DryRun {
+		return writeDryRunResult(cmdStdout(), opts.JSON, "prune_history", "", "prune expired exchanges from history")
+	}
+	if err := opts.requireConfirmation("prune expired exchanges from history"); err != nil {
+		return err
+	}
+	return printAPI(cfg, http.MethodPost, "/v1/history/prune", nil)
 }
 
 func cmdDecision(cfg *clientConfig, args []string) error {

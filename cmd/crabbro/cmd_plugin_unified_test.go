@@ -517,7 +517,7 @@ func TestPluginUnifiedEnableDisableUninstallAcrossInterfaces(t *testing.T) {
 		t.Fatalf("native disable result = %s", out.String())
 	}
 	out.Reset()
-	if err := cmdPluginTo(cfg, []string{"uninstall", "native-beta"}, &out); err != nil {
+	if err := cmdPluginTo(cfg, []string{"uninstall", "native-beta", "--yes"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.matching(http.MethodDelete, "/v1/plugins/native-beta")) != 1 {
@@ -540,7 +540,7 @@ func TestPluginUnifiedEnableDisableUninstallAcrossInterfaces(t *testing.T) {
 		t.Fatal("opencode disable did not call opencode endpoint")
 	}
 	out.Reset()
-	if err := cmdPluginTo(cfg, []string{"uninstall", "oc-gemini", "--pretty"}, &out); err != nil {
+	if err := cmdPluginTo(cfg, []string{"uninstall", "oc-gemini", "--yes", "--pretty"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.matching(http.MethodDelete, "/v1/opencode-providers/oc-gemini")) != 1 || !strings.Contains(out.String(), "removed=oc-gemini") {
@@ -563,7 +563,7 @@ func TestPluginUnifiedEnableDisableUninstallAcrossInterfaces(t *testing.T) {
 	if len(m.matching(http.MethodPost, "/v1/opencode-providers/shared/disable")) != 1 {
 		t.Fatal("explicit opencode shared disable missed opencode endpoint")
 	}
-	if err := cmdPluginTo(cfg, []string{"uninstall", "--format", "native", "native-alpha"}, &bytes.Buffer{}); err != nil {
+	if err := cmdPluginTo(cfg, []string{"uninstall", "--format", "native", "--yes", "native-alpha"}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.matching(http.MethodDelete, "/v1/plugins/native-alpha")) != 1 {

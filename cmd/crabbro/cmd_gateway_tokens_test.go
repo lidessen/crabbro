@@ -126,7 +126,7 @@ func TestGatewayTokenCLICommands(t *testing.T) {
 		t.Fatal("expected Enabled=false on disable")
 	}
 	buf.Reset()
-	if err := gatewayTokensCmdTo(cfg, []string{"revoke", "phone"}, &buf); err != nil {
+	if err := gatewayTokensCmdTo(cfg, []string{"revoke", "phone", "--yes"}, &buf); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 }

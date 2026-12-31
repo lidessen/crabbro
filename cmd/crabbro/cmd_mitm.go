@@ -83,32 +83,11 @@ func caCertDir() string {
 	return filepath.Join(home, ".crabbro", "certs")
 }
 
-// confirm asks for confirmation with No selected by default.
+// confirm asks for confirmation with No selected by default. It prompts on
+// /dev/tty when human interaction is allowed and fails closed otherwise.
 func confirm(prompt string) bool {
-	return tuiConfirm(context.Background(), cmdStdin(), cmdStderr(), prompt, false)
-}
-
-// isNonInteractive evaluates the unified non-interactive gate.
-func isNonInteractive(cfg *clientConfig) bool {
-	if cfg != nil && (cfg.machineOutput() || cfg.NoInteractive) {
-		return true
-	}
-	if os.Getenv("CI") != "" {
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("CRABBRO_NO_PROMPT"))) {
-	case "1", "true", "yes", "on":
-		return true
-	}
-	return !tuiIsTerminal(cmdStdin()) || !tuiIsTerminal(cmdStderr())
-}
-
-// confirmWithCfg enforces the non-interactive gate before prompting.
-func confirmWithCfg(cfg *clientConfig, prompt string) bool {
-	if isNonInteractive(cfg) {
-		return false
-	}
-	return confirm(prompt)
+	ok, err := confirmInteractive(rootCtx, prompt)
+	return err == nil && ok
 }
 
 // osInstallCertCommand returns the OS-specific command to install a root CA.
@@ -139,10 +118,42 @@ func osUninstallCertCommand(certPath string) (string, []string) {
 
 // cmdMITMInstallCA installs the root CA into the system trust store.
 func cmdMITMInstallCA(cfg *clientConfig, args []string) error {
-	if err := parseNoArgs("mitm install-ca", "crabbro mitm install-ca", args); err != nil {
+	fs := flag.NewFlagSet("mitm install-ca", flag.ContinueOnError)
+	opts := addDestructiveJSONFlags(fs)
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
 		return err
 	}
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro mitm install-ca [--yes|-y] [--dry-run|-n]")
+	}
 	certPath := defaultCertPath()
+	cmdName, cmdArgs := osInstallCertCommand(certPath)
+	if cmdName == "" {
+		return fmt.Errorf("unsupported platform: %s\n\nInstall the certificate manually:\n  %s", runtime.GOOS, certPath)
+	}
+	action := "install the root CA certificate into the system trust store"
+	if opts.DryRun {
+		certPresent := true
+		if _, err := os.Stat(certPath); os.IsNotExist(err) {
+			certPresent = false
+		}
+		if opts.JSON {
+			return json.NewEncoder(cmdStdout()).Encode(map[string]any{
+				"ok": true, "dryRun": true, "action": "install_ca", "target": certPath,
+				"certPresent": certPresent, "command": append([]string{cmdName}, cmdArgs...),
+			})
+		}
+		if !certPresent {
+			fmt.Fprintf(cmdStdout(), "dry-run: would download the root CA certificate to %s\n", certPath)
+		}
+		fmt.Fprintf(cmdStdout(), "dry-run: would %s (%s)\n", action, certPath)
+		fmt.Fprintf(cmdStdout(), "dry-run: would run: %s %s\n", cmdName, strings.Join(cmdArgs, " "))
+		return nil
+	}
+	if err := opts.requireConfirmation(action); err != nil {
+		return err
+	}
+	manualHint := fmt.Sprintf("Install manually: %s %s", cmdName, strings.Join(cmdArgs, " "))
 
 	// Check if the cert file exists locally. If not, try to download from daemon.
 	if _, err := os.Stat(certPath); os.IsNotExist(err) {
@@ -179,11 +190,6 @@ func cmdMITMInstallCA(cfg *clientConfig, args []string) error {
 		fmt.Fprintf(cmdStderr(), "Certificate found at %s\n", certPath)
 	}
 
-	cmdName, cmdArgs := osInstallCertCommand(certPath)
-	if cmdName == "" {
-		return fmt.Errorf("unsupported platform: %s\n\nInstall the certificate manually:\n  %s", runtime.GOOS, certPath)
-	}
-
 	fmt.Fprintln(cmdStderr())
 	fmt.Fprintln(cmdStderr(), "The following command will modify your system trust store:")
 	fmt.Fprintf(cmdStderr(), "  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
@@ -191,13 +197,6 @@ func cmdMITMInstallCA(cfg *clientConfig, args []string) error {
 	fmt.Fprintln(cmdStderr(), "WARNING: Installing a custom root CA authorizes the crabbro proxy to")
 	fmt.Fprintln(cmdStderr(), "decrypt HTTPS traffic. Only proceed if you understand the security")
 	fmt.Fprintln(cmdStderr(), "implications.")
-
-	manualHint := fmt.Sprintf("Install manually: %s %s", cmdName, strings.Join(cmdArgs, " "))
-	if !confirmWithCfg(cfg, "Proceed with installation?") {
-		fmt.Fprintln(cmdStderr(), "Installation cancelled.")
-		fmt.Fprintf(cmdStderr(), "To install manually, run:\n  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
-		return &cliError{Code: "operation_canceled", Message: "root CA installation canceled", Hint: manualHint, ExitCode: exitRuntime}
-	}
 
 	cmd := exec.Command(cmdName, cmdArgs...)
 	if cfg.machineOutput() {
@@ -231,19 +230,43 @@ func cmdMITMInstallCA(cfg *clientConfig, args []string) error {
 
 // cmdMITMUninstallCA removes the root CA from the system trust store.
 func cmdMITMUninstallCA(cfg *clientConfig, args []string) error {
-	if err := parseNoArgs("mitm uninstall-ca", "crabbro mitm uninstall-ca", args); err != nil {
+	fs := flag.NewFlagSet("mitm uninstall-ca", flag.ContinueOnError)
+	opts := addDestructiveJSONFlags(fs)
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
 		return err
 	}
+	if fs.NArg() != 0 {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro mitm uninstall-ca [--yes|-y] [--dry-run|-n]")
+	}
 	certPath := defaultCertPath()
+	cmdName, cmdArgs := osUninstallCertCommand(certPath)
+	if cmdName == "" {
+		return fmt.Errorf("unsupported platform: %s\n\nRemove the certificate manually:\n  %s", runtime.GOOS, certPath)
+	}
+	action := "remove the root CA certificate from the system trust store"
+	if opts.DryRun {
+		certPresent := true
+		if _, err := os.Stat(certPath); os.IsNotExist(err) {
+			certPresent = false
+		}
+		if opts.JSON {
+			return json.NewEncoder(cmdStdout()).Encode(map[string]any{
+				"ok": true, "dryRun": true, "action": "uninstall_ca", "target": certPath,
+				"certPresent": certPresent, "command": append([]string{cmdName}, cmdArgs...),
+			})
+		}
+		if !certPresent {
+			fmt.Fprintf(cmdStdout(), "dry-run: note: CA certificate is not present at %s\n", certPath)
+		}
+		fmt.Fprintf(cmdStdout(), "dry-run: would %s (%s)\n", action, certPath)
+		fmt.Fprintf(cmdStdout(), "dry-run: would run: %s %s\n", cmdName, strings.Join(cmdArgs, " "))
+		return nil
+	}
+	manualHint := fmt.Sprintf("Uninstall manually: %s %s", cmdName, strings.Join(cmdArgs, " "))
 
 	// Check if the cert file exists.
 	if _, err := os.Stat(certPath); os.IsNotExist(err) {
 		fmt.Fprintf(cmdStderr(), "CA certificate not found at %s. Attempting uninstall anyway.\n", certPath)
-	}
-
-	cmdName, cmdArgs := osUninstallCertCommand(certPath)
-	if cmdName == "" {
-		return fmt.Errorf("unsupported platform: %s\n\nRemove the certificate manually:\n  %s", runtime.GOOS, certPath)
 	}
 
 	fmt.Fprintln(cmdStderr())
@@ -253,11 +276,8 @@ func cmdMITMUninstallCA(cfg *clientConfig, args []string) error {
 	fmt.Fprintln(cmdStderr(), "WARNING: The crabbro proxy will no longer be able to decrypt HTTPS")
 	fmt.Fprintln(cmdStderr(), "traffic without browser certificate warnings.")
 
-	manualHint := fmt.Sprintf("Uninstall manually: %s %s", cmdName, strings.Join(cmdArgs, " "))
-	if !confirmWithCfg(cfg, "Proceed with uninstallation?") {
-		fmt.Fprintln(cmdStderr(), "Uninstallation cancelled.")
-		fmt.Fprintf(cmdStderr(), "To uninstall manually, run:\n  %s %s\n", cmdName, strings.Join(cmdArgs, " "))
-		return &cliError{Code: "operation_canceled", Message: "root CA uninstallation canceled", Hint: manualHint, ExitCode: exitRuntime}
+	if err := opts.requireConfirmation(action); err != nil {
+		return err
 	}
 
 	cmd := exec.Command(cmdName, cmdArgs...)

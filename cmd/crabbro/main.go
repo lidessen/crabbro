@@ -20,7 +20,26 @@ import (
 )
 
 func main() {
-	os.Exit(Main(os.Args[1:], DefaultDeps()))
+	os.Exit(runMain())
+}
+
+// runMain installs early signal handling and the panic terminal-restore guard,
+// then delegates to the dependency-injectable Main entry point.
+func runMain() (code int) {
+	installEarlySignalHandler()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			_ = terminalGuard.restoreAll()
+			fmt.Fprintf(os.Stderr, "error: internal error: %v\n", recovered)
+			code = exitRuntime
+		}
+	}()
+	code = Main(os.Args[1:], DefaultDeps())
+	_ = terminalGuard.restoreAll()
+	if sigCode := signalExitCode(); sigCode != 0 {
+		return sigCode
+	}
+	return code
 }
 
 // Main is the dependency-injectable CLI entry point. It parses global flags,
@@ -61,6 +80,7 @@ func Main(args []string, deps Deps) int {
 	if cfg.UDS == "" && !opts.udsExplicit {
 		cfg.UDS = expandPath(shared.DefaultUDSPath)
 	}
+	setCLIGateFlags(opts.json, opts.noInteractive)
 
 	if scanErr == nil && opts.apiTokenFileExplicit && strings.TrimSpace(opts.apiTokenFile) == "" {
 		scanErr = usageError("usage.invalid_value", "--api-token-file requires a non-empty path", "Pass --api-token-file <path>.")
@@ -99,6 +119,8 @@ func Main(args []string, deps Deps) int {
 
 	if sig := commandSignal(); sig != nil {
 		err = newSignalError(sig)
+	} else if sigErr := lastSignalError(); sigErr != nil {
+		err = sigErr
 	}
 	if err == nil || errors.Is(err, errHelpRequested) {
 		return exitOK

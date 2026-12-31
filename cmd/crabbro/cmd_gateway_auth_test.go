@@ -459,8 +459,8 @@ func TestGatewayAuthLoginNoBrowser(t *testing.T) {
 		return nil
 	}, func(string, string) (net.Listener, error) { return listener, nil })
 	if err == nil || !strings.Contains(out.String(), issuer+"/authorize?") ||
-		strings.Count(out.String(), "Waiting for browser authorization...") != 1 || strings.Contains(out.String(), "\x1b") {
-		t.Fatal("expected URL and canceled login")
+		strings.Count(out.String(), "Waiting for browser authorization...") != 2 || strings.Contains(out.String(), "\x1b") {
+		t.Fatalf("expected URL and canceled login, got %q", out.String())
 	}
 }
 
@@ -684,13 +684,17 @@ func isolateGatewayAuthProvision(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	previousRequest, previousTerminal := gatewayAuthRequest, gatewayAuthIsTerminal
+	previousStdinTTY, previousStderrTTY := gateStdinTTY, gateStderrTTY
 	t.Cleanup(func() {
 		gatewayAuthRequest, gatewayAuthIsTerminal = previousRequest, previousTerminal
+		gateStdinTTY, gateStderrTTY = previousStdinTTY, previousStderrTTY
 	})
 	gatewayAuthRequest = func(*clientConfig, string, string, io.Reader) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"plans":[]}`))}, nil
 	}
 	gatewayAuthIsTerminal = func(io.Reader) bool { return false }
+	gateStdinTTY = func() bool { return true }
+	gateStderrTTY = func() bool { return true }
 }
 
 func fakeGatewayOAuthLogin(store siwc.Store, refs gatewaySIWCStatusEntry) error {

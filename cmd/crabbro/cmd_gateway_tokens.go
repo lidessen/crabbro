@@ -54,7 +54,7 @@ Subcommands:
   enable <id>                       Enable a disabled token
   disable <id>                      Disable a token without deleting it
   rotate <id>                       Mint a new secret for a token (prints secret once)
-  revoke <id>                       Permanently delete a token
+  revoke <id>                       Permanently delete a token (--yes/-y, --dry-run/-n)
 
 Scope & limit options (create / update):
   --plans <p1,p2>                   Allow direct access to named plans (repeatable)
@@ -446,19 +446,25 @@ func gatewayTokenRotate(cfg *clientConfig, args []string, out io.Writer) error {
 func gatewayTokenRevoke(cfg *clientConfig, args []string, out io.Writer) error {
 	leading, rest := splitPositionalID(args)
 	fs := flag.NewFlagSet("gateway token revoke", flag.ContinueOnError)
-	asJSON := fs.Bool("json", false, "Emit raw JSON")
-	if err := parseFlags(fs, rest); err != nil {
+	opts := addDestructiveJSONFlags(fs)
+	if err := parseFlags(fs, reorderFlags(fs, rest)); err != nil {
 		return err
 	}
-	id, err := resolvePositionalID(leading, fs, "crabbro gateway token revoke <id> [--json]")
+	id, err := resolvePositionalID(leading, fs, "crabbro gateway token revoke <id> [--json] [--yes|-y] [--dry-run|-n]")
 	if err != nil {
+		return err
+	}
+	if opts.DryRun {
+		return writeDryRunResult(out, opts.JSON, "revoke_token", id, fmt.Sprintf("revoke gateway token %q", id))
+	}
+	if err := opts.requireConfirmation(fmt.Sprintf("revoke gateway token %q", id)); err != nil {
 		return err
 	}
 	raw, err := gatewayFetch(cfg, http.MethodDelete, "/v1/gateway/tokens/"+url.PathEscape(id), nil)
 	if err != nil {
 		return err
 	}
-	if cfg.isJSON(*asJSON) {
+	if opts.JSON {
 		fmt.Fprintln(out, string(raw))
 		return nil
 	}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -81,11 +80,22 @@ func cmdSecrets(cfg *clientConfig, args []string) error {
 		if *fromEnv != "" {
 			val = os.Getenv(*fromEnv)
 		} else {
-			prompt := newTUIPrompt(context.Background(), cmdStdin(), cmdStdout())
+			var prompt *tuiPrompt
+			if nonInteractiveReason(true) == "" {
+				prompt = tuiPromptFactory(commandContext(), cmdStdin(), cmdStderr())
+			}
+			if prompt == nil && tuiIsTerminal(cmdStdin()) {
+				return &cliError{
+					Code:     "usage.missing_input",
+					Message:  "secret value requires an interactive terminal or a non-interactive input source",
+					Hint:     "Pipe the secret via stdin or pass --from-env VAR (for example: printf '%s' \"$SECRET\" | crabbro secrets set <name>).",
+					ExitCode: exitUsage,
+				}
+			}
 			var err error
 			val, err = readSecretValue(cmdStdin(), prompt)
 			if errors.Is(err, errTUICanceled) {
-				return &cliError{Code: "operation_canceled", Message: "secret entry canceled", Hint: "Pipe the value on stdin or pass --from-env VAR.", ExitCode: exitRuntime}
+				return canceledError("secret entry")
 			}
 			if err != nil {
 				return err
@@ -98,11 +108,22 @@ func cmdSecrets(cfg *clientConfig, args []string) error {
 		body, _ := json.Marshal(map[string]string{"name": name, "value": val})
 		return printAPI(cfg, http.MethodPost, "/v1/secrets", bytes.NewReader(body))
 	case "delete":
-		pos, err := parsePositionals("secrets delete", "crabbro secrets delete <name>", args[1:], 1)
-		if err != nil {
+		fs := flag.NewFlagSet("secrets delete", flag.ContinueOnError)
+		opts := addDestructiveJSONFlags(fs)
+		if err := parseFlags(fs, reorderFlags(fs, args[1:])); err != nil {
 			return err
 		}
-		return printAPI(cfg, http.MethodDelete, "/v1/secrets/"+pos[0], nil)
+		if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+			return usageErrorf("usage.invalid_arguments", "usage: crabbro secrets delete <name> [--yes|-y] [--dry-run|-n]")
+		}
+		name := fs.Arg(0)
+		if opts.DryRun {
+			return writeDryRunResult(cmdStdout(), opts.JSON, "delete_secret", name, fmt.Sprintf("delete secret %q", name))
+		}
+		if err := opts.requireConfirmation(fmt.Sprintf("delete secret %q", name)); err != nil {
+			return err
+		}
+		return printAPI(cfg, http.MethodDelete, "/v1/secrets/"+name, nil)
 	default:
 		return unknownCommandError("secrets", args[0], []string{"list", "set", "delete"})
 	}
@@ -113,20 +134,22 @@ func readSecretValue(input io.Reader, prompt *tuiPrompt) (string, error) {
 		data, err := io.ReadAll(io.LimitReader(input, 64*1024))
 		return string(data), err
 	}
-	if _, err := fmt.Fprintln(prompt.out, "┌  Crabbro Secrets"); err != nil {
+	rail := &tuiRailWriter{out: prompt.out, sym: prompt.symbols()}
+	if err := rail.header("Crabbro Secrets"); err != nil {
 		return "", err
 	}
 	value, err := prompt.passwordWithLabel("Enter secret value", "Secret value")
 	switch {
-	case errors.Is(err, errTUICanceled):
-		_, writeErr := fmt.Fprintln(prompt.out, "└  Secret entry canceled.")
-		if writeErr != nil {
+	case errors.Is(err, errTUICanceled), errors.Is(err, errTUIInterrupted):
+		if writeErr := rail.footer(tuiStatusCanceled, "Secret entry canceled."); writeErr != nil && err == nil {
 			return "", writeErr
 		}
 	case err != nil:
-		fmt.Fprintln(prompt.out, "└  ✗ Secret entry failed.")
+		_ = rail.footer(tuiStatusFailed, "Secret entry failed.")
 	default:
-		_, err = fmt.Fprintln(prompt.out, "└  ✓ Secret value entered.")
+		if writeErr := rail.footer(tuiStatusSuccess, "Secret value entered."); writeErr != nil {
+			return "", writeErr
+		}
 	}
 	return value, err
 }

@@ -318,13 +318,23 @@ func toggleRule(cfg *clientConfig, id string, enabled bool) error {
 	return nil
 }
 
-// cmdRulesDelete handles `crabbro rules delete <id>`
+// cmdRulesDelete handles `crabbro rules delete <id> [--yes|-y] [--dry-run|-n]`
 func cmdRulesDelete(cfg *clientConfig, args []string) error {
-	pos, err := parsePositionals("rules delete", "crabbro rules delete <id>", args, 1)
-	if err != nil {
+	fs := flag.NewFlagSet("rules delete", flag.ContinueOnError)
+	opts := addDestructiveJSONFlags(fs)
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
 		return err
 	}
-	id := pos[0]
+	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro rules delete <id> [--yes|-y] [--dry-run|-n]")
+	}
+	id := fs.Arg(0)
+	if opts.DryRun {
+		return writeDryRunResult(cmdStdout(), opts.JSON, "delete_rule", id, fmt.Sprintf("delete rule %q", id))
+	}
+	if err := opts.requireConfirmation(fmt.Sprintf("delete rule %q", id)); err != nil {
+		return err
+	}
 
 	resp, err := doRequest(cfg, http.MethodDelete, "/v1/rules/"+id, nil)
 	if err != nil {
@@ -336,7 +346,7 @@ func cmdRulesDelete(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("API error: %s", readBody(resp.Body))
 	}
 
-	if cfg.isJSON(false) {
+	if opts.JSON {
 		return json.NewEncoder(cmdStdout()).Encode(map[string]any{"id": id, "deleted": true})
 	}
 	fmt.Fprintf(cmdStdout(), "Rule %s deleted\n", id)
@@ -510,13 +520,23 @@ func cmdFixtureList(cfg *clientConfig, args []string) error {
 	return nil
 }
 
-// cmdFixtureDelete handles `crabbro rules fixture delete <name>`
+// cmdFixtureDelete handles `crabbro rules fixture delete <name> [--yes|-y] [--dry-run|-n]`
 func cmdFixtureDelete(cfg *clientConfig, args []string) error {
-	pos, err := parsePositionals("rules fixture delete", "crabbro rules fixture delete <name>", args, 1)
-	if err != nil {
+	fs := flag.NewFlagSet("rules fixture delete", flag.ContinueOnError)
+	opts := addDestructiveJSONFlags(fs)
+	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
 		return err
 	}
-	name := pos[0]
+	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+		return usageErrorf("usage.invalid_arguments", "usage: crabbro rules fixture delete <name> [--yes|-y] [--dry-run|-n]")
+	}
+	name := fs.Arg(0)
+	if opts.DryRun {
+		return writeDryRunResult(cmdStdout(), opts.JSON, "delete_fixture", name, fmt.Sprintf("delete fixture %q", name))
+	}
+	if err := opts.requireConfirmation(fmt.Sprintf("delete fixture %q", name)); err != nil {
+		return err
+	}
 	resp, err := doRequest(cfg, http.MethodDelete, "/v1/fixtures/"+name, nil)
 	if err != nil {
 		return err

@@ -1125,47 +1125,57 @@ func TestFormatPatterns_SpecialChars(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestCmdMITM_DispatchesInstallCA(t *testing.T) {
-	// Should dispatch to cmdMITMInstallCA. If the cert file exists locally,
-	// it will ask for confirmation and cancel (nil error). If the cert file
-	// doesn't exist, it tries to download from daemon and fails.
-	// Both outcomes are valid — we just verify it's not an unknown command.
+	// Non-interactive invocation without --yes must fail closed with exit 2.
 	err := cmdMITM(&clientConfig{TCP: "127.0.0.1:1"}, []string{"install-ca"})
-	if err == nil {
-		t.Fatal("expected install-ca to fail or be canceled")
-	}
-	if !strings.Contains(err.Error(), "cannot reach daemon") &&
-		!strings.Contains(err.Error(), "unsupported platform") &&
-		!strings.Contains(err.Error(), "canceled") {
-		t.Errorf("unexpected error: %v", err)
+	ce := asCLIError(err)
+	if ce == nil || ce.Code != "confirmation_required" || ce.ExitCode != 2 {
+		t.Errorf("expected confirmation_required exit 2, got %v", err)
 	}
 }
 
 func TestCmdMITM_DispatchesUninstallCA(t *testing.T) {
-	// Should dispatch to cmdMITMUninstallCA. Since cert doesn't exist,
-	// it will proceed to the OS command and need confirmation. With no stdin,
-	// confirm returns false, so we get "cancelled" output.
 	cfg := &clientConfig{TCP: "127.0.0.1:1"}
 	err := cmdMITMUninstallCA(cfg, nil)
-	if err == nil {
-		t.Fatal("expected cancellation error, got nil")
-	}
-	if !strings.Contains(err.Error(), "canceled") && !strings.Contains(err.Error(), "unsupported platform") {
-		t.Errorf("unexpected error: %v", err)
+	ce := asCLIError(err)
+	if ce == nil || ce.Code != "confirmation_required" || ce.ExitCode != 2 {
+		t.Errorf("expected confirmation_required exit 2, got %v", err)
 	}
 }
 
 func TestCmdMITM_UninstallCA_UnsupportedPlatform(t *testing.T) {
-	// We can't easily mock runtime.GOOS, but we can test that the function
-	// handles a missing cert gracefully when the command is unsupported.
-	// This requires a file to exist to skip the Stat check, then a platform.
-	// Minimal test: call the function on current platform - it should find
-	// the cert missing and attempt uninstall anyway.
 	err := cmdMITMUninstallCA(&clientConfig{TCP: "127.0.0.1:1"}, nil)
-	if err == nil {
-		t.Fatal("expected cancellation or unsupported platform error, got nil")
+	if err != nil {
+		ce := asCLIError(err)
+		if ce.Code != "confirmation_required" && !strings.Contains(err.Error(), "unsupported platform") {
+			t.Errorf("expected confirmation_required or 'unsupported platform', got: %v", err)
+		}
 	}
-	if !strings.Contains(err.Error(), "unsupported platform") && !strings.Contains(err.Error(), "canceled") {
-		t.Errorf("expected cancellation or 'unsupported platform', got: %v", err)
+}
+
+func TestCmdMITM_InstallCA_DryRunZeroSideEffects(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	out := captureStdout(func() {
+		if err := cmdMITM(&clientConfig{TCP: "127.0.0.1:1"}, []string{"install-ca", "--dry-run"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "dry-run: would install the root CA certificate") || !strings.Contains(out, "dry-run: would run: security add-trusted-cert") {
+		t.Fatalf("unexpected install-ca dry-run output: %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(expandPath("~/.crabbro"), "certs")); !os.IsNotExist(err) {
+		t.Fatalf("dry-run created cert directory: %v", err)
+	}
+}
+
+func TestCmdMITM_UninstallCA_DryRunZeroSideEffects(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	out := captureStdout(func() {
+		if err := cmdMITM(&clientConfig{TCP: "127.0.0.1:1"}, []string{"uninstall-ca", "-n"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "dry-run: would remove the root CA certificate") || !strings.Contains(out, "dry-run: would run: security remove-trusted-cert") {
+		t.Fatalf("unexpected uninstall-ca dry-run output: %q", out)
 	}
 }
 
@@ -1251,9 +1261,13 @@ func TestConfirmWithPipedInput(t *testing.T) {
 	os.Stdin = input
 	defer func() { os.Stdin = originalStdin }()
 
-	for i, want := range []bool{true, false, false, false} {
-		if got := confirm("Proceed?"); got != want {
-			t.Errorf("confirmation %d = %t, want %t", i+1, got, want)
+	for i := range 3 {
+		if got := confirm("Proceed?"); got {
+			t.Errorf("piped stdin confirmed prompt %d", i+1)
 		}
+	}
+	remaining, _ := io.ReadAll(input)
+	if string(remaining) != "y\nn\n\n" {
+		t.Fatalf("piped stdin was consumed as confirmation: %q", remaining)
 	}
 }

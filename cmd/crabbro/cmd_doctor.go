@@ -203,7 +203,7 @@ func runDoctorFixes(cfg *clientConfig, result doctorResult) error {
 
 		switch {
 		case strings.Contains(issue, "CA certificate is installed but MITM is disabled"):
-			if !confirmWithCfg(cfg, "MITM is disabled. Enable it?") {
+			if !confirm("MITM is disabled. Enable it?") {
 				problems = append(problems, "fix canceled: "+issue)
 				continue
 			}
@@ -224,18 +224,18 @@ func runDoctorFixes(cfg *clientConfig, result doctorResult) error {
 			fmt.Fprintln(cmdStderr(), "MITM enabled.")
 
 		case strings.Contains(issue, "MITM is enabled but the CA certificate is not installed"):
-			if !confirmWithCfg(cfg, "Install the root CA certificate into the system trust store?") {
+			if !confirm("Install the root CA certificate into the system trust store?") {
 				problems = append(problems, "fix canceled: "+issue)
 				continue
 			}
-			if err := cmdMITMInstallCA(cfg, nil); err != nil {
+			if err := cmdMITMInstallCA(cfg, []string{"--yes"}); err != nil {
 				fmt.Fprintf(cmdStderr(), "Failed to install CA: %v\n", err)
 				problems = append(problems, "install CA: "+err.Error())
 			}
 
 		case strings.Contains(issue, "MITM CA certificate file not found"):
 			fmt.Fprintln(cmdStderr(), "Start the daemon with --mitm to generate the CA certificate.")
-			if !confirmWithCfg(cfg, "Start daemon now?") {
+			if !confirm("Start daemon now?") {
 				problems = append(problems, "fix canceled: "+issue)
 				continue
 			}
