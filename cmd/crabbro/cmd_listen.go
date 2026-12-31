@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -27,7 +28,8 @@ func cmdListen(cfg *clientConfig, args []string) error {
 	}
 
 	ctx := commandContext()
-	if currentRun() == nil {
+	ownSignals := currentRun() == nil
+	if ownSignals {
 		var stop func()
 		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -36,13 +38,46 @@ func cmdListen(cfg *clientConfig, args []string) error {
 	if err != nil {
 		return err
 	}
-	events, err := c.Subscribe(ctx, client.EventFilter{})
+	events, errs, err := c.Subscribe(ctx, client.EventFilter{})
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil
+			return listenInterruptedError(ownSignals)
 		}
-		return fmt.Errorf("failed to connect to daemon: %w", err)
+		return fmt.Errorf("failed to subscribe to daemon: %w", err)
 	}
+	count, streamErr := drainListenEvents(events, errs, cmdStdout())
+	if streamErr != nil {
+		if ctx.Err() != nil {
+			return listenInterruptedError(ownSignals)
+		}
+		return fmt.Errorf("event stream failed: %w", streamErr)
+	}
+	if ctx.Err() != nil {
+		if ownSignals {
+			return listenInterruptedError(ownSignals)
+		}
+		// Main writes the single terminal error record for signal interruption.
+		return nil
+	}
+	return writeNDJSONResult(cmdStdout(), map[string]any{"events": count})
+}
+
+// listenInterruptedError reports an interrupt when cmdListen owns signal
+// handling (direct invocation outside Main). Under Main the run context is
+// cancelled and Main emits the terminal interrupt record with the run's signal
+// exit code.
+func listenInterruptedError(ownSignals bool) error {
+	if !ownSignals {
+		return nil
+	}
+	return interruptedCLIError()
+}
+
+// drainListenEvents writes one NDJSON record per event and returns the count
+// and the terminal stream error, if any. A clean end of the stream (closed
+// channels, no error) is reported as a nil error so the caller emits the
+// success result record.
+func drainListenEvents(events <-chan api.Event, errs <-chan error, out io.Writer) (int, error) {
 	count := 0
 	for event := range events {
 		record := ndjsonEventRecord(event)
@@ -50,14 +85,17 @@ func cmdListen(cfg *clientConfig, args []string) error {
 		if err != nil {
 			continue
 		}
-		fmt.Fprintln(cmdStdout(), string(data))
+		if _, err := fmt.Fprintln(out, string(data)); err != nil {
+			return count, err
+		}
 		count++
 	}
-	if ctx.Err() != nil {
-		// Main writes the single terminal error record for signal interruption.
-		return nil
+	if errs != nil {
+		if err, ok := <-errs; ok && err != nil {
+			return count, err
+		}
 	}
-	return writeNDJSONResult(cmdStdout(), map[string]any{"events": count})
+	return count, nil
 }
 
 func ndjsonEventRecord(event api.Event) map[string]any {

@@ -35,7 +35,7 @@ func main() {
 		}
 	}
 
-	events, err := c.Subscribe(ctx, client.EventFilter{})
+	events, errs, err := c.Subscribe(ctx, client.EventFilter{})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "subscribe: %v\n", err)
 		os.Exit(1)
@@ -58,5 +58,9 @@ func main() {
 			continue
 		}
 		fmt.Printf("event %s\n", line)
+	}
+	if err, ok := <-errs; ok && err != nil {
+		fmt.Fprintf(os.Stderr, "subscribe: %v\n", err)
+		os.Exit(1)
 	}
 }

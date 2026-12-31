@@ -256,7 +256,7 @@ func TestMainHelpGeneratedSingleSourceAndComplete(t *testing.T) {
 	}
 
 	paths := [][]string{
-		{"status"}, {"doctor"}, {"listen"}, {"requests"}, {"requests", "list"}, {"requests", "search"}, {"requests", "get"}, {"requests", "show"},
+		{"status"}, {"doctor"}, {"listen"}, {"requests"}, {"requests", "list"}, {"requests", "get"},
 		{"rules"}, {"rules", "list"}, {"rules", "diagnose"}, {"rules", "validate"}, {"rules", "migrate"}, {"rules", "preview"}, {"rules", "create"}, {"rules", "from"}, {"rules", "draft"}, {"rules", "get"}, {"rules", "enable"}, {"rules", "disable"}, {"rules", "delete"}, {"rules", "test"}, {"rules", "fixture"}, {"rules", "fixture", "save"}, {"rules", "fixture", "list"}, {"rules", "fixture", "delete"},
 		{"mitm"}, {"mitm", "enable"}, {"mitm", "disable"}, {"mitm", "status"}, {"mitm", "cert"}, {"mitm", "install-ca"}, {"mitm", "uninstall-ca"}, {"mitm", "setup-claude"}, {"mitm", "allow"}, {"mitm", "allow", "list"}, {"mitm", "allow", "add"}, {"mitm", "allow", "remove"}, {"mitm", "deny"}, {"mitm", "deny", "list"}, {"mitm", "deny", "add"}, {"mitm", "deny", "remove"},
 		{"daemon"}, {"daemon", "start"}, {"daemon", "stop"}, {"daemon", "install-service"}, {"daemon", "uninstall-service"}, {"daemon", "service-status"},

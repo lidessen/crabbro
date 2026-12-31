@@ -77,9 +77,6 @@ func Main(args []string, deps Deps) int {
 		NoInteractive:     opts.noInteractive,
 		Color:             opts.color,
 	}
-	if cfg.UDS == "" && !opts.udsExplicit {
-		cfg.UDS = expandPath(shared.DefaultUDSPathForHome())
-	}
 	setCLIGateFlags(opts.json, opts.noInteractive)
 
 	if scanErr == nil && opts.apiTokenFileExplicit && strings.TrimSpace(opts.apiTokenFile) == "" {
@@ -113,6 +110,12 @@ func Main(args []string, deps Deps) int {
 		if command == "version" {
 			err = runVersionCommand(cfg, rest[1:])
 		} else {
+			// Stage 2: resolve the default control socket path only after the
+			// stage-1 pre-scan and help/version early exits, so no environment
+			// or configuration is read for stage-1 outcomes or help.
+			if cfg.UDS == "" && !opts.udsExplicit {
+				cfg.UDS = expandPath(shared.DefaultUDSPathForHome())
+			}
 			err = dispatchCommand(cfg, command, rest[1:])
 		}
 	}
@@ -128,20 +131,16 @@ func Main(args []string, deps Deps) int {
 
 	exitCode := exitCodeForError(err)
 	payload := describeError(err, exitCode, collectErrorSecrets(cfg))
-	var se *signalError
-	if errors.As(err, &se) {
-		if cfg.machineOutput() {
-			if command == "listen" {
-				writeNDJSONError(cmdStdout(), payload)
-			} else {
-				writeErrorEnvelope(cmdStdout(), payload)
-			}
-		}
-		return exitCode
-	}
 	if cfg.machineOutput() {
-		writeErrorEnvelope(cmdStdout(), payload)
+		if command == "listen" {
+			// Listen is a streaming contract: every failure ends with one
+			// NDJSON terminal error record and a non-zero exit code.
+			writeNDJSONError(cmdStdout(), payload)
+		} else {
+			writeErrorEnvelope(cmdStdout(), payload)
+		}
 	} else {
+		// Human mode keeps stdout for data only; diagnostics go to stderr.
 		fmt.Fprintf(cmdStderr(), "error: %s\n", humanText(payload.Message))
 		if payload.Hint != "" {
 			fmt.Fprintf(cmdStderr(), "hint: %s\n", humanText(payload.Hint))
@@ -286,14 +285,6 @@ type helpCommandJSON struct {
 	Subcommands      []helpCommandJSON `json:"subcommands,omitempty"`
 }
 
-var helpAliasesByPath = map[string][]string{
-	"requests list":   {"search"},
-	"requests get":    {"show"},
-	"gateway token":   {"tokens"},
-	"gateway lan on":  {"enable"},
-	"gateway lan off": {"disable"},
-}
-
 var helpInteractivePaths = map[string]string{
 	"secrets set":              "inline",
 	"gateway auth login":       "inline",
@@ -318,61 +309,136 @@ var helpExitCodeTable = map[string]string{
 	"143": "terminated by SIGTERM",
 }
 
+// helpUsageTokens splits the first usage line into placeholder/flag tokens,
+// keeping bracketed groups (including nested brackets) and quoted placeholders
+// together so a flag and its value are never confused with positionals.
+func helpUsageTokens(usage string) []string {
+	line := strings.TrimSpace(strings.SplitN(usage, "\n", 2)[0])
+	var tokens []string
+	for i := 0; i < len(line); {
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i >= len(line) {
+			break
+		}
+		start := i
+		depth := 0
+		var quote byte
+		for i < len(line) {
+			c := line[i]
+			if quote != 0 {
+				if c == quote {
+					quote = 0
+				}
+				i++
+				continue
+			}
+			switch c {
+			case '"', '\'':
+				quote = c
+				i++
+				continue
+			case '[', '<':
+				depth++
+				i++
+				continue
+			case ']', '>':
+				if depth > 0 {
+					depth--
+				}
+				i++
+				continue
+			}
+			if depth == 0 && (c == ' ' || c == '\t') {
+				break
+			}
+			i++
+		}
+		tokens = append(tokens, line[start:i])
+	}
+	return tokens
+}
+
 func helpArgsForUsage(usage string) []helpArgJSON {
 	args := []helpArgJSON{}
-	// Extract simple positional placeholders such as <id> or [name] while
-	// skipping option groups and alternation placeholders like <list|get>.
-	for i := 0; i < len(usage); i++ {
-		open := usage[i]
-		if open != '<' && open != '[' {
+	seen := map[string]bool{}
+	expectFlagValue := false
+	for _, tok := range helpUsageTokens(usage) {
+		if expectFlagValue {
+			// A flag's value placeholder (for example `--fixture <name>`) is
+			// not a positional argument.
+			expectFlagValue = false
 			continue
 		}
-		close := byte('>')
-		if open == '[' {
-			close = ']'
-		}
-		j := strings.IndexByte(usage[i+1:], close)
-		if j < 0 {
+		if strings.HasPrefix(tok, "-") {
+			if !strings.Contains(tok, "=") {
+				expectFlagValue = true
+			}
 			continue
 		}
-		raw := strings.TrimSpace(usage[i+1 : i+1+j])
-		i += j + 1
+		raw := strings.Trim(tok, "\"'")
+		required := true
+		switch {
+		case strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]"):
+			required = false
+			raw = raw[1 : len(raw)-1]
+		case strings.HasPrefix(raw, "<") && strings.HasSuffix(raw, ">"):
+			raw = raw[1 : len(raw)-1]
+		default:
+			continue
+		}
+		raw = strings.TrimSpace(raw)
 		if raw == "" || strings.HasPrefix(raw, "-") || strings.Contains(raw, "|") ||
-			strings.Contains(raw, " ") || raw == "options" || raw == "filters" || raw == "expr..." {
+			strings.Contains(raw, " ") || strings.Contains(raw, "[") || strings.Contains(raw, "]") ||
+			raw == "options" || raw == "filters" || raw == "expr..." {
 			continue
 		}
-		required := open == '<'
 		name := strings.TrimSuffix(strings.TrimSuffix(raw, "..."), " expr")
 		variadic := strings.HasSuffix(raw, "...")
-		if strings.Contains(raw, "command") || strings.Contains(raw, "path") {
+		if strings.Contains(raw, "command") || strings.Contains(raw, "path") || seen[name] {
 			continue
 		}
+		seen[name] = true
 		args = append(args, helpArgJSON{Name: name, Type: "string", Required: required, Variadic: variadic})
 	}
 	return args
 }
 
 func helpCommandForNode(n *helpNode, path []string) helpCommandJSON {
+	joined := strings.Join(path, " ")
+	args := helpArgsForUsage(n.usage)
+	if len(n.sub) > 0 && len(args) > 0 {
+		// A bracketed word in a group usage line such as `gateway quotas
+		// [trend]` names a subcommand, not a positional argument.
+		children := make(map[string]bool, len(n.sub))
+		for _, c := range n.sub {
+			children[c.name] = true
+		}
+		filtered := args[:0]
+		for _, a := range args {
+			if !children[a.Name] {
+				filtered = append(filtered, a)
+			}
+		}
+		args = filtered
+	}
 	cmd := helpCommandJSON{
 		Path:       append([]string(nil), path...),
 		Summary:    n.summary,
 		Usage:      n.usage,
-		Args:       helpArgsForUsage(n.usage),
+		Args:       args,
 		Flags:      parseHelpFlagsFor(n, path, n.flags),
-		Aliases:    append([]string(nil), helpAliasesByPath[strings.Join(path, " ")]...),
+		Aliases:    helpAliasesForPath(joined),
 		Deprecated: nil,
 		ExitCodes:  []int{0, 1, 2},
 	}
-	if cmd.Aliases == nil {
-		cmd.Aliases = []string{}
-	}
-	joined := strings.Join(path, " ")
 	if joined == "listen" {
 		streaming := true
 		cmd.Streaming = &streaming
 		cmd.ExitCodes = []int{0, 1, 2, 130, 143}
 	}
-	if joined == "requests get" || joined == "requests show" || joined == "gateway why" {
+	if joined == "requests get" || joined == "gateway why" {
 		prefix := true
 		cmd.PrefixResolution = &prefix
 	}
@@ -422,8 +488,9 @@ func helpJSON(node *helpNode) string {
 		"version":             rootVersion,
 		"global_flags":        globalFlagNames,
 		"global_flag_details": globalFlagDefs,
-		"exit_codes":          helpExitCodeTable,
-		"global_exit_codes":   helpExitCodeTable,
+		// Global exit codes use a distinct field name so `exit_codes` keeps
+		// one JSON type everywhere: an array on each command.
+		"global_exit_codes": helpExitCodeTable,
 	}
 	if node == helpTree {
 		cmds := []helpCommandJSON{}
@@ -624,10 +691,10 @@ type globalOptions struct {
 
 // scanGlobals pre-scans global flags anywhere before "--". Recognized global
 // flags are removed from the returned command arguments. Scanning never reads
-// environment or configuration state.
+// environment or configuration state: default paths such as the UDS path are
+// resolved in stage 2 after the pre-scan.
 func scanGlobals(args []string) (globalOptions, []string, *cliError) {
 	opts := globalOptions{
-		udsPath: shared.DefaultUDSPathForHome(),
 		tcpAddr: shared.DefaultTCPAddr,
 		color:   "auto",
 	}
@@ -760,25 +827,8 @@ func helpAliasChild(n *helpNode, name string) *helpNode {
 	if n == nil {
 		return nil
 	}
-	switch n.name {
-	case "requests":
-		if name == "search" {
-			return n.child("list")
-		}
-		if name == "show" {
-			return n.child("get")
-		}
-	case "gateway":
-		if name == "tokens" {
-			return n.child("token")
-		}
-	case "lan":
-		if name == "enable" {
-			return n.child("on")
-		}
-		if name == "disable" {
-			return n.child("off")
-		}
+	if canonical, ok := helpAliasLookup(n.path, name); ok {
+		return n.child(canonical)
 	}
 	return nil
 }

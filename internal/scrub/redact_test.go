@@ -18,6 +18,19 @@ func TestRedactPatterns(t *testing.T) {
 	}
 }
 
+func TestRedactPatternsIdempotent(t *testing.T) {
+	for _, in := range []string{
+		"Authorization: Bearer abcdef123456",
+		"token=supersecret123&keep=yes",
+		`{"password":"hunter2","token":"abc123"}`,
+	} {
+		once := RedactPatterns(in)
+		if twice := RedactPatterns(once); twice != once {
+			t.Fatalf("RedactPatterns not idempotent for %q: %q -> %q", in, once, twice)
+		}
+	}
+}
+
 func TestSanitizeTerminal(t *testing.T) {
 	in := "safe\x1b[31mred\x1b[0m \x1b]8;;https://evil\x07link\x1b]8;;\x07 \x1b]0;title\x07 done\x07 \u202eevil"
 	got := SanitizeTerminal(in)

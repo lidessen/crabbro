@@ -26,9 +26,17 @@ func TestGatewayUsagePrettyRetries(t *testing.T) {
 			t.Errorf("gateway usage: %v", err)
 		}
 	})
-	for _, want := range []string{"total_requests=3 errors=1 retries=2", "requests=2 errors=0 retries=2", "requests=1 errors=0 retries=0", "avg_duration=300ms avg_tok_per_sec=42.5", "tok_per_sec=—", "tok_per_sec=42.5"} {
+	for _, want := range []string{
+		"WINDOW\tSCOPE\tPLAN\tMODEL\tCLIENT\tREQUESTS\tERRORS\tRETRIES\tTOKENS\tCACHE HIT\tAVG TTFT\tAVG DURATION\tTOK/SEC",
+		"24h\ttotal\t-\t-\t-\t3\t1\t2\t0\t0%\t0ms\t300ms\t42.5",
+		"24h\tbucket\ta\tone\t-\t2\t0\t2\t0\t0%\t0ms\t0ms\t42.5",
+		"24h\tbucket\tb\ttwo\t-\t1\t0\t0\t0\t0%\t0ms\t0ms\t—",
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output %q missing %q", out, want)
 		}
+	}
+	if strings.Contains(out, "\x1b") {
+		t.Fatalf("usage output contains ANSI escapes: %q", out)
 	}
 }

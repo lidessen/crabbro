@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/shared"
@@ -149,24 +148,22 @@ func gatewayTokenList(cfg *clientConfig, args []string, out io.Writer) error {
 		return nil
 	}
 	if len(resp.Tokens) == 0 {
-		fmt.Fprintln(out, "no gateway tokens configured")
-		return nil
+		return writeHumanTable(out, []string{"ID", "PREFIX", "STATUS", "SCOPE", "LIMITS", "EXPIRES", "LAST USED", "DESCRIPTION"}, nil)
 	}
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tPREFIX\tSTATUS\tSCOPE\tLIMITS\tEXPIRES\tLAST USED\tDESCRIPTION")
+	rows := make([][]string, 0, len(resp.Tokens))
 	for _, tok := range resp.Tokens {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		rows = append(rows, []string{
 			tok.ID,
-			tok.Prefix+"...",
+			tok.Prefix + "...",
 			formatTokenStatus(tok),
 			formatTokenScope(tok),
 			formatTokenLimits(tok),
 			formatOptionalTime(tok.ExpiresAt),
 			formatTokenLastUsed(tok),
 			tok.Description,
-		)
+		})
 	}
-	return tw.Flush()
+	return writeHumanTable(out, []string{"ID", "PREFIX", "STATUS", "SCOPE", "LIMITS", "EXPIRES", "LAST USED", "DESCRIPTION"}, rows)
 }
 
 func gatewayTokenShow(cfg *clientConfig, args []string, out io.Writer) error {
@@ -261,7 +258,7 @@ func gatewayTokenCreate(cfg *clientConfig, args []string, out io.Writer) error {
 		fmt.Fprintln(out, string(raw))
 		return nil
 	}
-	fmt.Fprintf(out, "Created gateway token %q\n", resp.Token.ID)
+	fmt.Fprintf(out, "Created gateway token %q\n", humanText(resp.Token.ID))
 	fmt.Fprintf(out, "Secret (shown once, not stored in plaintext):\n  %s\n\n", resp.Secret)
 	renderTokenDetail(out, resp.Token)
 	return nil
@@ -369,7 +366,7 @@ func gatewayTokenUpdate(cfg *clientConfig, args []string, out io.Writer) error {
 		fmt.Fprintln(out, string(raw))
 		return nil
 	}
-	fmt.Fprintf(out, "Updated gateway token %q\n", tok.ID)
+	fmt.Fprintf(out, "Updated gateway token %q\n", humanText(tok.ID))
 	renderTokenDetail(out, tok)
 	return nil
 }
@@ -410,7 +407,7 @@ func gatewayTokenToggle(cfg *clientConfig, args []string, enabled bool, out io.W
 	if tok.Enabled {
 		state = "enabled"
 	}
-	fmt.Fprintf(out, "Gateway token %q is now %s\n", tok.ID, state)
+	fmt.Fprintf(out, "Gateway token %q is now %s\n", humanText(tok.ID), state)
 	return nil
 }
 
@@ -438,7 +435,7 @@ func gatewayTokenRotate(cfg *clientConfig, args []string, out io.Writer) error {
 		fmt.Fprintln(out, string(raw))
 		return nil
 	}
-	fmt.Fprintf(out, "Rotated gateway token %q (previous secret invalidated immediately)\n", resp.Token.ID)
+	fmt.Fprintf(out, "Rotated gateway token %q (previous secret invalidated immediately)\n", humanText(resp.Token.ID))
 	fmt.Fprintf(out, "New secret (shown once, not stored in plaintext):\n  %s\n", resp.Secret)
 	return nil
 }
@@ -474,7 +471,7 @@ func gatewayTokenRevoke(cfg *clientConfig, args []string, out io.Writer) error {
 	if asJSON {
 		return writeSuccessJSON(out, "revoke_token", id, httpJSONAny(raw))
 	}
-	_, err = fmt.Fprintf(out, "Revoked gateway token %q\n", id)
+	_, err = fmt.Fprintf(out, "Revoked gateway token %q\n", humanText(id))
 	return err
 }
 
@@ -660,19 +657,24 @@ func formatTokenLastUsed(tok shared.GatewayTokenSummary) string {
 }
 
 func renderTokenDetail(out io.Writer, tok shared.GatewayTokenSummary) {
-	fmt.Fprintf(out, "ID:          %s\n", tok.ID)
-	fmt.Fprintf(out, "Prefix:      %s...\n", tok.Prefix)
-	fmt.Fprintf(out, "Status:      %s\n", formatTokenStatus(tok))
-	fmt.Fprintf(out, "Scope:       %s\n", formatTokenScope(tok))
+	rows := [][]string{
+		{"ID", tok.ID},
+		{"PREFIX", tok.Prefix + "..."},
+		{"STATUS", formatTokenStatus(tok)},
+		{"SCOPE", formatTokenScope(tok)},
+	}
 	if tok.Description != "" {
-		fmt.Fprintf(out, "Description: %s\n", tok.Description)
+		rows = append(rows, []string{"DESCRIPTION", tok.Description})
 	}
 	if tok.ExpiresAt != nil {
-		fmt.Fprintf(out, "Expires:     %s\n", tok.ExpiresAt.Local().Format(time.RFC3339))
+		rows = append(rows, []string{"EXPIRES", tok.ExpiresAt.Local().Format(time.RFC3339)})
 	}
-	fmt.Fprintf(out, "Created:     %s\n", tok.CreatedAt.Local().Format(time.RFC3339))
-	fmt.Fprintf(out, "Last Used:   %s\n", formatTokenLastUsed(tok))
+	rows = append(rows,
+		[]string{"CREATED", tok.CreatedAt.Local().Format(time.RFC3339)},
+		[]string{"LAST USED", formatTokenLastUsed(tok)},
+	)
 	if len(tok.Limits) > 0 {
-		fmt.Fprintf(out, "Limits:      %s\n", formatTokenLimits(tok))
+		rows = append(rows, []string{"LIMITS", formatTokenLimits(tok)})
 	}
+	_ = writeHumanTable(out, []string{"FIELD", "VALUE"}, rows)
 }

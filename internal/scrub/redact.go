@@ -10,7 +10,7 @@ var (
 	authHeaderLinePattern  = regexp.MustCompile(`(?im)^\s*((?:proxy-)?authorization|(?:set-)?cookie|x-api-key|x-goog-api-key|x-auth-token|x-session-token|x-csrf-token)\s*:\s*.*$`)
 	authHeaderKVPattern    = regexp.MustCompile(`(?i)(["']?(?:(?:proxy-)?authorization|(?:set-)?cookie|x-api-key|x-goog-api-key|x-auth-token|x-session-token|x-csrf-token|api-key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\r\n,;}]+)`)
 	authSchemePattern      = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}`)
-	sensitiveKVPattern     = regexp.MustCompile(`(?i)(\b(?:api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|token|secret|client[-_]?secret|password|passwd|pwd|cookie|session(?:[-_]?id)?|credential(?:s)?|authorization)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&)}\]]+)`)
+	sensitiveKVPattern     = regexp.MustCompile(`(?i)(\b(?:api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|token|secret|client[-_]?secret|password|passwd|pwd|cookie|session(?:[-_]?id)?|credential(?:s)?|authorization)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|\[REDACTED\]|[^\s,;&)}\]]+)`)
 	credentialTokenPattern = regexp.MustCompile(`\b(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9._-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b`)
 	privateKeyPattern      = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`)
 	embeddedURLPattern     = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>)]+`)

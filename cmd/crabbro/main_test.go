@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -574,24 +575,51 @@ func TestMainMitmAndDoctorFailuresDoNotExitZero(t *testing.T) {
 	})
 }
 
+// newSSEHoldServer starts a control API stub whose /v1/events stream stays
+// open until the client disconnects. The returned ready channel closes when
+// the subscription request arrives. It lets listen tests exercise signal
+// interruption while the stream is live.
+func newSSEHoldServer(t *testing.T) (addr string, ready <-chan struct{}) {
+	t.Helper()
+	hit := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/events" {
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case <-hit:
+		default:
+			close(hit)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	return strings.TrimPrefix(srv.URL, "http://"), hit
+}
+
 func TestMainListenSignalExitCodes(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	runSignal := func(t *testing.T, sig os.Signal) cliResult {
 		t.Helper()
+		addr, ready := newSSEHoldServer(t)
 		sigCh := make(chan os.Signal, 1)
 		go func() {
-			for i := 0; i < 2000; i++ {
-				if st := currentRun(); st != nil && st.ctx.Err() == nil {
-					break
-				}
-				time.Sleep(time.Millisecond)
+			select {
+			case <-ready:
+			case <-time.After(2 * time.Second):
 			}
 			sigCh <- sig
 		}()
 		done := make(chan cliResult, 1)
 		go func() {
 			var out, errBuf bytes.Buffer
-			code := Main([]string{"--tcp-addr", "127.0.0.1:1", "listen"}, Deps{
+			code := Main([]string{"--tcp-addr", addr, "listen"}, Deps{
 				Stdin:   strings.NewReader(""),
 				Stdout:  &out,
 				Stderr:  &errBuf,
@@ -643,11 +671,12 @@ func TestMainListenSignalExitCodes(t *testing.T) {
 
 func TestMainListenJSONSignalTerminationRecord(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	addr, ready := newSSEHoldServer(t)
 	sigCh := make(chan os.Signal, 1)
 	done := make(chan cliResult, 1)
 	go func() {
 		var out, errBuf bytes.Buffer
-		code := Main([]string{"--json", "--tcp-addr", "127.0.0.1:1", "listen"}, Deps{
+		code := Main([]string{"--json", "--tcp-addr", addr, "listen"}, Deps{
 			Stdin:   strings.NewReader(""),
 			Stdout:  &out,
 			Stderr:  &errBuf,
@@ -655,11 +684,10 @@ func TestMainListenJSONSignalTerminationRecord(t *testing.T) {
 		})
 		done <- cliResult{code: code, stdout: out.String(), stderr: errBuf.String()}
 	}()
-	for i := 0; i < 2000; i++ {
-		if st := currentRun(); st != nil && st.ctx.Err() == nil {
-			break
-		}
-		time.Sleep(time.Millisecond)
+	select {
+	case <-ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("listen did not subscribe")
 	}
 	sigCh <- os.Interrupt
 	select {
@@ -686,6 +714,138 @@ func TestMainListenJSONSignalTerminationRecord(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("listen --json did not exit after signal")
 	}
+}
+
+func TestMainListenNeverReportsRejectedStreamAsSuccess(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"error":{"code":"REJECTED","message":"stream rejected"}}`)
+			}))
+			defer srv.Close()
+			addr := strings.TrimPrefix(srv.URL, "http://")
+			res := runCLI(t, []string{"--tcp-addr", addr, "listen"}, "", nil)
+			if res.code == 0 {
+				t.Fatalf("rejected stream exit = 0, stdout=%q", res.stdout)
+			}
+			if res.stderr != "" {
+				t.Fatalf("machine listen error wrote stderr: %q", res.stderr)
+			}
+			lines := strings.Split(strings.TrimSpace(res.stdout), "\n")
+			last := lines[len(lines)-1]
+			var rec struct {
+				Type  string `json:"type"`
+				OK    bool   `json:"ok"`
+				Error struct {
+					Code     string `json:"code"`
+					Message  string `json:"message"`
+					ExitCode int    `json:"exit_code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(last), &rec); err != nil {
+				t.Fatalf("terminal record is not valid NDJSON: %v\n%s", err, res.stdout)
+			}
+			if rec.Type != "error" || rec.OK || rec.Error.Code == "" || rec.Error.Message == "" || rec.Error.ExitCode == 0 {
+				t.Fatalf("unexpected terminal error record: %+v", rec)
+			}
+			if strings.Contains(res.stdout, `"type":"result"`) {
+				t.Fatalf("rejected stream emitted a success result: %q", res.stdout)
+			}
+		})
+	}
+}
+
+func TestMainListenFailurePathsEmitNDJSONError(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	assertListenError := func(t *testing.T, res cliResult) {
+		t.Helper()
+		if res.code == 0 {
+			t.Fatalf("listen failure exited 0: stdout=%q stderr=%q", res.stdout, res.stderr)
+		}
+		if res.stderr != "" {
+			t.Fatalf("machine listen failure wrote stderr: %q", res.stderr)
+		}
+		line := strings.TrimSpace(res.stdout)
+		if line == "" {
+			t.Fatal("listen failure emitted no terminal record")
+		}
+		var rec struct {
+			Type  string `json:"type"`
+			OK    bool   `json:"ok"`
+			Error struct {
+				Code     string `json:"code"`
+				Message  string `json:"message"`
+				ExitCode int    `json:"exit_code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("terminal record is not valid NDJSON: %v\n%s", err, res.stdout)
+		}
+		if rec.Type != "error" || rec.OK || rec.Error.Message == "" || rec.Error.ExitCode != res.code {
+			t.Fatalf("unexpected terminal error record: %+v (exit=%d)", rec, res.code)
+		}
+	}
+
+	t.Run("daemon unreachable", func(t *testing.T) {
+		res := runCLI(t, []string{"--tcp-addr", "127.0.0.1:1", "listen"}, "", nil)
+		assertListenError(t, res)
+	})
+
+	t.Run("token file permissions", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "api.token")
+		if err := os.WriteFile(path, []byte("secret-token-value"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := runCLI(t, []string{"--api-token-file", path, "--tcp-addr", "127.0.0.1:1", "listen"}, "", nil)
+		assertListenError(t, res)
+		if strings.Contains(res.stdout, "secret-token-value") {
+			t.Fatalf("token leaked in error output: %q", res.stdout)
+		}
+	})
+
+	t.Run("pretty interrupt keeps stdout data-only", func(t *testing.T) {
+		addr, ready := newSSEHoldServer(t)
+		sigCh := make(chan os.Signal, 1)
+		done := make(chan cliResult, 1)
+		go func() {
+			var out, errBuf bytes.Buffer
+			code := Main([]string{"--pretty", "--tcp-addr", addr, "listen"}, Deps{
+				Stdin:   strings.NewReader(""),
+				Stdout:  &out,
+				Stderr:  &errBuf,
+				Signals: sigCh,
+			})
+			done <- cliResult{code: code, stdout: out.String(), stderr: errBuf.String()}
+		}()
+		select {
+		case <-ready:
+		case <-time.After(2 * time.Second):
+			t.Fatal("pretty listen did not subscribe")
+		}
+		sigCh <- os.Interrupt
+		select {
+		case res := <-done:
+			if res.code != 130 {
+				t.Fatalf("pretty interrupt exit = %d, want 130", res.code)
+			}
+			if strings.Contains(res.stdout, `"type":"error"`) || strings.Contains(res.stdout, "\x1b") {
+				t.Fatalf("pretty interrupt wrote a machine/control record to stdout: %q", res.stdout)
+			}
+			if !strings.Contains(res.stderr, "error:") {
+				t.Fatalf("pretty interrupt missing stderr diagnostic: %q", res.stderr)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("pretty listen did not exit after signal")
+		}
+	})
 }
 
 func TestErrorEnvelopeScrubsSecrets(t *testing.T) {

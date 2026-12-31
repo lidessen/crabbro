@@ -109,21 +109,25 @@ func cmdGatewayDispatch(cfg *clientConfig, args []string) error {
 		return gatewayGetJSON(cfg, args[1:], "/v1/gateway/routes", func(raw []byte) {
 			var out shared.GatewayRouteListResponse
 			if json.Unmarshal(raw, &out) != nil {
-				fmt.Fprintln(cmdStdout(), string(raw))
+				fmt.Fprintln(cmdStdout(), humanText(string(raw)))
 				return
 			}
-			if len(out.Routes) == 0 {
-				fmt.Fprintln(cmdStdout(), "no gateway routes configured")
-				return
-			}
+			rows := make([][]string, 0, len(out.Routes))
 			for _, rt := range out.Routes {
 				var tgts []string
 				for _, t := range rt.Targets {
 					tgts = append(tgts, t.Plan+"/"+t.Model)
 				}
-				fmt.Fprintf(cmdStdout(), "%-18s family=%-10s preset=%-16s enabled=%t models=%v targets=%s\n",
-					rt.ID, rt.Family, rt.Preset, rt.Enabled, rt.Models, strings.Join(tgts, ", "))
+				rows = append(rows, []string{
+					rt.ID,
+					rt.Family,
+					rt.Preset,
+					fmt.Sprintf("%t", rt.Enabled),
+					strings.Join(rt.Models, ","),
+					strings.Join(tgts, ", "),
+				})
 			}
+			_ = writeHumanTable(cmdStdout(), []string{"ID", "FAMILY", "PRESET", "ENABLED", "MODELS", "TARGETS"}, rows)
 		})
 	case "quotas":
 		return gatewayQuotas(cfg, args[1:])
@@ -160,28 +164,46 @@ func cmdGatewayDispatch(cfg *clientConfig, args []string) error {
 		}
 		var out shared.GatewayUsageResponse
 		if json.Unmarshal(raw, &out) != nil {
-			fmt.Fprintln(cmdStdout(), string(raw))
+			fmt.Fprintln(cmdStdout(), humanText(string(raw)))
 			return nil
 		}
-		fmt.Fprintf(cmdStdout(), "window=%s total_requests=%d errors=%d retries=%d total_tokens=%d in=%d out=%d cache_read=%d avg_ttft=%.0fms avg_duration=%.0fms avg_tok_per_sec=%s\n",
-			out.Window, out.Totals.Requests, out.Totals.Errors, out.Totals.Retries, out.Totals.TotalTokens,
-			out.Totals.InputTokens, out.Totals.OutputTokens, out.Totals.CacheReadTokens, out.Totals.AvgTTFTMs, out.Totals.AvgDurationMs, gatewayTokensPerSec(out.Totals.AvgTokensPerSec))
-		for _, b := range out.Buckets {
-			fmt.Fprintf(cmdStdout(), "  %-18s %-24s requests=%d errors=%d retries=%d tokens=%d hit=%.0f%% ttft=%.0fms duration=%.0fms tok_per_sec=%s\n",
-				b.Plan, b.Model, b.Requests, b.Errors, b.Retries, b.TotalTokens, b.CacheHitRatio*100, b.AvgTTFTMs, b.AvgDurationMs, gatewayTokensPerSec(b.AvgTokensPerSec))
+		headers := []string{"WINDOW", "SCOPE", "PLAN", "MODEL", "CLIENT", "REQUESTS", "ERRORS", "RETRIES", "TOKENS", "CACHE HIT", "AVG TTFT", "AVG DURATION", "TOK/SEC"}
+		dash := func(s string) string {
+			if strings.TrimSpace(s) == "" {
+				return "-"
+			}
+			return s
 		}
-		if len(out.ClientBuckets) > 0 {
-			fmt.Fprintln(cmdStdout(), "clients:")
-			for _, b := range out.ClientBuckets {
-				label := b.ClientName
-				if label == "" {
-					label = b.Client
-				}
-				fmt.Fprintf(cmdStdout(), "  %-16s %-16s %-22s requests=%d tokens=%d hit=%.0f%%\n",
-					label, b.Plan, b.Model, b.Requests, b.TotalTokens, b.CacheHitRatio*100)
+		row := func(scope string, b shared.GatewayUsageBucket, client string) []string {
+			return []string{
+				dash(out.Window),
+				scope,
+				dash(b.Plan),
+				dash(b.Model),
+				dash(client),
+				fmt.Sprintf("%d", b.Requests),
+				fmt.Sprintf("%d", b.Errors),
+				fmt.Sprintf("%d", b.Retries),
+				fmt.Sprintf("%d", b.TotalTokens),
+				fmt.Sprintf("%.0f%%", b.CacheHitRatio*100),
+				fmt.Sprintf("%.0fms", b.AvgTTFTMs),
+				fmt.Sprintf("%.0fms", b.AvgDurationMs),
+				gatewayTokensPerSec(b.AvgTokensPerSec),
 			}
 		}
-		return nil
+		rows := make([][]string, 0, 1+len(out.Buckets)+len(out.ClientBuckets))
+		rows = append(rows, row("total", out.Totals, ""))
+		for _, b := range out.Buckets {
+			rows = append(rows, row("bucket", b, ""))
+		}
+		for _, b := range out.ClientBuckets {
+			label := b.ClientName
+			if label == "" {
+				label = b.Client
+			}
+			rows = append(rows, row("client", b, label))
+		}
+		return writeHumanTable(cmdStdout(), headers, rows)
 	case "cooldown-clear":
 		pos, err := parsePositionals("gateway cooldown-clear", "crabbro gateway cooldown-clear <plan>", args[1:], 1)
 		if err != nil {

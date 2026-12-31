@@ -202,7 +202,12 @@ func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 		}
 		requests = visible
 	}
+	// Only report truncation when at least one more row actually exists
+	// (equivalent to fetching limit+1). An exact-limit page with no remaining
+	// rows must not advertise a next cursor.
+	hasMore := false
 	if limit > 0 && len(requests) > limit {
+		hasMore = true
 		if cursor != "" {
 			requests = requests[:limit]
 		} else {
@@ -254,9 +259,9 @@ func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 		summaries = append(summaries, sum)
 	}
 
-	// Calculate next cursor.
+	// Calculate next cursor only when rows remain beyond this page.
 	var nextCursor string
-	if limit > 0 && len(requests) == limit {
+	if hasMore && len(requests) > 0 {
 		lastReq := requests[len(requests)-1]
 		nextCursor = string(lastReq.ID)
 	}

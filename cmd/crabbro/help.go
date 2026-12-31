@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/internal/version"
 )
 
@@ -18,6 +19,8 @@ type helpNode struct {
 	flags      []string
 	valueFlags []string
 	sub        []*helpNode
+	// path is the canonical command path populated by indexHelpPaths.
+	path []string
 }
 
 func (n *helpNode) child(name string) *helpNode {
@@ -71,10 +74,25 @@ func buildHelpTree() *helpNode {
 		node("doctor", "Check system setup and diagnose issues.", "crabbro doctor [--fix] [--pretty]", []string{"--fix     Attempt to fix detected issues", "--pretty  Human-readable output"}),
 		node("listen", "Subscribe to live events as NDJSON.", "crabbro listen", nil),
 		node("requests", "Inspect captured requests.", "crabbro requests <list|get> [options]", nil,
-			node("list", "List captured requests (alias: search).", "crabbro requests list [filters] [--limit n] [--cursor token] [--pretty]", []string{"--method --host --path --status --query --tag --since --cursor --limit --session --type --initiator --kind --client --all --pretty"}),
-			node("search", "Alias of list.", "crabbro requests search [filters] [--limit n] [--cursor token] [--pretty]", []string{"--method --host --path --status --query --tag --since --cursor --limit --session --type --initiator --kind --client --all --pretty"}),
+			node("list", "List captured requests (alias: search).", "crabbro requests list [filters] [--limit n] [--cursor token] [--pretty]", []string{
+				"--method     Filter by HTTP method",
+				"--host       Filter by host substring",
+				"--path       Filter by path prefix",
+				"--status     Filter by response status",
+				"--query      Substring match on method or URL",
+				"--tag        Filter by tag",
+				"--since      Cursor, RFC3339 time, or duration (alias of --cursor)",
+				"--cursor     Pagination cursor returned by a previous page",
+				"--limit      Maximum number of results (default 100)",
+				"--session    Filter by recording session id",
+				"--type       Filter by resource type (xhr, script, image, ...)",
+				"--initiator  Filter by initiator URL",
+				"--kind       Filter by data plane (proxy, gateway)",
+				"--client     Filter by client ID or name",
+				"--all        Include exchanges hidden by the current scope",
+				"--pretty     Human-readable output",
+			}),
 			node("get", "Get a single request by id or unique prefix (alias: show).", "crabbro requests get <id> [--include headers,body,rule-trace] [--pretty]", []string{"--include  Comma-separated: headers, body, rule-trace", "--pretty   Human-readable output"}),
-			node("show", "Alias of get.", "crabbro requests show <id> [options]", []string{"--include  Comma-separated: headers, body, rule-trace", "--pretty   Human-readable output"}),
 		),
 		node("rules", "Manage YAML rule pipelines.", "crabbro rules <command> [options]", nil,
 			node("list", "List rules.", "crabbro rules list [--pretty]", []string{"--pretty  Human-readable output"}),
@@ -116,7 +134,17 @@ func buildHelpTree() *helpNode {
 			),
 		),
 		node("daemon", "Manage the background crabbrod daemon.", "crabbro daemon <start|stop|install-service|uninstall-service|service-status>", nil,
-			node("start", "Start crabbrod in the background.", "crabbro daemon start [options]", []string{"--proxy-addr --gateway-addr --mitm --mitm-allow --mitm-deny --gateway-token --gateway-token-file --gateway-trusted-proxies --gateway-no-auth-cidrs"}),
+			node("start", "Start crabbrod in the background.", "crabbro daemon start [options]", []string{
+				"--proxy-addr               Proxy listen address",
+				"--gateway-addr             Gateway listen address ('off' disables)",
+				"--mitm                     Override the saved HTTPS MITM enabled setting",
+				"--mitm-allow               Override saved MITM allow patterns (comma-separated)",
+				"--mitm-deny                Override saved MITM deny patterns (comma-separated)",
+				"--gateway-token            Plaintext gateway token is rejected; use --gateway-token-file or env",
+				"--gateway-token-file       Path to a mode-0600 file containing the gateway token",
+				"--gateway-trusted-proxies  Comma-separated trusted proxy IPs/CIDRs for gateway client IP extraction",
+				"--gateway-no-auth-cidrs    Comma-separated client IPs/CIDRs allowed tokenless gateway access",
+			}),
 			node("stop", "Stop the background daemon.", "crabbro daemon stop", nil),
 			node("install-service", "Install a per-user LaunchAgent.", "crabbro daemon install-service [--bin path] [--dry-run|-n] [--no-load] [--label label] [--plist-path path] [--json]", []string{"--bin         Path to crabbrod", "--label       LaunchAgent label", "--plist-path  LaunchAgent plist path", "--dry-run     Render without writing or loading", "--n           Render without writing or loading (shorthand)", "--no-load     Do not load the service", "--json        Output JSON"}),
 			node("uninstall-service", "Uninstall the per-user LaunchAgent.", "crabbro daemon uninstall-service [--no-unload] [--yes|-y] [--dry-run|-n] [--label label] [--plist-path path] [--json]", []string{"--no-unload   Do not unload the service", "--label       LaunchAgent label", "--plist-path  LaunchAgent plist path", "--yes         Skip interactive confirmation", "--y           Skip interactive confirmation (shorthand)", "--dry-run     Report what would change without side effects", "--n           Report what would change without side effects (shorthand)", "--json        Output JSON"}),
@@ -253,9 +281,7 @@ func buildHelpTree() *helpNode {
 	}
 	registerValueFlags(root, map[string][]string{
 		"requests list":                {"method", "host", "path", "status", "query", "tag", "since", "cursor", "limit", "session", "type", "initiator", "kind", "client"},
-		"requests search":              {"method", "host", "path", "status", "query", "tag", "since", "cursor", "limit", "session", "type", "initiator", "kind", "client"},
 		"requests get":                 {"include"},
-		"requests show":                {"include"},
 		"rules migrate":                {"id"},
 		"rules preview":                {"method", "host", "path"},
 		"rules create":                 {"name", "priority"},
@@ -293,26 +319,114 @@ func buildHelpTree() *helpNode {
 		"gateway token update":         {"plans", "routes", "limit", "description", "desc", "expires-in", "expires-at"},
 		"gateway auth login":           {"method", "plan"},
 	})
+	indexHelpPaths(root, nil)
 	return root
+}
+
+func indexHelpPaths(n *helpNode, path []string) {
+	n.path = append([]string(nil), path...)
+	for _, c := range n.sub {
+		indexHelpPaths(c, append(append([]string(nil), path...), c.name))
+	}
+}
+
+// helpAliasesByPath maps canonical command paths to the aliases accepted by
+// the CLI parser. Aliases are name-to-command mappings only: they never own a
+// separate help node.
+var helpAliasesByPath = map[string][]string{
+	"requests list":        {"search"},
+	"requests get":         {"show"},
+	"config list":          {"ls"},
+	"gateway token":        {"tokens"},
+	"gateway token list":   {"ls"},
+	"gateway token show":   {"get"},
+	"gateway token create": {"add"},
+	"gateway token update": {"edit"},
+	"gateway token revoke": {"delete", "rm"},
+	"gateway lan on":       {"enable"},
+	"gateway lan off":      {"disable"},
+}
+
+func helpAliasesForPath(joined string) []string {
+	aliases := helpAliasesByPath[joined]
+	if aliases == nil {
+		return []string{}
+	}
+	return append([]string(nil), aliases...)
+}
+
+// helpAliasIndex maps parent command path -> alias -> canonical child name.
+var helpAliasIndex = buildHelpAliasIndex(helpTree)
+
+func buildHelpAliasIndex(root *helpNode) map[string]map[string]string {
+	index := map[string]map[string]string{}
+	find := func(path []string) *helpNode {
+		n := root
+		for _, part := range path {
+			if n = n.child(part); n == nil {
+				return nil
+			}
+		}
+		return n
+	}
+	for canonical, aliases := range helpAliasesByPath {
+		parts := strings.Fields(canonical)
+		if len(parts) == 0 {
+			continue
+		}
+		parentPath := parts[:len(parts)-1]
+		parent := find(parentPath)
+		if parent == nil || parent.child(parts[len(parts)-1]) == nil {
+			panic("help alias registration for unknown command path: " + canonical)
+		}
+		key := strings.Join(parentPath, " ")
+		if index[key] == nil {
+			index[key] = map[string]string{}
+		}
+		for _, alias := range aliases {
+			if parent.child(alias) != nil {
+				panic("help alias conflicts with command name: " + canonical + " alias " + alias)
+			}
+			if prev, ok := index[key][alias]; ok {
+				panic("help alias " + alias + " is registered for both " + prev + " and " + parts[len(parts)-1])
+			}
+			index[key][alias] = parts[len(parts)-1]
+		}
+	}
+	return index
+}
+
+func helpAliasLookup(parentPath []string, name string) (string, bool) {
+	key := strings.Join(parentPath, " ")
+	canonical, ok := helpAliasIndex[key][name]
+	return canonical, ok
 }
 
 var helpTree = buildHelpTree()
 
 // resolveHelpPath walks the help tree along non-flag tokens and returns the
-// deepest matching node, the matched path, and any unmatched leading token.
+// deepest matching node, the canonical matched path, and any unmatched leading
+// token. Aliases resolve to their canonical command node.
 func resolveHelpPath(tokens []string) (node *helpNode, path []string, unknown string) {
 	node = helpTree
 	for _, tok := range tokens {
 		if strings.HasPrefix(tok, "-") {
 			break
 		}
+		canonical := tok
 		next := node.child(tok)
+		if next == nil {
+			if resolved, ok := helpAliasLookup(node.path, tok); ok {
+				canonical = resolved
+				next = node.child(canonical)
+			}
+		}
 		if next == nil {
 			unknown = tok
 			break
 		}
 		node = next
-		path = append(path, tok)
+		path = append(path, canonical)
 	}
 	return node, path, unknown
 }
@@ -407,9 +521,7 @@ func helpExamplesFor(path []string, n *helpNode) []string {
 		"doctor":             {"crabbro doctor --pretty"},
 		"listen":             {"crabbro listen"},
 		"requests list":      {"crabbro requests list --limit 20 --pretty", "crabbro requests list --cursor req_abc --pretty"},
-		"requests search":    {"crabbro requests search --limit 20 --pretty"},
 		"requests get":       {"crabbro requests get <id> --include headers,body --pretty"},
-		"requests show":      {"crabbro requests show <id> --pretty"},
 		"config list":        {"crabbro config list --json", "crabbro config list"},
 		"config set":         {"crabbro config set gateway.listen_addr 127.0.0.1:23881"},
 		"secrets set":        {"printf '%s' \"$SECRET\" | crabbro secrets set my-secret", "crabbro secrets set my-secret --from-env MY_SECRET"},
@@ -439,9 +551,9 @@ func helpExamplesFor(path []string, n *helpNode) []string {
 func helpRelatedCommands(path []string, n *helpNode) []string {
 	joined := strings.Join(path, " ")
 	var out []string
-	if joined == "requests list" || joined == "requests search" {
+	if joined == "requests list" {
 		out = append(out, "crabbro requests get <id> --pretty", "crabbro help requests")
-	} else if joined == "requests get" || joined == "requests show" {
+	} else if joined == "requests get" {
 		out = append(out, "crabbro requests list --pretty")
 	} else if len(path) > 1 {
 		out = append(out, "crabbro "+strings.Join(path[:len(path)-1], " ")+" --help")
@@ -576,7 +688,7 @@ func parseHelpFlagsFor(n *helpNode, path []string, lines []string) []flagJSON {
 			name := normalizeFlagName(field)
 			out = append(out, flagJSON{
 				Name:        field,
-				Type:        helpFlagType(name),
+				Type:        helpFlagTypeFor(path, name),
 				Required:    helpFlagRequired(path, name, desc),
 				Default:     helpFlagDefault(path, name),
 				Env:         helpFlagEnv(name),
@@ -613,6 +725,21 @@ func helpFlagType(name string) string {
 	}
 }
 
+// helpFlagTypeOverrides records flag types that differ from the name-based
+// default for a specific command.
+var helpFlagTypeOverrides = map[string]string{
+	"gateway token create --limit":          "string",
+	"gateway token update --limit":          "string",
+	"gateway quotas reset-history --before": "integer",
+}
+
+func helpFlagTypeFor(path []string, name string) string {
+	if typ, ok := helpFlagTypeOverrides[strings.Join(path, " ")+" --"+name]; ok {
+		return typ
+	}
+	return helpFlagType(name)
+}
+
 func helpFlagSensitive(name string) bool {
 	switch name {
 	case "api-token", "token", "gateway-token", "gateway-token-file", "password", "secret":
@@ -633,27 +760,45 @@ func helpFlagEnv(name string) string {
 	return ""
 }
 
+// helpFlagDefaultOverrides records defaults that differ from the type-based
+// fallback for a specific command. Command defaults must never be hardcoded
+// globally (for example `--limit` is 100 for requests list but 0 for
+// gateway quotas reset-history, and `--apply` is true for rules from but false
+// for rules draft).
+var helpFlagDefaultOverrides = map[string]any{
+	"requests list --limit":                 shared.DefaultRequestsListLimit,
+	"gateway quotas reset-history --limit":  0,
+	"gateway quotas reset-history --before": 0,
+	"rules from --apply":                    true,
+	"rules draft --apply":                   false,
+	"rules from --action":                   "mock",
+	"rules migrate --id":                    "migrated",
+	"rules preview --method":                "GET",
+	"rules preview --path":                  "/",
+	"plugin list --format":                  "all",
+	"plugin install --format":               "native",
+	"plugin install --enable":               true,
+	"plugin invoke --arguments":             "{}",
+	"opencode install --enable":             true,
+	"gateway usage --window":                "24h",
+	"gateway preview --protocol":            "anthropic",
+	"gateway lan on --addr":                 "0.0.0.0:23881",
+	"gateway lan off --addr":                shared.DefaultGatewayAddr,
+	"daemon start --proxy-addr":             shared.DefaultProxyAddr,
+	"daemon start --gateway-addr":           shared.DefaultGatewayAddr,
+	"daemon install-service --label":        defaultServiceLabel,
+	"daemon uninstall-service --label":      defaultServiceLabel,
+	"daemon service-status --label":         defaultServiceLabel,
+}
+
 func helpFlagDefault(path []string, name string) any {
-	joined := strings.Join(path, " ")
-	if helpFlagType(name) == "bool" {
-		switch name {
-		case "enable", "apply":
-			return true
-		default:
-			return false
-		}
+	if v, ok := helpFlagDefaultOverrides[strings.Join(path, " ")+" --"+name]; ok {
+		return v
 	}
-	switch name {
-	case "limit":
-		if joined == "requests list" || joined == "requests search" {
-			return 100
-		}
-		return 100
-	case "color":
-		return "auto"
-	case "format":
-		return "all"
-	case "status", "priority", "port", "tokens", "expect-status":
+	switch helpFlagTypeFor(path, name) {
+	case "bool":
+		return false
+	case "integer":
 		return 0
 	default:
 		return ""

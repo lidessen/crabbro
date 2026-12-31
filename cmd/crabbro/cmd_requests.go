@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -119,6 +120,10 @@ func cmdRequestsList(cfg *clientConfig, args []string) error {
 		return fmt.Errorf("failed to connect to daemon: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return fmt.Errorf("API error (%d): %s", resp.StatusCode, humanText(string(body)))
+	}
 
 	var listResp shared.ListRequestsResponse
 	if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
@@ -143,7 +148,7 @@ func cmdRequestsList(cfg *clientConfig, args []string) error {
 			rows = append(rows, []string{
 				string(req.ID),
 				req.Method,
-				humanURL(req.URL),
+				redactURLValue(req.URL),
 				fmt.Sprintf("%d", req.Status),
 				fmt.Sprintf("%dms", req.DurationMs),
 			})
@@ -251,59 +256,227 @@ func cmdRequestsGet(cfg *clientConfig, args []string) error {
 	return nil
 }
 
+// redactRequestSummaryJSON recursively redacts every string in a request
+// summary before it is rendered as JSON.
 func redactRequestSummaryJSON(sum *shared.RequestSummary) {
-	if sum == nil {
-		return
-	}
-	sum.URL = scrub.RedactPatterns(scrub.ScrubURL(sum.URL))
-	sum.InitiatorURL = scrub.RedactPatterns(scrub.ScrubURL(sum.InitiatorURL))
+	redactStructInPlace(sum)
 }
 
+// redactRequestDetailJSON recursively redacts every string in a request
+// detail payload before it is rendered as JSON. This covers attribution URLs,
+// WebSocket previews, tags, headers, bodies, and any other nested field.
 func redactRequestDetailJSON(resp *shared.RequestDetailResponse) {
-	if resp == nil {
+	redactStructInPlace(resp)
+}
+
+func redactStructInPlace(out any) {
+	if out == nil {
 		return
 	}
-	req := &resp.Request
-	req.URL = scrub.RedactPatterns(scrub.ScrubURL(req.URL))
-	req.OriginalURL = scrub.RedactPatterns(scrub.ScrubURL(req.OriginalURL))
-	req.EffectiveURL = scrub.RedactPatterns(scrub.ScrubURL(req.EffectiveURL))
-	req.Query = scrub.RedactPatterns(req.Query)
-	req.RequestHeaders = redactHeadersMap(req.RequestHeaders)
-	req.ResponseHeaders = redactHeadersMap(req.ResponseHeaders)
-	for i := range req.RequestHeaderList {
-		for j := range req.RequestHeaderList[i].Values {
-			req.RequestHeaderList[i].Values[j] = redactHeaderValue(req.RequestHeaderList[i].Name, req.RequestHeaderList[i].Values[j])
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var doc any
+	if err := dec.Decode(&doc); err != nil {
+		return
+	}
+	redacted := redactJSONValueAt("", doc)
+	b, err := json.Marshal(redacted)
+	if err != nil {
+		return
+	}
+	_ = json.Unmarshal(b, out)
+}
+
+// redactJSONValueAt recursively redacts JSON-like values without changing
+// container shapes. key carries the enclosing field name so credential-bearing
+// maps and URL-bearing fields can be treated appropriately.
+func redactJSONValueAt(key string, v any) any {
+	switch t := v.(type) {
+	case string:
+		if isSensitiveCredentialKey(key) {
+			if strings.TrimSpace(t) == "" {
+				return t
+			}
+			return scrub.RedactedPlaceholder
 		}
-	}
-	for i := range req.ResponseHeaderList {
-		for j := range req.ResponseHeaderList[i].Values {
-			req.ResponseHeaderList[i].Values[j] = redactHeaderValue(req.ResponseHeaderList[i].Name, req.ResponseHeaderList[i].Values[j])
+		return scrub.RedactPatterns(t)
+	case []string:
+		out := make([]string, len(t))
+		for i, item := range t {
+			out[i] = redactJSONValueAt(key, item).(string)
 		}
-	}
-	for i := range req.RuleTrace {
-		req.RuleTrace[i].Error = scrub.RedactPatterns(req.RuleTrace[i].Error)
-	}
-	if resp.Body != nil {
-		v := scrub.RedactPatterns(*resp.Body)
-		resp.Body = &v
-	}
-	if resp.ResponseBody != nil {
-		v := scrub.RedactPatterns(*resp.ResponseBody)
-		resp.ResponseBody = &v
-	}
-	if resp.Headers != nil {
-		redacted := redactHeadersMap(*resp.Headers)
-		resp.Headers = &redacted
+		return out
+	case []any:
+		headerList := isHeaderListKey(key)
+		out := make([]any, len(t))
+		for i, item := range t {
+			if headerList {
+				if m, ok := item.(map[string]any); ok {
+					out[i] = redactHeaderFieldObject(m)
+					continue
+				}
+			}
+			out[i] = redactJSONValueAt(key, item)
+		}
+		return out
+	case map[string]any:
+		if isHeaderListKey(key) || hasHeaderFieldShape(t) {
+			return redactHeaderFieldObject(t)
+		}
+		isHeaders := isHeaderMapKey(key)
+		out := make(map[string]any, len(t))
+		for k, item := range t {
+			switch {
+			case isHeaders:
+				out[k] = redactHeaderMapEntry(k, item)
+			case isSensitiveCredentialKey(k):
+				out[k] = redactSensitiveValue(item)
+			default:
+				out[k] = redactJSONValueAt(k, item)
+			}
+		}
+		return out
+	default:
+		return v
 	}
 }
 
-func redactHeadersMap(in shared.Headers) shared.Headers {
-	if in == nil {
-		return nil
+func isHeaderListKey(key string) bool {
+	k := normalizeJSONKey(key)
+	return k == "requestheaderlist" || k == "responseheaderlist"
+}
+
+func isHeaderMapKey(key string) bool {
+	k := normalizeJSONKey(key)
+	return k == "headers" || k == "requestheaders" || k == "responseheaders"
+}
+
+func hasHeaderFieldShape(m map[string]any) bool {
+	if _, ok := m["name"].(string); !ok {
+		return false
 	}
-	out := make(shared.Headers, len(in))
-	for k, v := range in {
-		out[k] = redactHeaderValue(k, v)
+	_, ok := m["values"]
+	return ok
+}
+
+func redactHeaderFieldObject(m map[string]any) map[string]any {
+	name, _ := m["name"].(string)
+	out := make(map[string]any, len(m))
+	for k, item := range m {
+		if k == "values" {
+			out[k] = redactHeaderValues(name, item)
+			continue
+		}
+		out[k] = redactJSONValueAt(k, item)
 	}
 	return out
+}
+
+func redactHeaderValues(name string, v any) any {
+	switch t := v.(type) {
+	case string:
+		return redactHeaderValue(name, t)
+	case []string:
+		out := make([]string, len(t))
+		for i, item := range t {
+			out[i] = redactHeaderValue(name, item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			if s, ok := item.(string); ok {
+				out[i] = redactHeaderValue(name, s)
+			} else {
+				out[i] = redactJSONValueAt("", item)
+			}
+		}
+		return out
+	default:
+		return redactJSONValueAt(name, v)
+	}
+}
+
+func redactHeaderMapEntry(name string, v any) any {
+	switch t := v.(type) {
+	case string:
+		return redactHeaderValue(name, t)
+	case []string:
+		out := make([]string, len(t))
+		for i, item := range t {
+			out[i] = redactHeaderValue(name, item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			if s, ok := item.(string); ok {
+				out[i] = redactHeaderValue(name, s)
+			} else {
+				out[i] = redactJSONValueAt("", item)
+			}
+		}
+		return out
+	default:
+		return redactJSONValueAt(name, v)
+	}
+}
+
+func redactSensitiveValue(v any) any {
+	switch t := v.(type) {
+	case string:
+		if strings.TrimSpace(t) == "" {
+			return t
+		}
+		return scrub.RedactedPlaceholder
+	case []string:
+		out := make([]string, len(t))
+		for i, item := range t {
+			if strings.TrimSpace(item) == "" {
+				out[i] = item
+			} else {
+				out[i] = scrub.RedactedPlaceholder
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			out[i] = redactSensitiveValue(item)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, item := range t {
+			out[k] = redactSensitiveValue(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// isSensitiveCredentialKey reports whether a JSON field name denotes a
+// credential whose entire value should be replaced.
+func isSensitiveCredentialKey(key string) bool {
+	switch normalizeJSONKey(key) {
+	case "authorization", "proxyauthorization", "cookie", "setcookie",
+		"xapikey", "xgoogapikey", "xauthtoken", "xsessiontoken", "xcsrftoken",
+		"apikey", "password", "passwd", "pwd", "secret", "clientsecret",
+		"token", "accesstoken", "refreshtoken", "idtoken", "authtoken",
+		"sessiontoken", "csrftoken", "credential", "credentials":
+		return true
+	}
+	return false
+}
+
+func normalizeJSONKey(key string) string {
+	key = strings.ToLower(strings.TrimSpace(key))
+	key = strings.ReplaceAll(key, "_", "")
+	key = strings.ReplaceAll(key, "-", "")
+	return key
 }

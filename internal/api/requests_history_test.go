@@ -104,9 +104,53 @@ func TestRequestsHistoryPoll(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
-		if result.HiddenCount != 1 || len(result.Requests) != 2 || result.Requests[0].Status != 201 || result.Requests[1].GatewayModel != "model" || result.NextCursor != "req_gateway" {
+		if result.HiddenCount != 1 || len(result.Requests) != 2 || result.Requests[0].Status != 201 || result.Requests[1].GatewayModel != "model" || result.NextCursor != "" || result.Truncated || result.NextCursorValue != nil {
 			t.Fatalf("unexpected poll result: %+v", result)
 		}
+	}
+}
+
+func TestRequestsListExactLimitReportsNoTruncation(t *testing.T) {
+	s := &Server{RingBuffer: ring.NewRequestBuffer(20)}
+	now := time.Now()
+	ids := make([]string, 0, 5)
+	for i := 0; i < 5; i++ {
+		req := s.RingBuffer.Add("GET", "https", "example.test", "/", "", "https://example.test/", "")
+		req.StartedAt = now.Add(time.Duration(i) * time.Millisecond)
+		ids = append(ids, string(req.ID))
+	}
+	query := func(raw string) shared.ListRequestsResponse {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.handleRequests(w, httptest.NewRequest("GET", raw, nil))
+		if w.Code != 200 {
+			t.Fatalf("%s status = %d body=%s", raw, w.Code, w.Body.String())
+		}
+		var result shared.ListRequestsResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	exact := query("/v1/requests?limit=5")
+	if len(exact.Requests) != 5 || exact.Truncated || exact.NextCursor != "" || exact.NextCursorValue != nil {
+		t.Fatalf("exact-limit page must not be truncated: len=%d truncated=%v next=%q", len(exact.Requests), exact.Truncated, exact.NextCursor)
+	}
+
+	over := query("/v1/requests?limit=4")
+	if len(over.Requests) != 4 || !over.Truncated || over.NextCursor == "" || over.NextCursorValue == nil {
+		t.Fatalf("over-limit page must be truncated: len=%d truncated=%v next=%q", len(over.Requests), over.Truncated, over.NextCursor)
+	}
+
+	// Cursor mode: two rows remain after ids[2]; limit 2 is exact, limit 1 is not.
+	exactCursor := query("/v1/requests?limit=2&since=" + ids[2])
+	if len(exactCursor.Requests) != 2 || exactCursor.Truncated || exactCursor.NextCursor != "" {
+		t.Fatalf("exact cursor page must not be truncated: len=%d truncated=%v next=%q", len(exactCursor.Requests), exactCursor.Truncated, exactCursor.NextCursor)
+	}
+	overCursor := query("/v1/requests?limit=1&since=" + ids[2])
+	if len(overCursor.Requests) != 1 || !overCursor.Truncated || overCursor.NextCursor == "" {
+		t.Fatalf("cursor page with remaining rows must be truncated: len=%d truncated=%v next=%q", len(overCursor.Requests), overCursor.Truncated, overCursor.NextCursor)
 	}
 }
 

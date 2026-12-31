@@ -285,7 +285,7 @@ func TestEventStreamResume(t *testing.T) {
 	c := New(Options{BaseURL: ts.URL, Transport: rt, Timeout: 2 * time.Second})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ch, err := c.Subscribe(ctx, EventFilter{})
+	ch, _, err := c.Subscribe(ctx, EventFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}

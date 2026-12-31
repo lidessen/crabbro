@@ -25,44 +25,60 @@ type EventFilter struct {
 
 // Subscribe streams GET /v1/events until ctx is cancelled.
 //
-// The first connection is live-only. If the stream drops, the client reconnects
-// with ?after= set to the last event ID it observed, so the daemon replays
-// anything still in its ring. The returned channel is closed when ctx is done
-// or the daemon rejects the stream (400 or 401).
+// The first connection is live-only. If an established stream ends cleanly
+// (EOF), the client reconnects with ?after= set to the last event ID it
+// observed, so the daemon replays anything still in its ring. A rejected
+// request (any non-2xx control API response, including 400 and 401), an
+// initial connection failure, or a transport/stream read error terminates the
+// subscription and is reported on the returned error channel. The error
+// channel receives at most one terminal error; context cancellation ends the
+// subscription without an error. Both channels are closed when the stream
+// terminates.
 //
 // Start Subscribe, then take snapshots. Apply an event only when its request
 // id or activity id is newer than the snapshot, so a step that arrived during
 // the snapshot is not added twice.
-func (c *Client) Subscribe(ctx context.Context, filter EventFilter) (<-chan api.Event, error) {
+func (c *Client) Subscribe(ctx context.Context, filter EventFilter) (<-chan api.Event, <-chan error, error) {
 	if ctx == nil {
-		return nil, errors.New("nil context")
+		return nil, nil, errors.New("nil context")
 	}
 	out := make(chan api.Event, 64)
-	go c.subscribeLoop(ctx, filter, out)
-	return out, nil
+	errs := make(chan error, 1)
+	go func() {
+		err := c.subscribeLoop(ctx, filter, out)
+		close(out)
+		if err != nil && ctx.Err() == nil {
+			errs <- err
+		}
+		close(errs)
+	}()
+	return out, errs, nil
 }
 
-func (c *Client) subscribeLoop(ctx context.Context, filter EventFilter, out chan<- api.Event) {
-	defer close(out)
+func (c *Client) subscribeLoop(ctx context.Context, filter EventFilter, out chan<- api.Event) error {
 	after := int64(-1)
 	backoff := 50 * time.Millisecond
 	for {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
-		err := c.streamOnce(ctx, after, filter, out, &after)
+		established, err := c.streamOnce(ctx, after, filter, out, &after)
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusUnauthorized) {
-			return
+		if err == nil {
+			return nil
+		}
+		// Only a clean EOF on an established stream is resumable. Rejections,
+		// initial connection failures, and transport/stream errors propagate.
+		if !established || !errors.Is(err, io.EOF) {
+			return err
 		}
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return
+			return nil
 		case <-timer.C:
 		}
 		if backoff < 2*time.Second {
@@ -71,14 +87,16 @@ func (c *Client) subscribeLoop(ctx context.Context, filter EventFilter, out chan
 	}
 }
 
-func (c *Client) streamOnce(ctx context.Context, after int64, filter EventFilter, out chan<- api.Event, last *int64) error {
+// streamOnce opens one SSE connection. established reports whether a 2xx
+// response was received; only in that case is a clean io.EOF resumable.
+func (c *Client) streamOnce(ctx context.Context, after int64, filter EventFilter, out chan<- api.Event, last *int64) (bool, error) {
 	resp, err := c.do(ctx, http.MethodGet, eventsPath(after, filter), nil, 0, true)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return decode(resp, nil)
+		return false, decode(resp, nil)
 	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
@@ -113,7 +131,7 @@ func (c *Client) streamOnce(ctx context.Context, after int64, filter EventFilter
 		line := sc.Text()
 		if line == "" {
 			if err := flush(); err != nil {
-				return err
+				return true, err
 			}
 			continue
 		}
@@ -138,12 +156,12 @@ func (c *Client) streamOnce(ctx context.Context, after int64, filter EventFilter
 	}
 	if err := sc.Err(); err != nil {
 		_ = flush()
-		return err
+		return true, err
 	}
 	if err := flush(); err != nil {
-		return err
+		return true, err
 	}
-	return io.EOF
+	return true, io.EOF
 }
 
 func eventsPath(after int64, filter EventFilter) string {
