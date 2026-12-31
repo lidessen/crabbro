@@ -7,10 +7,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -92,6 +94,58 @@ func Open(path string, retention time.Duration) (*Store, error) {
 	}
 	_, _ = s.Prune()
 	return s, nil
+}
+
+// OpenInMemory initializes an isolated in-memory usage ledger with the full
+// schema and no filesystem side effects or automatic pruning.
+func OpenInMemory() (*Store, error) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
+	db.SetConnMaxIdleTime(0)
+	s := &Store{
+		db:         db,
+		Path:       ":memory:",
+		Calibrator: NewCalibrator(),
+	}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// OpenReadOnly opens an existing usage.db without creating directories,
+// migrating schema, or pruning historical rows.
+func OpenReadOnly(path string) (*Store, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, fmt.Errorf("usage ledger path is required")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(abs); err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	q := u.Query()
+	q.Set("mode", "ro")
+	u.RawQuery = q.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`PRAGMA query_only=ON; PRAGMA busy_timeout=5000;`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db, Path: abs}, nil
 }
 
 func (s *Store) migrate() error {
@@ -715,4 +769,100 @@ func (s *Store) RecentAttempts(ctx context.Context, since, until time.Time, limi
 	}
 	slices.Reverse(entries)
 	return entries, nil
+}
+
+// TimestampBounds returns the earliest and latest gateway_usage timestamps and total row count.
+func (s *Store) TimestampBounds(ctx context.Context) (earliest, latest time.Time, count int64, err error) {
+	if s == nil || s.db == nil {
+		return time.Time{}, time.Time{}, 0, nil
+	}
+	var minMs, maxMs sql.NullInt64
+	err = s.db.QueryRowContext(ctx, `SELECT MIN(ts), MAX(ts), COUNT(*) FROM gateway_usage`).Scan(&minMs, &maxMs, &count)
+	if err != nil {
+		return time.Time{}, time.Time{}, 0, err
+	}
+	if minMs.Valid {
+		earliest = time.UnixMilli(minMs.Int64).UTC()
+	}
+	if maxMs.Valid {
+		latest = time.UnixMilli(maxMs.Int64).UTC()
+	}
+	return earliest, latest, count, nil
+}
+
+// QueryAttempts returns all gateway_usage rows in [since, until] ordered
+// chronologically (ts ASC, id ASC). Optional columns added after the initial
+// schema fall back to defaults so older read-only ledgers remain replayable.
+func (s *Store) QueryAttempts(ctx context.Context, since, until time.Time) ([]UsageEntry, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	cols, err := s.usageColumns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	colOr := func(name, fallback string) string {
+		if cols[name] {
+			return name
+		}
+		return fallback
+	}
+	query := fmt.Sprintf(`
+SELECT ts, plan_id, model, protocol, route_id, session_key, %s,
+       status, error_kind, input_tokens, output_tokens, cache_read_tokens,
+       cache_write_tokens, reasoning_tokens, total_tokens, ttft_ms,
+       duration_ms, %s, %s, %s
+FROM gateway_usage
+WHERE ts >= ? AND ts <= ?
+ORDER BY ts ASC, id ASC`,
+		colOr("client_id", "''"),
+		colOr("gen_ms", "0"),
+		colOr("is_retry", "0"),
+		colOr("reasoning_streamed", "1"),
+	)
+	rows, err := s.db.QueryContext(ctx, query, since.UTC().UnixMilli(), until.UTC().UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []UsageEntry
+	for rows.Next() {
+		var e UsageEntry
+		var ts, isRetry, reasoningStreamed int64
+		if err := rows.Scan(
+			&ts, &e.PlanID, &e.Model, &e.Protocol, &e.RouteID, &e.SessionKey, &e.ClientID,
+			&e.Status, &e.ErrorKind, &e.InputTokens, &e.OutputTokens, &e.CacheReadTokens,
+			&e.CacheWriteTokens, &e.ReasoningTokens, &e.TotalTokens, &e.TTFTMs,
+			&e.DurationMs, &e.GenMs, &isRetry, &reasoningStreamed,
+		); err != nil {
+			return nil, err
+		}
+		e.Timestamp = time.UnixMilli(ts).UTC()
+		e.IsRetry = isRetry != 0
+		e.ReasoningStreamed = reasoningStreamed != 0
+		entries = append(entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func (s *Store) usageColumns(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(gateway_usage)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return nil, err
+		}
+		cols[name] = true
+	}
+	return cols, rows.Err()
 }

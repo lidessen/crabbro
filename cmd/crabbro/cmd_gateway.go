@@ -33,12 +33,14 @@ func cmdGateway(cfg *clientConfig, args []string) error {
 
 func cmdGatewayDispatch(cfg *clientConfig, args []string) error {
 	if len(args) < 1 {
-		return usageErrorf("usage.missing_argument", "usage: crabbro gateway <start|stop|status|lan|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>")
+		return usageErrorf("usage.missing_argument", "usage: crabbro gateway <start|stop|status|lan|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|sim|reload|client-env|offload>")
 	}
 	switch args[0] {
 	case "help", "--help", "-h":
-		fmt.Fprintln(cmdStdout(), "usage: crabbro gateway <start|stop|status|lan|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|reload|client-env|offload>")
+		fmt.Fprintln(cmdStdout(), "usage: crabbro gateway <start|stop|status|lan|plans|providers|auth|routes|quotas|usage|token|why|cooldown-clear|preview|sim|reload|client-env|offload>")
 		return nil
+	case "sim":
+		return cmdGatewaySim(cfg, args[1:])
 	case "lan":
 		return gatewayLANCmd(cfg, args[1:])
 	case "token", "tokens":
@@ -280,7 +282,7 @@ func cmdGatewayDispatch(cfg *clientConfig, args []string) error {
 		}
 		return printAPI(cfg, http.MethodPost, "/v1/gateway/reload", nil)
 	default:
-		return unknownCommandError("gateway", args[0], []string{"start", "stop", "status", "lan", "plans", "providers", "auth", "routes", "quotas", "usage", "token", "why", "cooldown-clear", "preview", "reload", "client-env", "offload"})
+		return unknownCommandError("gateway", args[0], []string{"start", "stop", "status", "lan", "plans", "providers", "auth", "routes", "quotas", "usage", "token", "why", "cooldown-clear", "preview", "sim", "reload", "client-env", "offload"})
 	}
 }
 
