@@ -33,8 +33,8 @@ forward selected requests or failures upstream.
 
 For direct gateway access instead of proxy interception, `crabbro gateway
 client-env <claude|codex>` prints client exports. It accepts `--model`,
-`--base-url`, `--token`, and `--json`; without a token it references
-`$CRABBRO_GATEWAY_TOKEN`.
+`--base-url`, and `--json`; it never accepts a plaintext token on argv and
+always references `$CRABBRO_GATEWAY_TOKEN`, which you set in the environment.
 
 ## Model selection and failover
 

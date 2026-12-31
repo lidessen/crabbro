@@ -37,12 +37,21 @@ func Main(args []string, deps Deps) int {
 	defer restoreRun()
 
 	opts, rest, scanErr := scanGlobals(args)
+	if scanErr == nil {
+		if rej := rejectPlaintextFlag(args, "api-token", "--api-token-file <path> or the CRABBRO_API_TOKEN environment variable"); rej != nil {
+			if ce, ok := rej.(*cliError); ok {
+				scanErr = ce
+			} else {
+				scanErr = usageErrorf("usage.invalid_arguments", "%s", rej.Error())
+			}
+		}
+	}
 	cfg := &clientConfig{
 		UDSExplicit:   opts.udsExplicit,
 		TCPExplicit:   opts.tcpExplicit,
 		UDS:           expandPath(opts.udsPath),
 		TCP:           opts.tcpAddr,
-		Token:         opts.apiToken,
+		TokenFile:     opts.apiTokenFile,
 		JSONExplicit:  opts.json,
 		Pretty:        opts.pretty,
 		NoInteractive: opts.noInteractive,
@@ -411,7 +420,7 @@ func editDistance(a, b string) int {
 type globalOptions struct {
 	udsPath       string
 	tcpAddr       string
-	apiToken      string
+	apiTokenFile  string
 	udsExplicit   bool
 	tcpExplicit   bool
 	json          bool
@@ -498,8 +507,12 @@ func scanGlobals(args []string) (globalOptions, []string, *cliError) {
 				opts.tcpExplicit = true
 			}
 		case "api-token":
+			// Plaintext credentials are rejected before scanning; consume the
+			// value so it is never mistaken for a command or global flag.
+			_, _ = takeValue(name)
+		case "api-token-file":
 			if v, ok := takeValue(name); ok {
-				opts.apiToken = v
+				opts.apiTokenFile = v
 			}
 		case "color":
 			v, ok := takeValue(name)

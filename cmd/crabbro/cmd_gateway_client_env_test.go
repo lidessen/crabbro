@@ -15,6 +15,7 @@ import (
 )
 
 func TestGatewayClientEnv(t *testing.T) {
+	t.Setenv("CRABBRO_GATEWAY_TOKEN", "env-secret-should-not-appear")
 	cfg := &clientConfig{UDS: "/nonexistent/crabbro.sock", TCP: "127.0.0.1:1", Pretty: true}
 	out := captureStdout(func() {
 		if err := cmdGateway(cfg, []string{"client-env", "claude", "--model", "route/test"}); err != nil {
@@ -26,7 +27,7 @@ func TestGatewayClientEnv(t *testing.T) {
 		t.Fatalf("output = %q, want %q", out, want)
 	}
 	out = captureStdout(func() {
-		if err := cmdGateway(cfg, []string{"client-env", "--json", "codex", "--base-url", "https://example.test/v1/", "--token", "test'token", "--model", "plan/model"}); err != nil {
+		if err := cmdGateway(cfg, []string{"client-env", "--json", "codex", "--base-url", "https://example.test/v1/", "--model", "plan/model"}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -34,17 +35,45 @@ func TestGatewayClientEnv(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(err)
 	}
-	wantJSON := map[string]string{"OPENAI_BASE_URL": "https://example.test/v1", "OPENAI_API_KEY": "test'token", "OPENAI_MODEL": "plan/model"}
+	wantJSON := map[string]string{"OPENAI_BASE_URL": "https://example.test/v1", "OPENAI_API_KEY": "$CRABBRO_GATEWAY_TOKEN", "OPENAI_MODEL": "plan/model"}
 	if !reflect.DeepEqual(got, wantJSON) {
 		t.Fatalf("output = %#v, want %#v", got, wantJSON)
 	}
+	if strings.Contains(out, "env-secret-should-not-appear") {
+		t.Fatalf("output echoed env secret: %q", out)
+	}
 	out = captureStdout(func() {
-		if err := cmdGateway(cfg, []string{"client-env", "codex", "--base-url", "http://localhost:8081", "--token", "a'$(false)"}); err != nil {
+		if err := cmdGateway(cfg, []string{"client-env", "codex", "--base-url", "http://localhost:8081"}); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if !strings.Contains(out, "OPENAI_BASE_URL='http://localhost:8081/v1'") || !strings.Contains(out, `OPENAI_API_KEY='a'"'"'$(false)'`) || strings.Contains(out, "OPENAI_MODEL") {
+	if !strings.Contains(out, "OPENAI_BASE_URL='http://localhost:8081/v1'") || !strings.Contains(out, `OPENAI_API_KEY="$CRABBRO_GATEWAY_TOKEN"`) || strings.Contains(out, "OPENAI_MODEL") {
 		t.Fatalf("shell output = %q", out)
+	}
+}
+
+func TestGatewayClientEnvRejectsPlaintextToken(t *testing.T) {
+	cfg := &clientConfig{TCP: "127.0.0.1:1"}
+	for _, args := range [][]string{
+		{"claude", "--token", "plaintext-secret"},
+		{"claude", "--token=plaintext-secret"},
+		{"--json", "codex", "--token", "plaintext-secret"},
+	} {
+		out := captureStdout(func() {
+			err := cmdGateway(cfg, append([]string{"client-env"}, args...))
+			if err == nil {
+				t.Fatalf("accepted plaintext token args %v", args)
+			}
+			if !strings.Contains(err.Error(), "CRABBRO_GATEWAY_TOKEN") {
+				t.Fatalf("error = %v, want CRABBRO_GATEWAY_TOKEN hint", err)
+			}
+			if strings.Contains(err.Error(), "plaintext-secret") {
+				t.Fatalf("error echoed secret: %v", err)
+			}
+		})
+		if out != "" {
+			t.Fatalf("rejected invocation wrote to stdout: %q", out)
+		}
 	}
 }
 

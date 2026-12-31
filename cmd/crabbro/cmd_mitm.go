@@ -31,7 +31,11 @@ func cmdMITM(cfg *clientConfig, args []string) error {
 		if err := parseNoArgs("mitm setup-claude", "crabbro mitm setup-claude", subArgs); err != nil {
 			return err
 		}
-		if err := claudecfg.Setup(context.Background(), cfg.apiClient()); err != nil {
+		c, err := cfg.apiClient()
+		if err != nil {
+			return err
+		}
+		if err := claudecfg.Setup(context.Background(), c); err != nil {
 			return err
 		}
 		if cfg.isJSON(false) {

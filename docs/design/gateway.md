@@ -799,7 +799,7 @@ JSON output by default; `--pretty` for operator tables:
 - `crabbro gateway status`, `crabbro gateway plans`, `crabbro gateway routes`, `crabbro gateway usage [--window 5h|24h|7d]`, `crabbro gateway quotas refresh`, `crabbro gateway quotas reset <plan> [--scope <scope>] [--dry-run]`, `crabbro gateway cooldown-clear <plan>`, `crabbro gateway preview --protocol anthropic --model coding-main --tokens 42000`.
 - `crabbro config draft|validate|commit|discard --gateway-plan <id>` / `--gateway-route <id>`.
 - Trusted OpenCode-compatible providers integrate through the gateway provider registry: `crabbro opencode install <source> --trust`, `crabbro opencode list|inspect|enable|disable|uninstall|models|accounts`, and `crabbro gateway auth login|status|logout` for OAuth accounts. See [plugins.md](./plugins.md).
-- `crabbrod` startup flags: `--gateway-addr` (default `127.0.0.1:23881`, `"off"` disables), `--gateway-token`, `--gateway-capture` (`preview | metadata-only | off`, default `preview`), `--gateway-max-request-body` (default `32MiB`), `--gateway-usage-retention` (default `90d`).
+- `crabbrod` startup flags: `--gateway-addr` (default `127.0.0.1:23881`, `"off"` disables), `--gateway-token`, `--gateway-capture` (`preview | metadata-only | off`, default `preview`), `--gateway-max-request-body` (default `32MiB`), `--gateway-usage-retention` (default `90d`). `crabbro daemon start` accepts `--gateway-token-file <path>` or `CRABBRO_GATEWAY_TOKEN` and passes the token to `crabbrod` through a controlled environment variable rather than its argv.
 
 ### 9.3 Desktop UI (`cmd/crabbro-web`)
 
@@ -812,8 +812,8 @@ Using only `pkg/api` and `pkg/client` (no `internal/` imports):
 
 ## 10. Security and privacy boundaries
 
-- **Loopback by default:** Gateway listens on `127.0.0.1:23881`. Binding a non-loopback address requires an explicit gateway auth token (`--gateway-token`).
-- **Strict key separation:** Clients send a local placeholder or gateway token (`ANTHROPIC_API_KEY=crabbro` or `--gateway-token`); upstream plan keys are injected only inside `executor` immediately before dialing upstream.
+- **Loopback by default:** Gateway listens on `127.0.0.1:23881`. Binding a non-loopback address requires an explicit gateway auth token (`~/.crabbro/gateway.token`, `CRABBRO_GATEWAY_TOKEN`, or a named gateway token).
+- **Strict key separation:** Clients send a local placeholder or gateway token (`ANTHROPIC_API_KEY=crabbro` or `CRABBRO_GATEWAY_TOKEN`); upstream plan keys are injected only inside `executor` immediately before dialing upstream.
 - **Scrubbing before capture:** Every captured request/response preview, trace, and SSE event passes through `secret.Scrubber` (headers, resolved credential strings, and Gemini `?key=` query strings).
 - **Capture minimization:** `--gateway-capture metadata-only` records headers, token counts, and `RouteDecision` without storing prompt/completion bodies in `RingBuffer` or `history.db`, suitable for sensitive codebases.
 

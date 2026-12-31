@@ -144,7 +144,7 @@ func cmdDaemonInstallService(args []string) error {
 	if err := os.MkdirAll(logDir, 0700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(o.path, plist, 0600); err != nil {
+	if err := shared.WriteFileAtomic(o.path, plist, 0600); err != nil {
 		return err
 	}
 	if !*noLoad {

@@ -6,6 +6,7 @@ package secret
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -48,9 +49,10 @@ func ValidRef(ref string) error {
 	return nil
 }
 
-// protectDir tightens an existing store directory without creating it.
-func (s *Store) protectDir() error {
-	fi, err := os.Stat(s.Dir)
+// checkDirSecure validates the store directory without modifying it. Reads
+// fail closed when the directory is accessible by group or other users.
+func (s *Store) checkDirSecure() error {
+	fi, err := os.Lstat(s.Dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -60,28 +62,73 @@ func (s *Store) protectDir() error {
 	if !fi.IsDir() {
 		return fmt.Errorf("secret store path is not a directory")
 	}
-	if fi.Mode().Perm() != 0o700 {
-		return os.Chmod(s.Dir, 0o700)
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("security error: secret directory %s has insecure permissions %04o (group/other access); run: chmod 700 %s and chmod 600 for secret files", s.Dir, perm, s.Dir)
 	}
 	return nil
 }
 
-func (s *Store) pathFor(ref string) (string, error) {
+// ensureDirForWrite creates the store directory at 0700 and tightens an
+// existing directory as part of an explicit write operation. Read paths never
+// call this and never chmod.
+func (s *Store) ensureDirForWrite() error {
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(s.Dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("secret store path is not a directory")
+	}
+	if fi.Mode().Perm() != 0o700 {
+		if err := os.Chmod(s.Dir, 0o700); err != nil {
+			return fmt.Errorf("protect secret directory %s: %w", s.Dir, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) validateRef(ref string) (string, error) {
 	if s == nil || strings.TrimSpace(s.Dir) == "" {
 		return "", fmt.Errorf("secret store is not configured")
 	}
 	if err := ValidRef(ref); err != nil {
 		return "", err
 	}
-	if err := s.protectDir(); err != nil {
+	return filepath.Join(s.Dir, ref), nil
+}
+
+func (s *Store) pathForWrite(ref string) (string, error) {
+	if s == nil || strings.TrimSpace(s.Dir) == "" {
+		return "", fmt.Errorf("secret store is not configured")
+	}
+	if err := ValidRef(ref); err != nil {
+		return "", err
+	}
+	if err := s.ensureDirForWrite(); err != nil {
 		return "", err
 	}
 	return filepath.Join(s.Dir, ref), nil
 }
 
-// Get reads the trimmed secret value for ref. Symlinks are rejected.
+func validateSecretFile(ref, path string, mode os.FileMode) error {
+	if mode&os.ModeSymlink != 0 || !mode.IsRegular() {
+		return fmt.Errorf("secret %q is not a regular file", ref)
+	}
+	if perm := mode.Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("security error: secret %q at %s has insecure permissions %04o (group/other access); run: chmod 600 %s", ref, path, perm, path)
+	}
+	return nil
+}
+
+// Get reads the trimmed secret value for ref. Symlinks and loose permissions
+// are rejected without modifying file or directory modes. A missing file
+// returns os.ErrNotExist even when the directory itself has loose permissions,
+// because no secret value is read.
 func (s *Store) Get(ref string) (string, error) {
-	p, err := s.pathFor(ref)
+	p, err := s.validateRef(ref)
 	if err != nil {
 		return "", err
 	}
@@ -89,10 +136,28 @@ func (s *Store) Get(ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("secret %q is not a regular file", ref)
+	if err := s.checkDirSecure(); err != nil {
+		return "", err
 	}
-	b, err := os.ReadFile(p)
+	if err := validateSecretFile(ref, p, fi.Mode()); err != nil {
+		return "", err
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(fi, opened) {
+		return "", fmt.Errorf("secret %q changed while opening", ref)
+	}
+	if err := validateSecretFile(ref, p, opened.Mode()); err != nil {
+		return "", err
+	}
+	b, err := io.ReadAll(f)
 	if err != nil {
 		return "", err
 	}
@@ -101,18 +166,12 @@ func (s *Store) Get(ref string) (string, error) {
 
 // Set atomically writes value for ref with mode 0600 inside a mode-0700 directory.
 func (s *Store) Set(ref, value string) error {
-	p, err := s.pathFor(ref)
+	p, err := s.pathForWrite(ref)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(value) == "" {
 		return fmt.Errorf("secret value cannot be empty")
-	}
-	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
-		return err
-	}
-	if err := s.protectDir(); err != nil {
-		return err
 	}
 	if fi, err := os.Lstat(p); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
@@ -159,12 +218,15 @@ func (s *Store) Set(ref, value string) error {
 
 // Delete removes the stored secret for ref.
 func (s *Store) Delete(ref string) error {
-	p, err := s.pathFor(ref)
+	p, err := s.validateRef(ref)
 	if err != nil {
 		return err
 	}
 	fi, err := os.Lstat(p)
 	if err != nil {
+		return err
+	}
+	if err := s.checkDirSecure(); err != nil {
 		return err
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
@@ -173,9 +235,9 @@ func (s *Store) Delete(ref string) error {
 	return os.Remove(p)
 }
 
-// Has reports whether ref exists as a regular file in the store.
+// Has reports whether ref exists as a secure regular file in the store.
 func (s *Store) Has(ref string) bool {
-	p, err := s.pathFor(ref)
+	p, err := s.validateRef(ref)
 	if err != nil {
 		return false
 	}
@@ -183,7 +245,10 @@ func (s *Store) Has(ref string) bool {
 	if err != nil {
 		return false
 	}
-	return fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular()
+	if s.checkDirSecure() != nil {
+		return false
+	}
+	return validateSecretFile(ref, p, fi.Mode()) == nil
 }
 
 // List returns metadata for all stored secrets without reading values.
@@ -191,7 +256,7 @@ func (s *Store) List() ([]Summary, error) {
 	if s == nil || strings.TrimSpace(s.Dir) == "" {
 		return nil, nil
 	}
-	if err := s.protectDir(); err != nil {
+	if err := s.checkDirSecure(); err != nil {
 		return nil, err
 	}
 	entries, err := os.ReadDir(s.Dir)
@@ -207,9 +272,13 @@ func (s *Store) List() ([]Summary, error) {
 		if strings.HasPrefix(name, ".") || ValidRef(name) != nil {
 			continue
 		}
-		fi, err := os.Lstat(filepath.Join(s.Dir, name))
+		path := filepath.Join(s.Dir, name)
+		fi, err := os.Lstat(path)
 		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 			continue
+		}
+		if err := validateSecretFile(name, path, fi.Mode()); err != nil {
+			return nil, err
 		}
 		out = append(out, Summary{
 			Name:      name,

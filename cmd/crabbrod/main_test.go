@@ -80,6 +80,7 @@ func TestSplitGatewayList(t *testing.T) {
 }
 
 func TestResolveGatewayStartupPrecedence(t *testing.T) {
+	t.Setenv("CRABBRO_GATEWAY_TOKEN", "")
 	home := t.TempDir()
 	gwRoot := filepath.Join(home, "gateway")
 	if err := config.SaveServerConfig(gwRoot, config.ServerConfig{
@@ -164,5 +165,116 @@ func TestGatewayControllerHotRestartPersistAndRollback(t *testing.T) {
 	saved, exists, err := config.LoadServerConfig(root)
 	if err != nil || !exists || saved.ListenAddr != "0.0.0.0:0" {
 		t.Fatalf("expected persisted server.yaml, got (%+v, %t, %v)", saved, exists, err)
+	}
+}
+
+func TestResolveDaemonStartupGatewayTokenChannels(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, gatewayTokenFile), []byte("file-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newFlags := func() (*flag.FlagSet, *string) {
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		tok := fs.String("gateway-token", "", "")
+		return fs, tok
+	}
+
+	// File fallback when env is unset.
+	t.Setenv("CRABBRO_GATEWAY_TOKEN", "")
+	fs, tok := newFlags()
+	fv := daemonFlagValues{}
+	_ = fs.Parse(nil)
+	fv.gatewayToken = *tok
+	got, err := resolveDaemonStartup(fs, home, fv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GatewayToken != "file-token" {
+		t.Fatalf("file token = %q", got.GatewayToken)
+	}
+
+	// Controlled environment channel wins over the file.
+	t.Setenv("CRABBRO_GATEWAY_TOKEN", "env-token")
+	fs, tok = newFlags()
+	fv = daemonFlagValues{}
+	_ = fs.Parse(nil)
+	fv.gatewayToken = *tok
+	got, err = resolveDaemonStartup(fs, home, fv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GatewayToken != "env-token" {
+		t.Fatalf("env token = %q", got.GatewayToken)
+	}
+
+	// Explicit flag still wins over env.
+	fs, tok = newFlags()
+	_ = fs.Parse([]string{"--gateway-token", "cli-token"})
+	fv = daemonFlagValues{gatewayToken: *tok}
+	got, err = resolveDaemonStartup(fs, home, fv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GatewayToken != "cli-token" {
+		t.Fatalf("flag token = %q", got.GatewayToken)
+	}
+}
+
+func TestGatewayTokenFilePermissionsFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, gatewayTokenFile)
+	if err := os.WriteFile(path, []byte("gateway-secret-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := loadOptionalGatewayToken(path); err != nil || tok != "gateway-secret-value" {
+		t.Fatalf("loadOptionalGatewayToken = %q, %v", tok, err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadOptionalGatewayToken(path)
+	if err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("loose permission error = %v, want chmod 600 hint", err)
+	}
+	if strings.Contains(err.Error(), "gateway-secret-value") {
+		t.Fatalf("error leaked token: %v", err)
+	}
+	if tok, err := loadOptionalGatewayToken(filepath.Join(dir, "missing")); err != nil || tok != "" {
+		t.Fatalf("missing token = %q, %v", tok, err)
+	}
+	t.Setenv("CRABBRO_GATEWAY_TOKEN", "")
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	fv := daemonFlagValues{}
+	_ = fs.Parse(nil)
+	if _, err := resolveDaemonStartup(fs, filepath.Dir(path), fv); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("resolveDaemonStartup loose token error = %v", err)
+	}
+}
+
+func TestLoadOrCreateAPITokenFailsClosedAndCreates0600(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "api.token")
+	tok, err := loadOrCreateToken(path)
+	if err != nil || tok == "" {
+		t.Fatalf("create token = %q, %v", tok, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("api.token mode = %o, want 0600", got)
+	}
+	tok2, err := loadOrCreateToken(path)
+	if err != nil || tok2 != tok {
+		t.Fatalf("reload token = %q, %v; want %q", tok2, err, tok)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadOrCreateToken(path); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("loose api.token error = %v", err)
+	} else if strings.Contains(err.Error(), tok) {
+		t.Fatal("error leaked api token")
 	}
 }

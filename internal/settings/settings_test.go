@@ -1,8 +1,12 @@
 package settings
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -119,5 +123,174 @@ func TestValidationRejectsInvalidValues(t *testing.T) {
 		if _, _, err := ApplyPatch(File{Version: 1}, p); err == nil {
 			t.Fatalf("expected validation error for patch %+v", p)
 		}
+	}
+}
+
+func TestSaveFileDetectsConcurrentConflicts(t *testing.T) {
+	dir := t.TempDir()
+
+	// Two writers load the same absent base state.
+	loadedA, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loadedB, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docA, _, err := ApplyPatch(loadedA.File, map[string]any{KeyGatewayCaptureMode: "metadata-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	docB, _, err := ApplyPatch(loadedB.File, map[string]any{KeyGatewayCaptureMode: "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveFile(dir, docA); err != nil {
+		t.Fatalf("first SaveFile: %v", err)
+	}
+	if err := SaveFile(dir, docB); !errors.Is(err, ErrConfigConflict) {
+		t.Fatalf("stale SaveFile error = %v, want ErrConfigConflict", err)
+	} else if !strings.Contains(err.Error(), "changed since it was loaded") {
+		t.Fatalf("conflict error = %v, want actionable message", err)
+	}
+	// The successful write is preserved and no temp files remain.
+	data, err := os.ReadFile(Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "metadata-only") || strings.Contains(string(data), "off") {
+		t.Fatalf("config content overwritten by stale writer:\n%s", data)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".tmp-") {
+			t.Fatalf("temporary file left behind: %s", entry.Name())
+		}
+	}
+
+	// Both writers load the same existing config; the second save conflicts.
+	loadedC, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loadedD, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docC, _, err := ApplyPatch(loadedC.File, map[string]any{KeyGatewayCaptureMode: "preview"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	docD, _, err := ApplyPatch(loadedD.File, map[string]any{KeyHistoryRetention: "7d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveFile(dir, docC); err != nil {
+		t.Fatalf("SaveFile C: %v", err)
+	}
+	if err := SaveFile(dir, docD); !errors.Is(err, ErrConfigConflict) {
+		t.Fatalf("stale SaveFile D error = %v, want ErrConfigConflict", err)
+	}
+	data, err = os.ReadFile(Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "preview") || strings.Contains(string(data), "7d") {
+		t.Fatalf("stale writer D overwrote config C:\n%s", data)
+	}
+}
+
+func TestSaveFileSerializesConcurrentWriters(t *testing.T) {
+	dir := t.TempDir()
+	loaded, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, _, err := ApplyPatch(loaded.File, map[string]any{KeyGatewayCaptureMode: "preview"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveFile(dir, initial); err != nil {
+		t.Fatal(err)
+	}
+
+	const workers = 8
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		base, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, _, err := ApplyPatch(base.File, map[string]any{KeyHistoryMaxRows: 100 + i})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- SaveFile(dir, doc)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	successes, conflicts := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrConfigConflict):
+			conflicts++
+		default:
+			t.Fatalf("unexpected SaveFile error: %v", err)
+		}
+	}
+	if successes != 1 || conflicts != workers-1 {
+		t.Fatalf("successes=%d conflicts=%d, want 1 and %d", successes, conflicts, workers-1)
+	}
+}
+
+func TestLoadEmitsLegacyDeprecationWarnings(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "mitm.yaml"), []byte("version: 1\nenabled: true\nallow:\n  - api.anthropic.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := gwconfig.SaveServerConfig(filepath.Join(dir, "gateway"), gwconfig.ServerConfig{ListenAddr: "0.0.0.0:23881"}); err != nil {
+		t.Fatal(err)
+	}
+
+	oldStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	_, loadErr := Load(dir)
+	_ = w.Close()
+	os.Stderr = oldStderr
+	output, readErr := io.ReadAll(r)
+	_ = r.Close()
+	if loadErr != nil {
+		t.Fatalf("Load: %v", loadErr)
+	}
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	text := string(output)
+	for _, want := range []string{"mitm.yaml", "server.yaml", "deprecated", "config.yaml"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("legacy warning missing %q: %q", want, text)
+		}
+	}
+	if strings.Count(text, "deprecated") < 2 {
+		t.Fatalf("expected warnings for both legacy files: %q", text)
 	}
 }

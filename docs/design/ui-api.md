@@ -8,8 +8,11 @@ Go types live in `pkg/api`. `pkg/client` is the typed caller. Neither package im
 
 The desktop host `cmd/crabbro-web` embeds the `web/` meowtail Web UI with
 MyGo (in this module, `go` 1.27). It attaches to the same `/v1` Unix socket
-with TCP fallback; use `--uds-path`, `--tcp-addr`, and `--api-token` to
-configure the connection. `--generate-ts` writes TypeScript bindings and exits.
+with TCP fallback; use `--uds-path`, `--tcp-addr`, and `--api-token-file` to
+configure the connection. Like the CLI, it accepts `CRABBRO_API_TOKEN` or
+mode-`0600` `api.token` next to the socket, rejects plaintext `--api-token`,
+and fails closed on loose token-file permissions. `--generate-ts` writes
+TypeScript bindings and exits.
 
 ## How the view should consume it
 

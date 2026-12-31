@@ -352,8 +352,8 @@ func TestCollectErrorSecretsIncludesTokenFileAndEnvelopeScrubsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &clientConfig{UDS: uds}
-	if got := cfg.apiToken(); got != token {
-		t.Fatalf("apiToken = %q, want file token", got)
+	if got, err := cfg.apiToken(); err != nil || got != token {
+		t.Fatalf("apiToken = %q, %v, want file token", got, err)
 	}
 	secrets := collectErrorSecrets(cfg)
 	found := false

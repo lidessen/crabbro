@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -220,11 +221,10 @@ func run() error {
 	tokenPath := filepath.Join(filepath.Dir(expandDaemonPath(*udsPath)), "api.token")
 	token, err := loadOrCreateToken(tokenPath)
 	if err != nil {
-		log.Printf("control API token: %v", err)
-	} else {
-		apiSrv.Token = token
-		log.Printf("control API token: %s", tokenPath)
+		return fmt.Errorf("control API token: %w", err)
 	}
+	apiSrv.Token = token
+	log.Printf("control API token: %s", tokenPath)
 
 	bridge := &offloadBridge{}
 	pxy.GatewayOffloader = bridge
@@ -372,21 +372,23 @@ func expandDaemonPath(path string) string {
 }
 
 func loadOrCreateToken(path string) (string, error) {
-	if b, err := os.ReadFile(path); err == nil {
-		tok := strings.TrimSpace(string(b))
+	tok, err := shared.ReadCredentialFile(path, "api token file", shared.DefaultMaxCredentialFileBytes)
+	if err == nil {
 		if tok != "" {
 			return tok, nil
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
-	tok := hex.EncodeToString(buf)
+	tok = hex.EncodeToString(buf)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(path, []byte(tok+"\n"), 0600); err != nil {
+	if err := shared.WriteFileAtomic(path, []byte(tok+"\n"), 0600); err != nil {
 		return "", err
 	}
 	return tok, nil

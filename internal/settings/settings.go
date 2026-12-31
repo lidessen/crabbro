@@ -6,6 +6,7 @@ package settings
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,10 @@ import (
 	"github.com/lidessen/crabbro/internal/mitm"
 	"github.com/lidessen/crabbro/internal/shared"
 )
+
+// ErrConfigConflict reports that config.yaml changed after the in-memory
+// document was loaded, so saving it would silently overwrite another writer.
+var ErrConfigConflict = errors.New("config conflict")
 
 const (
 	// FileName is the canonical daemon scalar settings filename under ~/.crabbro/.
@@ -73,6 +78,26 @@ type File struct {
 	History        *HistoryFile `yaml:"history,omitempty" json:"history,omitempty"`
 	MITM           *MITMFile    `yaml:"mitm,omitempty" json:"mitm,omitempty"`
 	Gateway        *GatewayFile `yaml:"gateway,omitempty" json:"gateway,omitempty"`
+
+	// base records the on-disk revision this document was loaded from. It is
+	// never serialized; SaveFile uses it for optimistic conflict detection.
+	base *fileBase
+}
+
+type fileBase struct {
+	exists bool
+	digest [32]byte
+	size   int64
+}
+
+func (b fileBase) equal(other fileBase) bool {
+	if b.exists != other.exists {
+		return false
+	}
+	if !b.exists {
+		return true
+	}
+	return b.size == other.size && b.digest == other.digest
 }
 
 type ProxyFile struct {
@@ -216,7 +241,7 @@ func LoadFile(stateDir string) (File, bool, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return File{Version: 1}, false, nil
+			return File{Version: 1, base: &fileBase{exists: false}}, false, nil
 		}
 		return File{}, false, fmt.Errorf("read %s: %w", FileName, err)
 	}
@@ -239,7 +264,7 @@ func LoadFile(stateDir string) (File, bool, error) {
 		return File{}, false, fmt.Errorf("%s exceeds 64 KiB", FileName)
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
-		return File{Version: 1}, true, nil
+		return File{Version: 1, base: &fileBase{exists: true, digest: sha256.Sum256(data), size: int64(len(data))}}, true, nil
 	}
 	var doc File
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -256,6 +281,7 @@ func LoadFile(stateDir string) (File, bool, error) {
 	if err := ValidateFile(&doc); err != nil {
 		return File{}, false, err
 	}
+	doc.base = &fileBase{exists: true, digest: sha256.Sum256(data), size: int64(len(data))}
 	return doc, true, nil
 }
 
@@ -275,13 +301,15 @@ func Load(stateDir string) (Loaded, error) {
 	// Read-only legacy fallback for mitm.yaml when any MITM key is unset in config.yaml.
 	needLegacyMITM := doc.MITM == nil || doc.MITM.Enabled == nil || doc.MITM.Allow == nil || doc.MITM.Deny == nil
 	if needLegacyMITM && stateDir != "" {
-		if _, statErr := os.Lstat(filepath.Join(stateDir, "mitm.yaml")); statErr == nil {
+		legacyPath := filepath.Join(stateDir, "mitm.yaml")
+		if _, statErr := os.Lstat(legacyPath); statErr == nil {
 			p, err := mitm.LoadStartupPolicy(stateDir)
 			if err != nil {
 				return Loaded{}, err
 			}
 			res.LegacyMITM = &p
 			res.LegacyMITMFound = true
+			warnLegacyConfig(legacyPath, Path(stateDir))
 		}
 	}
 
@@ -296,13 +324,39 @@ func Load(stateDir string) (Loaded, error) {
 		if found {
 			res.LegacyGW = &sc
 			res.LegacyGWFound = true
+			warnLegacyConfig(filepath.Join(gwRoot, gwconfig.ServerConfigFile), Path(stateDir))
 		}
 	}
 
 	return res, nil
 }
 
-// SaveFile atomically writes ~/.crabbro/config.yaml with mode 0600.
+func warnLegacyConfig(legacyPath, configPath string) {
+	fmt.Fprintf(os.Stderr, "warning: legacy %s is deprecated; reading fallback settings from it; move these settings into %s and remove the legacy file\n", legacyPath, configPath)
+}
+
+func snapshotFileBase(path string) (fileBase, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return fileBase{exists: false}, nil
+	}
+	if err != nil {
+		return fileBase{}, fmt.Errorf("stat %s: %w", FileName, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fileBase{}, fmt.Errorf("%s must be a regular file", FileName)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fileBase{}, fmt.Errorf("read %s: %w", FileName, err)
+	}
+	return fileBase{exists: true, digest: sha256.Sum256(data), size: int64(len(data))}, nil
+}
+
+// SaveFile atomically writes ~/.crabbro/config.yaml with mode 0600. When doc
+// was loaded from disk, SaveFile rejects the write if the file changed in the
+// meantime, so concurrent CLI and daemon writers cannot silently overwrite
+// each other.
 func SaveFile(stateDir string, doc File) error {
 	if strings.TrimSpace(stateDir) == "" {
 		return fmt.Errorf("state directory is required")
@@ -315,40 +369,27 @@ func SaveFile(stateDir string, doc File) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
+	unlock, err := lockStateDir(stateDir)
+	if err != nil {
+		return fmt.Errorf("lock %s: %w", FileName, err)
+	}
+	defer unlock()
+	if doc.base != nil {
+		current, err := snapshotFileBase(Path(stateDir))
+		if err != nil {
+			return err
+		}
+		if !current.equal(*doc.base) {
+			return fmt.Errorf("%w: %s changed since it was loaded; reload and retry", ErrConfigConflict, FileName)
+		}
+	}
 	data, err := yaml.Marshal(&doc)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(stateDir, ".config.yaml.tmp-*")
-	if err != nil {
+	if err := shared.WriteFileAtomic(Path(stateDir), data, 0o600); err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, Path(stateDir)); err != nil {
-		return err
-	}
-	cleanup = false
 	return nil
 }
 
@@ -898,7 +939,7 @@ func ApplyPatch(doc File, patch map[string]any) (File, []string, error) {
 }
 
 func cloneFile(doc File) File {
-	out := File{Version: doc.Version}
+	out := File{Version: doc.Version, base: doc.base}
 	if doc.Proxy != nil {
 		p := *doc.Proxy
 		if p.Addr != nil {

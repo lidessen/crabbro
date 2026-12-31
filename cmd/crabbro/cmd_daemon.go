@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -45,7 +46,7 @@ func cmdDaemonStart(cfg *clientConfig, args []string) error {
 	}
 	// Validate argv before reading configuration: a usage error must win over
 	// a missing or malformed config file.
-	argv, err := daemonStartArgs(cfg, args)
+	spec, err := daemonStartSpecFor(cfg, args)
 	if err != nil {
 		return err
 	}
@@ -67,7 +68,10 @@ func cmdDaemonStart(cfg *clientConfig, args []string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(bin, argv...)
+	cmd := exec.Command(bin, spec.argv...)
+	if len(spec.env) > 0 {
+		cmd.Env = mergeEnv(os.Environ(), spec.env)
+	}
 	detachDaemon(cmd)
 	cmd.Stdout = logf
 	cmd.Stderr = logf
@@ -130,27 +134,47 @@ func cmdDaemonStart(cfg *clientConfig, args []string) error {
 	return fmt.Errorf("daemon did not become ready")
 }
 
+// daemonStartSpec is the child process invocation for `daemon start`:
+// non-secret argv plus environment additions for credentials.
+type daemonStartSpec struct {
+	argv []string
+	env  []string
+}
+
 // daemonStartArgs parses `daemon start` flags into crabbrod arguments.
 func daemonStartArgs(cfg *clientConfig, args []string) ([]string, error) {
+	spec, err := daemonStartSpecFor(cfg, args)
+	if err != nil {
+		return nil, err
+	}
+	return spec.argv, nil
+}
+
+func daemonStartSpecFor(cfg *clientConfig, args []string) (daemonStartSpec, error) {
+	if err := rejectPlaintextFlag(args, "gateway-token", "--gateway-token-file <path> or the CRABBRO_GATEWAY_TOKEN environment variable"); err != nil {
+		return daemonStartSpec{}, err
+	}
 	fs := flag.NewFlagSet("daemon start", flag.ContinueOnError)
 	fs.Bool("mitm", false, "Override the saved HTTPS MITM enabled setting")
 	fs.String("mitm-allow", "", "Override the saved MITM allow patterns with a comma-separated list")
 	fs.String("mitm-deny", "", "Override the saved MITM deny patterns with a comma-separated list")
 	proxyAddr := fs.String("proxy-addr", shared.DefaultProxyAddr, "Proxy listen address")
 	gatewayAddr := fs.String("gateway-addr", shared.DefaultGatewayAddr, "Gateway listen address ('off' disables)")
-	gatewayToken := fs.String("gateway-token", "", "Gateway bearer/API token (required for non-loopback listen)")
+	gatewayTokenFile := fs.String("gateway-token-file", "", "Path to a mode-0600 file containing the gateway bearer/API token (required for non-loopback listen)")
 	gatewayTrustedProxies := fs.String("gateway-trusted-proxies", "", "Comma-separated trusted proxy IPs/CIDRs for gateway client IP extraction")
 	gatewayNoAuthCIDRs := fs.String("gateway-no-auth-cidrs", "", "Comma-separated client IPs/CIDRs allowed tokenless gateway access")
 	if err := parseFlags(fs, args); err != nil {
-		return nil, err
+		return daemonStartSpec{}, err
 	}
 	if fs.NArg() != 0 {
-		return nil, usageErrorf("usage.invalid_arguments", "usage: crabbro daemon start [options]")
+		return daemonStartSpec{}, usageErrorf("usage.invalid_arguments", "usage: crabbro daemon start [options]")
 	}
 	argv := []string{"--uds-path", cfg.UDS}
 	if cfg.TCPExplicit {
 		argv = append(argv, "--tcp-addr", cfg.TCP)
 	}
+	spec := daemonStartSpec{}
+	tokenFileExplicit := false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "proxy-addr":
@@ -163,17 +187,48 @@ func daemonStartArgs(cfg *clientConfig, args []string) ([]string, error) {
 			if *gatewayAddr != "" {
 				argv = append(argv, "--gateway-addr", *gatewayAddr)
 			}
-		case "gateway-token":
-			if *gatewayToken != "" {
-				argv = append(argv, "--gateway-token", *gatewayToken)
-			}
+		case "gateway-token-file":
+			tokenFileExplicit = true
 		case "gateway-trusted-proxies":
 			argv = append(argv, "--gateway-trusted-proxies", *gatewayTrustedProxies)
 		case "gateway-no-auth-cidrs":
 			argv = append(argv, "--gateway-no-auth-cidrs", *gatewayNoAuthCIDRs)
 		}
 	})
-	return argv, nil
+	if tokenFileExplicit {
+		path := expandPath(strings.TrimSpace(*gatewayTokenFile))
+		if path == "" {
+			return daemonStartSpec{}, fmt.Errorf("--gateway-token-file requires a path")
+		}
+		tok, err := shared.ReadCredentialFile(path, "gateway token file", 4096)
+		if err != nil {
+			return daemonStartSpec{}, fmt.Errorf("--gateway-token-file: %w", err)
+		}
+		if tok == "" {
+			return daemonStartSpec{}, fmt.Errorf("--gateway-token-file: gateway token file %s is empty", path)
+		}
+		spec.env = append(spec.env, "CRABBRO_GATEWAY_TOKEN="+tok)
+	}
+	spec.argv = argv
+	return spec, nil
+}
+
+// mergeEnv returns base with keys from extra overridden by extra.
+func mergeEnv(base, extra []string) []string {
+	override := make(map[string]bool, len(extra))
+	for _, entry := range extra {
+		if key, _, ok := strings.Cut(entry, "="); ok {
+			override[key] = true
+		}
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	for _, entry := range base {
+		if key, _, ok := strings.Cut(entry, "="); ok && override[key] {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, extra...)
 }
 
 func cmdDaemonStop(cfg *clientConfig) error {

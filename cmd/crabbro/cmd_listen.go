@@ -29,7 +29,11 @@ func cmdListen(cfg *clientConfig, args []string) error {
 		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 	}
-	events, err := cfg.apiClient().Subscribe(ctx, client.EventFilter{})
+	c, err := cfg.apiClient()
+	if err != nil {
+		return err
+	}
+	events, err := c.Subscribe(ctx, client.EventFilter{})
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil

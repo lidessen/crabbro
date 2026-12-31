@@ -21,9 +21,12 @@ import (
 var frontend embed.FS
 
 func main() {
+	if err := rejectPlaintextAPITokenFlag(os.Args[1:]); err != nil {
+		log.Fatal(err)
+	}
 	uds := flag.String("uds-path", api.DefaultUDSPath, "control API Unix socket")
 	tcp := flag.String("tcp-addr", api.DefaultTCPAddr, "control API TCP fallback")
-	token := flag.String("api-token", "", "bearer token for TCP fallback")
+	tokenFile := flag.String("api-token-file", "", "path to a mode-0600 file containing the bearer token for TCP fallback (default: CRABBRO_API_TOKEN or api.token next to the socket)")
 	generate := flag.String("generate-ts", "", "write TypeScript bindings and exit")
 	openView := flag.String("open-view", "", "open a workbench view, such as gateway/plans, offload, settings, or settings/plugins")
 	flag.Parse()
@@ -32,13 +35,13 @@ func main() {
 			*uds = filepath.Join(home, strings.TrimPrefix(*uds, "~/"))
 		}
 	}
-	if strings.TrimSpace(*token) == "" {
-		data, _ := os.ReadFile(filepath.Join(filepath.Dir(*uds), "api.token"))
-		*token = strings.TrimSpace(string(data))
+	token, err := resolveWebAPIToken(*uds, *tokenFile, os.Getenv)
+	if err != nil {
+		log.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	bridge := &Bridge{ctx: ctx, udsPath: *uds, client: client.New(client.Options{UDS: *uds, TCP: *tcp, Token: *token})}
+	bridge := &Bridge{ctx: ctx, udsPath: *uds, client: client.New(client.Options{UDS: *uds, TCP: *tcp, Token: token})}
 	mygo.Bind(bridge)
 	if *generate != "" {
 		if err := mygo.WriteTypeScript(*generate); err != nil {
@@ -64,8 +67,8 @@ func main() {
 	}
 	mygo.SetFrontend(sub)
 	var secretValues []string
-	if *token != "" {
-		secretValues = []string{*token}
+	if token != "" {
+		secretValues = []string{token}
 	}
 	host := &desktopHost{bridge: bridge, secretValues: secretValues}
 	bridge.launchCapture = host.openCaptureBrowserWindow

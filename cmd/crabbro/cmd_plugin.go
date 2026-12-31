@@ -127,7 +127,11 @@ func pluginListUnified(cfg *clientConfig, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	resp, err := cfg.apiClient().ListUnifiedPlugins(context.Background(), filter)
+	c, err := cfg.apiClient()
+	if err != nil {
+		return err
+	}
+	resp, err := c.ListUnifiedPlugins(context.Background(), filter)
 	if err != nil {
 		return err
 	}
@@ -324,7 +328,11 @@ func pluginInspectUnified(cfg *clientConfig, args []string, out io.Writer) error
 		}
 	}
 	id := strings.TrimSpace(fs.Arg(0))
-	resp, err := cfg.apiClient().ListUnifiedPlugins(context.Background(), filter)
+	c, err := cfg.apiClient()
+	if err != nil {
+		return err
+	}
+	resp, err := c.ListUnifiedPlugins(context.Background(), filter)
 	if err != nil {
 		return err
 	}
@@ -387,7 +395,11 @@ func pluginInstallUnified(cfg *clientConfig, args []string, out, errOut io.Write
 		if !*trust {
 			return errors.New("refusing to install an OpenCode compatible plugin without --trust: provider packages run third-party OpenCode plugin code and may access bound plan credentials; rerun with --trust only if you trust this source")
 		}
-		provider, err := cfg.apiClient().InstallOpenCodeProvider(context.Background(), api.OpenCodeInstallRequest{
+		c, err := cfg.apiClient()
+		if err != nil {
+			return err
+		}
+		provider, err := c.InstallOpenCodeProvider(context.Background(), api.OpenCodeInstallRequest{
 			Source: source,
 			Trust:  *trust,
 			Enable: enable,
@@ -466,7 +478,10 @@ func pluginSetEnabledUnified(cfg *clientConfig, action string, args []string, ou
 	}
 	enabled := action == "enable"
 	if iface == api.PluginInterfaceOpenCode {
-		client := cfg.apiClient()
+		client, err := cfg.apiClient()
+		if err != nil {
+			return err
+		}
 		if enabled {
 			err = client.EnableOpenCodeProvider(context.Background(), resolvedID)
 		} else {
@@ -517,7 +532,11 @@ func pluginUninstallUnified(cfg *clientConfig, args []string, out io.Writer) err
 		return err
 	}
 	if iface == api.PluginInterfaceOpenCode {
-		if err := cfg.apiClient().UninstallOpenCodeProvider(context.Background(), resolvedID); err != nil {
+		c, err := cfg.apiClient()
+		if err != nil {
+			return err
+		}
+		if err := c.UninstallOpenCodeProvider(context.Background(), resolvedID); err != nil {
 			return err
 		}
 		if usePretty {
@@ -554,7 +573,11 @@ func resolvePluginMutationTarget(cfg *clientConfig, id, formatRaw, action string
 		}
 		return filter, resolvedID, nil
 	}
-	resp, err := cfg.apiClient().ListUnifiedPlugins(context.Background(), "")
+	c, err := cfg.apiClient()
+	if err != nil {
+		return "", "", err
+	}
+	resp, err := c.ListUnifiedPlugins(context.Background(), "")
 	if err != nil {
 		return "", "", err
 	}

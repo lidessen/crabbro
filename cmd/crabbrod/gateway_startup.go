@@ -1,8 +1,8 @@
 package main
 
 import (
+	"errors"
 	"flag"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,11 +53,15 @@ func resolveGatewayStartup(flags *flag.FlagSet, homeDir, gatewayRoot, addrFlag, 
 	}
 
 	if !tokenExplicit {
-		tok, err := loadOptionalGatewayToken(filepath.Join(homeDir, gatewayTokenFile))
-		if err != nil {
-			return gatewayStartupConfig{}, err
+		if env := strings.TrimSpace(os.Getenv("CRABBRO_GATEWAY_TOKEN")); env != "" {
+			out.Token = env
+		} else {
+			tok, err := loadOptionalGatewayToken(filepath.Join(homeDir, gatewayTokenFile))
+			if err != nil {
+				return gatewayStartupConfig{}, err
+			}
+			out.Token = tok
 		}
-		out.Token = tok
 	}
 	return out, nil
 }
@@ -66,22 +70,12 @@ func loadOptionalGatewayToken(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", nil
 	}
-	info, err := os.Lstat(path)
+	tok, err := shared.ReadCredentialFile(path, "gateway token file", 4096)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return "", nil
 		}
-		return "", fmt.Errorf("stat %s: %w", gatewayTokenFile, err)
+		return "", err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%s must be a regular file", gatewayTokenFile)
-	}
-	if info.Size() > 4096 {
-		return "", fmt.Errorf("%s exceeds 4096 bytes", gatewayTokenFile)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("read %s: %w", gatewayTokenFile, err)
-	}
-	return strings.TrimSpace(string(raw)), nil
+	return tok, nil
 }

@@ -385,7 +385,11 @@ func gatewayOffload(cfg *clientConfig, args []string) error {
 		if err := parseNoArgs("gateway offload setup-claude", offloadUsage, args[1:]); err != nil {
 			return err
 		}
-		if err := claudecfg.Setup(context.Background(), cfg.apiClient()); err != nil {
+		c, err := cfg.apiClient()
+		if err != nil {
+			return err
+		}
+		if err := claudecfg.Setup(context.Background(), c); err != nil {
 			return err
 		}
 		message := "Claude Code proxy, Worker model, and separate Auto mode classifier requests configured. Restart Claude Code to apply."

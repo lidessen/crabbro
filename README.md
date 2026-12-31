@@ -280,14 +280,16 @@ Global flags, before the command:
 |---|---|---|
 | `--uds-path` | `~/.crabbro/proxy.sock` | Control API Unix socket |
 | `--tcp-addr` | `localhost:16379` | Control API TCP fallback |
-| `--api-token` | file `api.token` next to the socket | Bearer token for TCP |
+| `--api-token-file` | `CRABBRO_API_TOKEN` or `api.token` next to the socket | Mode-`0600` file containing the bearer token for TCP |
 
-The Unix socket is mode `0600`. TCP requires `Authorization: Bearer`. The CLI
-reads the token file itself.
+The Unix socket is mode `0600`. TCP requires `Authorization: Bearer`. Plaintext
+`--api-token` on argv is rejected; set `CRABBRO_API_TOKEN` or pass
+`--api-token-file`. Token files with group/other permissions fail closed with a
+`chmod 600` hint.
 
 | Command | Purpose |
 |---|---|
-| `daemon start [--mitm] [--mitm-allow PAT] [--proxy-addr ADDR] [--gateway-addr ADDR]` | Start `crabbrod` in the background |
+| `daemon start [--mitm] [--mitm-allow PAT] [--proxy-addr ADDR] [--gateway-addr ADDR] [--gateway-token-file PATH]` | Start `crabbrod` in the background. Plaintext `--gateway-token` is rejected; the token is passed to the daemon through a controlled environment variable. |
 | `daemon stop` | Stop the background daemon |
 | `status` | Daemon status |
 | `doctor [--fix] [--pretty]` | Setup checks |
@@ -630,7 +632,7 @@ is imported only in Vite development and is not embedded in the desktop binary.
 
 The development script builds and validates the frontend in a temporary package,
 builds the desktop host and daemon, and forwards arguments to the host.
-The desktop host accepts `--uds-path`, `--tcp-addr`, `--api-token`, `--open-view`, and `--generate-ts` (write TypeScript bindings and exit).
+The desktop host accepts `--uds-path`, `--tcp-addr`, `--api-token-file`, `--open-view`, and `--generate-ts` (write TypeScript bindings and exit). It uses the same `CRABBRO_API_TOKEN` / `api.token` fallback as the CLI and rejects plaintext `--api-token`.
 
 The native window has these pages:
 

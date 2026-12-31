@@ -111,9 +111,13 @@ func resolveDaemonStartup(flags *flag.FlagSet, homeDir string, fv daemonFlagValu
 		}
 	}
 
-	gwToken := strings.TrimSpace(fv.gatewayToken)
+	gwToken := ""
 	gwTokenFromFile := false
-	if !tokenExplicit {
+	if tokenExplicit {
+		gwToken = strings.TrimSpace(fv.gatewayToken)
+	} else if env := strings.TrimSpace(os.Getenv("CRABBRO_GATEWAY_TOKEN")); env != "" {
+		gwToken = env
+	} else {
 		tok, err := loadOptionalGatewayToken(filepath.Join(homeDir, gatewayTokenFile))
 		if err != nil {
 			return daemonStartup{}, err

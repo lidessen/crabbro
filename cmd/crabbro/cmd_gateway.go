@@ -750,7 +750,11 @@ func gatewayResetHistory(cfg *clientConfig, args []string, out io.Writer) error 
 	if cfg.UDSExplicit && cfg.UDS == "" {
 		return fmt.Errorf("explicit Unix socket path is empty")
 	}
-	history, err := cfg.apiClient().GatewayResetHistory(context.Background(), *plan, *before, *limit)
+	c, err := cfg.apiClient()
+	if err != nil {
+		return err
+	}
+	history, err := c.GatewayResetHistory(context.Background(), *plan, *before, *limit)
 	if err != nil {
 		return err
 	}
@@ -798,7 +802,11 @@ func gatewayResetGuards(cfg *clientConfig, args []string, out io.Writer) error {
 	if cfg.UDSExplicit && cfg.UDS == "" {
 		return fmt.Errorf("explicit Unix socket path is empty")
 	}
-	c, ctx := cfg.apiClient(), context.Background()
+	c, err := cfg.apiClient()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
 	if clear {
 		id := fs.Arg(1)
 		if err := c.ClearGatewayResetGuard(ctx, id); err != nil {

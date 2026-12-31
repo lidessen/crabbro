@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/pkg/client"
 )
 
@@ -19,7 +21,12 @@ type clientConfig struct {
 	TCPExplicit bool
 	UDS         string
 	TCP         string
-	Token       string
+	// Token is set programmatically (tests and embedders). Credentials from
+	// the command line are never accepted as plaintext values.
+	Token string
+	// TokenFile is the --api-token-file path, a non-secret path to a mode-0600
+	// file containing the bearer token.
+	TokenFile string
 
 	// Global output/interaction mode resolved by Main's pre-scan. Machine JSON
 	// is the default; Pretty is only true when the caller explicitly passed
@@ -120,54 +127,113 @@ func forcedColorEnv() bool {
 func (cfg *clientConfig) apiTokenFilePaths() []string {
 	candidates := []string{}
 	if cfg != nil && cfg.UDS != "" {
-		candidates = append(candidates, filepath.Join(filepath.Dir(cfg.UDS), "api.token"))
+		candidates = append(candidates, filepath.Join(filepath.Dir(expandPath(cfg.UDS)), "api.token"))
 	}
 	return append(candidates, expandPath("~/.crabbro/api.token"))
 }
 
-// apiTokenFromFile reads the API token from the same local token files used by
-// apiToken, without consulting explicit flags or environment variables.
-func (cfg *clientConfig) apiTokenFromFile() string {
+// apiToken resolves the control API bearer token using strict precedence:
+// programmatic value > --api-token-file > CRABBRO_API_TOKEN > api.token next to
+// the socket > ~/.crabbro/api.token. Token files fail closed when their
+// permissions allow group or other access.
+func (cfg *clientConfig) apiToken() (string, error) {
+	if cfg == nil {
+		return "", nil
+	}
+	if cfg.Token != "" {
+		return cfg.Token, nil
+	}
+	if cfg.TokenFile != "" {
+		path := expandPath(cfg.TokenFile)
+		tok, err := shared.ReadCredentialFile(path, "api token file", shared.DefaultMaxCredentialFileBytes)
+		if err != nil {
+			return "", fmt.Errorf("--api-token-file: %w", err)
+		}
+		if tok == "" {
+			return "", fmt.Errorf("--api-token-file: api token file %s is empty", path)
+		}
+		return tok, nil
+	}
+	if env := strings.TrimSpace(os.Getenv("CRABBRO_API_TOKEN")); env != "" {
+		return env, nil
+	}
 	for _, p := range cfg.apiTokenFilePaths() {
-		if b, err := os.ReadFile(p); err == nil {
-			if tok := strings.TrimSpace(string(b)); tok != "" {
-				return tok
+		tok, err := shared.ReadCredentialFile(p, "api token file", shared.DefaultMaxCredentialFileBytes)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
 			}
+			return "", err
+		}
+		if tok != "" {
+			return tok, nil
+		}
+	}
+	return "", nil
+}
+
+// apiTokenFromFile reads the API token from the same local token files used by
+// apiToken (including an explicit token file), without consulting environment
+// variables. Read errors are ignored; callers use this only for scrubbing.
+func (cfg *clientConfig) apiTokenFromFile() string {
+	if cfg == nil {
+		return ""
+	}
+	paths := []string{}
+	if cfg.TokenFile != "" {
+		paths = append(paths, expandPath(cfg.TokenFile))
+	}
+	paths = append(paths, cfg.apiTokenFilePaths()...)
+	for _, p := range paths {
+		if tok, err := shared.ReadCredentialFile(p, "api token file", shared.DefaultMaxCredentialFileBytes); err == nil && tok != "" {
+			return tok
 		}
 	}
 	return ""
 }
 
-func (cfg *clientConfig) apiToken() string {
-	if cfg != nil && cfg.Token != "" {
-		return cfg.Token
+func (cfg *clientConfig) apiClient() (*client.Client, error) {
+	token, err := cfg.apiToken()
+	if err != nil {
+		return nil, err
 	}
-	if env := os.Getenv("CRABBRO_API_TOKEN"); env != "" {
-		return env
-	}
-	return cfg.apiTokenFromFile()
-}
-
-func (cfg *clientConfig) apiClient() *client.Client {
+	uds := cfg.UDS
 	tcp := cfg.TCP
 	if cfg.UDSExplicit {
 		tcp = ""
 	}
+	// Explicit --tcp-addr overrides the default UDS transport unless the user
+	// also explicitly selected a Unix socket path.
+	if cfg.TCPExplicit && !cfg.UDSExplicit {
+		uds = ""
+	}
 	return client.New(client.Options{
-		UDS:     cfg.UDS,
+		UDS:     uds,
 		TCP:     tcp,
-		Token:   cfg.apiToken(),
+		Token:   token,
 		Timeout: 10 * time.Second,
-	})
+	}), nil
+}
+
+// doRequest performs an HTTP request to the control API under ctx.
+func doRequestContext(ctx context.Context, cfg *clientConfig, method, path string, body io.Reader) (*http.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cfg.UDSExplicit && cfg.UDS == "" {
+		return nil, fmt.Errorf("explicit Unix socket path is empty")
+	}
+	c, err := cfg.apiClient()
+	if err != nil {
+		return nil, err
+	}
+	return c.Do(ctx, method, path, body)
 }
 
 // doRequest performs an HTTP request to the control API, trying UDS first then
 // falling back to TCP.
 func doRequest(cfg *clientConfig, method, path string, body io.Reader) (*http.Response, error) {
-	if cfg.UDSExplicit && cfg.UDS == "" {
-		return nil, fmt.Errorf("explicit Unix socket path is empty")
-	}
-	return cfg.apiClient().Do(context.Background(), method, path, body)
+	return doRequestContext(context.Background(), cfg, method, path, body)
 }
 
 // modelResponse reads a decision API response under the caller's context.
@@ -175,7 +241,11 @@ func modelResponse(ctx context.Context, cfg *clientConfig, path string, body io.
 	if cfg.UDSExplicit && cfg.UDS == "" {
 		return 0, nil, fmt.Errorf("explicit Unix socket path is empty")
 	}
-	resp, err := cfg.apiClient().DoWithoutTimeout(ctx, http.MethodPost, path, body)
+	c, err := cfg.apiClient()
+	if err != nil {
+		return 0, nil, err
+	}
+	resp, err := c.DoWithoutTimeout(ctx, http.MethodPost, path, body)
 	if err != nil {
 		return 0, nil, err
 	}

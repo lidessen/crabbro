@@ -15,16 +15,18 @@ import (
 )
 
 func gatewayClientEnv(cfg *clientConfig, args []string) error {
+	if err := rejectPlaintextFlag(args, "token", "the CRABBRO_GATEWAY_TOKEN environment variable; client-env emits a placeholder"); err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("gateway client-env", flag.ContinueOnError)
 	model := fs.String("model", "", "Gateway model target")
 	base := fs.String("base-url", "", "Gateway base URL")
-	token := fs.String("token", "", "Gateway token")
 	asJSON := fs.Bool("json", false, "JSON output")
 	if err := parseFlags(fs, reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 || (fs.Arg(0) != "claude" && fs.Arg(0) != "codex") {
-		return usageErrorf("usage.invalid_arguments", "usage: crabbro gateway client-env <claude|codex> [--model target] [--base-url url] [--token token] [--json]")
+		return usageError("usage.invalid_arguments", "usage: crabbro gateway client-env <claude|codex> [--model target] [--base-url url] [--json]", "The gateway token is never accepted on argv; set CRABBRO_GATEWAY_TOKEN in the environment and reference the emitted placeholder.")
 	}
 	if *base == "" {
 		addr, err := discoverGatewayAddr(cfg)
@@ -38,10 +40,7 @@ func gatewayClientEnv(cfg *clientConfig, args []string) error {
 		return usageErrorf("usage.invalid_value", "invalid gateway base URL")
 	}
 	*base = strings.TrimRight(*base, "/")
-	placeholder := *token == ""
-	if placeholder {
-		*token = "$CRABBRO_GATEWAY_TOKEN"
-	}
+	const tokenPlaceholder = "$CRABBRO_GATEWAY_TOKEN"
 	baseKey, tokenKey, modelKey := "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL"
 	if fs.Arg(0) == "codex" {
 		baseKey, tokenKey, modelKey = "OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL"
@@ -49,7 +48,7 @@ func gatewayClientEnv(cfg *clientConfig, args []string) error {
 			*base += "/v1"
 		}
 	}
-	values := map[string]string{baseKey: *base, tokenKey: *token}
+	values := map[string]string{baseKey: *base, tokenKey: tokenPlaceholder}
 	if *model != "" {
 		values[modelKey] = *model
 	}
@@ -57,11 +56,7 @@ func gatewayClientEnv(cfg *clientConfig, args []string) error {
 		return json.NewEncoder(cmdStdout()).Encode(values)
 	}
 	fmt.Fprintf(cmdStdout(), "export %s=%s\n", baseKey, gatewayShellQuote(*base))
-	if placeholder {
-		fmt.Fprintf(cmdStdout(), "export %s=\"$CRABBRO_GATEWAY_TOKEN\"\n", tokenKey)
-	} else {
-		fmt.Fprintf(cmdStdout(), "export %s=%s\n", tokenKey, gatewayShellQuote(*token))
-	}
+	fmt.Fprintf(cmdStdout(), "export %s=\"$CRABBRO_GATEWAY_TOKEN\"\n", tokenKey)
 	if *model != "" {
 		fmt.Fprintf(cmdStdout(), "export %s=%s\n", modelKey, gatewayShellQuote(*model))
 	}

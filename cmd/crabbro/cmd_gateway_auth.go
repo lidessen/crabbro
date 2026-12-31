@@ -237,11 +237,19 @@ func gatewayProvidersCmd(cfg *clientConfig, args []string, out io.Writer) error 
 	return nil
 }
 
+func listGatewayProvidersWithClient(cfg *clientConfig, ctx context.Context) ([]shared.GatewayProviderStatus, error) {
+	c, err := cfg.apiClient()
+	if err != nil {
+		return nil, err
+	}
+	return c.ListGatewayProviders(ctx)
+}
+
 func resolveCLIProviders(cfg *clientConfig) ([]shared.GatewayProviderStatus, *provider.Registry) {
 	reg := offlineCLIProviderRegistry(cfg != nil)
 	if cfg != nil && (cfg.UDS != "" || cfg.TCP != "") {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		items, err := cfg.apiClient().ListGatewayProviders(ctx)
+		items, err := listGatewayProvidersWithClient(cfg, ctx)
 		cancel()
 		if err == nil {
 			for _, item := range items {
@@ -660,7 +668,10 @@ func gatewayAuthOpenCodeLogin(ctx context.Context, cfg *clientConfig, target, pl
 	if target == "" || !openCodeControlAPIConfigured(cfg) {
 		return false, nil
 	}
-	api := cfg.apiClient()
+	api, err := cfg.apiClient()
+	if err != nil {
+		return true, err
+	}
 	queryCtx, cancelQuery := context.WithTimeout(ctx, 2*time.Second)
 	providers, err := api.ListOpenCodeProviders(queryCtx)
 	cancelQuery()
@@ -901,7 +912,11 @@ func fetchOpenCodeAccounts(cfg *clientConfig) ([]wireapi.OpenCodeAccountStatusJS
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	accounts, err := cfg.apiClient().ListOpenCodeAccounts(ctx)
+	c, err := cfg.apiClient()
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := c.ListOpenCodeAccounts(ctx)
 	if err != nil {
 		if openCodeServiceUnavailable(err) {
 			return nil, nil
@@ -1016,7 +1031,12 @@ func gatewayAuthOpenCodeLogout(cfg *clientConfig, planID string) (bool, error) {
 		return false, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	accounts, err := cfg.apiClient().ListOpenCodeAccounts(ctx)
+	c, err := cfg.apiClient()
+	if err != nil {
+		cancel()
+		return true, err
+	}
+	accounts, err := c.ListOpenCodeAccounts(ctx)
 	cancel()
 	if err != nil {
 		if openCodeServiceUnavailable(err) {
@@ -1041,7 +1061,7 @@ func gatewayAuthOpenCodeLogout(cfg *clientConfig, planID string) (bool, error) {
 	}
 	logoutCtx, cancelLogout := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelLogout()
-	if err := cfg.apiClient().LogoutOpenCodeAuth(logoutCtx, providerID, wireapi.OpenCodeAuthLogoutRequest{PlanID: planID}); err != nil {
+	if err := c.LogoutOpenCodeAuth(logoutCtx, providerID, wireapi.OpenCodeAuthLogoutRequest{PlanID: planID}); err != nil {
 		return true, err
 	}
 	return true, nil

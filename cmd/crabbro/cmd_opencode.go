@@ -122,7 +122,11 @@ func openCodeInstall(cfg *clientConfig, args []string, out, errOut io.Writer) er
 	if !*trust {
 		return errors.New("refusing to install an OpenCode provider without --trust: provider packages run third-party OpenCode plugin code and may request OAuth access to your accounts; rerun with --trust only if you trust this source")
 	}
-	provider, err := cfg.apiClient().InstallOpenCodeProvider(context.Background(), api.OpenCodeInstallRequest{
+	c, err := cfg.apiClient()
+	if err != nil {
+		return err
+	}
+	provider, err := c.InstallOpenCodeProvider(context.Background(), api.OpenCodeInstallRequest{
 		Source: source,
 		Trust:  *trust,
 		Enable: enable,
@@ -147,7 +151,11 @@ func openCodeList(cfg *clientConfig, args []string, out io.Writer) error {
 	if fs.NArg() != 0 {
 		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
-	providers, err := cfg.apiClient().ListOpenCodeProviders(context.Background())
+	c, err := cfg.apiClient()
+	if err != nil {
+		return err
+	}
+	providers, err := c.ListOpenCodeProviders(context.Background())
 	if err != nil {
 		return err
 	}
@@ -180,7 +188,11 @@ func openCodeInspect(cfg *clientConfig, args []string, out io.Writer) error {
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
 		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
-	provider, err := cfg.apiClient().GetOpenCodeProvider(context.Background(), fs.Arg(0))
+	c, err := cfg.apiClient()
+	if err != nil {
+		return err
+	}
+	provider, err := c.GetOpenCodeProvider(context.Background(), fs.Arg(0))
 	if err != nil {
 		return err
 	}
@@ -203,11 +215,14 @@ func openCodeSetEnabled(cfg *clientConfig, action string, args []string, out io.
 	}
 	id := fs.Arg(0)
 	enabled := action == "enable"
-	var err error
+	c, err := cfg.apiClient()
+	if err != nil {
+		return err
+	}
 	if enabled {
-		err = cfg.apiClient().EnableOpenCodeProvider(context.Background(), id)
+		err = c.EnableOpenCodeProvider(context.Background(), id)
 	} else {
-		err = cfg.apiClient().DisableOpenCodeProvider(context.Background(), id)
+		err = c.DisableOpenCodeProvider(context.Background(), id)
 	}
 	if err != nil {
 		return err
@@ -231,7 +246,11 @@ func openCodeUninstall(cfg *clientConfig, args []string, out io.Writer) error {
 		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
 	id := fs.Arg(0)
-	if err := cfg.apiClient().UninstallOpenCodeProvider(context.Background(), id); err != nil {
+	c, err := cfg.apiClient()
+	if err != nil {
+		return err
+	}
+	if err := c.UninstallOpenCodeProvider(context.Background(), id); err != nil {
 		return err
 	}
 	if usePretty {
@@ -254,7 +273,11 @@ func openCodeModels(cfg *clientConfig, args []string, out io.Writer) error {
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
 		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
-	resp, err := cfg.apiClient().GetOpenCodeModels(context.Background(), fs.Arg(0), *planID, *refresh)
+	c, err := cfg.apiClient()
+	if err != nil {
+		return err
+	}
+	resp, err := c.GetOpenCodeModels(context.Background(), fs.Arg(0), *planID, *refresh)
 	if err != nil {
 		return err
 	}
@@ -286,7 +309,11 @@ func openCodeAccounts(cfg *clientConfig, args []string, out io.Writer) error {
 	if fs.NArg() != 0 {
 		return usageErrorf("usage.missing_argument", "%s", usage)
 	}
-	accounts, err := cfg.apiClient().ListOpenCodeAccounts(context.Background())
+	c, err := cfg.apiClient()
+	if err != nil {
+		return err
+	}
+	accounts, err := c.ListOpenCodeAccounts(context.Background())
 	if err != nil {
 		return err
 	}

@@ -1,6 +1,6 @@
 # CLI Reference
 
-JSON is the default output. Global options before the command include `--uds-path`, `--tcp-addr`, and `--api-token`. See the [README](../../../README.md#cli-reference) for the full reference.
+JSON is the default output. Global options before the command include `--uds-path`, `--tcp-addr`, and `--api-token-file` (or `CRABBRO_API_TOKEN`); plaintext `--api-token` on argv is rejected. See the [README](../../../README.md#cli-reference) for the full reference.
 
 | Command | Purpose |
 | --- | --- |
