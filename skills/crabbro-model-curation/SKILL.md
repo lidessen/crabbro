@@ -81,8 +81,8 @@ Separate **human facts** (what you declare in YAML) from **policy ordering** (wh
   - **High-markup third-party pay-per-token relays** — **BAN** whenever flat-rate subscriptions already cover the same model family.
 
 - **Per-Provider Selection Playbook**:
-  - **Treat each provider as a wallet with its own exchange rate.** Spend shared quota or credit pools (`commandcode`, Token Pass, gifted subscription monthly allowances) on the globally scarcest or strongest upper-tier model available at that price—not on cheaper models you already cover elsewhere. For example:
-    - `commandcode`: spend the pool on `claude-sonnet-5-5` rather than burning it on `GLM-5.4`.
+  - **Treat each provider as a wallet with its own exchange rate.** Spend shared quota or credit pools (`commandcode`, Token Pass, gifted subscription monthly allowances) where their effective leverage per dollar is highest—do not burn credit-capped multi-model subscriptions on expensive closed-source models when open-weight elites deliver far more throughput per credit. For example:
+    - `commandcode`: stick to high-leverage open-weight models (`minimax/minimax-m4`, `deepseek/deepseek-v4.1-flash`, `moonshotai/Kimi-K3.2-Flash`, `z-ai/glm-5.3-flash`) rather than draining the credit pool on closed-source models like `claude-sonnet-5-5`.
     - OpenAI gifted monthly allowance: spend on `gpt-6.2-sol` rather than `gpt-6.1-terra`.
   - **Optimize cost per accepted change / successful delivery**, never raw `$/1M` tokens. Prefer a higher-tier model at `medium`/`high` effort over a weaker model pushed to `max`/`xhigh`.
   - **Benchmark the `(Provider, Model)` pair**, not the model name: verify prompt-cache hit behavior, native protocol support, TTFT, and task success rate per provider endpoint.
