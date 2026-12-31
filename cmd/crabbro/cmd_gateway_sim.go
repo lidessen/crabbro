@@ -99,7 +99,12 @@ func cmdGatewaySim(cfg *clientConfig, args []string) error {
 
 	ctx := context.Background()
 	if opts.ScenarioName == "" && qp == "" {
-		opts.LiveQuotas = fetchLiveGatewayQuotas(ctx, cfg)
+		live, qErr := fetchLiveGatewayQuotas(ctx, cfg)
+		if qErr != nil {
+			opts.Notes = append(opts.Notes, fmt.Sprintf("live quota auto-fetch failed: %v", qErr))
+		} else {
+			opts.LiveQuotas = live
+		}
 	}
 	if opts.CandidateDir != "" {
 		report, runErr := sim.RunCompare(ctx, opts)
@@ -124,25 +129,15 @@ func cmdGatewaySim(cfg *clientConfig, args []string) error {
 	return json.NewEncoder(cmdStdout()).Encode(card)
 }
 
-func fetchLiveGatewayQuotas(ctx context.Context, cfg *clientConfig) []api.GatewayPlanStatus {
+func fetchLiveGatewayQuotas(ctx context.Context, cfg *clientConfig) ([]api.GatewayPlanStatus, error) {
 	if cfg == nil {
-		return nil
+		return nil, fmt.Errorf("no daemon client configured")
 	}
 	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	raw, err := gatewayFetchContext(qctx, cfg, http.MethodGet, "/v1/gateway/plans", nil)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	var plans []api.GatewayPlanStatus
-	if err := json.Unmarshal(raw, &plans); err == nil {
-		return plans
-	}
-	var envelope struct {
-		Plans []api.GatewayPlanStatus `json:"plans"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err == nil && len(envelope.Plans) > 0 {
-		return envelope.Plans
-	}
-	return nil
+	return sim.DecodeGatewayPlanStatuses(raw)
 }

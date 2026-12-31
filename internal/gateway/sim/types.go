@@ -316,5 +316,6 @@ type Options struct {
 	SpeedOverrides   []SpeedOverride
 	QuotaProfilePath string
 	LiveQuotas       []api.GatewayPlanStatus
+	Notes            []string
 	Seed             int64
 }

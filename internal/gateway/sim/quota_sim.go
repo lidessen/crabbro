@@ -83,18 +83,28 @@ func (w *simWindow) outcome(completed bool) ExpiringWindowOutcome {
 	}
 }
 
+type cachedSimQuota struct {
+	now time.Time
+	ver uint64
+	rq  *quota.RemoteQuota
+}
+
 // simQuotaTracker implements router.Router.Quotas for virtual remote quota
 // windows and tracks expiring-window waste across both scenario windows and
 // config-declared scheduled windows.
 type simQuotaTracker struct {
-	mu           sync.Mutex
-	now          time.Time
-	remote       map[string][]*simWindow // planID -> scenario remote windows
-	configTrack  map[string][]*simWindow // planID -> expiring config windows (for waste accounting only; router reads ledger)
-	credByPlan   map[string]string
-	seeds        map[string]*quota.RemoteQuota
-	outcomes     []ExpiringWindowOutcome
-	plans        map[string]*config.Plan
+	mu             sync.Mutex
+	now            time.Time
+	remote         map[string][]*simWindow // planID -> scenario remote windows
+	configTrack    map[string][]*simWindow // planID -> expiring config windows (for waste accounting only; router reads ledger)
+	credByPlan     map[string]string
+	seeds          map[string]*quota.RemoteQuota
+	outcomes       []ExpiringWindowOutcome
+	plans          map[string]*config.Plan
+	planVer        map[string]uint64
+	cache          map[string]cachedSimQuota
+	earliestReset  time.Time
+	hasResetWindow bool
 }
 
 func newSimQuotaTracker(snap *config.Snapshot, start time.Time, sc *Scenario) *simQuotaTracker {
@@ -105,6 +115,8 @@ func newSimQuotaTracker(snap *config.Snapshot, start time.Time, sc *Scenario) *s
 		credByPlan:  make(map[string]string),
 		seeds:       make(map[string]*quota.RemoteQuota),
 		plans:       make(map[string]*config.Plan),
+		planVer:     make(map[string]uint64),
+		cache:       make(map[string]cachedSimQuota),
 	}
 	if snap != nil {
 		for id, p := range snap.Plans {
@@ -193,7 +205,28 @@ func newSimQuotaTracker(snap *config.Snapshot, start time.Time, sc *Scenario) *s
 			}
 		}
 	}
+	t.recomputeEarliestResetLocked()
 	return t
+}
+
+func (t *simQuotaTracker) recomputeEarliestResetLocked() {
+	var earliest time.Time
+	has := false
+	for _, group := range []map[string][]*simWindow{t.remote, t.configTrack} {
+		for _, list := range group {
+			for _, w := range list {
+				if w.resetAt.IsZero() {
+					continue
+				}
+				if !has || w.resetAt.Before(earliest) {
+					earliest = w.resetAt
+					has = true
+				}
+			}
+		}
+	}
+	t.earliestReset = earliest
+	t.hasResetWindow = has
 }
 
 func stepBackWindow(resetAt time.Time, sched string, dur time.Duration) time.Time {
@@ -275,8 +308,14 @@ func (t *simQuotaTracker) Advance(now time.Time) {
 	if now.After(t.now) {
 		t.now = now
 	}
+	if !t.hasResetWindow || now.Before(t.earliestReset) {
+		return
+	}
+	var earliest time.Time
+	has := false
 	advanceGroup := func(group map[string][]*simWindow) {
-		for _, list := range group {
+		for planID, list := range group {
+			rolled := false
 			for _, w := range list {
 				for !w.resetAt.IsZero() && !now.Before(w.resetAt) {
 					if w.expiring {
@@ -286,12 +325,22 @@ func (t *simQuotaTracker) Advance(now time.Time) {
 					w.usedRequests = 0
 					w.usedUSD = 0
 					w.windowStart, w.resetAt = t.nextBounds(w)
+					rolled = true
 				}
+				if !w.resetAt.IsZero() && (!has || w.resetAt.Before(earliest)) {
+					earliest = w.resetAt
+					has = true
+				}
+			}
+			if rolled {
+				t.planVer[planID]++
 			}
 		}
 	}
 	advanceGroup(t.remote)
 	advanceGroup(t.configTrack)
+	t.earliestReset = earliest
+	t.hasResetWindow = has
 }
 
 // Deduct records consumption from one routed request across both remote and
@@ -308,6 +357,7 @@ func (t *simQuotaTracker) Deduct(planID string, tokens int64, usd float64) {
 	}
 	deductGroup(t.remote)
 	deductGroup(t.configTrack)
+	t.planVer[planID]++
 }
 
 // Get satisfies router.Router.Quotas. It returns nil for plans without scenario
@@ -326,6 +376,10 @@ func (t *simQuotaTracker) Get(key string) (*quota.RemoteQuota, bool) {
 		return nil, false
 	}
 	now := t.now
+	ver := t.planVer[planID]
+	if c, ok := t.cache[planID]; ok && c.ver == ver && c.now.Equal(now) {
+		return c.rq, true
+	}
 	syncedAt := now
 	rq := &quota.RemoteQuota{
 		SyncSource: "sim",
@@ -337,19 +391,29 @@ func (t *simQuotaTracker) Get(key string) (*quota.RemoteQuota, bool) {
 		rq.SyncedAt = &syncedAt
 		rq.Windows = nil
 	}
+	var trends []api.WindowTrend
+	var scalars []float64
+	var resets []time.Time
+	if len(ws) > 0 {
+		rq.Windows = make([]quota.QuotaWindow, 0, len(ws))
+		trends = make([]api.WindowTrend, len(ws))
+		scalars = make([]float64, len(ws)*3)
+		resets = make([]time.Time, len(ws))
+	}
 	maxPct := 0.0
 	var earliestReset *time.Time
-	for _, w := range ws {
+	for i, w := range ws {
 		pct := w.usagePct()
 		if pct > maxPct {
 			maxPct = pct
 		}
 		remPct := 100.0 - pct
-		pctCopy := round2(pct)
-		remCopy := round2(remPct)
+		base := i * 3
+		scalars[base] = round2(pct)
+		scalars[base+1] = round2(remPct)
 		qw := quota.QuotaWindow{
 			Name:     w.name,
-			UsagePct: &pctCopy,
+			UsagePct: &scalars[base],
 		}
 		if !w.resetAt.IsZero() {
 			winDur := w.resetAt.Sub(w.windowStart)
@@ -373,20 +437,20 @@ func (t *simQuotaTracker) Get(key string) (*quota.RemoteQuota, bool) {
 			case projected < 60:
 				status = "underutilized"
 			}
-			resetCopy := w.resetAt
-			if earliestReset == nil || resetCopy.Before(*earliestReset) {
-				rc := resetCopy
-				earliestReset = &rc
+			resets[i] = w.resetAt
+			if earliestReset == nil || resets[i].Before(*earliestReset) {
+				earliestReset = &resets[i]
 			}
-			projCopy := round2(min(999.0, projected))
-			qw.ResetAt = &resetCopy
-			qw.Trend = &api.WindowTrend{
+			scalars[base+2] = round2(min(999.0, projected))
+			trends[i] = api.WindowTrend{
 				Status:          status,
 				WindowHours:     winDur.Hours(),
 				ElapsedPct:      round2(elapsedPct),
-				RemainingPct:    &remCopy,
-				ProjectedEndPct: &projCopy,
+				RemainingPct:    &scalars[base+1],
+				ProjectedEndPct: &scalars[base+2],
 			}
+			qw.ResetAt = &resets[i]
+			qw.Trend = &trends[i]
 		}
 		rq.Windows = append(rq.Windows, qw)
 	}
@@ -395,6 +459,7 @@ func (t *simQuotaTracker) Get(key string) (*quota.RemoteQuota, bool) {
 		rq.UsagePct = &mp
 		rq.ResetAt = earliestReset
 	}
+	t.cache[planID] = cachedSimQuota{now: now, ver: ver, rq: rq}
 	return rq, true
 }
 
@@ -486,8 +551,39 @@ var (
 	balanceUSDRE   = regexp.MustCompile(`(?i)^(?:\$|USD\s+)([0-9][0-9,]*(?:\.[0-9]+)?)$`)
 )
 
-// LoadQuotaProfile reads either a QuotaProfile JSON object or a raw
-// []api.GatewayPlanStatus snapshot (as returned by GET /v1/gateway/plans).
+// DecodeGatewayPlanStatuses decodes either the live daemon envelope
+// {"plans": [...]} (api.GatewayPlanListResponse) or a bare
+// []api.GatewayPlanStatus array.
+func DecodeGatewayPlanStatuses(raw []byte) ([]api.GatewayPlanStatus, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("empty /v1/gateway/plans response")
+	}
+	if trimmed[0] == '[' {
+		var statuses []api.GatewayPlanStatus
+		if err := json.Unmarshal(trimmed, &statuses); err != nil {
+			return nil, fmt.Errorf("parse plan status array: %w", err)
+		}
+		return statuses, nil
+	}
+	if trimmed[0] == '{' {
+		var env struct {
+			Plans *[]api.GatewayPlanStatus `json:"plans"`
+		}
+		if err := json.Unmarshal(trimmed, &env); err != nil {
+			return nil, fmt.Errorf("parse plan status envelope: %w", err)
+		}
+		if env.Plans == nil {
+			return nil, fmt.Errorf("plan status envelope missing \"plans\" array")
+		}
+		return *env.Plans, nil
+	}
+	return nil, fmt.Errorf("unexpected /v1/gateway/plans JSON value (expected object with \"plans\" array or array)")
+}
+
+// LoadQuotaProfile reads a QuotaProfile JSON object (where "plans" is a map),
+// a live daemon {"plans": [...]} envelope, or a bare []api.GatewayPlanStatus
+// snapshot array (as returned by GET /v1/gateway/plans).
 func LoadQuotaProfile(path string) (*QuotaProfile, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -498,17 +594,26 @@ func LoadQuotaProfile(path string) (*QuotaProfile, error) {
 		return nil, fmt.Errorf("quota profile %q is empty", path)
 	}
 	if trimmed[0] == '[' {
-		var statuses []api.GatewayPlanStatus
-		if err := json.Unmarshal(trimmed, &statuses); err != nil {
+		statuses, err := DecodeGatewayPlanStatuses(trimmed)
+		if err != nil {
 			return nil, fmt.Errorf("parse quota profile snapshot array %q: %w", path, err)
 		}
 		return QuotaProfileFromStatuses(statuses), nil
 	}
-	var envelope struct {
-		Plans []api.GatewayPlanStatus `json:"plans"`
-	}
-	if err := json.Unmarshal(trimmed, &envelope); err == nil && envelope.Plans != nil {
-		return QuotaProfileFromStatuses(envelope.Plans), nil
+	if trimmed[0] == '{' {
+		var env struct {
+			Plans json.RawMessage `json:"plans"`
+		}
+		if err := json.Unmarshal(trimmed, &env); err != nil {
+			return nil, fmt.Errorf("parse quota profile %q: %w", path, err)
+		}
+		if plansTrimmed := bytes.TrimSpace(env.Plans); len(plansTrimmed) > 0 && plansTrimmed[0] == '[' {
+			statuses, err := DecodeGatewayPlanStatuses(trimmed)
+			if err != nil {
+				return nil, fmt.Errorf("parse quota profile snapshot envelope %q: %w", path, err)
+			}
+			return QuotaProfileFromStatuses(statuses), nil
+		}
 	}
 	var prof QuotaProfile
 	if err := json.Unmarshal(trimmed, &prof); err != nil {
@@ -579,6 +684,11 @@ func BuildQuotaWindows(
 	}
 	sort.Strings(planIDs)
 
+	usageByPlan := make(map[string][]ledger.UsageEntry)
+	for _, e := range rawUsage {
+		usageByPlan[e.PlanID] = append(usageByPlan[e.PlanID], e)
+	}
+
 	injected := make(map[string][]InitialWindowState)
 	boundNotes := make(map[string]string)
 	var notes []string
@@ -602,7 +712,7 @@ func BuildQuotaWindows(
 			pp = lp
 		}
 
-		ws, note := buildPlanVirtualWindows(p, pp, fromProfile, rawUsage, start, end)
+		ws, note := buildPlanVirtualWindows(p, pp, fromProfile, usageByPlan[id], start, end)
 		if note != "" {
 			boundNotes[id] = note
 		}
@@ -640,6 +750,7 @@ func buildPlanVirtualWindows(
 ) ([]InitialWindowState, string) {
 	expiringDefault := p.Billing == nil || (!p.Billing.IsRollover() && !p.Billing.IsMetered())
 	var out []InitialWindowState
+	observedPeaks := make(map[int]int64)
 	var noteParts []string
 
 	// 1. Explicit profile windows.
@@ -689,6 +800,9 @@ func buildPlanVirtualWindows(
 			} else if peakTok > 0 {
 				iw.MaxTokens = peakTok
 				iw.Source = "remote-observed-peak"
+			}
+			if peakTok > 0 {
+				observedPeaks[len(out)] = peakTok
 			}
 		}
 		if iw.MaxTokens > 0 || iw.MaxRequests > 0 || iw.MaxUSD > 0 {
@@ -767,6 +881,9 @@ func buildPlanVirtualWindows(
 					noteParts = append(noteParts, fmt.Sprintf("window %q has no numeric limit or observed usage", rw.Name))
 					continue
 				}
+				if peakTok > 0 {
+					observedPeaks[len(out)] = peakTok
+				}
 				out = append(out, iw)
 			}
 		}
@@ -791,7 +908,72 @@ func buildPlanVirtualWindows(
 		}
 	}
 
+	enforceWindowMonotonicity(out, observedPeaks)
 	return out, strings.Join(noteParts, "; ")
+}
+
+// enforceWindowMonotonicity ensures inferred/remote enclosing longer windows
+// for a plan are never smaller than observed peak usage in that duration or
+// strictly shorter nested windows (e.g., Weekly >= max(5h, Daily, observedPeak)).
+func enforceWindowMonotonicity(windows []InitialWindowState, observedPeaks map[int]int64) {
+	if len(windows) == 0 {
+		return
+	}
+	idxs := make([]int, 0, len(windows))
+	for i := range windows {
+		w := &windows[i]
+		if w.Source == "remote-inferred" || w.Source == "remote-observed-peak" {
+			if peak := observedPeaks[i]; peak > 0 && w.MaxTokens > 0 && w.MaxTokens < peak {
+				w.MaxTokens = peak
+			}
+		}
+		if w.Duration > 0 && w.ResetSchedule != "none" {
+			idxs = append(idxs, i)
+		}
+	}
+	if len(idxs) <= 1 {
+		return
+	}
+	sort.SliceStable(idxs, func(i, j int) bool {
+		return windows[idxs[i]].Duration < windows[idxs[j]].Duration
+	})
+	var prevMaxTok, prevMaxReq int64
+	var prevMaxUSD float64
+	for g := 0; g < len(idxs); {
+		dur := windows[idxs[g]].Duration
+		endG := g + 1
+		for endG < len(idxs) && windows[idxs[endG]].Duration == dur {
+			endG++
+		}
+		for _, idx := range idxs[g:endG] {
+			w := &windows[idx]
+			if w.Source == "profile" {
+				continue
+			}
+			if w.MaxTokens > 0 && w.MaxTokens < prevMaxTok {
+				w.MaxTokens = prevMaxTok
+			}
+			if w.MaxRequests > 0 && w.MaxRequests < prevMaxReq {
+				w.MaxRequests = prevMaxReq
+			}
+			if w.MaxUSD > 0 && w.MaxUSD < prevMaxUSD {
+				w.MaxUSD = prevMaxUSD
+			}
+		}
+		for _, idx := range idxs[g:endG] {
+			w := &windows[idx]
+			if w.MaxTokens > prevMaxTok {
+				prevMaxTok = w.MaxTokens
+			}
+			if w.MaxRequests > prevMaxReq {
+				prevMaxReq = w.MaxRequests
+			}
+			if w.MaxUSD > prevMaxUSD {
+				prevMaxUSD = w.MaxUSD
+			}
+		}
+		g = endG
+	}
 }
 
 func resolveProfileWindowSpec(pw QuotaProfileWindow, now time.Time) (time.Duration, string) {
@@ -831,14 +1013,14 @@ func inferRemoteWindowSpec(w api.RemoteQuotaWindow, now time.Time) (time.Duratio
 	switch {
 	case strings.Contains(low, "5 hour") || strings.Contains(low, "5h") || strings.Contains(low, "five hour") || strings.Contains(low, "rolling"):
 		return 5 * time.Hour, "fixed"
+	case strings.Contains(low, "week") || strings.Contains(low, "7d") || strings.Contains(low, "7 day") || strings.Contains(low, "7-day"):
+		return 7 * 24 * time.Hour, "weekly"
+	case strings.Contains(low, "month") || strings.Contains(low, "30d") || strings.Contains(low, "30 day") || strings.Contains(low, "30-day") || strings.Contains(low, "token pass"):
+		return 30 * 24 * time.Hour, "monthly"
+	case strings.Contains(low, "24h") || strings.Contains(low, "24 hour") || strings.Contains(low, "daily") || strings.Contains(low, "day"):
+		return 24 * time.Hour, "daily"
 	case strings.Contains(low, "hour"):
 		return time.Hour, "hourly"
-	case strings.Contains(low, "daily") || strings.Contains(low, "24h") || strings.Contains(low, "day"):
-		return 24 * time.Hour, "daily"
-	case strings.Contains(low, "week") || strings.Contains(low, "7d"):
-		return 7 * 24 * time.Hour, "weekly"
-	case strings.Contains(low, "month") || strings.Contains(low, "30d") || strings.Contains(low, "token pass"):
-		return 30 * 24 * time.Hour, "monthly"
 	}
 	if w.Trend != nil && w.Trend.WindowHours > 0 {
 		h := w.Trend.WindowHours

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -902,6 +903,273 @@ func TestRemoteQuotaInjectionLiveAndProfile(t *testing.T) {
 	}
 	if loadedSnap.Plans["vercel"].RemoteQuota == nil || loadedSnap.Plans["zcode"].RemoteQuota == nil {
 		t.Fatalf("expected snapshot array conversion to keep vercel/zcode remoteQuota, got %+v", loadedSnap.Plans)
+	}
+
+	// 4. Live daemon {"plans": [...]} envelope shape.
+	envPath := filepath.Join(dir, "plans-envelope.json")
+	rawEnv, _ := json.Marshal(api.GatewayPlanListResponse{Plans: live})
+	writeFile(t, envPath, string(rawEnv))
+	loadedEnv, err := LoadQuotaProfile(envPath)
+	if err != nil {
+		t.Fatalf("LoadQuotaProfile envelope: %v", err)
+	}
+	if loadedEnv.Plans["vercel"].RemoteQuota == nil || loadedEnv.Plans["zcode"].RemoteQuota == nil {
+		t.Fatalf("expected envelope conversion to keep vercel/zcode remoteQuota, got %+v", loadedEnv.Plans)
+	}
+
+	// DecodeGatewayPlanStatuses accepts empty envelope and rejects error objects without "plans".
+	if empty, err := DecodeGatewayPlanStatuses([]byte(`{"plans":[]}`)); err != nil || len(empty) != 0 {
+		t.Fatalf("empty envelope: got (%v, %v), want ([], nil)", empty, err)
+	}
+	if _, err := DecodeGatewayPlanStatuses([]byte(`{"error":"unauthorized"}`)); err == nil {
+		t.Fatalf("expected error for object missing plans array")
+	}
+}
+
+func TestInferRemoteWindowSpecOrdering(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name      string
+		wantDur   time.Duration
+		wantSched string
+	}{
+		{"5 hours", 5 * time.Hour, "fixed"},
+		{"5h rolling", 5 * time.Hour, "fixed"},
+		{"24 hours", 24 * time.Hour, "daily"},
+		{"24h", 24 * time.Hour, "daily"},
+		{"Daily", 24 * time.Hour, "daily"},
+		{"1 day", 24 * time.Hour, "daily"},
+		{"1 hour", time.Hour, "hourly"},
+		{"Hourly", time.Hour, "hourly"},
+		{"Weekly", 7 * 24 * time.Hour, "weekly"},
+		{"7 days", 7 * 24 * time.Hour, "weekly"},
+		{"7d", 7 * 24 * time.Hour, "weekly"},
+		{"Monthly", 30 * 24 * time.Hour, "monthly"},
+		{"30 days", 30 * 24 * time.Hour, "monthly"},
+		{"Token Pass", 30 * 24 * time.Hour, "monthly"},
+	}
+	for _, tc := range cases {
+		dur, sched := inferRemoteWindowSpec(api.RemoteQuotaWindow{Name: tc.name}, now)
+		if dur != tc.wantDur || sched != tc.wantSched {
+			t.Errorf("inferRemoteWindowSpec(%q) = (%v, %q), want (%v, %q)", tc.name, dur, sched, tc.wantDur, tc.wantSched)
+		}
+	}
+}
+
+func TestNestedWindowMonotonicityAndObservedPeak(t *testing.T) {
+	dir := makeMultiRouteGatewayDir(t)
+	snap, _, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	plan := snap.Plans["zcode"]
+	end := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	start := end.Add(-7 * 24 * time.Hour)
+	reset5h := end.Add(2 * time.Hour)
+	resetDaily := end.Add(12 * time.Hour)
+	resetWeekly := end.Add(3 * 24 * time.Hour)
+
+	// Repro minimax-cn shape: 5h infers higher than Daily & Weekly,
+	// and observed weekly peak is higher than both.
+	// - In current 5h window: 71.25M tok at 80% => 89,062,500 tok
+	// - In current 24h window: 48M tok at 80% => 60M tok
+	// - Earlier in the week: 25M extra tokens (total weekly cur = 96.25M > Weekly's 90% => 75M)
+	// Actually make observed peak > inferred by putting 30M in a previous day bucket inside the week
+	// while using a higher usagePct on Weekly.
+	rawUsage := []ledger.UsageEntry{
+		{Timestamp: end.Add(-1 * time.Hour), PlanID: "zcode", Model: "glm-4.7", Protocol: protocol.ProtocolAnthropic, Status: 200, TotalTokens: 71_250_000, InputTokens: 71_250_000},
+		{Timestamp: end.Add(-48 * time.Hour), PlanID: "zcode", Model: "glm-4.7", Protocol: protocol.ProtocolAnthropic, Status: 200, TotalTokens: 25_000_000, InputTokens: 25_000_000},
+	}
+	live := []api.GatewayPlanStatus{
+		{
+			ID: "zcode",
+			RemoteQuota: &api.RemoteQuotaJSON{
+				SyncedAt: &end,
+				Windows: []api.RemoteQuotaWindow{
+					{Name: "5 hours", UsagePct: floatPtr(80), ResetAt: &reset5h},
+					{Name: "24 hours", UsagePct: floatPtr(95), ResetAt: &resetDaily},
+					{Name: "Weekly", UsagePct: floatPtr(99), ResetAt: &resetWeekly},
+				},
+			},
+		},
+	}
+	inj, _, _ := BuildQuotaWindows(snap, rawUsage, nil, live, start, end)
+	ws := inj["zcode"]
+	if len(ws) != 3 {
+		t.Fatalf("expected 3 windows for zcode, got %+v", ws)
+	}
+	byName := map[string]InitialWindowState{}
+	for _, w := range ws {
+		byName[w.Name] = w
+	}
+	if byName["24 hours"].Duration != 24*time.Hour || byName["24 hours"].ResetSchedule != "daily" {
+		t.Fatalf("24 hours misclassified: %+v", byName["24 hours"])
+	}
+	if byName["24 hours"].MaxTokens < byName["5 hours"].MaxTokens {
+		t.Fatalf("expected Daily (%d) >= 5h (%d)", byName["24 hours"].MaxTokens, byName["5 hours"].MaxTokens)
+	}
+	if byName["Weekly"].MaxTokens < byName["24 hours"].MaxTokens || byName["Weekly"].MaxTokens < 96_250_000 {
+		t.Fatalf("expected Weekly (%d) >= max(24h=%d, observedWeeklyPeak=96250000)", byName["Weekly"].MaxTokens, byName["24 hours"].MaxTokens)
+	}
+	_ = plan
+
+	// Direct enforceWindowMonotonicity checks:
+	// - Weekly < 5h gets raised to 5h
+	// - Monthly < observedPeak gets raised to observedPeak
+	// - explicit "profile" windows are left untouched
+	direct := []InitialWindowState{
+		{Name: "5 hours", Source: "remote-inferred", Duration: 5 * time.Hour, ResetSchedule: "fixed", MaxTokens: 89_067_450},
+		{Name: "Weekly", Source: "remote-inferred", Duration: 7 * 24 * time.Hour, ResetSchedule: "weekly", MaxTokens: 75_131_909},
+		{Name: "Monthly", Source: "remote-inferred", Duration: 30 * 24 * time.Hour, ResetSchedule: "monthly", MaxTokens: 80_000_000},
+	}
+	enforceWindowMonotonicity(direct, map[int]int64{2: 120_000_000})
+	if direct[1].MaxTokens != 89_067_450 {
+		t.Fatalf("Weekly = %d, want 89067450", direct[1].MaxTokens)
+	}
+	if direct[2].MaxTokens != 120_000_000 {
+		t.Fatalf("Monthly = %d, want 120000000", direct[2].MaxTokens)
+	}
+	prof := []InitialWindowState{
+		{Name: "5 hours", Source: "profile", Duration: 5 * time.Hour, ResetSchedule: "fixed", MaxTokens: 1000},
+		{Name: "Weekly", Source: "profile", Duration: 7 * 24 * time.Hour, ResetSchedule: "weekly", MaxTokens: 500},
+	}
+	enforceWindowMonotonicity(prof, map[int]int64{1: 5000})
+	if prof[1].MaxTokens != 500 {
+		t.Fatalf("explicit profile cap should not be altered, got %d", prof[1].MaxTokens)
+	}
+}
+
+func TestSimLedgerMatchesSQLiteSemantics(t *testing.T) {
+	dir := makeMultiRouteGatewayDir(t)
+	snap, _, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Give zcode a MaxUSD window so per-model tracking is exercised.
+	snap.Plans["zcode"].Limits.Windows = append(snap.Plans["zcode"].Limits.Windows, config.WindowSpec{
+		Name: "daily-usd", Duration: "24h", MaxUSD: 100, ResetSchedule: "daily",
+	})
+	sl := newSimLedger(snap)
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	entries := []ledger.UsageEntry{
+		{Timestamp: base.Add(2 * time.Minute), PlanID: "zcode", Model: "glm-4.7", Protocol: protocol.ProtocolAnthropic, InputTokens: 100, OutputTokens: 50, ReasoningTokens: 20},
+		// Out-of-order insert.
+		{Timestamp: base, PlanID: "zcode", Model: "glm-4.7", Protocol: protocol.ProtocolAnthropic, InputTokens: 200, OutputTokens: 100},
+		// Failed zero-token request still counts toward request total & GROUP BY model.
+		{Timestamp: base.Add(3 * time.Minute), PlanID: "zcode", Model: "other-model", Protocol: protocol.ProtocolOpenAIResponses, Status: 502},
+		// OpenAI reasoning tokens are not double-counted.
+		{Timestamp: base.Add(4 * time.Minute), PlanID: "zcode", Model: "gpt-5", Protocol: protocol.ProtocolOpenAIResponses, InputTokens: 300, OutputTokens: 80, ReasoningTokens: 40},
+	}
+	for _, e := range entries {
+		_ = sl.Record(e)
+	}
+	reqs, toks, err := sl.WindowTotals("zcode", base.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Entries >= base+1m: (100+50+20=170) + (0) + (300+80=380) = 550, 3 reqs.
+	if reqs != 3 || toks != 550 {
+		t.Fatalf("WindowTotals = (%d, %d), want (3, 550)", reqs, toks)
+	}
+	byModel, err := sl.WindowTokenUsageByModel("zcode", base.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byModel) != 3 || byModel["glm-4.7"].InputTokens != 100 || byModel["gpt-5"].OutputTokens != 80 {
+		t.Fatalf("WindowTokenUsageByModel = %+v", byModel)
+	}
+}
+
+func TestReplayPerformance50kMultiBoundedPlans(t *testing.T) {
+	const n = 50000
+	dir := t.TempDir()
+	const nPlans = 7
+	for i := 0; i < nPlans; i++ {
+		id := fmt.Sprintf("plan-%d", i)
+		extraWin := ""
+		if i == 0 {
+			extraWin = `
+  windows:
+    - name: 5 hours
+      duration: 5h
+      maxTokens: 1000000000
+      resetSchedule: fixed
+    - name: Weekly
+      duration: 168h
+      maxTokens: 1000000000
+      resetSchedule: weekly`
+		}
+		writeFile(t, filepath.Join(dir, "plans", id+".yaml"), fmt.Sprintf(`version: 1
+id: %s
+provider: anthropic
+credential: key_%d
+billing:
+  kind: subscription
+  cycle: monthly
+  allowance: expiring
+limits:
+  concurrency: 8%s
+endpoints:
+  anthropic:
+    baseUrl: https://%s.example
+models:
+  claude-sonnet-4-6:
+    tier: strong
+    contextWindow: 200000
+    capabilities:
+      tools: true
+      promptCache: true
+`, id, i, extraWin, id))
+	}
+	var targets strings.Builder
+	for i := 0; i < nPlans; i++ {
+		fmt.Fprintf(&targets, "  - plan: plan-%d\n    model: claude-sonnet-4-6\n    priority: %d\n", i, (i+1)*10)
+	}
+	writeFile(t, filepath.Join(dir, "routes", "default.yaml"), "version: 1\nid: default\npriority: 10\nmatch:\n  protocols: [anthropic]\n  models: [\"*\"]\npolicy:\n  preset: balanced\ntargets:\n"+targets.String())
+	snap, _, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	start := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	events := make([]Event, n)
+	step := (7 * 24 * time.Hour) / time.Duration(n)
+	for i := 0; i < n; i++ {
+		events[i] = Event{
+			ID:                   i + 1,
+			Timestamp:            start.Add(time.Duration(i) * step),
+			Protocol:             protocol.ProtocolAnthropic,
+			RequestedModel:       "claude-sonnet-4-6",
+			Urgency:              router.UrgencyForeground,
+			SessionKey:           fmt.Sprintf("s-%d", i%50),
+			EstimatedInputTokens: 2000,
+			InputTokens:          2000,
+			OutputTokens:         500,
+		}
+	}
+	inj := make(map[string][]InitialWindowState, nPlans-1)
+	for i := 1; i < nPlans; i++ {
+		id := fmt.Sprintf("plan-%d", i)
+		inj[id] = []InitialWindowState{
+			{Name: "5 hours", Source: "remote-inferred", Duration: 5 * time.Hour, ResetSchedule: "fixed", MaxTokens: 1_000_000_000, ResetAt: start.Add(5 * time.Hour), Expiring: true},
+			{Name: "24 hours", Source: "remote-inferred", Duration: 24 * time.Hour, ResetSchedule: "daily", MaxTokens: 2_000_000_000, ResetAt: start.Add(24 * time.Hour), Expiring: true},
+			{Name: "Weekly", Source: "remote-inferred", Duration: 7 * 24 * time.Hour, ResetSchedule: "weekly", MaxTokens: 10_000_000_000, ResetAt: start.Add(7 * 24 * time.Hour), Expiring: true},
+		}
+	}
+
+	t0 := time.Now()
+	card, err := simulateWithBounds(context.Background(), snap, dir, "perf", "7d", events, CalibrateSpeeds(nil, nil), nil, inj, nil, 1.0, nil)
+	if err != nil {
+		t.Fatalf("simulateWithBounds: %v", err)
+	}
+	elapsed := time.Since(t0)
+	t.Logf("50k events x 7 bounded plans completed in %v", elapsed)
+	if card.SucceededRequests != n {
+		t.Fatalf("SucceededRequests = %d, want %d", card.SucceededRequests, n)
+	}
+	// Guard against regression back to O(N^2) SQLite scans (was >34s-219s).
+	if elapsed > 15*time.Second {
+		t.Fatalf("50k-event replay took %v (expected well under 15s)", elapsed)
 	}
 }
 

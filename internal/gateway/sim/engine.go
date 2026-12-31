@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -225,6 +226,198 @@ func RunCompare(ctx context.Context, opts Options) (*CompareReport, error) {
 	}, nil
 }
 
+type simLedgerTotalsRow struct {
+	tsMs      int64
+	cumReqs   int64
+	cumTokens int64
+}
+
+type simLedgerModelRow struct {
+	tsMs          int64
+	cumInput      int64
+	cumOutput     int64
+	cumCacheRead  int64
+	cumCacheWrite int64
+	cumReasoning  int64
+}
+
+// simLedger is an O(1) append / O(log N) query in-memory replacement for the
+// per-simulation SQLite usage ledger, avoiding O(N^2) WindowTotals scans during
+// large multi-window replays.
+type simLedger struct {
+	mu         sync.Mutex
+	totals     map[string][]simLedgerTotalsRow
+	trackModel map[string]bool
+	byModel    map[string]map[string][]simLedgerModelRow
+}
+
+func newSimLedger(snap *config.Snapshot) *simLedger {
+	trackModel := make(map[string]bool)
+	if snap != nil {
+		for id, p := range snap.Plans {
+			if p == nil {
+				continue
+			}
+			for _, w := range p.Limits.Windows {
+				if w.MaxUSD > 0 {
+					trackModel[id] = true
+					break
+				}
+			}
+		}
+	}
+	return &simLedger{
+		totals:     make(map[string][]simLedgerTotalsRow),
+		trackModel: trackModel,
+		byModel:    make(map[string]map[string][]simLedgerModelRow),
+	}
+}
+
+func (s *simLedger) Record(e ledger.UsageEntry) error {
+	if e.Timestamp.IsZero() {
+		e.Timestamp = time.Now().UTC()
+	}
+	tsMs := e.Timestamp.UTC().UnixMilli()
+	toks := ledger.TotalTokensForProtocol(e)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows := s.totals[e.PlanID]
+	if n := len(rows); n == 0 {
+		s.totals[e.PlanID] = append(rows, simLedgerTotalsRow{tsMs: tsMs, cumReqs: 1, cumTokens: toks})
+	} else if tsMs >= rows[n-1].tsMs {
+		prev := rows[n-1]
+		s.totals[e.PlanID] = append(rows, simLedgerTotalsRow{tsMs: tsMs, cumReqs: prev.cumReqs + 1, cumTokens: prev.cumTokens + toks})
+	} else {
+		idx := sort.Search(n, func(i int) bool { return rows[i].tsMs > tsMs })
+		var prevReqs, prevToks int64
+		if idx > 0 {
+			prevReqs = rows[idx-1].cumReqs
+			prevToks = rows[idx-1].cumTokens
+		}
+		rows = append(rows, simLedgerTotalsRow{})
+		copy(rows[idx+1:], rows[idx:])
+		rows[idx] = simLedgerTotalsRow{tsMs: tsMs, cumReqs: prevReqs + 1, cumTokens: prevToks + toks}
+		for i := idx + 1; i < len(rows); i++ {
+			rows[i].cumReqs++
+			rows[i].cumTokens += toks
+		}
+		s.totals[e.PlanID] = rows
+	}
+
+	if s.trackModel[e.PlanID] {
+		pm := s.byModel[e.PlanID]
+		if pm == nil {
+			pm = make(map[string][]simLedgerModelRow)
+			s.byModel[e.PlanID] = pm
+		}
+		mrows := pm[e.Model]
+		if n := len(mrows); n == 0 {
+			pm[e.Model] = append(mrows, simLedgerModelRow{
+				tsMs:          tsMs,
+				cumInput:      e.InputTokens,
+				cumOutput:     e.OutputTokens,
+				cumCacheRead:  e.CacheReadTokens,
+				cumCacheWrite: e.CacheWriteTokens,
+				cumReasoning:  e.ReasoningTokens,
+			})
+		} else if tsMs >= mrows[n-1].tsMs {
+			prev := mrows[n-1]
+			pm[e.Model] = append(mrows, simLedgerModelRow{
+				tsMs:          tsMs,
+				cumInput:      prev.cumInput + e.InputTokens,
+				cumOutput:     prev.cumOutput + e.OutputTokens,
+				cumCacheRead:  prev.cumCacheRead + e.CacheReadTokens,
+				cumCacheWrite: prev.cumCacheWrite + e.CacheWriteTokens,
+				cumReasoning:  prev.cumReasoning + e.ReasoningTokens,
+			})
+		} else {
+			idx := sort.Search(n, func(i int) bool { return mrows[i].tsMs > tsMs })
+			var prev simLedgerModelRow
+			if idx > 0 {
+				prev = mrows[idx-1]
+			}
+			mrows = append(mrows, simLedgerModelRow{})
+			copy(mrows[idx+1:], mrows[idx:])
+			mrows[idx] = simLedgerModelRow{
+				tsMs:          tsMs,
+				cumInput:      prev.cumInput + e.InputTokens,
+				cumOutput:     prev.cumOutput + e.OutputTokens,
+				cumCacheRead:  prev.cumCacheRead + e.CacheReadTokens,
+				cumCacheWrite: prev.cumCacheWrite + e.CacheWriteTokens,
+				cumReasoning:  prev.cumReasoning + e.ReasoningTokens,
+			}
+			for i := idx + 1; i < len(mrows); i++ {
+				mrows[i].cumInput += e.InputTokens
+				mrows[i].cumOutput += e.OutputTokens
+				mrows[i].cumCacheRead += e.CacheReadTokens
+				mrows[i].cumCacheWrite += e.CacheWriteTokens
+				mrows[i].cumReasoning += e.ReasoningTokens
+			}
+			pm[e.Model] = mrows
+		}
+	}
+	return nil
+}
+
+func (s *simLedger) WindowTotals(planID string, since time.Time) (int64, int64, error) {
+	sinceMs := since.UTC().UnixMilli()
+	s.mu.Lock()
+	rows := s.totals[planID]
+	n := len(rows)
+	if n == 0 {
+		s.mu.Unlock()
+		return 0, 0, nil
+	}
+	idx := sort.Search(n, func(i int) bool { return rows[i].tsMs >= sinceMs })
+	if idx >= n {
+		s.mu.Unlock()
+		return 0, 0, nil
+	}
+	last := rows[n-1]
+	var prevReqs, prevToks int64
+	if idx > 0 {
+		prevReqs = rows[idx-1].cumReqs
+		prevToks = rows[idx-1].cumTokens
+	}
+	s.mu.Unlock()
+	return last.cumReqs - prevReqs, last.cumTokens - prevToks, nil
+}
+
+func (s *simLedger) WindowTokenUsageByModel(planID string, since time.Time) (map[string]shared.TokenUsage, error) {
+	sinceMs := since.UTC().UnixMilli()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pm := s.byModel[planID]
+	if len(pm) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]shared.TokenUsage, len(pm))
+	for model, rows := range pm {
+		n := len(rows)
+		if n == 0 {
+			continue
+		}
+		idx := sort.Search(n, func(i int) bool { return rows[i].tsMs >= sinceMs })
+		if idx >= n {
+			continue
+		}
+		last := rows[n-1]
+		var prev simLedgerModelRow
+		if idx > 0 {
+			prev = rows[idx-1]
+		}
+		out[model] = shared.TokenUsage{
+			InputTokens:      last.cumInput - prev.cumInput,
+			OutputTokens:     last.cumOutput - prev.cumOutput,
+			CacheReadTokens:  last.cumCacheRead - prev.cumCacheRead,
+			CacheWriteTokens: last.cumCacheWrite - prev.cumCacheWrite,
+			ReasoningTokens:  last.cumReasoning - prev.cumReasoning,
+		}
+	}
+	return out, nil
+}
+
 func prepareTrace(ctx context.Context, snap *config.Snapshot, opts Options) (
 	events []Event,
 	cal *Calibrator,
@@ -235,6 +428,7 @@ func prepareTrace(ctx context.Context, snap *config.Snapshot, opts Options) (
 	notes []string,
 	err error,
 ) {
+	notes = append(notes, opts.Notes...)
 	usagePath := opts.UsageDBPath
 	if usagePath == "" {
 		usagePath = filepath.Join(opts.ConfigDir, "usage.db")
@@ -448,11 +642,8 @@ func simulateWithBounds(
 			peakSlowdown, peakStart.Format(time.RFC3339), peakEnd.Format(time.RFC3339)))
 	}
 
-	vLedger, err := ledger.OpenInMemory()
-	if err != nil {
-		return nil, fmt.Errorf("open virtual ledger: %w", err)
-	}
-	defer vLedger.Close()
+	vLedger := &ledger.Store{Calibrator: ledger.NewCalibrator()}
+	vWinLedger := newSimLedger(snap)
 
 	clock := newVirtualClock(start)
 	sessions := router.NewSessionCacheStore(0)
@@ -461,6 +652,7 @@ func simulateWithBounds(
 
 	// Production router with virtual clock & nil Secrets so credentials are never read.
 	rtr := router.New(nil, sessions, health, vLedger)
+	rtr.WindowUsage = vWinLedger
 	rtr.Now = clock.Now
 	rtr.Quotas = quotas
 
@@ -650,7 +842,7 @@ func simulateWithBounds(
 				health.RecordAttemptWithEpoch(cand.Plan.ID, cand.Target.Model, router.AttemptMetrics{
 					Failed: true, LatencyMs: 120,
 				}, ev.Timestamp)
-				_ = vLedger.Record(ledger.UsageEntry{
+				_ = vWinLedger.Record(ledger.UsageEntry{
 					Timestamp:  ev.Timestamp,
 					PlanID:     cand.Plan.ID,
 					Model:      cand.Target.Model,
@@ -741,7 +933,7 @@ func simulateWithBounds(
 				meteredUSD += usd
 			}
 
-			_ = vLedger.Record(ledger.UsageEntry{
+			_ = vWinLedger.Record(ledger.UsageEntry{
 				Timestamp:         ev.Timestamp,
 				PlanID:            cand.Plan.ID,
 				Model:             cand.Target.Model,

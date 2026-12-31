@@ -344,7 +344,21 @@ func (r *Router) computeWindowUsage(plan *config.Plan, now time.Time) []windowUs
 		var usedReqs, usedToks int64
 		var usedUSD float64
 		known := false
-		if r.Ledger != nil {
+		if r.WindowUsage != nil {
+			var err error
+			if w.MaxTokens > 0 || w.MaxRequests > 0 {
+				usedReqs, usedToks, err = r.WindowUsage.WindowTotals(plan.ID, since)
+				if err == nil {
+					known = true
+				}
+			}
+			if w.MaxUSD > 0 {
+				if byModel, usdErr := r.WindowUsage.WindowTokenUsageByModel(plan.ID, since); usdErr == nil {
+					usedUSD = planWindowCostUSD(plan, w, byModel)
+					known = true
+				}
+			}
+		} else if r.Ledger != nil {
 			var err error
 			if w.MaxTokens > 0 || w.MaxRequests > 0 {
 				usedReqs, usedToks, err = r.Ledger.WindowTotals(plan.ID, since)

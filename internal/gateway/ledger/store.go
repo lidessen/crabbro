@@ -244,7 +244,7 @@ func (s *Store) Record(e UsageEntry) error {
 	if e.Timestamp.IsZero() {
 		e.Timestamp = time.Now().UTC()
 	}
-	e.TotalTokens = totalTokensForProtocol(e)
+	e.TotalTokens = TotalTokensForProtocol(e)
 	ts := e.Timestamp.UTC().UnixMilli()
 	_, err := s.db.Exec(`
 INSERT INTO gateway_usage (
@@ -259,7 +259,8 @@ INSERT INTO gateway_usage (
 	return err
 }
 
-func totalTokensForProtocol(e UsageEntry) int64 {
+// TotalTokensForProtocol returns the protocol-normalized total token count for e.
+func TotalTokensForProtocol(e UsageEntry) int64 {
 	base := e.InputTokens + e.OutputTokens + e.CacheReadTokens + e.CacheWriteTokens
 	switch e.Protocol {
 	case protocol.ProtocolOpenAIChat, protocol.ProtocolOpenAIResponses:

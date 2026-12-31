@@ -180,7 +180,8 @@ func TestGatewaySimCLILiveQuotaAutoFetchAndProfile(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(live)
+		// Real daemon GET /v1/gateway/plans returns {"plans": [...]}.
+		_ = json.NewEncoder(w).Encode(api.GatewayPlanListResponse{Plans: live})
 	}))
 	defer srv.Close()
 
@@ -193,7 +194,7 @@ func TestGatewaySimCLILiveQuotaAutoFetchAndProfile(t *testing.T) {
 	}
 	cfg.UDSExplicit = false
 
-	// 1. Auto-fetch live daemon /v1/gateway/plans.
+	// 1. Auto-fetch live daemon /v1/gateway/plans (envelope shape).
 	jsonOut := captureStdout(func() {
 		if err := cmdGateway(cfg, []string{"sim", "--config-dir", dir, "--window", "7d", "--json"}); err != nil {
 			t.Fatalf("sim auto-fetch: %v", err)
@@ -213,7 +214,67 @@ func TestGatewaySimCLILiveQuotaAutoFetchAndProfile(t *testing.T) {
 		}
 	}
 	if !foundA {
-		t.Fatalf("expected plan a bounded via remote-usd from live daemon, got %+v", card.PlanQuotaBounds)
+		t.Fatalf("expected plan a bounded via remote-usd from live daemon envelope, got %+v", card.PlanQuotaBounds)
+	}
+
+	// 1b. Bare array response from older/custom endpoints still decodes.
+	bareSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(live)
+	}))
+	defer bareSrv.Close()
+	bareCfg := &clientConfig{
+		TCP:         strings.TrimPrefix(bareSrv.URL, "http://"),
+		TCPExplicit: true,
+		Token:       "test-token",
+	}
+	bareOut := captureStdout(func() {
+		if err := cmdGateway(bareCfg, []string{"sim", "--config-dir", dir, "--window", "7d", "--json"}); err != nil {
+			t.Fatalf("sim auto-fetch bare array: %v", err)
+		}
+	})
+	var bareCard sim.Scorecard
+	if err := json.Unmarshal([]byte(bareOut), &bareCard); err != nil {
+		t.Fatalf("unmarshal bare: %v\n%s", err, bareOut)
+	}
+	foundBareA := false
+	for _, pb := range bareCard.PlanQuotaBounds {
+		if pb.Plan == "a" && pb.Bounded && pb.Source == "remote-usd" {
+			foundBareA = true
+		}
+	}
+	if !foundBareA {
+		t.Fatalf("expected plan a bounded via remote-usd from bare array, got %+v", bareCard.PlanQuotaBounds)
+	}
+
+	// 1c. Failed live auto-fetch surfaces a clear note instead of silently falling back.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"error":"unexpected"}`))
+	}))
+	defer errSrv.Close()
+	errCfg := &clientConfig{
+		TCP:         strings.TrimPrefix(errSrv.URL, "http://"),
+		TCPExplicit: true,
+		Token:       "test-token",
+	}
+	errOut := captureStdout(func() {
+		if err := cmdGateway(errCfg, []string{"sim", "--config-dir", dir, "--window", "7d", "--json"}); err != nil {
+			t.Fatalf("sim auto-fetch error fallback: %v", err)
+		}
+	})
+	var errCard sim.Scorecard
+	if err := json.Unmarshal([]byte(errOut), &errCard); err != nil {
+		t.Fatalf("unmarshal errCard: %v\n%s", err, errOut)
+	}
+	hasFetchNote := false
+	for _, n := range errCard.Notes {
+		if strings.Contains(n, "live quota auto-fetch failed") {
+			hasFetchNote = true
+		}
+	}
+	if !hasFetchNote {
+		t.Fatalf("expected scorecard Notes to contain live quota auto-fetch failure, got %+v", errCard.Notes)
 	}
 
 	// 2. --quota-profile none disables auto-fetch.

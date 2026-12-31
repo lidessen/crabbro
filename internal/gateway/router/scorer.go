@@ -130,7 +130,13 @@ type Router struct {
 	Sessions  *SessionCacheStore
 	Health    *HealthStore
 	Ledger    *ledger.Store
-	Quotas    interface {
+	// WindowUsage optionally overrides Ledger window-usage queries (e.g. for
+	// fast O(log N) in-memory offline simulation without SQLite scans).
+	WindowUsage interface {
+		WindowTotals(planID string, since time.Time) (requests int64, tokens int64, err error)
+		WindowTokenUsageByModel(planID string, since time.Time) (map[string]shared.TokenUsage, error)
+	}
+	Quotas interface {
 		Get(string) (*quota.RemoteQuota, bool)
 	}
 	DecisionCaller DecisionCaller
