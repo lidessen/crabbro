@@ -65,6 +65,7 @@ type NavCostBreakdown struct {
 	PaceRatio        float64 `json:"paceRatio,omitempty"`
 	ReservePct       float64 `json:"reservePct,omitempty"`
 	ReservedOverflow bool    `json:"reservedOverflow,omitempty"`
+	ReserveUnknown   bool    `json:"reserveUnknown,omitempty"`
 	SoftExhausted    bool    `json:"softExhausted,omitempty"`
 }
 

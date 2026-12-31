@@ -1335,14 +1335,16 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 }
 
 // navCandidateBand partitions balanced-route candidates into five strict bands:
-//   - Band 0 (primary):        !metered && !fallback && !softExhausted && !reservedOverflow
-//   - Band 1 (reserved):       !metered && !fallback && !softExhausted && reservedOverflow
+//   - Band 0 (primary):        !metered && !fallback && !softExhausted && !reserveGuarded
+//   - Band 1 (reserved):       !metered && !fallback && !softExhausted && reserveGuarded
 //   - Band 2 (soft_exhausted): !metered && !fallback && softExhausted
 //   - Band 3 (fallback):       !metered && fallback
 //   - Band 4 (metered):        metered (sub-ordered !fallback < fallback, !softExhausted < softExhausted)
+//
+// where reserveGuarded is ReservedOverflow || ReserveUnknown.
 func navCandidateBand(c Candidate) int {
-	reservedOverflow := c.Nav != nil && c.Nav.ReservedOverflow
-	return navCandidateBandFor(c, reservedOverflow)
+	reserveGuarded := c.Nav != nil && (c.Nav.ReservedOverflow || c.Nav.ReserveUnknown)
+	return navCandidateBandFor(c, reserveGuarded)
 }
 
 func navCandidateBandFor(c Candidate, reservedOverflow bool) int {

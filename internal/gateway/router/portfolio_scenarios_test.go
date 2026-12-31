@@ -380,7 +380,7 @@ func newPortfolioFixture(t *testing.T) *portfolioFixture {
 	quotas := quotaFixture{
 		"vercel": {
 			Balance: "$127.29",
-			Windows: []quota.QuotaWindow{{Name: "Token Pass", Note: "$127.29 remaining"}},
+			Windows: []quota.QuotaWindow{{Name: "Token Pass", UsagePct: f64Ptr(20), Note: "$127.29 remaining"}},
 		},
 		"zcode":        healthySubQuota(now, 20, 25),
 		"minimax-cn":   healthySubQuota(now, 20, 25),
@@ -789,11 +789,16 @@ func TestPortfolioScenario07_ExpiringTokenPassAndResetCoupon(t *testing.T) {
 	f := newPortfolioFixture(t)
 
 	// Shared vercel pool without observed percentage suppresses expiring rebates
-	// (cross-route reserve hygiene) so worker cannot drain review-deepseek blind.
+	// and demotes to Band 1 (cross-route reserve hygiene) so worker cannot drain
+	// review-deepseek blind.
+	f.quotas["vercel"] = &quota.RemoteQuota{
+		Balance: "$127.29",
+		Windows: []quota.QuotaWindow{{Name: "Token Pass", Note: "$127.29 remaining"}},
+	}
 	f.snap.Plans["vercel"].Billing.ExpiresAt = f.now.Add(2 * 24 * time.Hour).Format(time.RFC3339)
 	blind := f.selectRoute(t, "worker", "")
-	if vBlind, _ := findPlan(blind, "vercel"); vBlind.Nav.QuotaTollSec != 0 {
-		t.Fatalf("unobserved shared vercel must suppress expiring rebate, got %+v", vBlind.Nav)
+	if vBlind, _ := findPlan(blind, "vercel"); vBlind.Nav.QuotaTollSec != 0 || vBlind.Nav.Band != api.NavBandReserved || !vBlind.Nav.ReserveUnknown || vBlind.Nav.ReservedOverflow {
+		t.Fatalf("unobserved shared vercel must suppress expiring rebate and demote to Band 1, got %+v", vBlind.Nav)
 	}
 
 	// Once quota headroom is observed, vercel with 2 days left earns a stronger

@@ -95,12 +95,40 @@ models:
 		t.Fatalf("commit plan = %d: %s", w.Code, w.Body.String())
 	}
 
+	// Draft -> Validate warning-only balanced route (ok: true, diagnostic preserved)
+	// vs fatal route (ok: false), then Discard bad route.
+	warnRouteYAML := "version: 1\nid: warn-route\nfamily: generative\nmatch:\n  protocols: [anthropic]\n  models: [group/warn]\ntargets:\n  - plan: glm-coding\n    model: glm-4.7\n    priority: 10\n"
+	req = httptest.NewRequest(http.MethodPost, "/v1/config/draft?kind=gateway-route&id=warn-route", strings.NewReader(warnRouteYAML))
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("draft warn route = %d: %s", w.Code, w.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/v1/config/validate?kind=gateway-route&id=warn-route", nil)
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok":true`) || !strings.Contains(w.Body.String(), "warning:") {
+		t.Fatalf("validate warn route = %d: %s", w.Code, w.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPost, "/v1/config/discard?kind=gateway-route&id=warn-route", nil)
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("discard warn route = %d: %s", w.Code, w.Body.String())
+	}
+
 	// Draft -> Discard bad route, then Draft -> Commit good route.
 	req = httptest.NewRequest(http.MethodPost, "/v1/config/draft?kind=gateway-route&id=coding-main", strings.NewReader("version: 99\n"))
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("draft bad route = %d: %s", w.Code, w.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/v1/config/validate?kind=gateway-route&id=coding-main", nil)
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok":false`) {
+		t.Fatalf("validate bad route = %d: %s", w.Code, w.Body.String())
 	}
 	req = httptest.NewRequest(http.MethodPost, "/v1/config/discard?kind=gateway-route&id=coding-main", nil)
 	w = httptest.NewRecorder()

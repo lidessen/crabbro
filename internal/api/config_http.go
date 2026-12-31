@@ -172,7 +172,7 @@ func (s *Server) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		diags := store.ValidateFile(kind, id)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": len(diags) == 0, "diagnostics": diags})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": !gwconfig.HasBlockingDiagnostic(diags), "diagnostics": diags})
 		return
 	}
 	if kind == "scope" {

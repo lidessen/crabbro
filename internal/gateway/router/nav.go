@@ -139,6 +139,7 @@ type navCost struct {
 	paceRatio        float64
 	reservePct       float64
 	reservedOverflow bool
+	reserveUnknown   bool
 	softExhausted    bool
 }
 
@@ -160,6 +161,7 @@ func (n navCost) wire() *shared.NavCostBreakdown {
 		PaceRatio:        round2(n.paceRatio),
 		ReservePct:       round2(n.reservePct),
 		ReservedOverflow: n.reservedOverflow,
+		ReserveUnknown:   n.reserveUnknown,
 		SoftExhausted:    n.softExhausted,
 	}
 }
@@ -276,6 +278,7 @@ type navQuotaResult struct {
 	paceRatio        float64
 	reservePct       float64
 	reservedOverflow bool
+	reserveUnknown   bool
 }
 
 // higherPriorityPlans returns the set of plan IDs targeted by any enabled,
@@ -498,9 +501,19 @@ func (r *Router) navQuotaEvalWithOpts(plan *config.Plan, ref string, reserve flo
 
 	exhausted := activeQuota != nil && (fiveHourExhausted(activeQuota) || remoteQuotaExhausted(activeQuota))
 
+	// Cross-route reserve hygiene: when a candidate needs a reserve floor
+	// (reserve > 0) and quota headroom is unobserved or stale (with no
+	// confirmed exhaustion or reserve overflow), demote it to Band 1
+	// (reserved) instead of granting Band 0 primary priority blind. Any known
+	// braking toll (e.g., from a fresh local window) is preserved while
+	// rebates are suppressed.
+	if reserve > 0 && !exhausted && !res.reservedOverflow && (len(windows) == 0 || remoteStale) {
+		res.reserveUnknown = true
+	}
+
 	// Expiring reset coupons boost surplus only when no real window is braking
-	// or inside its reservation buffer.
-	if activeQuota != nil && !exhausted && !res.reservedOverflow && !metered && !rollover &&
+	// or inside its reservation buffer, and headroom is known fresh.
+	if activeQuota != nil && !exhausted && !res.reservedOverflow && !res.reserveUnknown && !metered && !rollover &&
 		activeQuota.ResetsRemaining > 0 && activeQuota.SoonestResetExpiry != nil &&
 		(!hasBottleneck || minRho >= 1.0) {
 		if left := activeQuota.SoonestResetExpiry.Sub(now); left > 0 && left < navExpiryHorizon {
@@ -521,7 +534,7 @@ func (r *Router) navQuotaEvalWithOpts(plan *config.Plan, ref string, reserve flo
 	//   - recurring subscription with healthy/unreported quota: modest rebate floor.
 	if plan.Billing != nil && !rollover {
 		b := plan.Billing
-		if !metered && !exhausted && !res.reservedOverflow {
+		if !metered && !exhausted && !res.reservedOverflow && !res.reserveUnknown {
 			if expiry, ok := b.ExpiringDeadline(); ok {
 				if left := expiry.Sub(now); left > 0 && left < billingExpiryMildHorizon {
 					rem := remainingUsableRatio(activeQuota)
@@ -555,13 +568,13 @@ func (r *Router) navQuotaEvalWithOpts(plan *config.Plan, ref string, reserve flo
 				res.tollSec = floor
 			}
 		}
-		if reserve > 0 && (len(windows) == 0 || remoteStale) && res.tollSec < 0 {
+		if res.reserveUnknown && res.tollSec < 0 {
 			res.tollSec = 0
 		}
 		return res
 	}
 
-	if plan.Billing != nil && plan.Billing.IsRecurring() && !rollover && !exhausted && !res.reservedOverflow &&
+	if plan.Billing != nil && plan.Billing.IsRecurring() && !rollover && !exhausted && !res.reservedOverflow && !res.reserveUnknown &&
 		(!hasBottleneck || minRho >= 1.0) {
 		rebate := -navBillingRecurRebateSec
 		if economy {
@@ -574,7 +587,7 @@ func (r *Router) navQuotaEvalWithOpts(plan *config.Plan, ref string, reserve flo
 
 	// Cross-route reserve hygiene: never grant rebates on shared reserved pools
 	// when quota headroom is unobserved or stale so they are not drained blind.
-	if reserve > 0 && (len(windows) == 0 || remoteStale) && res.tollSec < 0 {
+	if res.reserveUnknown && res.tollSec < 0 {
 		res.tollSec = 0
 	}
 
@@ -613,8 +626,9 @@ func (r *Router) computeNavCosts(snap *config.Snapshot, cands []Candidate, rt *c
 		n.paceRatio = qRes.paceRatio
 		n.reservePct = qRes.reservePct
 		n.reservedOverflow = qRes.reservedOverflow
+		n.reserveUnknown = qRes.reserveUnknown
 		if balanced {
-			n.band = navBandName(navCandidateBandFor(*c, n.reservedOverflow))
+			n.band = navBandName(navCandidateBandFor(*c, n.reservedOverflow || n.reserveUnknown))
 		}
 		if !c.NativeProtocol && rt.Policy.PreferNative() {
 			n.crossProtoSec = navCrossProtocolSec

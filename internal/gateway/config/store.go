@@ -199,7 +199,7 @@ func (s *Store) Status() ([]FileStatus, bool, error) {
 		}
 		out = append(out, *st)
 	}
-	return out, complete && !hasBlockingDiagnostic(snap.Diagnostics), nil
+	return out, complete && !HasBlockingDiagnostic(snap.Diagnostics), nil
 }
 
 func (s *Store) policyStatus(snap *Snapshot) (*FileStatus, bool, bool) {
@@ -323,7 +323,7 @@ func (s *Store) Reload() ([]shared.Diagnostic, bool) {
 	crossDiags := ValidateCrossFile(nextPlans, nextRoutes)
 	if len(crossDiags) > 0 {
 		diags = append(diags, crossDiags...)
-		if hasBlockingDiagnostic(crossDiags) {
+		if HasBlockingDiagnostic(crossDiags) {
 			complete = false
 			// Keep previous active routing snapshot when cross-file validation fails,
 			// while exposing the new diagnostics via Snapshot.Diagnostics.

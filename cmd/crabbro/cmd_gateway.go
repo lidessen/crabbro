@@ -457,6 +457,9 @@ func formatNavQuotaMeta(n *shared.NavCostBreakdown) string {
 	if n.ReservedOverflow {
 		b.WriteString(" overflow=reserved")
 	}
+	if n.ReserveUnknown {
+		b.WriteString(" reserve-guard=unknown")
+	}
 	return b.String()
 }
 

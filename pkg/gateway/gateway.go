@@ -13,6 +13,7 @@ import (
 	"time"
 
 	core "github.com/lidessen/crabbro/internal/gateway"
+	gwconfig "github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/secret"
 	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/pkg/api"
@@ -60,7 +61,7 @@ func (e *Engine) Close() error                    { return e.gateway.Stop() }
 // Secrets are read from disk on demand and do not require a separate reload.
 func (e *Engine) Reload() error {
 	ds, complete := e.gateway.Reload()
-	if !complete || len(ds) != 0 {
+	if !complete || gwconfig.HasBlockingDiagnostic(ds) {
 		return fmt.Errorf("gateway configuration reload failed: %v", ds)
 	}
 	return nil

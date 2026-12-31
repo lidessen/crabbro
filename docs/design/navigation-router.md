@@ -88,8 +88,8 @@ Eligible candidates are partitioned into five strict ordered bands before compar
 
 | Band | Name (`navCost.band`) | Predicate |
 |---|---|---|
-| 0 | `primary` | `!metered && !fallback && !softExhausted && !reservedOverflow` |
-| 1 | `reserved` | `!metered && !fallback && !softExhausted && reservedOverflow` |
+| 0 | `primary` | `!metered && !fallback && !softExhausted && !reserveGuarded` |
+| 1 | `reserved` | `!metered && !fallback && !softExhausted && reserveGuarded` (`reservedOverflow \|\| reserveUnknown`) |
 | 2 | `soft_exhausted` | `!metered && !fallback && softExhausted` |
 | 3 | `fallback` | `!metered && fallback` |
 | 4 | `metered` | `metered` (sub-ordered `!fallback < fallback`, then `!softExhausted < softExhausted`) |
@@ -108,7 +108,7 @@ A target's trunk-reservation floor `R` is resolved as: explicit `target.minRemai
 
 - `higherPriorityPlans` ignores `tgt.fallback` (and the deprecated `priority ≥ 150` alias) as well as `plan.billing.IsMetered()` plans so fallback and metered targets never claim reserves on shared pools.
 - When `R > 0`, a window at or below `R` sets `reservedOverflow = true` (Band 1) and computes effective pace headroom `r_eff = max(r, 0.001)` inside Band 1 (or `r_eff = (r − R) / (1 − R)` above `R`).
-- When `R > 0` and quota headroom is unobserved or stale (`len(windows) == 0` or stale remote snapshot), `QuotaTollSec` is clamped to `≥ 0` (rebates suppressed) so shared pools are never drained blind.
+- When `R > 0` and quota headroom is unobserved or stale (`len(windows) == 0` or stale remote snapshot) with no confirmed exhaustion or overflow, `reserveUnknown = true` demotes the candidate to Band 1 (`reserved`) rather than hard-rejecting it (avoiding full-pool deadlock) or letting it claim Band 0 primary priority blind. `QuotaTollSec` is clamped to `≥ 0` (rebates suppressed) while any known local braking toll is preserved, and `reservedOverflow` stays `false` so confirmed reserve breaches are never conflated with unknown headroom.
 
 ### Notes
 

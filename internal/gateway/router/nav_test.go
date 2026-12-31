@@ -1142,26 +1142,251 @@ func TestNavReserveHygieneIgnoresFallbackMeteredAndSuppressesBlindRebates(t *tes
 		t.Fatalf("fallback target on higher-priority route must not claim reserve: %+v", shared)
 	}
 
-	// Unobserved quota on a reserved pool suppresses recurring and expiring rebates.
+	// Unobserved quota on a reserved pool suppresses recurring and expiring rebates
+	// and flags reserveUnknown without claiming confirmed reservedOverflow.
 	r := New(nil, nil, nil, nil)
-	if res := r.navQuotaEvalWithOpts(snap.Plans["p-sub"], "", 0.25, false, false, now); res.tollSec != 0 {
-		t.Fatalf("unobserved reserved recurring pool must suppress rebate, got %+v", res)
+	if res := r.navQuotaEvalWithOpts(snap.Plans["p-sub"], "", 0.25, false, false, now); res.tollSec != 0 || !res.reserveUnknown || res.reservedOverflow {
+		t.Fatalf("unobserved reserved recurring pool must set reserveUnknown and suppress rebate, got %+v", res)
 	}
-	if res := r.navQuotaEvalWithOpts(snap.Plans["p-exp"], "", 0.25, false, false, now); res.tollSec != 0 {
-		t.Fatalf("unobserved reserved expiring pool must suppress rebate, got %+v", res)
+	if res := r.navQuotaEvalWithOpts(snap.Plans["p-exp"], "", 0.25, false, false, now); res.tollSec != 0 || !res.reserveUnknown || res.reservedOverflow {
+		t.Fatalf("unobserved reserved expiring pool must set reserveUnknown and suppress rebate, got %+v", res)
 	}
 
-	// Stale remote quota on a reserved pool also suppresses rebates even with local window.
+	// Stale remote quota on a reserved pool also sets reserveUnknown and suppresses rebates.
 	used := 10.0
 	soon := now.Add(2 * time.Hour)
 	r.Quotas = quotaFixture{"p-sub": {Stale: true, Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used, ResetAt: &soon}}}}
-	if res := r.navQuotaEvalWithOpts(snap.Plans["p-sub"], "", 0.25, false, false, now); res.tollSec != 0 {
-		t.Fatalf("stale reserved pool must suppress rebate, got %+v", res)
+	if res := r.navQuotaEvalWithOpts(snap.Plans["p-sub"], "", 0.25, false, false, now); res.tollSec != 0 || !res.reserveUnknown || res.reservedOverflow {
+		t.Fatalf("stale reserved pool must set reserveUnknown and suppress rebate, got %+v", res)
 	}
 
-	// Fresh observed quota restores the rebate normally.
+	// Fresh observed quota clears reserveUnknown and restores the rebate normally.
 	r.Quotas = quotaFixture{"p-sub": {Stale: false, Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used, ResetAt: &soon}}}}
-	if res := r.navQuotaEvalWithOpts(snap.Plans["p-sub"], "", 0.25, false, false, now); res.tollSec >= 0 {
-		t.Fatalf("observed fresh reserved pool should earn rebate, got %+v", res)
+	if res := r.navQuotaEvalWithOpts(snap.Plans["p-sub"], "", 0.25, false, false, now); res.tollSec >= 0 || res.reserveUnknown || res.reservedOverflow {
+		t.Fatalf("observed fresh reserved pool should earn rebate in Band 0, got %+v", res)
 	}
+
+	// Known exhausted quota on a reserved pool is distinct from unknown/stale.
+	used100 := 100.0
+	r.Quotas = quotaFixture{"p-sub": {Stale: false, Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used100, ResetAt: &soon}}}}
+	if res := r.navQuotaEvalWithOpts(snap.Plans["p-sub"], "", 0.25, false, false, now); res.reserveUnknown {
+		t.Fatalf("known exhausted reserved pool must not be flagged reserveUnknown, got %+v", res)
+	}
+}
+
+func TestNavUnknownReserveDemotesToBand1AndRecovers(t *testing.T) {
+	mkEP := func() map[string]*config.EndpointSpec {
+		return map[string]*config.EndpointSpec{
+			config.ProtocolAnthropic: {BaseURL: "https://example.invalid/anthropic"},
+		}
+	}
+	mkModel := func() *config.ModelSpec {
+		return &config.ModelSpec{
+			Endpoints:     []string{config.ProtocolAnthropic},
+			Tier:          config.TierStrong,
+			ContextWindow: 200000,
+			Capabilities:  config.Capabilities{Tools: true},
+		}
+	}
+	subBilling := &api.PlanBilling{Kind: api.BillingKindSubscription, Cycle: api.BillingCycleMonthly, Allowance: api.BillingAllowanceRecurring}
+	meteredBilling := &api.PlanBilling{Kind: api.BillingKindPayAsYouGo, Cycle: api.BillingCycleUsage, Allowance: api.BillingAllowanceMetered}
+
+	newFixture := func(t *testing.T) (*Router, *config.Snapshot, time.Time) {
+		t.Helper()
+		r, snap, now := navPool(t, 8, 8)
+		r.Secrets = nil
+		snap.Plans = map[string]*config.Plan{
+			"p-shared":   {ID: "p-shared", Credential: "k1", Billing: subBilling, Limits: config.LimitsSpec{Concurrency: 8}, Endpoints: mkEP(), Models: map[string]*config.ModelSpec{"m": mkModel()}},
+			"p-unshared": {ID: "p-unshared", Credential: "k2", Billing: subBilling, Limits: config.LimitsSpec{Concurrency: 8}, Endpoints: mkEP(), Models: map[string]*config.ModelSpec{"m": mkModel()}},
+			"p-soft": {
+				ID: "p-soft", Credential: "k3", Billing: subBilling,
+				Limits: config.LimitsSpec{
+					Concurrency: 8,
+					Windows:     []config.WindowSpec{{Name: "Hourly", Duration: "1h", MaxRequests: 1, Mode: "soft"}},
+				},
+				Endpoints: mkEP(), Models: map[string]*config.ModelSpec{"m": mkModel()},
+			},
+			"p-fb":      {ID: "p-fb", Credential: "k4", Billing: subBilling, Limits: config.LimitsSpec{Concurrency: 8}, Endpoints: mkEP(), Models: map[string]*config.ModelSpec{"m": mkModel()}},
+			"p-metered": {ID: "p-metered", Credential: "k5", Billing: meteredBilling, Limits: config.LimitsSpec{Concurrency: 8}, Endpoints: mkEP(), Models: map[string]*config.ModelSpec{"m": mkModel()}},
+		}
+		snap.AllPlans = snap.Plans
+		snap.Routes = []*config.Route{
+			{
+				ID: "high", Priority: 10, Family: config.FamilyGenerative,
+				Match:   config.RouteMatch{Models: []string{"high"}},
+				Policy:  config.RoutePolicy{Preset: config.PresetBalanced},
+				Targets: []config.Target{{Plan: "p-shared", Model: "m"}},
+			},
+			{
+				ID: "low", Priority: 100, Family: config.FamilyGenerative,
+				Match:  config.RouteMatch{Models: []string{"low"}},
+				Policy: config.RoutePolicy{Preset: config.PresetBalanced},
+				Targets: []config.Target{
+					{Plan: "p-shared", Model: "m"},
+					{Plan: "p-unshared", Model: "m"},
+					{Plan: "p-soft", Model: "m"},
+					{Plan: "p-fb", Model: "m", Fallback: true},
+					{Plan: "p-metered", Model: "m"},
+				},
+			},
+		}
+		snap.AllRoutes = snap.Routes
+		// Make p-shared strictly faster than p-unshared so only Band 1 can keep it behind.
+		r.Health.RecordAttempt("p-shared", "m", AttemptMetrics{TTFTMs: 300, GenMs: 1000, OutputTokens: 200}, now)
+		r.Health.RecordAttempt("p-unshared", "m", AttemptMetrics{TTFTMs: 4000, GenMs: 1000, OutputTokens: 40}, now)
+		if err := r.Ledger.Record(ledger.UsageEntry{Timestamp: now, PlanID: "p-soft", Model: "m", Status: 200, TotalTokens: 100}); err != nil {
+			t.Fatal(err)
+		}
+		return r, snap, now
+	}
+
+	t.Run("unobserved shared plan demotes to Band 1 on low route only", func(t *testing.T) {
+		r, snap, _ := newFixture(t)
+		r.Quotas = quotaFixture{}
+
+		// High route has no reserve requirement: stays Band 0.
+		highSel := navSelect(t, r, snap, "high", "")
+		hc := navCandidate(highSel, "p-shared", "m")
+		if hc.Nav == nil || hc.Nav.Band != api.NavBandPrimary || hc.Nav.ReserveUnknown || hc.Nav.ReservedOverflow {
+			t.Fatalf("high route p-shared must stay primary without reserve guard: %+v", hc.Nav)
+		}
+
+		// Low route shares p-shared with high: Band 0 p-unshared beats Band 1 p-shared,
+		// and p-shared still precedes Band 2 p-soft, Band 3 p-fb, and Band 4 p-metered.
+		lowSel := navSelect(t, r, snap, "low", "")
+		want := []struct {
+			plan string
+			band string
+		}{
+			{"p-unshared", api.NavBandPrimary},
+			{"p-shared", api.NavBandReserved},
+			{"p-soft", api.NavBandSoftExhausted},
+			{"p-fb", api.NavBandFallback},
+			{"p-metered", api.NavBandMetered},
+		}
+		if len(lowSel.Candidates) != len(want) {
+			t.Fatalf("got %d candidates, want %d: %+v", len(lowSel.Candidates), len(want), lowSel.Decision.Candidates)
+		}
+		for i, w := range want {
+			c := lowSel.Candidates[i]
+			if c.Plan.ID != w.plan || c.Nav == nil || c.Nav.Band != w.band {
+				t.Fatalf("rank %d: got (%s, %+v), want (%s, %s)", i, c.Plan.ID, c.Nav, w.plan, w.band)
+			}
+		}
+		sc := navCandidate(lowSel, "p-shared", "m")
+		if !sc.Nav.ReserveUnknown || sc.Nav.ReservedOverflow || sc.Nav.QuotaTollSec != 0 {
+			t.Fatalf("unobserved p-shared must have ReserveUnknown=true, ReservedOverflow=false, toll=0: %+v", sc.Nav)
+		}
+	})
+
+	t.Run("stale remote quota demotes to Band 1 even with local window headroom", func(t *testing.T) {
+		r, snap, now := newFixture(t)
+		snap.Plans["p-shared"].Limits.Windows = []config.WindowSpec{{Name: "Hourly", Duration: "1h", MaxRequests: 100, Mode: "soft"}}
+		used10 := 10.0
+		soon := now.Add(2 * time.Hour)
+		r.Quotas = quotaFixture{
+			"p-shared": {Stale: true, Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used10, ResetAt: &soon}}},
+		}
+		lowSel := navSelect(t, r, snap, "low", "")
+		if lowSel.Candidates[0].Plan.ID != "p-unshared" {
+			t.Fatalf("stale p-shared must not beat unshared primary: got %s", lowSel.Candidates[0].Plan.ID)
+		}
+		sc := navCandidate(lowSel, "p-shared", "m")
+		if sc.Nav == nil || sc.Nav.Band != api.NavBandReserved || !sc.Nav.ReserveUnknown || sc.Nav.ReservedOverflow || sc.Nav.QuotaTollSec < 0 {
+			t.Fatalf("stale p-shared must be Band 1 ReserveUnknown with non-negative toll: %+v", sc.Nav)
+		}
+	})
+
+	t.Run("known sufficient and recovery restore Band 0 with rebate", func(t *testing.T) {
+		r, snap, now := newFixture(t)
+		used20 := 20.0
+		soon := now.Add(2 * time.Hour)
+
+		// Start stale -> Band 1.
+		r.Quotas = quotaFixture{
+			"p-shared": {Stale: true, Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used20, ResetAt: &soon}}},
+		}
+		staleSel := navSelect(t, r, snap, "low", "")
+		if sc := navCandidate(staleSel, "p-shared", "m"); sc.Nav == nil || sc.Nav.Band != api.NavBandReserved || !sc.Nav.ReserveUnknown {
+			t.Fatalf("expected stale p-shared in Band 1: %+v", sc.Nav)
+		}
+
+		// Recover to fresh sufficient (80% remaining > 25% reserve) -> Band 0, wins on ETA.
+		r.Quotas = quotaFixture{
+			"p-shared": {Stale: false, Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used20, ResetAt: &soon}}},
+		}
+		freshSel := navSelect(t, r, snap, "low", "")
+		if freshSel.Candidates[0].Plan.ID != "p-shared" {
+			t.Fatalf("recovered fresh p-shared should lead Band 0 on ETA, got %s", freshSel.Candidates[0].Plan.ID)
+		}
+		sc := navCandidate(freshSel, "p-shared", "m")
+		if sc.Nav == nil || sc.Nav.Band != api.NavBandPrimary || sc.Nav.ReserveUnknown || sc.Nav.ReservedOverflow || sc.Nav.QuotaTollSec >= 0 {
+			t.Fatalf("fresh sufficient p-shared must return to Band 0 with rebate: %+v", sc.Nav)
+		}
+	})
+
+	t.Run("known overflow sets ReservedOverflow not ReserveUnknown", func(t *testing.T) {
+		r, snap, now := newFixture(t)
+		used80 := 80.0
+		// Mid-week reset so tau (~0.43) > r_eff (0.20) => braking toll > 0.
+		midWeek := now.Add(72 * time.Hour)
+		r.Quotas = quotaFixture{
+			"p-shared": {Stale: false, Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used80, ResetAt: &midWeek}}},
+		}
+		lowSel := navSelect(t, r, snap, "low", "")
+		sc := navCandidate(lowSel, "p-shared", "m")
+		if sc.Nav == nil || sc.Nav.Band != api.NavBandReserved || !sc.Nav.ReservedOverflow || sc.Nav.ReserveUnknown || sc.Nav.QuotaTollSec <= 0 {
+			t.Fatalf("known overflow p-shared must set ReservedOverflow=true, ReserveUnknown=false, toll>0: %+v", sc.Nav)
+		}
+	})
+
+	t.Run("known exhausted is hard-rejected in Stage 3", func(t *testing.T) {
+		r, snap, now := newFixture(t)
+		used100 := 100.0
+		soon := now.Add(2 * time.Hour)
+		r.Quotas = quotaFixture{
+			"p-shared": {Stale: false, Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: &used100, ResetAt: &soon}}},
+		}
+		lowSel := navSelect(t, r, snap, "low", "")
+		if sc := navCandidate(lowSel, "p-shared", "m"); sc.Plan != nil {
+			t.Fatalf("known exhausted p-shared must be hard-rejected, not eligible: %+v", sc.Nav)
+		}
+	})
+
+	t.Run("sole unknown reserved candidate does not deadlock", func(t *testing.T) {
+		r, snap, _ := newFixture(t)
+		snap.Routes[1].Targets = []config.Target{{Plan: "p-shared", Model: "m"}}
+		r.Quotas = quotaFixture{}
+		lowSel := navSelect(t, r, snap, "low", "")
+		if len(lowSel.Candidates) != 1 || lowSel.Candidates[0].Plan.ID != "p-shared" {
+			t.Fatalf("sole unknown reserved candidate must remain routable: %+v", lowSel.Decision.Candidates)
+		}
+		sc := lowSel.Candidates[0]
+		if sc.Nav == nil || sc.Nav.Band != api.NavBandReserved || !sc.Nav.ReserveUnknown || sc.Nav.ReservedOverflow {
+			t.Fatalf("sole unknown reserved candidate must report Band 1 ReserveUnknown: %+v", sc.Nav)
+		}
+	})
+
+	t.Run("explicit minRemainingPct with unknown quota demotes to Band 1", func(t *testing.T) {
+		r, snap, _ := newFixture(t)
+		snap.Routes = []*config.Route{{
+			ID: "explicit", Priority: 100, Family: config.FamilyGenerative,
+			Match:  config.RouteMatch{Models: []string{"explicit"}},
+			Policy: config.RoutePolicy{Preset: config.PresetBalanced},
+			Targets: []config.Target{
+				{Plan: "p-shared", Model: "m", MinRemainingPct: f64Ptr(25)},
+				{Plan: "p-unshared", Model: "m"},
+			},
+		}}
+		snap.AllRoutes = snap.Routes
+		r.Quotas = quotaFixture{}
+		sel := navSelect(t, r, snap, "explicit", "")
+		if sel.Candidates[0].Plan.ID != "p-unshared" {
+			t.Fatalf("unshared primary must beat unknown explicit-reserve target, got %s", sel.Candidates[0].Plan.ID)
+		}
+		sc := navCandidate(sel, "p-shared", "m")
+		if sc.Nav == nil || sc.Nav.Band != api.NavBandReserved || !sc.Nav.ReserveUnknown {
+			t.Fatalf("explicit reserve with unknown quota must be Band 1 ReserveUnknown: %+v", sc.Nav)
+		}
+	})
 }

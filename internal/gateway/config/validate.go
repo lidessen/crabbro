@@ -281,7 +281,9 @@ func IsWarningDiagnostic(d shared.Diagnostic) bool {
 	return strings.HasPrefix(d.Message, "warning:")
 }
 
-func hasBlockingDiagnostic(diags []shared.Diagnostic) bool {
+// HasBlockingDiagnostic reports whether diags contains at least one fatal
+// (non-warning) diagnostic.
+func HasBlockingDiagnostic(diags []shared.Diagnostic) bool {
 	for _, d := range diags {
 		if !IsWarningDiagnostic(d) {
 			return true

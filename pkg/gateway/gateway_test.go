@@ -87,6 +87,59 @@ func TestCatalogAndStreaming(t *testing.T) {
 	}
 }
 
+func TestOpenAndReloadWarningVsError(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"plans", "routes", "secrets"} {
+		if err := os.Mkdir(filepath.Join(dir, sub), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := "version: 1\nid: p1\ncredential: k1\nendpoints:\n  anthropic:\n    baseUrl: http://127.0.0.1:1\nmodels:\n  m1:\n    tier: strong\n    contextWindow: 200000\n"
+	warnRoute := "version: 1\nid: r-warn\nfamily: generative\nmatch:\n  protocols: [anthropic]\n  models: [group/warn]\ntargets:\n  - plan: p1\n    model: m1\n    priority: 10\n"
+	if err := os.WriteFile(filepath.Join(dir, "plans/p1.yaml"), []byte(plan), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "routes/r-warn.yaml"), []byte(warnRoute), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "secrets/k1"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Warning-only route must not block Open or Reload.
+	e, err := Open(Options{RootDir: dir, SecretsDir: filepath.Join(dir, "secrets")})
+	if err != nil {
+		t.Fatalf("Open failed on warning-only route: %v", err)
+	}
+	defer e.Close()
+	if err := e.Reload(); err != nil {
+		t.Fatalf("Reload failed on warning-only route: %v", err)
+	}
+	if got := len(e.Catalog().Routes); got != 1 {
+		t.Fatalf("expected 1 loaded route, got %d", got)
+	}
+
+	// Adding a fatal error alongside the warning route must fail closed.
+	badRoutePath := filepath.Join(dir, "routes/r-bad.yaml")
+	if err := os.WriteFile(badRoutePath, []byte("version: 99\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Reload(); err == nil {
+		t.Fatal("Reload succeeded despite invalid route alongside warning route")
+	}
+	if _, err := Open(Options{RootDir: dir, SecretsDir: filepath.Join(dir, "secrets")}); err == nil {
+		t.Fatal("Open succeeded despite invalid route")
+	}
+
+	// Removing the fatal route restores clean Reload with the warning route intact.
+	if err := os.Remove(badRoutePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Reload(); err != nil {
+		t.Fatalf("Reload failed after removing bad route: %v", err)
+	}
+}
+
 func TestResponseBodyCloseCancelsIdleUpstream(t *testing.T) {
 	canceled := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

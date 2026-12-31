@@ -92,6 +92,13 @@ func TestGatewayWhyFormatting(t *testing.T) {
 	if !strings.Contains(out.String(), "band=primary") {
 		t.Errorf("output %q missing band=primary", out.String())
 	}
+	trace.RouteDecision.Candidates[0].Nav.Band = api.NavBandReserved
+	trace.RouteDecision.Candidates[0].Nav.ReserveUnknown = true
+	out.Reset()
+	printGatewayWhy(&out, trace, nil, nil)
+	if !strings.Contains(out.String(), "band=reserved") || !strings.Contains(out.String(), "reserve-guard=unknown") {
+		t.Errorf("output %q missing reserved unknown guard metadata", out.String())
+	}
 }
 
 func TestGatewayPlansPrettyIncludesNavLanes(t *testing.T) {
