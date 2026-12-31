@@ -8,6 +8,7 @@ import (
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 // ChannelKey uniquely identifies one (plan, model) serving lane.
@@ -41,6 +42,7 @@ type Event struct {
 	NeedThinking         bool
 	NeedStructuredOutput bool
 	NeedWebSearch        bool
+	HistoricalUnmatched  bool
 	ObservedPlan         string
 	ObservedModel        string
 	ObservedStatus       int
@@ -86,14 +88,67 @@ type FaultRule struct {
 // InitialWindowState initializes one virtual remote quota window at simulation start.
 type InitialWindowState struct {
 	Name          string
+	Source        string // empty defaults to "scenario"
 	Duration      time.Duration
-	ResetSchedule string // rolling | hourly | daily | weekly | monthly | fixed
+	ResetSchedule string // rolling | hourly | daily | weekly | monthly | fixed | none
 	MaxTokens     int64
+	MaxRequests   int64
 	MaxUSD        float64
 	UsedTokens    int64
 	UsedUSD       float64
 	ResetAt       time.Time
 	Expiring      bool
+}
+
+// QuotaWindowBound describes one active config or virtual quota limit applied
+// during simulation.
+type QuotaWindowBound struct {
+	Name          string  `json:"name"`
+	ResetSchedule string  `json:"resetSchedule,omitempty"`
+	MaxTokens     int64   `json:"maxTokens,omitempty"`
+	MaxRequests   int64   `json:"maxRequests,omitempty"`
+	MaxUSD        float64 `json:"maxUsd,omitempty"`
+	Source        string  `json:"source"`
+}
+
+// PlanQuotaBound reports whether an enabled plan had finite capacity bounds
+// during simulation.
+type PlanQuotaBound struct {
+	Plan    string             `json:"plan"`
+	Bounded bool               `json:"bounded"`
+	Source  string             `json:"source"` // config | scenario | profile | remote-usd | remote-balance | remote-inferred | remote-observed-peak | unbounded
+	Windows []QuotaWindowBound `json:"windows,omitempty"`
+	Note    string             `json:"note,omitempty"`
+}
+
+// QuotaProfile configures explicit or snapshot-derived capacity bounds for
+// remoteQuota-backed plans during replay.
+type QuotaProfile struct {
+	Plans map[string]QuotaPlanProfile `json:"plans"`
+}
+
+// QuotaPlanProfile defines virtual quota limits or a remote quota snapshot for
+// one plan ID.
+type QuotaPlanProfile struct {
+	BalanceUSD  float64              `json:"balanceUsd,omitempty"`
+	Balance     string               `json:"balance,omitempty"`
+	Windows     []QuotaProfileWindow `json:"windows,omitempty"`
+	RemoteQuota *api.RemoteQuotaJSON `json:"remoteQuota,omitempty"`
+}
+
+// QuotaProfileWindow defines one virtual quota window in a QuotaProfile file.
+type QuotaProfileWindow struct {
+	Name          string     `json:"name"`
+	Duration      string     `json:"duration,omitempty"`
+	ResetSchedule string     `json:"resetSchedule,omitempty"`
+	MaxTokens     int64      `json:"maxTokens,omitempty"`
+	MaxRequests   int64      `json:"maxRequests,omitempty"`
+	MaxUSD        float64    `json:"maxUsd,omitempty"`
+	UsedTokens    int64      `json:"usedTokens,omitempty"`
+	UsedUSD       float64    `json:"usedUsd,omitempty"`
+	UsedPct       *float64   `json:"usedPct,omitempty"`
+	ResetAt       *time.Time `json:"resetAt,omitempty"`
+	Expiring      *bool      `json:"expiring,omitempty"`
 }
 
 // Scenario defines a synthetic stress test workload and fault injection plan.
@@ -190,6 +245,7 @@ type Scorecard struct {
 	Simulated502s             int                       `json:"simulated502s"`
 	RateLimited429s           int                       `json:"rateLimited429s"`
 	OtherErrors               int                       `json:"otherErrors"`
+	HistoricalUnmatched       int                       `json:"historicalUnmatched"`
 	Retries                   int                       `json:"retries"`
 	EmergencyFallbackRequests int                       `json:"emergencyFallbackRequests"`
 	RoutePlanMatrix           []RoutePlanCell           `json:"routePlanMatrix"`
@@ -205,6 +261,7 @@ type Scorecard struct {
 	HotCacheBreakRatePct      float64                   `json:"hotCacheBreakRatePct"`
 	ExpiringQuotaWasteRatePct float64                   `json:"expiringQuotaWasteRatePct"`
 	ExpiringWindows           []ExpiringWindowOutcome   `json:"expiringWindows,omitempty"`
+	PlanQuotaBounds           []PlanQuotaBound          `json:"planQuotaBounds,omitempty"`
 	SpeedProfiles             []SpeedProfileEntry       `json:"speedProfiles,omitempty"`
 	Notes                     []string                  `json:"notes,omitempty"`
 }
@@ -256,6 +313,8 @@ type Options struct {
 	Until          time.Time
 	ScenarioName   string
 	PeakSlowdown   float64
-	SpeedOverrides []SpeedOverride
-	Seed           int64
+	SpeedOverrides   []SpeedOverride
+	QuotaProfilePath string
+	LiveQuotas       []api.GatewayPlanStatus
+	Seed             int64
 }

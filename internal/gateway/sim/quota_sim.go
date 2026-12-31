@@ -1,13 +1,20 @@
 package sim
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"math"
+	"os"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
+	"github.com/lidessen/crabbro/internal/gateway/ledger"
 	"github.com/lidessen/crabbro/internal/gateway/quota"
 	"github.com/lidessen/crabbro/internal/shared"
 	"github.com/lidessen/crabbro/pkg/api"
@@ -141,28 +148,39 @@ func newSimQuotaTracker(snap *config.Snapshot, start time.Time, sc *Scenario) *s
 	if sc != nil {
 		for planID, wsList := range sc.InitialWindows {
 			for _, iw := range wsList {
+				src := iw.Source
+				if src == "" {
+					src = "scenario"
+				}
 				dur := iw.Duration
-				if dur <= 0 {
+				if dur <= 0 && iw.ResetSchedule != "none" {
 					dur = 5 * time.Hour
 				}
 				resetAt := iw.ResetAt.UTC()
-				if resetAt.IsZero() {
-					_, resetAt = simWindowBounds(iw.ResetSchedule, dur, start.UTC())
+				winStart := start.UTC()
+				if iw.ResetSchedule == "none" {
+					resetAt = time.Time{}
+				} else if resetAt.IsZero() {
+					winStart, resetAt = simWindowBounds(iw.ResetSchedule, dur, start.UTC())
 					if resetAt.IsZero() {
+						winStart = start.UTC()
 						resetAt = start.UTC().Add(dur)
 					}
+				} else if dur > 0 {
+					winStart = stepBackWindow(resetAt, iw.ResetSchedule, dur)
 				}
 				t.remote[planID] = append(t.remote[planID], &simWindow{
 					planID:        planID,
 					name:          iw.Name,
-					source:        "scenario",
+					source:        src,
 					duration:      dur,
 					resetSchedule: iw.ResetSchedule,
 					maxTokens:     iw.MaxTokens,
+					maxRequests:   iw.MaxRequests,
 					maxUSD:        iw.MaxUSD,
 					usedTokens:    iw.UsedTokens,
 					usedUSD:       iw.UsedUSD,
-					windowStart:   resetAt.Add(-dur),
+					windowStart:   winStart,
 					resetAt:       resetAt,
 					expiring:      iw.Expiring,
 				})
@@ -176,6 +194,24 @@ func newSimQuotaTracker(snap *config.Snapshot, start time.Time, sc *Scenario) *s
 		}
 	}
 	return t
+}
+
+func stepBackWindow(resetAt time.Time, sched string, dur time.Duration) time.Time {
+	switch strings.ToLower(strings.TrimSpace(sched)) {
+	case "monthly":
+		return resetAt.AddDate(0, -1, 0)
+	case "weekly":
+		return resetAt.Add(-7 * 24 * time.Hour)
+	case "daily":
+		return resetAt.Add(-24 * time.Hour)
+	case "hourly":
+		return resetAt.Add(-time.Hour)
+	default:
+		if dur > 0 {
+			return resetAt.Add(-dur)
+		}
+		return resetAt.Add(-5 * time.Hour)
+	}
 }
 
 func simWindowBounds(sched string, dur time.Duration, now time.Time) (start, resetAt time.Time) {
@@ -309,47 +345,50 @@ func (t *simQuotaTracker) Get(key string) (*quota.RemoteQuota, bool) {
 			maxPct = pct
 		}
 		remPct := 100.0 - pct
-		winDur := w.resetAt.Sub(w.windowStart)
-		if winDur <= 0 {
-			winDur = w.duration
-		}
-		elapsedPct := 50.0
-		if winDur > 0 {
-			elapsedPct = clamp(float64(now.Sub(w.windowStart))*100.0/float64(winDur), 1, 99.9)
-		}
-		projected := pct
-		if elapsedPct > 0 {
-			projected = pct * 100.0 / elapsedPct
-		}
-		status := "on_track"
-		switch {
-		case pct >= 100:
-			status = "exhausted"
-		case projected >= 95:
-			status = "hot"
-		case projected < 60:
-			status = "underutilized"
-		}
-		resetCopy := w.resetAt
-		if earliestReset == nil || resetCopy.Before(*earliestReset) {
-			rc := resetCopy
-			earliestReset = &rc
-		}
 		pctCopy := round2(pct)
 		remCopy := round2(remPct)
-		projCopy := round2(min(999.0, projected))
-		rq.Windows = append(rq.Windows, quota.QuotaWindow{
+		qw := quota.QuotaWindow{
 			Name:     w.name,
 			UsagePct: &pctCopy,
-			ResetAt:  &resetCopy,
-			Trend: &api.WindowTrend{
+		}
+		if !w.resetAt.IsZero() {
+			winDur := w.resetAt.Sub(w.windowStart)
+			if winDur <= 0 {
+				winDur = w.duration
+			}
+			elapsedPct := 50.0
+			if winDur > 0 {
+				elapsedPct = clamp(float64(now.Sub(w.windowStart))*100.0/float64(winDur), 1, 99.9)
+			}
+			projected := pct
+			if elapsedPct > 0 {
+				projected = pct * 100.0 / elapsedPct
+			}
+			status := "on_track"
+			switch {
+			case pct >= 100:
+				status = "exhausted"
+			case projected >= 95:
+				status = "hot"
+			case projected < 60:
+				status = "underutilized"
+			}
+			resetCopy := w.resetAt
+			if earliestReset == nil || resetCopy.Before(*earliestReset) {
+				rc := resetCopy
+				earliestReset = &rc
+			}
+			projCopy := round2(min(999.0, projected))
+			qw.ResetAt = &resetCopy
+			qw.Trend = &api.WindowTrend{
 				Status:          status,
 				WindowHours:     winDur.Hours(),
 				ElapsedPct:      round2(elapsedPct),
 				RemainingPct:    &remCopy,
 				ProjectedEndPct: &projCopy,
-			},
-		})
+			}
+		}
+		rq.Windows = append(rq.Windows, qw)
 	}
 	if len(ws) > 0 {
 		mp := round2(maxPct)
@@ -440,3 +479,617 @@ func (t *simQuotaTracker) minRemainingRemote(planID string) (float64, bool) {
 
 // Unused helper guard for shared.TokenUsage imports when pricing in engine.
 var _ = shared.TokenUsage{}
+
+var (
+	tokenPassOfRE  = regexp.MustCompile(`(?i)\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s+of\s+\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s+remaining`)
+	tokenPassRemRE = regexp.MustCompile(`(?i)\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s+remaining`)
+	balanceUSDRE   = regexp.MustCompile(`(?i)^(?:\$|USD\s+)([0-9][0-9,]*(?:\.[0-9]+)?)$`)
+)
+
+// LoadQuotaProfile reads either a QuotaProfile JSON object or a raw
+// []api.GatewayPlanStatus snapshot (as returned by GET /v1/gateway/plans).
+func LoadQuotaProfile(path string) (*QuotaProfile, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read quota profile %q: %w", path, err)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("quota profile %q is empty", path)
+	}
+	if trimmed[0] == '[' {
+		var statuses []api.GatewayPlanStatus
+		if err := json.Unmarshal(trimmed, &statuses); err != nil {
+			return nil, fmt.Errorf("parse quota profile snapshot array %q: %w", path, err)
+		}
+		return QuotaProfileFromStatuses(statuses), nil
+	}
+	var prof QuotaProfile
+	if err := json.Unmarshal(trimmed, &prof); err != nil {
+		return nil, fmt.Errorf("parse quota profile %q: %w", path, err)
+	}
+	for planID, pp := range prof.Plans {
+		if pp.BalanceUSD < 0 {
+			return nil, fmt.Errorf("quota profile plan %q has negative balanceUsd %.2f", planID, pp.BalanceUSD)
+		}
+		for _, w := range pp.Windows {
+			if w.Duration != "" {
+				if d, err := config.ParseDuration(w.Duration); err != nil || d <= 0 {
+					return nil, fmt.Errorf("quota profile plan %q window %q has invalid duration %q", planID, w.Name, w.Duration)
+				}
+			}
+			if w.MaxTokens < 0 || w.MaxRequests < 0 || w.MaxUSD < 0 {
+				return nil, fmt.Errorf("quota profile plan %q window %q has negative limit", planID, w.Name)
+			}
+		}
+	}
+	return &prof, nil
+}
+
+// QuotaProfileFromStatuses converts GET /v1/gateway/plans output into a QuotaProfile.
+func QuotaProfileFromStatuses(statuses []api.GatewayPlanStatus) *QuotaProfile {
+	prof := &QuotaProfile{Plans: make(map[string]QuotaPlanProfile, len(statuses))}
+	for _, st := range statuses {
+		if st.ID == "" || st.RemoteQuota == nil {
+			continue
+		}
+		cp := *st.RemoteQuota
+		prof.Plans[st.ID] = QuotaPlanProfile{RemoteQuota: &cp}
+	}
+	return prof
+}
+
+// BuildQuotaWindows translates an explicit QuotaProfile and/or live daemon
+// /v1/gateway/plans snapshots into virtual InitialWindowState slices for
+// replay mode, anchored to the real window reset phases across [start, end].
+func BuildQuotaWindows(
+	snap *config.Snapshot,
+	rawUsage []ledger.UsageEntry,
+	profile *QuotaProfile,
+	live []api.GatewayPlanStatus,
+	start, end time.Time,
+) (map[string][]InitialWindowState, map[string]string, []string) {
+	if snap == nil {
+		return nil, nil, nil
+	}
+	start = start.UTC()
+	end = end.UTC()
+
+	// Merge live snapshots first, then let explicit profile override per plan.
+	liveByPlan := make(map[string]QuotaPlanProfile, len(live))
+	for _, st := range live {
+		if st.ID == "" || st.RemoteQuota == nil {
+			continue
+		}
+		cp := *st.RemoteQuota
+		liveByPlan[st.ID] = QuotaPlanProfile{RemoteQuota: &cp}
+	}
+
+	planIDs := make([]string, 0, len(snap.Plans))
+	for id, p := range snap.Plans {
+		if p != nil {
+			planIDs = append(planIDs, id)
+		}
+	}
+	sort.Strings(planIDs)
+
+	injected := make(map[string][]InitialWindowState)
+	boundNotes := make(map[string]string)
+	var notes []string
+	var injectedPlans []string
+
+	for _, id := range planIDs {
+		p := snap.Plans[id]
+		hasConfigLimit := planHasConfigWindowLimits(p)
+		pp, fromProfile := QuotaPlanProfile{}, false
+		if profile != nil && profile.Plans != nil {
+			pp, fromProfile = profile.Plans[id]
+		}
+		if !fromProfile {
+			if hasConfigLimit {
+				continue
+			}
+			lp, ok := liveByPlan[id]
+			if !ok {
+				continue
+			}
+			pp = lp
+		}
+
+		ws, note := buildPlanVirtualWindows(p, pp, fromProfile, rawUsage, start, end)
+		if note != "" {
+			boundNotes[id] = note
+		}
+		if len(ws) > 0 {
+			injected[id] = ws
+			injectedPlans = append(injectedPlans, id)
+		}
+	}
+
+	if len(injectedPlans) > 0 {
+		notes = append(notes, fmt.Sprintf("injected virtual quota windows for %d remote-quota plan(s): %s",
+			len(injectedPlans), strings.Join(injectedPlans, ", ")))
+	}
+	return injected, boundNotes, notes
+}
+
+func planHasConfigWindowLimits(p *config.Plan) bool {
+	if p == nil {
+		return false
+	}
+	for _, ws := range p.Limits.Windows {
+		if ws.DurationVal() > 0 && (ws.MaxTokens > 0 || ws.MaxRequests > 0 || ws.MaxUSD > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildPlanVirtualWindows(
+	p *config.Plan,
+	pp QuotaPlanProfile,
+	explicitProfile bool,
+	rawUsage []ledger.UsageEntry,
+	start, end time.Time,
+) ([]InitialWindowState, string) {
+	expiringDefault := p.Billing == nil || (!p.Billing.IsRollover() && !p.Billing.IsMetered())
+	var out []InitialWindowState
+	var noteParts []string
+
+	// 1. Explicit profile windows.
+	for _, pw := range pp.Windows {
+		name := strings.TrimSpace(pw.Name)
+		if name == "" {
+			name = pw.Duration
+		}
+		dur, sched := resolveProfileWindowSpec(pw, end)
+		expiring := expiringDefault
+		if pw.Expiring != nil {
+			expiring = *pw.Expiring
+		}
+		if sched == "none" {
+			expiring = false
+		}
+		var resetAt time.Time
+		if sched != "none" {
+			if pw.ResetAt != nil && !pw.ResetAt.IsZero() {
+				resetAt = alignResetAfterStart(pw.ResetAt.UTC(), sched, dur, start)
+			} else {
+				_, resetAt = simWindowBounds(sched, dur, start)
+			}
+		}
+		iw := InitialWindowState{
+			Name:          name,
+			Source:        "profile",
+			Duration:      dur,
+			ResetSchedule: sched,
+			MaxTokens:     pw.MaxTokens,
+			MaxRequests:   pw.MaxRequests,
+			MaxUSD:        pw.MaxUSD,
+			UsedTokens:    pw.UsedTokens,
+			UsedUSD:       pw.UsedUSD,
+			ResetAt:       resetAt,
+			Expiring:      expiring,
+		}
+		if iw.MaxTokens <= 0 && iw.MaxRequests <= 0 && iw.MaxUSD <= 0 && pw.UsedPct != nil {
+			snapNow := end
+			if pw.ResetAt != nil && !pw.ResetAt.IsZero() && pw.ResetAt.After(end) {
+				snapNow = end
+			}
+			curTok, _, peakTok := observedWindowUsage(p, rawUsage, dur, sched, pw.ResetAt, snapNow)
+			if *pw.UsedPct >= 5.0 && curTok > 0 {
+				iw.MaxTokens = int64(math.Round(float64(curTok) * 100.0 / *pw.UsedPct))
+				iw.Source = "remote-inferred"
+			} else if peakTok > 0 {
+				iw.MaxTokens = peakTok
+				iw.Source = "remote-observed-peak"
+			}
+		}
+		if iw.MaxTokens > 0 || iw.MaxRequests > 0 || iw.MaxUSD > 0 {
+			out = append(out, iw)
+		}
+	}
+
+	// 2. Explicit profile balance.
+	if pp.BalanceUSD > 0 {
+		out = append(out, InitialWindowState{
+			Name:          "Balance",
+			Source:        "profile",
+			ResetSchedule: "none",
+			MaxUSD:        round2(pp.BalanceUSD),
+			Expiring:      false,
+		})
+	} else if pp.Balance != "" && len(out) == 0 && pp.RemoteQuota == nil {
+		if bal, ok := parseBalanceUSD(pp.Balance); ok {
+			out = append(out, InitialWindowState{
+				Name:          "Balance",
+				Source:        "profile",
+				ResetSchedule: "none",
+				MaxUSD:        round2(bal),
+				Expiring:      false,
+			})
+		} else {
+			noteParts = append(noteParts, fmt.Sprintf("unsupported balance format %q", pp.Balance))
+		}
+	}
+
+	// 3. RemoteQuota snapshot (from live /v1/gateway/plans or profile.remoteQuota).
+	if len(out) == 0 && pp.RemoteQuota != nil {
+		rq := pp.RemoteQuota
+		snapNow := end
+		if rq.SyncedAt != nil && !rq.SyncedAt.IsZero() && rq.SyncedAt.After(start) {
+			snapNow = rq.SyncedAt.UTC()
+		}
+		if len(rq.Windows) > 0 {
+			for _, rw := range rq.Windows {
+				dur, sched := inferRemoteWindowSpec(rw, snapNow)
+				var resetAt time.Time
+				if sched != "none" {
+					if rw.ResetAt != nil && !rw.ResetAt.IsZero() {
+						resetAt = alignResetAfterStart(rw.ResetAt.UTC(), sched, dur, start)
+					} else {
+						_, resetAt = simWindowBounds(sched, dur, start)
+					}
+				}
+				curTok, curUSD, peakTok := observedWindowUsage(p, rawUsage, dur, sched, rw.ResetAt, snapNow)
+				iw := InitialWindowState{
+					Name:          rw.Name,
+					Duration:      dur,
+					ResetSchedule: sched,
+					ResetAt:       resetAt,
+					Expiring:      expiringDefault,
+				}
+				remUSD, capUSD, hasRem, hasCap := parseTokenPassNote(rw.Note)
+				switch {
+				case hasCap && capUSD > 0:
+					iw.MaxUSD = round2(capUSD)
+					iw.Source = "remote-usd"
+				case hasRem && remUSD > 0:
+					if explicitProfile {
+						iw.MaxUSD = round2(remUSD)
+					} else {
+						iw.MaxUSD = round2(remUSD + curUSD)
+					}
+					iw.Source = "remote-usd"
+				case rw.UsagePct != nil && *rw.UsagePct >= 5.0 && curTok > 0:
+					iw.MaxTokens = int64(math.Round(float64(curTok) * 100.0 / *rw.UsagePct))
+					iw.Source = "remote-inferred"
+				case peakTok > 0:
+					iw.MaxTokens = peakTok
+					iw.Source = "remote-observed-peak"
+				default:
+					noteParts = append(noteParts, fmt.Sprintf("window %q has no numeric limit or observed usage", rw.Name))
+					continue
+				}
+				out = append(out, iw)
+			}
+		}
+		// Only fall back to cash Balance when no remote windows produced a bound.
+		if len(out) == 0 && strings.TrimSpace(rq.Balance) != "" {
+			if bal, ok := parseBalanceUSD(rq.Balance); ok {
+				capUSD := bal
+				if !explicitProfile {
+					_, totalUSD := totalObservedUsage(p, rawUsage)
+					capUSD += totalUSD
+				}
+				out = append(out, InitialWindowState{
+					Name:          "Balance",
+					Source:        "remote-balance",
+					ResetSchedule: "none",
+					MaxUSD:        round2(capUSD),
+					Expiring:      false,
+				})
+			} else {
+				noteParts = append(noteParts, fmt.Sprintf("balance %q cannot bound USD replay", rq.Balance))
+			}
+		}
+	}
+
+	return out, strings.Join(noteParts, "; ")
+}
+
+func resolveProfileWindowSpec(pw QuotaProfileWindow, now time.Time) (time.Duration, string) {
+	sched := strings.ToLower(strings.TrimSpace(pw.ResetSchedule))
+	var dur time.Duration
+	if pw.Duration != "" {
+		dur, _ = config.ParseDuration(pw.Duration)
+	}
+	if dur <= 0 && sched != "none" {
+		dur, inferredSched := inferRemoteWindowSpec(api.RemoteQuotaWindow{Name: pw.Name, ResetAt: pw.ResetAt}, now)
+		if sched == "" {
+			sched = inferredSched
+		}
+		return dur, sched
+	}
+	if sched == "" {
+		switch {
+		case dur <= 0:
+			return 0, "none"
+		case dur <= time.Hour:
+			sched = "hourly"
+		case dur <= 6*time.Hour:
+			sched = "fixed"
+		case dur <= 24*time.Hour:
+			sched = "daily"
+		case dur <= 7*24*time.Hour:
+			sched = "weekly"
+		default:
+			sched = "monthly"
+		}
+	}
+	return dur, sched
+}
+
+func inferRemoteWindowSpec(w api.RemoteQuotaWindow, now time.Time) (time.Duration, string) {
+	low := strings.ToLower(strings.TrimSpace(w.Name))
+	switch {
+	case strings.Contains(low, "5 hour") || strings.Contains(low, "5h") || strings.Contains(low, "five hour") || strings.Contains(low, "rolling"):
+		return 5 * time.Hour, "fixed"
+	case strings.Contains(low, "hour"):
+		return time.Hour, "hourly"
+	case strings.Contains(low, "daily") || strings.Contains(low, "24h") || strings.Contains(low, "day"):
+		return 24 * time.Hour, "daily"
+	case strings.Contains(low, "week") || strings.Contains(low, "7d"):
+		return 7 * 24 * time.Hour, "weekly"
+	case strings.Contains(low, "month") || strings.Contains(low, "30d") || strings.Contains(low, "token pass"):
+		return 30 * 24 * time.Hour, "monthly"
+	}
+	if w.Trend != nil && w.Trend.WindowHours > 0 {
+		h := w.Trend.WindowHours
+		switch {
+		case h <= 6:
+			return time.Duration(math.Round(h)) * time.Hour, "fixed"
+		case h <= 24:
+			return 24 * time.Hour, "daily"
+		case h <= 168:
+			return 7 * 24 * time.Hour, "weekly"
+		default:
+			return 30 * 24 * time.Hour, "monthly"
+		}
+	}
+	if w.ResetAt != nil && w.ResetAt.After(now) {
+		rem := w.ResetAt.Sub(now)
+		switch {
+		case rem <= 6*time.Hour:
+			return 5 * time.Hour, "fixed"
+		case rem <= 24*time.Hour:
+			return 24 * time.Hour, "daily"
+		case rem <= 8*24*time.Hour:
+			return 7 * 24 * time.Hour, "weekly"
+		default:
+			return 30 * 24 * time.Hour, "monthly"
+		}
+	}
+	return 30 * 24 * time.Hour, "monthly"
+}
+
+func alignResetAfterStart(resetAt time.Time, sched string, dur time.Duration, start time.Time) time.Time {
+	r := resetAt.UTC()
+	for i := 0; i < 4096; i++ {
+		prev := stepBackWindow(r, sched, dur)
+		if !prev.After(start) {
+			break
+		}
+		r = prev
+	}
+	for i := 0; i < 4096 && !r.After(start); i++ {
+		switch strings.ToLower(strings.TrimSpace(sched)) {
+		case "monthly":
+			r = r.AddDate(0, 1, 0)
+		case "weekly":
+			r = r.Add(7 * 24 * time.Hour)
+		case "daily":
+			r = r.Add(24 * time.Hour)
+		case "hourly":
+			r = r.Add(time.Hour)
+		default:
+			if dur <= 0 {
+				return r
+			}
+			r = r.Add(dur)
+		}
+	}
+	return r
+}
+
+func parseTokenPassNote(note string) (remUSD, capUSD float64, hasRem, hasCap bool) {
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return 0, 0, false, false
+	}
+	if m := tokenPassOfRE.FindStringSubmatch(note); len(m) == 3 {
+		r, err1 := parseNumberWithCommas(m[1])
+		c, err2 := parseNumberWithCommas(m[2])
+		if err1 == nil && err2 == nil && r >= 0 && c > 0 {
+			return r, c, true, true
+		}
+	}
+	if m := tokenPassRemRE.FindStringSubmatch(note); len(m) == 2 {
+		r, err := parseNumberWithCommas(m[1])
+		if err == nil && r >= 0 {
+			return r, 0, true, false
+		}
+	}
+	return 0, 0, false, false
+}
+
+func parseBalanceUSD(bal string) (float64, bool) {
+	m := balanceUSDRE.FindStringSubmatch(strings.TrimSpace(bal))
+	if len(m) != 2 {
+		return 0, false
+	}
+	v, err := parseNumberWithCommas(m[1])
+	if err != nil || v <= 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+func parseNumberWithCommas(s string) (float64, error) {
+	return strconv.ParseFloat(strings.ReplaceAll(s, ",", ""), 64)
+}
+
+func entryTokensAndUSD(p *config.Plan, e ledger.UsageEntry) (int64, float64) {
+	u := shared.TokenUsage{
+		InputTokens:      e.InputTokens,
+		OutputTokens:     e.OutputTokens,
+		CacheReadTokens:  e.CacheReadTokens,
+		CacheWriteTokens: e.CacheWriteTokens,
+		ReasoningTokens:  e.ReasoningTokens,
+	}
+	toks := e.TotalTokens
+	if toks <= 0 {
+		toks = u.Total()
+	}
+	var ms *config.ModelSpec
+	if p != nil {
+		ms = p.Models[e.Model]
+	}
+	usd := config.ResolveModelPricing(ms, p).Cost(u)
+	return toks, usd
+}
+
+func totalObservedUsage(p *config.Plan, rawUsage []ledger.UsageEntry) (int64, float64) {
+	if p == nil {
+		return 0, 0
+	}
+	var totalTok int64
+	var totalUSD float64
+	for _, e := range rawUsage {
+		if e.PlanID != p.ID || e.Status < 200 || e.Status >= 300 {
+			continue
+		}
+		tok, usd := entryTokensAndUSD(p, e)
+		totalTok += tok
+		totalUSD += usd
+	}
+	return totalTok, totalUSD
+}
+
+func observedWindowUsage(p *config.Plan, rawUsage []ledger.UsageEntry, dur time.Duration, sched string, resetAt *time.Time, snapNow time.Time) (curTokens int64, curUSD float64, peakTokens int64) {
+	if p == nil || len(rawUsage) == 0 {
+		return 0, 0, 0
+	}
+	var winStart time.Time
+	winEnd := snapNow.UTC()
+	if resetAt != nil && !resetAt.IsZero() {
+		winStart = stepBackWindow(resetAt.UTC(), sched, dur)
+		if resetAt.UTC().After(winEnd) {
+			winEnd = resetAt.UTC()
+		}
+	} else if dur > 0 {
+		winStart = winEnd.Add(-dur)
+	}
+
+	buckets := make(map[int64]int64)
+	anchorUnix := int64(0)
+	if resetAt != nil && !resetAt.IsZero() {
+		anchorUnix = resetAt.UTC().Unix()
+	}
+	durSec := int64(dur.Seconds())
+	for _, e := range rawUsage {
+		if e.PlanID != p.ID || e.Status < 200 || e.Status >= 300 {
+			continue
+		}
+		ts := e.Timestamp.UTC()
+		tok, usd := entryTokensAndUSD(p, e)
+		if !winStart.IsZero() && !ts.Before(winStart) && !ts.After(winEnd) {
+			curTokens += tok
+			curUSD += usd
+		}
+		var bKey int64
+		if sched == "monthly" {
+			y, m, _ := ts.Date()
+			bKey = time.Date(y, m, 1, 0, 0, 0, 0, time.UTC).Unix()
+		} else if durSec > 0 {
+			offset := (ts.Unix() - anchorUnix) % durSec
+			if offset < 0 {
+				offset += durSec
+			}
+			bKey = ts.Unix() - offset
+		}
+		buckets[bKey] += tok
+		if buckets[bKey] > peakTokens {
+			peakTokens = buckets[bKey]
+		}
+	}
+	return curTokens, curUSD, peakTokens
+}
+
+func computePlanQuotaBounds(snap *config.Snapshot, tracker *simQuotaTracker, boundNotes map[string]string) []PlanQuotaBound {
+	if snap == nil {
+		return nil
+	}
+	planIDs := make([]string, 0, len(snap.Plans))
+	for id, p := range snap.Plans {
+		if p != nil {
+			planIDs = append(planIDs, id)
+		}
+	}
+	sort.Strings(planIDs)
+
+	out := make([]PlanQuotaBound, 0, len(planIDs))
+	for _, id := range planIDs {
+		p := snap.Plans[id]
+		var ws []QuotaWindowBound
+		for _, cw := range p.Limits.Windows {
+			if cw.DurationVal() <= 0 || (cw.MaxTokens <= 0 && cw.MaxRequests <= 0 && cw.MaxUSD <= 0) {
+				continue
+			}
+			name := cw.Name
+			if name == "" {
+				name = cw.Duration
+			}
+			ws = append(ws, QuotaWindowBound{
+				Name:          name,
+				ResetSchedule: cw.ResetSchedule,
+				MaxTokens:     cw.MaxTokens,
+				MaxRequests:   cw.MaxRequests,
+				MaxUSD:        cw.MaxUSD,
+				Source:        "config",
+			})
+		}
+		if tracker != nil {
+			tracker.mu.Lock()
+			for _, rw := range tracker.remote[id] {
+				if rw.maxTokens <= 0 && rw.maxRequests <= 0 && rw.maxUSD <= 0 {
+					continue
+				}
+				ws = append(ws, QuotaWindowBound{
+					Name:          rw.name,
+					ResetSchedule: rw.resetSchedule,
+					MaxTokens:     rw.maxTokens,
+					MaxRequests:   rw.maxRequests,
+					MaxUSD:        rw.maxUSD,
+					Source:        rw.source,
+				})
+			}
+			tracker.mu.Unlock()
+		}
+
+		pb := PlanQuotaBound{
+			Plan:    id,
+			Bounded: len(ws) > 0,
+			Windows: ws,
+			Note:    boundNotes[id],
+		}
+		if len(ws) > 0 {
+			sources := make([]string, 0, len(ws))
+			seen := make(map[string]bool, len(ws))
+			for _, w := range ws {
+				if !seen[w.Source] {
+					seen[w.Source] = true
+					sources = append(sources, w.Source)
+				}
+			}
+			pb.Source = strings.Join(sources, "+")
+		} else {
+			pb.Source = "unbounded"
+			if pb.Note == "" {
+				pb.Note = "no config limits.windows or remote quota limit"
+			}
+		}
+		out = append(out, pb)
+	}
+	return out
+}

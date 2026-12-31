@@ -3,6 +3,7 @@ package sim
 import (
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 	"time"
 )
@@ -18,8 +19,12 @@ func FormatScorecard(w io.Writer, s *Scorecard) {
 	if s.Window != "" {
 		fmt.Fprintf(w, "  Window:   %s (%s .. %s)\n", s.Window, s.Since.Format(time.RFC3339), s.Until.Format(time.RFC3339))
 	}
-	fmt.Fprintf(w, "  Requests: %d total | %d ok | %d sim-502 | %d sim-429 | %d other | %d retries\n\n",
+	reqLine := fmt.Sprintf("  Requests: %d total | %d ok | %d sim-502 | %d sim-429 | %d other | %d retries",
 		s.TotalRequests, s.SucceededRequests, s.Simulated502s, s.RateLimited429s, s.OtherErrors, s.Retries)
+	if s.HistoricalUnmatched > 0 {
+		reqLine += fmt.Sprintf(" | %d historical-unmatched", s.HistoricalUnmatched)
+	}
+	fmt.Fprintln(w, reqLine+"\n")
 
 	fmt.Fprintln(w, "Route x Plan Traffic Split")
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
@@ -64,12 +69,67 @@ func FormatScorecard(w io.Writer, s *Scorecard) {
 	}
 	_ = tw.Flush()
 
+	if len(s.PlanQuotaBounds) > 0 {
+		bounded, unbounded := 0, 0
+		for _, pb := range s.PlanQuotaBounds {
+			if pb.Bounded {
+				bounded++
+			} else {
+				unbounded++
+			}
+		}
+		fmt.Fprintf(w, "\nQuota Capacity Bounds (%d bounded | %d unbounded)\n", bounded, unbounded)
+		tw = tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "  PLAN\tSTATE\tSOURCE\tLIMITS")
+		for _, pb := range s.PlanQuotaBounds {
+			state := "unbounded"
+			if pb.Bounded {
+				state = "bounded"
+			}
+			limits := formatQuotaWindowBounds(pb.Windows, pb.Note)
+			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", pb.Plan, state, pb.Source, limits)
+		}
+		_ = tw.Flush()
+	}
+
 	if len(s.Notes) > 0 {
 		fmt.Fprintln(w, "\nNotes")
 		for _, n := range s.Notes {
 			fmt.Fprintf(w, "  - %s\n", n)
 		}
 	}
+}
+
+func formatQuotaWindowBounds(ws []QuotaWindowBound, note string) string {
+	if len(ws) == 0 {
+		if note != "" {
+			return note
+		}
+		return "none"
+	}
+	parts := make([]string, 0, len(ws))
+	for _, w := range ws {
+		var caps []string
+		if w.MaxUSD > 0 {
+			caps = append(caps, fmt.Sprintf("$%.2f", w.MaxUSD))
+		}
+		if w.MaxTokens > 0 {
+			caps = append(caps, fmt.Sprintf("%d tok", w.MaxTokens))
+		}
+		if w.MaxRequests > 0 {
+			caps = append(caps, fmt.Sprintf("%d req", w.MaxRequests))
+		}
+		if len(caps) == 0 {
+			parts = append(parts, w.Name)
+		} else {
+			parts = append(parts, fmt.Sprintf("%s (%s)", w.Name, strings.Join(caps, ", ")))
+		}
+	}
+	out := strings.Join(parts, ", ")
+	if note != "" {
+		out += " [" + note + "]"
+	}
+	return out
 }
 
 // FormatCompare writes a side-by-side baseline vs candidate comparison report.

@@ -2,12 +2,18 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/lidessen/crabbro/internal/gateway/ledger"
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/gateway/sim"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 func writeSimTestConfig(t *testing.T, primaryFirst string) string {
@@ -133,6 +139,112 @@ func TestGatewaySimCLI(t *testing.T) {
 	} {
 		if err := cmdGateway(&clientConfig{}, bad); err == nil {
 			t.Errorf("expected error for args %v", bad)
+		}
+	}
+}
+
+func TestGatewaySimCLILiveQuotaAutoFetchAndProfile(t *testing.T) {
+	dir := writeSimTestConfig(t, "a")
+	usagePath := filepath.Join(dir, "usage.db")
+	rw, err := ledger.Open(usagePath, 30*24*time.Hour)
+	if err != nil {
+		t.Fatalf("open usage.db: %v", err)
+	}
+	base := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	for _, e := range []ledger.UsageEntry{
+		{Timestamp: base, PlanID: "a", Model: "claude-sonnet-4-6", Protocol: protocol.ProtocolAnthropic, RouteID: "default", SessionKey: "s1", Status: 200, InputTokens: 2000, OutputTokens: 300, TTFTMs: 400, GenMs: 2000, DurationMs: 2400},
+		{Timestamp: base.Add(time.Minute), PlanID: ledger.RouterPlanID, Model: "bad-model", Protocol: protocol.ProtocolAnthropic, RouteID: "", Status: 403, ErrorKind: "permission_denied"},
+	} {
+		if err := rw.Record(e); err != nil {
+			t.Fatalf("Record: %v", err)
+		}
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	resetAt := base.Add(24 * time.Hour)
+	live := []api.GatewayPlanStatus{
+		{
+			ID: "a",
+			RemoteQuota: &api.RemoteQuotaJSON{
+				Windows: []api.RemoteQuotaWindow{
+					{Name: "Token Pass", Note: "$10.00 of $25.00 remaining", ResetAt: &resetAt},
+				},
+			},
+		},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/gateway/plans" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(live)
+	}))
+	defer srv.Close()
+
+	cfg := &clientConfig{
+		TCP:         strings.TrimPrefix(srv.URL, "http://"),
+		TCPExplicit: true,
+		UDSExplicit: true,
+		UDS:         "",
+		Token:       "test-token",
+	}
+	cfg.UDSExplicit = false
+
+	// 1. Auto-fetch live daemon /v1/gateway/plans.
+	jsonOut := captureStdout(func() {
+		if err := cmdGateway(cfg, []string{"sim", "--config-dir", dir, "--window", "7d", "--json"}); err != nil {
+			t.Fatalf("sim auto-fetch: %v", err)
+		}
+	})
+	var card sim.Scorecard
+	if err := json.Unmarshal([]byte(jsonOut), &card); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, jsonOut)
+	}
+	if card.HistoricalUnmatched != 1 || card.Simulated502s != 0 {
+		t.Fatalf("expected 1 historical-unmatched and 0 sim-502, got %+v", card)
+	}
+	foundA := false
+	for _, pb := range card.PlanQuotaBounds {
+		if pb.Plan == "a" && pb.Bounded && pb.Source == "remote-usd" {
+			foundA = true
+		}
+	}
+	if !foundA {
+		t.Fatalf("expected plan a bounded via remote-usd from live daemon, got %+v", card.PlanQuotaBounds)
+	}
+
+	// 2. --quota-profile none disables auto-fetch.
+	noneOut := captureStdout(func() {
+		if err := cmdGateway(cfg, []string{"sim", "--config-dir", dir, "--window", "7d", "--quota-profile", "none", "--json"}); err != nil {
+			t.Fatalf("sim quota-profile none: %v", err)
+		}
+	})
+	var noneCard sim.Scorecard
+	if err := json.Unmarshal([]byte(noneOut), &noneCard); err != nil {
+		t.Fatalf("unmarshal none: %v\n%s", err, noneOut)
+	}
+	for _, pb := range noneCard.PlanQuotaBounds {
+		if pb.Bounded {
+			t.Fatalf("expected all plans unbounded with --quota-profile none, got %+v", noneCard.PlanQuotaBounds)
+		}
+	}
+
+	// 3. Explicit --quota-profile file overrides live daemon snapshot.
+	profFile := filepath.Join(dir, "profile.json")
+	if err := os.WriteFile(profFile, []byte(`{"plans":{"a":{"windows":[{"name":"5 hours","duration":"5h","resetSchedule":"fixed","maxTokens":500000}]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prettyOut := captureStdout(func() {
+		if err := cmdGateway(cfg, []string{"sim", "--config-dir", dir, "--window", "7d", "--quota-profile", profFile, "--pretty"}); err != nil {
+			t.Fatalf("sim quota-profile pretty: %v", err)
+		}
+	})
+	for _, want := range []string{"1 historical-unmatched", "Quota Capacity Bounds (1 bounded | 1 unbounded)", "profile", "500000 tok"} {
+		if !strings.Contains(prettyOut, want) {
+			t.Fatalf("pretty output missing %q:\n%s", want, prettyOut)
 		}
 	}
 }

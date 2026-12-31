@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/lidessen/crabbro/internal/gateway/config"
 	"github.com/lidessen/crabbro/internal/gateway/sim"
 	"github.com/lidessen/crabbro/internal/shared"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 func cmdGatewaySim(cfg *clientConfig, args []string) error {
@@ -24,6 +26,7 @@ func cmdGatewaySim(cfg *clientConfig, args []string) error {
 	listScenarios := fs.Bool("list-scenarios", false, "List built-in synthetic stress scenarios and exit")
 	peakSlowdown := fs.Float64("peak-slowdown", 1.0, "Slowdown factor >= 1.0 applied during the busiest hour")
 	seed := fs.Int64("seed", 42, "Random seed for synthetic scenarios")
+	quotaProfile := fs.String("quota-profile", "", "Path to quota profile JSON or /v1/gateway/plans snapshot (default: auto-fetch live daemon; 'none' disables)")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	pretty := fs.Bool("pretty", false, "Human-readable output")
 	var speedOverridesRaw multiStringFlag
@@ -79,20 +82,25 @@ func cmdGatewaySim(cfg *clientConfig, args []string) error {
 		dir = shared.HomePath("gateway")
 	}
 
+	qp := strings.TrimSpace(*quotaProfile)
 	opts := sim.Options{
-		ConfigDir:      dir,
-		CandidateDir:   strings.TrimSpace(*compareDir),
-		UsageDBPath:    strings.TrimSpace(*usageDB),
-		Window:         winDur,
-		WindowLabel:    *window,
-		Until:          until,
-		ScenarioName:   strings.TrimSpace(*scenario),
-		PeakSlowdown:   *peakSlowdown,
-		SpeedOverrides: overrides,
-		Seed:           *seed,
+		ConfigDir:        dir,
+		CandidateDir:     strings.TrimSpace(*compareDir),
+		UsageDBPath:      strings.TrimSpace(*usageDB),
+		Window:           winDur,
+		WindowLabel:      *window,
+		Until:            until,
+		ScenarioName:     strings.TrimSpace(*scenario),
+		PeakSlowdown:     *peakSlowdown,
+		SpeedOverrides:   overrides,
+		QuotaProfilePath: qp,
+		Seed:             *seed,
 	}
 
 	ctx := context.Background()
+	if opts.ScenarioName == "" && qp == "" {
+		opts.LiveQuotas = fetchLiveGatewayQuotas(ctx, cfg)
+	}
 	if opts.CandidateDir != "" {
 		report, runErr := sim.RunCompare(ctx, opts)
 		if runErr != nil {
@@ -114,4 +122,21 @@ func cmdGatewaySim(cfg *clientConfig, args []string) error {
 		return nil
 	}
 	return json.NewEncoder(cmdStdout()).Encode(card)
+}
+
+func fetchLiveGatewayQuotas(ctx context.Context, cfg *clientConfig) []api.GatewayPlanStatus {
+	if cfg == nil {
+		return nil
+	}
+	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	raw, err := gatewayFetchContext(qctx, cfg, http.MethodGet, "/v1/gateway/plans", nil)
+	if err != nil {
+		return nil
+	}
+	var plans []api.GatewayPlanStatus
+	if err := json.Unmarshal(raw, &plans); err != nil {
+		return nil
+	}
+	return plans
 }

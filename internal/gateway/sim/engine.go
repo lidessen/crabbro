@@ -177,12 +177,12 @@ func Run(ctx context.Context, opts Options) (*Scorecard, error) {
 	if err != nil {
 		return nil, err
 	}
-	trace, cal, sc, source, winLabel, notes, err := prepareTrace(ctx, snap, opts)
+	trace, cal, sc, injectedWindows, boundNotes, source, winLabel, notes, err := prepareTrace(ctx, snap, opts)
 	if err != nil {
 		return nil, err
 	}
 	allNotes := append(cfgNotes, notes...)
-	card, err := Simulate(ctx, snap, opts.ConfigDir, source, winLabel, trace, cal, sc, opts.PeakSlowdown, allNotes)
+	card, err := simulateWithBounds(ctx, snap, opts.ConfigDir, source, winLabel, trace, cal, sc, injectedWindows, boundNotes, opts.PeakSlowdown, allNotes)
 	if err != nil {
 		return nil, err
 	}
@@ -206,15 +206,15 @@ func RunCompare(ctx context.Context, opts Options) (*CompareReport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("candidate config: %w", err)
 	}
-	trace, cal, sc, source, winLabel, traceNotes, err := prepareTrace(ctx, baseSnap, opts)
+	trace, cal, sc, injectedWindows, boundNotes, source, winLabel, traceNotes, err := prepareTrace(ctx, baseSnap, opts)
 	if err != nil {
 		return nil, err
 	}
-	baseCard, err := Simulate(ctx, baseSnap, opts.ConfigDir, source, winLabel, trace, cal, sc, opts.PeakSlowdown, append(baseNotes, traceNotes...))
+	baseCard, err := simulateWithBounds(ctx, baseSnap, opts.ConfigDir, source, winLabel, trace, cal, sc, injectedWindows, boundNotes, opts.PeakSlowdown, append(baseNotes, traceNotes...))
 	if err != nil {
 		return nil, fmt.Errorf("baseline sim: %w", err)
 	}
-	candCard, err := Simulate(ctx, candSnap, opts.CandidateDir, source, winLabel, trace, cal, sc, opts.PeakSlowdown, append(candNotes, traceNotes...))
+	candCard, err := simulateWithBounds(ctx, candSnap, opts.CandidateDir, source, winLabel, trace, cal, sc, injectedWindows, boundNotes, opts.PeakSlowdown, append(candNotes, traceNotes...))
 	if err != nil {
 		return nil, fmt.Errorf("candidate sim: %w", err)
 	}
@@ -225,7 +225,16 @@ func RunCompare(ctx context.Context, opts Options) (*CompareReport, error) {
 	}, nil
 }
 
-func prepareTrace(ctx context.Context, snap *config.Snapshot, opts Options) (events []Event, cal *Calibrator, sc *Scenario, source, winLabel string, notes []string, err error) {
+func prepareTrace(ctx context.Context, snap *config.Snapshot, opts Options) (
+	events []Event,
+	cal *Calibrator,
+	sc *Scenario,
+	injectedWindows map[string][]InitialWindowState,
+	boundNotes map[string]string,
+	source, winLabel string,
+	notes []string,
+	err error,
+) {
 	usagePath := opts.UsageDBPath
 	if usagePath == "" {
 		usagePath = filepath.Join(opts.ConfigDir, "usage.db")
@@ -236,7 +245,7 @@ func prepareTrace(ctx context.Context, snap *config.Snapshot, opts Options) (eve
 			ro, openErr := ledger.OpenReadOnly(usagePath)
 			if openErr != nil {
 				if opts.ScenarioName == "" {
-					return nil, nil, nil, "", "", nil, fmt.Errorf("open usage.db %q: %w", usagePath, openErr)
+					return nil, nil, nil, nil, nil, "", "", nil, fmt.Errorf("open usage.db %q: %w", usagePath, openErr)
 				}
 				notes = append(notes, fmt.Sprintf("usage.db unreadable for calibration (%v); using tier defaults", openErr))
 			} else {
@@ -244,7 +253,7 @@ func prepareTrace(ctx context.Context, snap *config.Snapshot, opts Options) (eve
 				earliest, latest, count, bErr := ro.TimestampBounds(ctx)
 				if bErr != nil {
 					if opts.ScenarioName == "" {
-						return nil, nil, nil, "", "", nil, fmt.Errorf("read usage.db bounds: %w", bErr)
+						return nil, nil, nil, nil, nil, "", "", nil, fmt.Errorf("read usage.db bounds: %w", bErr)
 					}
 					notes = append(notes, fmt.Sprintf("usage.db bounds failed (%v); using tier defaults", bErr))
 				} else if count > 0 {
@@ -263,7 +272,7 @@ func prepareTrace(ctx context.Context, snap *config.Snapshot, opts Options) (eve
 					rows, qErr := ro.QueryAttempts(ctx, since, until)
 					if qErr != nil {
 						if opts.ScenarioName == "" {
-							return nil, nil, nil, "", "", nil, fmt.Errorf("query usage.db: %w", qErr)
+							return nil, nil, nil, nil, nil, "", "", nil, fmt.Errorf("query usage.db: %w", qErr)
 						}
 						notes = append(notes, fmt.Sprintf("usage.db query failed (%v); using tier defaults", qErr))
 					} else {
@@ -272,7 +281,7 @@ func prepareTrace(ctx context.Context, snap *config.Snapshot, opts Options) (eve
 				}
 			}
 		} else if opts.ScenarioName == "" {
-			return nil, nil, nil, "", "", nil, fmt.Errorf("usage.db not found at %q (pass --usage-db or --scenario)", usagePath)
+			return nil, nil, nil, nil, nil, "", "", nil, fmt.Errorf("usage.db not found at %q (pass --usage-db or --scenario)", usagePath)
 		}
 	}
 
@@ -282,11 +291,20 @@ func prepareTrace(ctx context.Context, snap *config.Snapshot, opts Options) (eve
 		winLabel = opts.Window.String()
 	}
 
+	var quotaProfile *QuotaProfile
+	if opts.QuotaProfilePath != "" && opts.QuotaProfilePath != "none" && opts.QuotaProfilePath != "off" {
+		quotaProfile, err = LoadQuotaProfile(opts.QuotaProfilePath)
+		if err != nil {
+			return nil, nil, nil, nil, nil, "", "", nil, err
+		}
+		notes = append(notes, fmt.Sprintf("loaded quota profile %q", opts.QuotaProfilePath))
+	}
+
 	if opts.ScenarioName != "" {
 		anchor := opts.Until.UTC()
 		sc, err = BuildScenario(opts.ScenarioName, snap, opts.Seed, anchor)
 		if err != nil {
-			return nil, nil, nil, "", "", nil, err
+			return nil, nil, nil, nil, nil, "", "", nil, err
 		}
 		events = sc.Events
 		if len(rawUsage) > 0 {
@@ -296,18 +314,42 @@ func prepareTrace(ctx context.Context, snap *config.Snapshot, opts Options) (eve
 			source = "scenario:" + sc.Name
 			notes = append(notes, "no usage.db calibration rows; using tier-default channel speeds")
 		}
+		if quotaProfile != nil {
+			var qNotes []string
+			injectedWindows, boundNotes, qNotes = BuildQuotaWindows(snap, rawUsage, quotaProfile, nil, sc.StartTime, sc.StartTime.Add(sc.Duration))
+			notes = append(notes, qNotes...)
+		}
 		notes = append(notes, sc.Notes...)
 		winLabel = sc.Duration.String()
-		return events, cal, sc, source, winLabel, notes, nil
+		return events, cal, sc, injectedWindows, boundNotes, source, winLabel, notes, nil
 	}
 
 	events = EventsFromUsage(rawUsage, snap)
 	if len(events) == 0 {
-		return nil, nil, nil, "", "", nil, fmt.Errorf("no replayable requests found in %q for window %s", usagePath, winLabel)
+		return nil, nil, nil, nil, nil, "", "", nil, fmt.Errorf("no replayable requests found in %q for window %s", usagePath, winLabel)
 	}
+	traceStart, traceEnd := events[0].Timestamp.UTC(), events[0].Timestamp.UTC()
+	for _, ev := range events[1:] {
+		ts := ev.Timestamp.UTC()
+		if ts.Before(traceStart) {
+			traceStart = ts
+		}
+		if ts.After(traceEnd) {
+			traceEnd = ts
+		}
+	}
+	var qNotes []string
+	injectedWindows, boundNotes, qNotes = BuildQuotaWindows(snap, rawUsage, quotaProfile, opts.LiveQuotas, traceStart, traceEnd)
+	notes = append(notes, qNotes...)
 	source = "usage-db"
-	notes = append(notes, fmt.Sprintf("calibrated speeds from %d historical rows (%d replayable primary requests)", len(rawUsage), len(events)))
-	return events, cal, nil, source, winLabel, notes, nil
+	replayable := 0
+	for _, ev := range events {
+		if !ev.HistoricalUnmatched {
+			replayable++
+		}
+	}
+	notes = append(notes, fmt.Sprintf("calibrated speeds from %d historical rows (%d replayable primary requests)", len(rawUsage), replayable))
+	return events, cal, nil, injectedWindows, boundNotes, source, winLabel, notes, nil
 }
 
 func usageFileExists(path string) bool {
@@ -330,6 +372,21 @@ func Simulate(
 	peakSlowdown float64,
 	notes []string,
 ) (*Scorecard, error) {
+	return simulateWithBounds(ctx, snap, configDir, source, windowLabel, events, cal, sc, nil, nil, peakSlowdown, notes)
+}
+
+func simulateWithBounds(
+	ctx context.Context,
+	snap *config.Snapshot,
+	configDir, source, windowLabel string,
+	events []Event,
+	cal *Calibrator,
+	sc *Scenario,
+	injectedWindows map[string][]InitialWindowState,
+	boundNotes map[string]string,
+	peakSlowdown float64,
+	notes []string,
+) (*Scorecard, error) {
 	if snap == nil {
 		return nil, fmt.Errorf("config snapshot is nil")
 	}
@@ -348,11 +405,29 @@ func Simulate(
 
 	start := trace[0].Timestamp.UTC()
 	end := trace[len(trace)-1].Timestamp.UTC()
-	if sc != nil && sc.StartTime.Before(start) {
+	if sc != nil && !sc.StartTime.IsZero() && sc.StartTime.Before(start) {
 		start = sc.StartTime.UTC()
 	}
-	if sc != nil && sc.StartTime.Add(sc.Duration).After(end) {
+	if sc != nil && !sc.StartTime.IsZero() && sc.StartTime.Add(sc.Duration).After(end) {
 		end = sc.StartTime.Add(sc.Duration).UTC()
+	}
+
+	quotaScenario := sc
+	if len(injectedWindows) > 0 {
+		merged := &Scenario{
+			InitialWindows: make(map[string][]InitialWindowState),
+		}
+		if sc != nil {
+			*merged = *sc
+			merged.InitialWindows = make(map[string][]InitialWindowState, len(sc.InitialWindows)+len(injectedWindows))
+			for k, v := range sc.InitialWindows {
+				merged.InitialWindows[k] = append([]InitialWindowState(nil), v...)
+			}
+		}
+		for k, v := range injectedWindows {
+			merged.InitialWindows[k] = append([]InitialWindowState(nil), v...)
+		}
+		quotaScenario = merged
 	}
 
 	// Build peak slowdown fault window if requested via --peak-slowdown.
@@ -382,7 +457,7 @@ func Simulate(
 	clock := newVirtualClock(start)
 	sessions := router.NewSessionCacheStore(0)
 	health := router.NewHealthStore()
-	quotas := newSimQuotaTracker(snap, start, sc)
+	quotas := newSimQuotaTracker(snap, start, quotaScenario)
 
 	// Production router with virtual clock & nil Secrets so credentials are never read.
 	rtr := router.New(nil, sessions, health, vLedger)
@@ -457,15 +532,27 @@ func Simulate(
 
 	var (
 		totalReqs, succeededReqs, sim502s, rate429s, otherErrs, retries int
-		emergencyReqs                                                  int
-		meteredReqs                                                    int
-		meteredUSD, totalUSD                                           float64
-		floorBreaches                                                  int
-		hotCacheEligible, hotCacheBreaks                               int
-		unpricedPlans                                                  = make(map[string]bool)
+		historicalUnmatched                                             int
+		emergencyReqs                                                   int
+		meteredReqs                                                     int
+		meteredUSD, totalUSD                                            float64
+		floorBreaches                                                   int
+		hotCacheEligible, hotCacheBreaks                                int
+		unpricedPlans                                                   = make(map[string]bool)
 	)
 
 	for _, ev := range trace {
+		if ev.HistoricalUnmatched {
+			historicalUnmatched++
+			hm := rtStats[historicalUnmatchedRoute]
+			if hm == nil {
+				hm = &RouteAvailabilityMetric{RouteID: historicalUnmatchedRoute, Priority: 0}
+				rtStats[historicalUnmatchedRoute] = hm
+			}
+			hm.Requests++
+			hm.OtherErrors++
+			continue
+		}
 		drainCompletions(ev.Timestamp)
 		clock.Set(ev.Timestamp)
 		quotas.Advance(ev.Timestamp)
@@ -806,6 +893,10 @@ func Simulate(
 		sort.Strings(ids)
 		notes = append(notes, fmt.Sprintf("plans without explicit pricing used tier reference rates: %v", ids))
 	}
+	if historicalUnmatched > 0 {
+		notes = append(notes, fmt.Sprintf("separated %d historical unmatched 403 rows into %s bucket", historicalUnmatched, historicalUnmatchedRoute))
+	}
+	quotaBounds := computePlanQuotaBounds(snap, quotas, boundNotes)
 
 	return &Scorecard{
 		ConfigDir:                 configDir,
@@ -818,6 +909,7 @@ func Simulate(
 		Simulated502s:             sim502s,
 		RateLimited429s:           rate429s,
 		OtherErrors:               otherErrs,
+		HistoricalUnmatched:       historicalUnmatched,
 		Retries:                   retries,
 		EmergencyFallbackRequests: emergencyReqs,
 		RoutePlanMatrix:           matrix,
@@ -837,6 +929,7 @@ func Simulate(
 		HotCacheBreakRatePct:      hotBreakPct,
 		ExpiringQuotaWasteRatePct: wastePct,
 		ExpiringWindows:           expOutcomes,
+		PlanQuotaBounds:           quotaBounds,
 		SpeedProfiles:             cal.Entries(snap),
 		Notes:                     notes,
 	}, nil

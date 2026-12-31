@@ -3,6 +3,7 @@ package sim
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/ledger"
 	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/gateway/router"
+	"github.com/lidessen/crabbro/pkg/api"
 )
 
 func writeFile(t *testing.T, path, content string) {
@@ -380,3 +382,527 @@ func TestUsageDBReplayDeduplicatesRetries(t *testing.T) {
 		t.Fatalf("expected calibrated ~100 tok/s, got %.2f", card.SpeedLatency.Overall.EffectiveTokPerSec)
 	}
 }
+
+func makeMultiRouteGatewayDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "plans", "chatgpt-oauth.yaml"), `version: 1
+id: chatgpt-oauth
+provider: openai
+credential: openai_key
+direct:
+  enabled: true
+  profiles: [work]
+billing:
+  kind: subscription
+  cycle: monthly
+  allowance: expiring
+limits:
+  concurrency: 4
+endpoints:
+  openai-responses:
+    baseUrl: https://api.openai.example/v1
+models:
+  gpt-5.4:
+    tier: strong
+    contextWindow: 200000
+    capabilities:
+      tools: true
+      thinking: true
+      promptCache: true
+`)
+	writeFile(t, filepath.Join(dir, "plans", "vercel.yaml"), `version: 1
+id: vercel
+provider: vercel
+credential: vercel_key
+billing:
+  kind: subscription
+  cycle: monthly
+  allowance: expiring
+limits:
+  concurrency: 4
+endpoints:
+  anthropic:
+    baseUrl: https://ai-gateway.vercel.sh
+models:
+  claude-opus-4-6:
+    tier: frontier
+    contextWindow: 200000
+    capabilities:
+      tools: true
+      thinking: true
+      promptCache: true
+    pricing:
+      inputPerMillion: 15.0
+      outputPerMillion: 75.0
+`)
+	writeFile(t, filepath.Join(dir, "plans", "zcode.yaml"), `version: 1
+id: zcode
+provider: zcode
+credential: zcode_key
+billing:
+  kind: subscription
+  cycle: monthly
+  allowance: expiring
+limits:
+  concurrency: 4
+endpoints:
+  anthropic:
+    baseUrl: https://open.bigmodel.cn/api/anthropic
+models:
+  glm-4.7:
+    tier: strong
+    contextWindow: 200000
+    capabilities:
+      tools: true
+      promptCache: true
+`)
+	writeFile(t, filepath.Join(dir, "plans", "capped.yaml"), `version: 1
+id: capped
+provider: anthropic
+credential: capped_key
+billing:
+  kind: subscription
+  cycle: monthly
+  allowance: expiring
+limits:
+  concurrency: 4
+  windows:
+    - name: 5 hours
+      duration: 5h
+      maxTokens: 1000000
+      resetSchedule: fixed
+endpoints:
+  anthropic:
+    baseUrl: https://api.capped.example
+models:
+  claude-sonnet-4-6:
+    tier: strong
+    contextWindow: 200000
+    capabilities:
+      tools: true
+      promptCache: true
+`)
+	writeFile(t, filepath.Join(dir, "plans", "deepseek.yaml"), `version: 1
+id: deepseek
+provider: deepseek
+credential: deepseek_key
+billing:
+  kind: pay-as-you-go
+  cycle: usage
+  allowance: metered
+limits:
+  concurrency: 4
+endpoints:
+  openai-chat:
+    baseUrl: https://api.deepseek.com/v1
+models:
+  deepseek-chat:
+    tier: fast
+    contextWindow: 128000
+    capabilities:
+      tools: true
+    pricing:
+      inputPerMillion: 1.0
+      outputPerMillion: 2.0
+`)
+	writeFile(t, filepath.Join(dir, "plans", "free.yaml"), `version: 1
+id: free
+provider: anthropic
+credential: free_key
+limits:
+  concurrency: 4
+endpoints:
+  anthropic:
+    baseUrl: https://api.free.example
+models:
+  claude-sonnet-4-6:
+    tier: strong
+    contextWindow: 200000
+    capabilities:
+      tools: true
+`)
+	writeFile(t, filepath.Join(dir, "plans", "jev.yaml"), `version: 1
+id: jev
+provider: typesafe
+credential: jev_key
+limits:
+  concurrency: 4
+endpoints:
+  typesafe-jev:
+    baseUrl: https://api.jev.example
+models:
+  jev-1:
+    tier: fast
+    contextWindow: 32000
+    capabilities:
+      structuredOutput: true
+`)
+	writeFile(t, filepath.Join(dir, "routes", "advisor.yaml"), `version: 1
+id: advisor
+priority: 100
+match:
+  protocols: [anthropic]
+  models: ["advisor", "claude-opus-*"]
+policy:
+  preset: strict-failover
+targets:
+  - plan: vercel
+    model: claude-opus-4-6
+    priority: 10
+  - plan: zcode
+    model: glm-4.7
+    priority: 20
+`)
+	writeFile(t, filepath.Join(dir, "routes", "review-code.yaml"), `version: 1
+id: review-code
+priority: 90
+match:
+  protocols: [anthropic, openai-responses]
+  models: ["review-*"]
+policy:
+  preset: balanced
+targets:
+  - plan: zcode
+    model: glm-4.7
+    priority: 10
+`)
+	writeFile(t, filepath.Join(dir, "routes", "worker.yaml"), `version: 1
+id: worker
+priority: 10
+match:
+  protocols: [anthropic]
+  models: ["*"]
+policy:
+  preset: balanced
+targets:
+  - plan: zcode
+    model: glm-4.7
+    priority: 10
+`)
+	writeFile(t, filepath.Join(dir, "routes", "decision.yaml"), `version: 1
+id: decision
+priority: 80
+family: decision
+match:
+  protocols: [typesafe-jev]
+  models: ["decision"]
+policy:
+  preset: balanced
+targets:
+  - plan: jev
+    model: jev-1
+    priority: 10
+`)
+	return dir
+}
+
+func TestEventsFromUsageRouteReconstructionAndUnmatched(t *testing.T) {
+	dir := makeMultiRouteGatewayDir(t)
+	snap, _, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	entries := []ledger.UsageEntry{
+		// 1. direct:<plan> without prefix, with restricted direct.profiles.
+		{Timestamp: base, PlanID: "chatgpt-oauth", Model: "gpt-5.4", Protocol: protocol.ProtocolOpenAIResponses, RouteID: "direct:chatgpt-oauth", Status: 200, InputTokens: 1000, OutputTokens: 200},
+		// 2. direct:<plan> already prefixed.
+		{Timestamp: base.Add(time.Second), PlanID: "chatgpt-oauth", Model: "chatgpt-oauth/gpt-5.4", Protocol: protocol.ProtocolOpenAIResponses, RouteID: "direct:chatgpt-oauth", Status: 200, InputTokens: 1000, OutputTokens: 200},
+		// 3. direct:<plan> with :background suffix.
+		{Timestamp: base.Add(2 * time.Second), PlanID: "chatgpt-oauth", Model: "gpt-5.4:background", Protocol: protocol.ProtocolOpenAIResponses, RouteID: "direct:chatgpt-oauth", Status: 200, InputTokens: 1000, OutputTokens: 200},
+		// 4. named route with upstream cross-protocol recorded.
+		{Timestamp: base.Add(3 * time.Second), PlanID: "zcode", Model: "glm-4.7", Protocol: protocol.ProtocolOpenAIResponses, RouteID: "advisor", Status: 200, InputTokens: 1000, OutputTokens: 200},
+		// 5. wildcard route review-*.
+		{Timestamp: base.Add(4 * time.Second), PlanID: "zcode", Model: "glm-4.7", Protocol: protocol.ProtocolAnthropic, RouteID: "review-code", Status: 200, InputTokens: 1000, OutputTokens: 200},
+		// 6. fallback worker route whose resolved model matches advisor's claude-opus-* pattern.
+		{Timestamp: base.Add(5 * time.Second), PlanID: "vercel", Model: "claude-opus-4-6", Protocol: protocol.ProtocolAnthropic, RouteID: "worker", Status: 200, InputTokens: 1000, OutputTokens: 200},
+		// 7. decision route recorded with emulated upstream protocol.
+		{Timestamp: base.Add(6 * time.Second), PlanID: "jev", Model: "jev-1", Protocol: protocol.ProtocolGemini, RouteID: "decision", Status: 200, InputTokens: 500, OutputTokens: 50},
+		// 8. historical unmatched 403 dirty row.
+		{Timestamp: base.Add(7 * time.Second), PlanID: ledger.RouterPlanID, Model: "nonexistent-model", Protocol: protocol.ProtocolAnthropic, RouteID: "", Status: 403, ErrorKind: "permission_denied"},
+		// 9. real upstream 403 row on a matched route (must NOT be flagged HistoricalUnmatched).
+		{Timestamp: base.Add(8 * time.Second), PlanID: "zcode", Model: "glm-4.7", Protocol: protocol.ProtocolAnthropic, RouteID: "worker", Status: 403, ErrorKind: "auth_error"},
+	}
+
+	events := EventsFromUsage(entries, snap)
+	if len(events) != len(entries) {
+		t.Fatalf("len(events) = %d, want %d", len(events), len(entries))
+	}
+	if events[0].RequestedModel != "chatgpt-oauth/gpt-5.4" || events[0].Profile != "work" {
+		t.Fatalf("event[0] = (model=%q profile=%q), want (chatgpt-oauth/gpt-5.4, work)", events[0].RequestedModel, events[0].Profile)
+	}
+	if events[1].RequestedModel != "chatgpt-oauth/gpt-5.4" {
+		t.Fatalf("event[1] double-prefixed: %q", events[1].RequestedModel)
+	}
+	if events[2].RequestedModel != "chatgpt-oauth/gpt-5.4" || events[2].Urgency != router.UrgencyBackground {
+		t.Fatalf("event[2] = (model=%q urgency=%q), want (chatgpt-oauth/gpt-5.4, background)", events[2].RequestedModel, events[2].Urgency)
+	}
+	if events[3].RequestedModel != "advisor" || events[3].Protocol != protocol.ProtocolAnthropic {
+		t.Fatalf("event[3] = (model=%q proto=%q), want (advisor, anthropic)", events[3].RequestedModel, events[3].Protocol)
+	}
+	if events[4].RequestedModel != "review-code" {
+		t.Fatalf("event[4] = %q, want review-code", events[4].RequestedModel)
+	}
+	if events[5].RequestedModel != "worker" {
+		t.Fatalf("event[5] = %q, want worker (must not misroute to advisor)", events[5].RequestedModel)
+	}
+	if events[6].RequestedModel != "decision" || events[6].Family != config.FamilyDecision || events[6].TurnPhase != router.PhaseDecisionCall {
+		t.Fatalf("event[6] = %+v, want decision/decision/decision_call", events[6])
+	}
+	if !events[7].HistoricalUnmatched {
+		t.Fatalf("event[7] should be flagged HistoricalUnmatched")
+	}
+	if events[8].HistoricalUnmatched {
+		t.Fatalf("event[8] upstream 403 must not be flagged HistoricalUnmatched")
+	}
+
+	card, err := Simulate(context.Background(), snap, dir, "unit-test", "1h", events, CalibrateSpeeds(entries, nil), nil, 1.0, nil)
+	if err != nil {
+		t.Fatalf("Simulate: %v", err)
+	}
+	if card.HistoricalUnmatched != 1 {
+		t.Fatalf("HistoricalUnmatched = %d, want 1", card.HistoricalUnmatched)
+	}
+	if card.Simulated502s != 0 {
+		t.Fatalf("Simulated502s = %d, want 0 (unmatched 403 must not become sim-502)", card.Simulated502s)
+	}
+	if card.TotalRequests != 8 || card.SucceededRequests != 8 {
+		t.Fatalf("Total=%d Succeeded=%d, want 8/8", card.TotalRequests, card.SucceededRequests)
+	}
+	seenRoutes := map[string]int{}
+	for _, r := range card.RouteAvailability {
+		seenRoutes[r.RouteID] = r.Requests
+	}
+	for _, want := range []struct {
+		route string
+		count int
+	}{
+		{"direct:chatgpt-oauth", 3},
+		{"advisor", 1},
+		{"review-code", 1},
+		{"worker", 2},
+		{"decision", 1},
+		{"historical-unmatched", 1},
+	} {
+		if seenRoutes[want.route] != want.count {
+			t.Errorf("route %q count = %d, want %d (all=%v)", want.route, seenRoutes[want.route], want.count, seenRoutes)
+		}
+	}
+	if seenRoutes["_unmatched"] != 0 {
+		t.Errorf("unexpected _unmatched count: %d", seenRoutes["_unmatched"])
+	}
+	var buf bytes.Buffer
+	FormatScorecard(&buf, card)
+	if !strings.Contains(buf.String(), "1 historical-unmatched") {
+		t.Fatalf("FormatScorecard missing historical-unmatched summary:\n%s", buf.String())
+	}
+}
+
+func TestRemoteQuotaInjectionLiveAndProfile(t *testing.T) {
+	dir := makeMultiRouteGatewayDir(t)
+	usagePath := filepath.Join(dir, "usage.db")
+	rw, err := ledger.Open(usagePath, 30*24*time.Hour)
+	if err != nil {
+		t.Fatalf("open usage.db: %v", err)
+	}
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	// 4 expensive advisor requests on vercel (~$0.60 each => ~$2.40 total) and zcode usage.
+	for i := 0; i < 4; i++ {
+		if err := rw.Record(ledger.UsageEntry{
+			Timestamp:    base.Add(time.Duration(i*10) * time.Minute),
+			PlanID:       "vercel",
+			Model:        "claude-opus-4-6",
+			Protocol:     protocol.ProtocolAnthropic,
+			RouteID:      "advisor",
+			SessionKey:   "adv-" + string(rune('a'+i)),
+			Status:       200,
+			InputTokens:  10_000,
+			OutputTokens: 6_000, // 10k*$15/M + 6k*$75/M = $0.15 + $0.45 = $0.60
+			TotalTokens:  16_000,
+			TTFTMs:       500,
+			GenMs:        2000,
+			DurationMs:   2500,
+		}); err != nil {
+			t.Fatalf("Record vercel: %v", err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := rw.Record(ledger.UsageEntry{
+			Timestamp:    base.Add(time.Duration(i*30) * time.Minute),
+			PlanID:       "zcode",
+			Model:        "glm-4.7",
+			Protocol:     protocol.ProtocolAnthropic,
+			RouteID:      "worker",
+			SessionKey:   "wrk-" + string(rune('a'+i)),
+			Status:       200,
+			InputTokens:  20_000,
+			OutputTokens: 5_000,
+			TotalTokens:  25_000,
+			TTFTMs:       400,
+			GenMs:        1500,
+			DurationMs:   1900,
+		}); err != nil {
+			t.Fatalf("Record zcode: %v", err)
+		}
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// 1. Without live snapshot or profile: only config-limited "capped" is bounded.
+	unboundedCard, err := Run(context.Background(), Options{
+		ConfigDir:   dir,
+		Window:      7 * 24 * time.Hour,
+		WindowLabel: "7d",
+	})
+	if err != nil {
+		t.Fatalf("Run unbounded: %v", err)
+	}
+	boundsOf := func(card *Scorecard) map[string]PlanQuotaBound {
+		m := make(map[string]PlanQuotaBound, len(card.PlanQuotaBounds))
+		for _, pb := range card.PlanQuotaBounds {
+			m[pb.Plan] = pb
+		}
+		return m
+	}
+	ub := boundsOf(unboundedCard)
+	if !ub["capped"].Bounded || ub["capped"].Source != "config" {
+		t.Fatalf("expected capped to be config-bounded, got %+v", ub["capped"])
+	}
+	if ub["vercel"].Bounded || ub["zcode"].Bounded || ub["deepseek"].Bounded || ub["free"].Bounded {
+		t.Fatalf("expected remote/no-window plans to be unbounded without snapshot, got %+v", ub)
+	}
+
+	// 2. With live /v1/gateway/plans snapshot: vercel Token Pass ($1.50 cap forces failover to zcode),
+	//    zcode inferred from 50% usage of 50k tokens => 100k cap, deepseek cash balance.
+	reset5h := base.Add(4 * time.Hour)
+	resetWeekly := base.Add(5 * 24 * time.Hour)
+	resetTP := base.Add(20 * 24 * time.Hour)
+	syncedAt := base.Add(2 * time.Hour)
+	live := []api.GatewayPlanStatus{
+		{
+			ID: "vercel",
+			RemoteQuota: &api.RemoteQuotaJSON{
+				Balance:  "$0.00",
+				SyncedAt: &syncedAt,
+				Windows: []api.RemoteQuotaWindow{
+					{Name: "Token Pass", Note: "$0.50 of $1.50 remaining", ResetAt: &resetTP},
+				},
+			},
+		},
+		{
+			ID: "zcode",
+			RemoteQuota: &api.RemoteQuotaJSON{
+				SyncedAt: &syncedAt,
+				Windows: []api.RemoteQuotaWindow{
+					{Name: "5 hours", UsagePct: floatPtr(50), ResetAt: &reset5h},
+					{Name: "Weekly", UsagePct: floatPtr(25), ResetAt: &resetWeekly},
+				},
+			},
+		},
+		{
+			ID: "deepseek",
+			RemoteQuota: &api.RemoteQuotaJSON{
+				Balance:  "$10.00",
+				SyncedAt: &syncedAt,
+			},
+		},
+	}
+
+	boundedCard, err := Run(context.Background(), Options{
+		ConfigDir:   dir,
+		Window:      7 * 24 * time.Hour,
+		WindowLabel: "7d",
+		LiveQuotas:  live,
+	})
+	if err != nil {
+		t.Fatalf("Run bounded: %v", err)
+	}
+	bb := boundsOf(boundedCard)
+	if !bb["vercel"].Bounded || bb["vercel"].Source != "remote-usd" || bb["vercel"].Windows[0].MaxUSD != 1.5 {
+		t.Fatalf("vercel bound = %+v, want remote-usd $1.50", bb["vercel"])
+	}
+	if !bb["zcode"].Bounded || bb["zcode"].Source != "remote-inferred" {
+		t.Fatalf("zcode bound = %+v, want remote-inferred", bb["zcode"])
+	}
+	if bb["zcode"].Windows[0].MaxTokens != 100_000 {
+		t.Fatalf("zcode 5h inferred maxTokens = %d, want 100000", bb["zcode"].Windows[0].MaxTokens)
+	}
+	if !bb["deepseek"].Bounded || bb["deepseek"].Source != "remote-balance" || bb["deepseek"].Windows[0].MaxUSD != 10.0 {
+		t.Fatalf("deepseek bound = %+v, want remote-balance $10.00", bb["deepseek"])
+	}
+	if bb["free"].Bounded {
+		t.Fatalf("free should remain unbounded, got %+v", bb["free"])
+	}
+	// Verify vercel's $1.50 Token Pass actually capped advisor traffic and spilled over to zcode.
+	var advVercel, advZcode int
+	for _, c := range boundedCard.RoutePlanMatrix {
+		if c.Route == "advisor" && c.Plan == "vercel" {
+			advVercel = c.Requests
+		}
+		if c.Route == "advisor" && c.Plan == "zcode" {
+			advZcode = c.Requests
+		}
+	}
+	if advVercel == 0 || advZcode == 0 {
+		t.Fatalf("expected vercel Token Pass ($1.50) to cap advisor and spill to zcode, got vercel=%d zcode=%d (matrix=%+v)",
+			advVercel, advZcode, boundedCard.RoutePlanMatrix)
+	}
+
+	var buf bytes.Buffer
+	FormatScorecard(&buf, boundedCard)
+	out := buf.String()
+	for _, want := range []string{"Quota Capacity Bounds (4 bounded | 3 unbounded)", "remote-usd", "remote-inferred", "remote-balance", "unbounded"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("FormatScorecard missing %q:\n%s", want, out)
+		}
+	}
+
+	// 3. Explicit --quota-profile JSON (both QuotaProfile object and raw snapshot array).
+	profPath := filepath.Join(dir, "quota-profile.json")
+	prof := QuotaProfile{
+		Plans: map[string]QuotaPlanProfile{
+			"vercel": {
+				Windows: []QuotaProfileWindow{
+					{Name: "Token Pass", Duration: "720h", ResetSchedule: "monthly", MaxUSD: 0.50},
+				},
+			},
+			"free": {
+				BalanceUSD: 5.0,
+			},
+		},
+	}
+	rawProf, _ := json.Marshal(prof)
+	writeFile(t, profPath, string(rawProf))
+	profCard, err := Run(context.Background(), Options{
+		ConfigDir:        dir,
+		Window:           7 * 24 * time.Hour,
+		WindowLabel:      "7d",
+		QuotaProfilePath: profPath,
+		LiveQuotas:       live,
+	})
+	if err != nil {
+		t.Fatalf("Run profile: %v", err)
+	}
+	pb := boundsOf(profCard)
+	if !pb["vercel"].Bounded || pb["vercel"].Source != "profile" || pb["vercel"].Windows[0].MaxUSD != 0.50 {
+		t.Fatalf("expected profile override on vercel ($0.50), got %+v", pb["vercel"])
+	}
+	if !pb["free"].Bounded || pb["free"].Source != "profile" || pb["free"].Windows[0].MaxUSD != 5.0 {
+		t.Fatalf("expected profile balance on free ($5.00), got %+v", pb["free"])
+	}
+
+	snapPath := filepath.Join(dir, "plans-snapshot.json")
+	rawSnap, _ := json.Marshal(live)
+	writeFile(t, snapPath, string(rawSnap))
+	loadedSnap, err := LoadQuotaProfile(snapPath)
+	if err != nil {
+		t.Fatalf("LoadQuotaProfile snapshot array: %v", err)
+	}
+	if loadedSnap.Plans["vercel"].RemoteQuota == nil || loadedSnap.Plans["zcode"].RemoteQuota == nil {
+		t.Fatalf("expected snapshot array conversion to keep vercel/zcode remoteQuota, got %+v", loadedSnap.Plans)
+	}
+}
+
+func floatPtr(v float64) *float64 { return &v }
