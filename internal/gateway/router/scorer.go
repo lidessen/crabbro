@@ -1097,21 +1097,14 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 				continue
 			}
 		}
-		var keyQuota, planQuota *quota.RemoteQuota
-		if r.Quotas != nil {
-			keyQuota, _ = r.Quotas.Get(plan.ID + "/" + ref)
-			planQuota, _ = r.Quotas.Get(plan.ID)
-			q := keyQuota
-			if q == nil {
-				q = planQuota
-			}
-			if remoteQuotaExhausted(q) {
-				cand.RejectReason = "quota exhausted"
-				cand.rejectKind = rejectKindQuotaExhausted
-				cand.retryAt = remoteQuotaResetAt(q, now)
-				out = append(out, cand)
-				continue
-			}
+		quotaState := r.quotaExhaustionFor(plan, ref, now)
+		keyQuota, planQuota := quotaState.KeyQuota, quotaState.PlanQuota
+		if quotaState.RemoteExhausted {
+			cand.RejectReason = "quota exhausted"
+			cand.rejectKind = rejectKindQuotaExhausted
+			cand.retryAt = quotaState.RemoteResetAt
+			out = append(out, cand)
+			continue
 		}
 		if rt.EffectiveFamily() == config.FamilyDecision {
 			if config.ProtocolFamily(epProto) == config.FamilyDecision {
@@ -1180,22 +1173,22 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 			continue
 		}
 
-		quotaScore, blockedHard, blockedSoft, hardResetAt, softResetAt := r.computeQuotaScoreWithReset(plan, now)
+		quotaScore := quotaState.Urgency
 		if keyQuota != nil && !keyQuota.Stale && keyQuota.UsagePct != nil {
 			quotaScore = clamp01(1-*keyQuota.UsagePct/100) - 0.5
 		}
-		if blockedHard {
+		if quotaState.LocalHardExhausted {
 			cand.RejectReason = "hard quota window exhausted"
 			cand.rejectKind = rejectKindQuotaExhausted
-			cand.retryAt = hardResetAt
+			cand.retryAt = quotaState.LocalHardResetAt
 			out = append(out, cand)
 			continue
 		}
-		if blockedSoft {
+		if quotaState.LocalSoftExhausted {
 			if !allowSoftExhausted {
 				cand.RejectReason = "soft quota window exhausted"
 				cand.rejectKind = rejectKindQuotaExhausted
-				cand.retryAt = softResetAt
+				cand.retryAt = quotaState.LocalSoftResetAt
 				out = append(out, cand)
 				continue
 			}

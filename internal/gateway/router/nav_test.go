@@ -405,6 +405,129 @@ func TestNavExplainAndPlanSnapshotSurfaces(t *testing.T) {
 	}
 }
 
+// NavLaneStatuses and Select share one quota-exhaustion classifier: remote
+// quota exhaustion and local hard windows report congestion=blocked, while
+// partial, soft, stale, and absent snapshots stay routable and non-blocked.
+func TestNavLaneStatusesQuotaExhaustionAlignment(t *testing.T) {
+	pct := func(v float64) *float64 { return &v }
+
+	navLane := func(t *testing.T, r *Router, plan *config.Plan, now time.Time) api.GatewayPlanNavLane {
+		t.Helper()
+		lanes := r.NavLaneStatuses(plan, true, now)
+		for _, lane := range lanes {
+			if lane.Model == "kimi-k2.5" {
+				return lane
+			}
+		}
+		t.Fatalf("kimi-k2.5 lane missing: %+v", lanes)
+		return api.GatewayPlanNavLane{}
+	}
+	rejectedQuota := func(t *testing.T, sel *Selection) Candidate {
+		t.Helper()
+		for _, c := range sel.AllEvaluated {
+			if c.Plan != nil && c.Plan.ID == "kimi-coding" {
+				if c.Eligible || c.rejectKind != rejectKindQuotaExhausted {
+					t.Fatalf("scorer must hard-reject kimi-coding, got %+v", c)
+				}
+				return c
+			}
+		}
+		t.Fatal("kimi-coding candidate missing")
+		return Candidate{}
+	}
+
+	t.Run("remote plan quota exhausted", func(t *testing.T) {
+		r, snap, now := navPool(t, 8, 8)
+		r.Quotas = quotaFixture{"kimi-coding": {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: pct(100)}}}}
+		if lane := navLane(t, r, snap.Plans["kimi-coding"], now); lane.Congestion != api.NavCongestionBlocked {
+			t.Fatalf("lane = %+v, want blocked", lane)
+		}
+		rejectedQuota(t, navSelect(t, r, snap, "coding-main", ""))
+	})
+
+	t.Run("remote key quota exhausted by trend status", func(t *testing.T) {
+		r, snap, now := navPool(t, 8, 8)
+		r.Quotas = quotaFixture{"kimi-coding/k1": {Windows: []quota.QuotaWindow{{Name: "Monthly", Trend: &api.WindowTrend{Status: "exhausted"}}}}}
+		if lane := navLane(t, r, snap.Plans["kimi-coding"], now); lane.Congestion != api.NavCongestionBlocked {
+			t.Fatalf("lane = %+v, want blocked", lane)
+		}
+		rejectedQuota(t, navSelect(t, r, snap, "coding-main", ""))
+	})
+
+	t.Run("local hard window exhausted", func(t *testing.T) {
+		r, snap, now := navPool(t, 8, 8)
+		plan := snap.Plans["kimi-coding"]
+		plan.Limits.Windows = []config.WindowSpec{{
+			Name: "hourly", Duration: "1h", Mode: "hard", ResetSchedule: "hourly", MaxRequests: 1,
+		}}
+		if err := r.Ledger.Record(ledger.UsageEntry{Timestamp: now, PlanID: plan.ID, Model: "kimi-k2.5", Status: 200}); err != nil {
+			t.Fatal(err)
+		}
+		if lane := navLane(t, r, plan, now); lane.Congestion != api.NavCongestionBlocked {
+			t.Fatalf("lane = %+v, want blocked", lane)
+		}
+		rejectedQuota(t, navSelect(t, r, snap, "coding-main", ""))
+	})
+
+	t.Run("local soft window exhausted stays routable and not blocked", func(t *testing.T) {
+		r, snap, now := navPool(t, 8, 8)
+		plan := snap.Plans["kimi-coding"]
+		plan.Limits.Windows = []config.WindowSpec{{
+			Name: "hourly", Duration: "1h", Mode: "soft", ResetSchedule: "hourly", MaxRequests: 1,
+		}}
+		if err := r.Ledger.Record(ledger.UsageEntry{Timestamp: now, PlanID: plan.ID, Model: "kimi-k2.5", Status: 200}); err != nil {
+			t.Fatal(err)
+		}
+		if lane := navLane(t, r, plan, now); lane.Congestion != api.NavCongestionClear {
+			t.Fatalf("soft-exhausted lane = %+v, want clear", lane)
+		}
+		sel := navSelect(t, r, snap, "coding-main", "")
+		c := navCandidate(sel, "kimi-coding", "kimi-k2.5")
+		if !c.Eligible || !c.SoftExhausted {
+			t.Fatalf("scorer should keep soft-exhausted lane eligible in Band 2: %+v", c)
+		}
+	})
+
+	t.Run("partial local hard window stays clear", func(t *testing.T) {
+		r, snap, now := navPool(t, 8, 8)
+		plan := snap.Plans["kimi-coding"]
+		plan.Limits.Windows = []config.WindowSpec{{
+			Name: "hourly", Duration: "1h", Mode: "hard", ResetSchedule: "hourly", MaxRequests: 2,
+		}}
+		if err := r.Ledger.Record(ledger.UsageEntry{Timestamp: now, PlanID: plan.ID, Model: "kimi-k2.5", Status: 200}); err != nil {
+			t.Fatal(err)
+		}
+		if lane := navLane(t, r, plan, now); lane.Congestion != api.NavCongestionClear {
+			t.Fatalf("partially used lane = %+v, want clear", lane)
+		}
+		sel := navSelect(t, r, snap, "coding-main", "")
+		if c := navCandidate(sel, "kimi-coding", "kimi-k2.5"); !c.Eligible || c.SoftExhausted {
+			t.Fatalf("partial window must stay normally eligible: %+v", c)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		quotas quotaFixture
+	}{
+		{"nil quota snapshot", quotaFixture{}},
+		{"stale exhausted snapshot", quotaFixture{"kimi-coding": {Stale: true, UsagePct: pct(100)}}},
+		{"partial remote window", quotaFixture{"kimi-coding": {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: pct(99)}}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, snap, now := navPool(t, 8, 8)
+			r.Quotas = tc.quotas
+			if lane := navLane(t, r, snap.Plans["kimi-coding"], now); lane.Congestion != api.NavCongestionClear {
+				t.Fatalf("lane = %+v, want clear", lane)
+			}
+			sel := navSelect(t, r, snap, "coding-main", "")
+			if c := navCandidate(sel, "kimi-coding", "kimi-k2.5"); !c.Eligible {
+				t.Fatalf("partial/stale/nil quota must remain routable: %+v", c)
+			}
+		})
+	}
+}
+
 func boolPtr(v bool) *bool { return &v }
 
 // Congestion classification covers all four levels.

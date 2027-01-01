@@ -433,12 +433,9 @@ func (r *Router) navQuotaEvalWithOpts(plan *config.Plan, ref string, reserve flo
 	var activeQuota *quota.RemoteQuota
 	remoteStale := false
 	if r != nil && r.Quotas != nil {
-		q, _ := r.Quotas.Get(plan.ID + "/" + ref)
-		if q == nil || len(q.Windows) == 0 {
-			if pq, _ := r.Quotas.Get(plan.ID); pq != nil {
-				q = pq
-			}
-		}
+		keyQuota, _ := r.Quotas.Get(plan.ID + "/" + ref)
+		planQuota, _ := r.Quotas.Get(plan.ID)
+		q := effectiveRemoteQuota(keyQuota, planQuota)
 		if q != nil {
 			if q.Stale {
 				remoteStale = true
@@ -699,6 +696,7 @@ func (r *Router) NavLaneStatuses(plan *config.Plan, hasSecret bool, now time.Tim
 		return nil
 	}
 	qRes := r.navQuotaEval(plan, plan.CredentialRef(), 0, false, now)
+	quotaState := r.quotaExhaustionFor(plan, plan.CredentialRef(), now)
 	toll := qRes.tollSec
 	inFlight := 0
 	if r.Health != nil {
@@ -719,7 +717,7 @@ func (r *Router) NavLaneStatuses(plan *config.Plan, hasSecret bool, now time.Tim
 			continue
 		}
 		var h ModelHealthSnapshot
-		blocked := !hasSecret || !plan.IsEnabled()
+		blocked := !hasSecret || !plan.IsEnabled() || quotaState.HardExhausted()
 		if r.Health != nil {
 			h = r.Health.ModelSnapshot(plan.ID, m, now)
 			blocked = blocked ||

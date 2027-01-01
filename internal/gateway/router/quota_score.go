@@ -16,35 +16,22 @@ func (r *Router) computeQuotaScore(plan *config.Plan, now time.Time) (urgency fl
 }
 
 func (r *Router) computeQuotaScoreWithReset(plan *config.Plan, now time.Time) (urgency float64, blockedHard bool, blockedSoft bool, hardResetAt time.Time, softResetAt time.Time) {
-	windows := r.ComputeWindowUsage(plan, now)
+	return summarizeQuotaWindows(r.computeWindowUsage(plan, now), now)
+}
+
+// summarizeQuotaWindows computes urgency and local window exhaustion from one
+// window snapshot. Hard exhaustion rejects routing and marks navigation
+// blocked; soft exhaustion is only a Band 2 ranking signal on balanced routes.
+func summarizeQuotaWindows(windows []windowUsage, now time.Time) (urgency float64, blockedHard bool, blockedSoft bool, hardResetAt time.Time, softResetAt time.Time) {
+	blockedHard, blockedSoft, hardResetAt, softResetAt = localWindowExhaustion(windows, now)
 	if len(windows) == 0 {
-		return 0.0, false, false, time.Time{}, time.Time{}
+		return 0.0, blockedHard, blockedSoft, hardResetAt, softResetAt
 	}
 
 	minSurplus := 0.0
 	hasDeficit := false
 	maxWeightedSurplus := -1e9
-
 	for _, w := range windows {
-		if w.RemainingRatio <= 0 {
-			var resetAt time.Time
-			if w.ResetAt != "" {
-				if t, err := time.Parse(time.RFC3339, w.ResetAt); err == nil && t.After(now) {
-					resetAt = t
-				}
-			}
-			if w.Mode == "hard" {
-				blockedHard = true
-				if resetAt.After(hardResetAt) {
-					hardResetAt = resetAt
-				}
-			} else {
-				blockedSoft = true
-				if resetAt.After(softResetAt) {
-					softResetAt = resetAt
-				}
-			}
-		}
 		if w.Surplus < -0.15 {
 			if !hasDeficit || w.Surplus < minSurplus {
 				minSurplus = w.Surplus
@@ -63,6 +50,89 @@ func (r *Router) computeQuotaScoreWithReset(plan *config.Plan, now time.Time) (u
 		return maxWeightedSurplus, blockedHard, blockedSoft, hardResetAt, softResetAt
 	}
 	return 0.0, blockedHard, blockedSoft, hardResetAt, softResetAt
+}
+
+// localWindowExhaustion classifies local ledger/header windows with no
+// remaining capacity into hard and soft exhaustion, keeping the latest reset
+// time for each class.
+func localWindowExhaustion(windows []windowUsage, now time.Time) (blockedHard, blockedSoft bool, hardResetAt, softResetAt time.Time) {
+	for _, w := range windows {
+		if w.RemainingRatio > 0 {
+			continue
+		}
+		var resetAt time.Time
+		if w.ResetAt != "" {
+			if t, err := time.Parse(time.RFC3339, w.ResetAt); err == nil && t.After(now) {
+				resetAt = t
+			}
+		}
+		if w.Mode == "hard" {
+			blockedHard = true
+			if resetAt.After(hardResetAt) {
+				hardResetAt = resetAt
+			}
+		} else {
+			blockedSoft = true
+			if resetAt.After(softResetAt) {
+				softResetAt = resetAt
+			}
+		}
+	}
+	return blockedHard, blockedSoft, hardResetAt, softResetAt
+}
+
+// effectiveRemoteQuota selects the provider snapshot that governs a plan
+// credential: a key-scoped snapshot wins over the plan-scoped fallback.
+func effectiveRemoteQuota(keyQuota, planQuota *quota.RemoteQuota) *quota.RemoteQuota {
+	if keyQuota != nil {
+		return keyQuota
+	}
+	return planQuota
+}
+
+// quotaExhaustion is the single source of truth for quota-driven blocking of
+// one plan credential. Routing (scorer.go) and navigation snapshots
+// (NavLaneStatuses) both consume this state so they cannot disagree about
+// whether a lane is exhausted. KeyQuota and PlanQuota are carried along for
+// scorer ranking adjustments without re-querying the quota store.
+type quotaExhaustion struct {
+	Urgency            float64
+	RemoteExhausted    bool
+	RemoteResetAt      time.Time
+	LocalHardExhausted bool
+	LocalHardResetAt   time.Time
+	LocalSoftExhausted bool
+	LocalSoftResetAt   time.Time
+	KeyQuota           *quota.RemoteQuota
+	PlanQuota          *quota.RemoteQuota
+}
+
+// HardExhausted reports whether routing hard-rejects the lane for quota
+// exhaustion. NavLaneStatuses reports congestion=blocked for the same state.
+func (q quotaExhaustion) HardExhausted() bool {
+	return q.RemoteExhausted || q.LocalHardExhausted
+}
+
+// quotaExhaustionFor evaluates provider and local quota exhaustion once using
+// the shared classifier.
+func (r *Router) quotaExhaustionFor(plan *config.Plan, ref string, now time.Time) quotaExhaustion {
+	var out quotaExhaustion
+	if plan == nil {
+		return out
+	}
+	if r != nil && r.Quotas != nil {
+		out.KeyQuota, _ = r.Quotas.Get(plan.ID + "/" + ref)
+		out.PlanQuota, _ = r.Quotas.Get(plan.ID)
+	}
+	if q := effectiveRemoteQuota(out.KeyQuota, out.PlanQuota); remoteQuotaExhausted(q) {
+		out.RemoteExhausted = true
+		out.RemoteResetAt = remoteQuotaResetAt(q, now)
+	}
+	if r != nil {
+		out.Urgency, out.LocalHardExhausted, out.LocalSoftExhausted, out.LocalHardResetAt, out.LocalSoftResetAt =
+			summarizeQuotaWindows(r.computeWindowUsage(plan, now), now)
+	}
+	return out
 }
 
 // remoteQuotaExhausted only uses current provider observations, never a
