@@ -14,6 +14,16 @@ description: >-
 
 At any point in time, **only a small handful of models meet the bar for agentic software engineering or calibrated System-1 decisions**. Gateway curation is subtraction first: curate **declarative pool membership** (subscriptions, model admissions, `billing`, `limits.windows`/`reservePct`, `fallback: true`, and `route.priority`) and let Crabbro's `balanced` router enforce policy ordering automatically through its strict 5-band partition and log shadow pricing. Never dilute pool quality with weaker models just because a plan has unused quota.
 
+## Hard Guardrail - Never Evict on Transient Unavailability (Non-Negotiable)
+
+This guardrail overrides any quota, telemetry, or cost signal below.
+
+- **NEVER evict, remove, or disable a model, plan, or route target because of transient unavailability** - including HTTP `429`, 5h/weekly/monthly quota window exhaustion, cooldown, temporary upstream outage, or temporary local container/runtime disconnect.
+- **NEVER strip healthy targets from a gateway route to work around downstream routing or family-overlap bugs.** Fix the router, route contract, or protocol normalization instead; deleting valid targets hides the bug and shrinks capacity.
+- **Transient runtime unavailability vs. permanent structural eviction**:
+  - *Transient runtime unavailability* is handled automatically by Crabbro navigation and model/plan cooldown until the quota window resets or the upstream/runtime reconnects. Declare the capacity (`billing`, `limits.windows`, `reservePct`, `fallback: true`) so the router cools the lane down; never edit pool membership in reaction to a live `429`, an exhausted window, or a disconnected runtime.
+  - *Permanent structural eviction* is the only valid reason to remove a target: generational obsolescence (Pareto-dominated by a newer sibling, Gate 2), capability failure (Gate 1), permanent protocol deprecation (endpoint or vendor removal), or explicit user removal. Confirm the cause is structural - not a live outage - before editing any plan or route.
+
 ## Step 0 · Inspect Live Quotas, Telemetry, and Release Facts
 
 1. **Run the gateway quota and telemetry auditor** and inspect live plan billing/lane state:
