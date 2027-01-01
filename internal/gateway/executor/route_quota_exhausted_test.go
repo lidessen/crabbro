@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -396,6 +397,28 @@ func TestRouteQuotaExhaustedMarkerSuppressed(t *testing.T) {
 		assertNoMarker(t, rec)
 	})
 
+	t.Run("ambiguous cross-harness route match", func(t *testing.T) {
+		exec, snap, now := aliasQuotaFixture(t, 2)
+		shadow := &config.Route{
+			ID: "smart-chat-shadow", Priority: 20, Family: config.FamilyGenerative,
+			Match:   config.RouteMatch{Protocols: []string{config.ProtocolOpenAIChat}, Models: []string{"smart"}},
+			Policy:  config.RoutePolicy{Preset: config.PresetStrictFailover},
+			Targets: []config.Target{{Plan: "plan-0", Model: "claude-0"}},
+		}
+		snap.Routes = append(snap.Routes, shadow)
+		snap.AllRoutes = append(snap.AllRoutes, shadow)
+		exhaustRouteQuota(t, exec, snap, now.Add(45*time.Second))
+		rec := serveAliasAnthropic(t, exec, snap, "smart", "", nil, "")
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("status = %d, want 429: %s", rec.Code, rec.Body.String())
+		}
+		_, errObj := rateLimitMessage(t, rec)
+		if errObj["message"] != routeQuotaMessage {
+			t.Fatalf("message = %q, want %q", errObj["message"], routeQuotaMessage)
+		}
+		assertNoMarker(t, rec)
+	})
+
 	t.Run("count_tokens request", func(t *testing.T) {
 		exec, snap, now := aliasQuotaFixture(t, 2)
 		exhaustRouteQuota(t, exec, snap, now.Add(45*time.Second))
@@ -543,4 +566,49 @@ func TestRouteQuotaExhaustedMarkerSuppressedOnPreDispatchCooldown(t *testing.T) 
 		t.Fatalf("message = %q, want %q", errObj["message"], routeQuotaMessage)
 	}
 	assertNoMarker(t, rec)
+}
+
+type countingQuotaEligibilityModule struct {
+	provider.SpecModule
+	calls atomic.Int32
+}
+
+func (m *countingQuotaEligibilityModule) EligibleModels(ctx context.Context, target provider.TargetContext) (map[string]bool, bool, error) {
+	m.calls.Add(1)
+	return map[string]bool{target.Model: true}, true, nil
+}
+
+// The route-wide quota confirmation pass is verification-only: it must not
+// probe provider model eligibility (each probe can wait for the 2s timeout).
+func TestRouteQuotaExhaustedVerificationSkipsProviderEligibility(t *testing.T) {
+	exec, snap, now := aliasQuotaFixture(t, 2)
+	reg := provider.NewEmptyRegistry()
+	mod := &countingQuotaEligibilityModule{
+		SpecModule: provider.SpecModule{ProviderSpec: provider.ProviderSpec{
+			ID:                "quota-verify-p",
+			DisplayName:       "Quota Verify Provider",
+			PluginAuthMethods: []provider.AuthMethodSpec{{Kind: provider.APIKey}},
+		}},
+	}
+	if err := reg.RegisterPluginModule("quota-verify", mod); err != nil {
+		t.Fatal(err)
+	}
+	for _, plan := range snap.Plans {
+		plan.Provider = "quota-verify-p"
+	}
+	exec.Router.Providers = reg
+	exhaustRouteQuota(t, exec, snap, now.Add(45*time.Second))
+
+	rec := serveAliasAnthropic(t, exec, snap, "smart", "", nil, "")
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429: %s", rec.Code, rec.Body.String())
+	}
+	_, errObj := rateLimitMessage(t, rec)
+	want := routeQuotaMessage + " [crabbro_route_quota_exhausted=smart]"
+	if errObj["message"] != want {
+		t.Fatalf("message = %q, want %q", errObj["message"], want)
+	}
+	if calls := mod.calls.Load(); calls != 0 {
+		t.Fatalf("verification pass probed EligibleModels %d times, want 0", calls)
+	}
 }

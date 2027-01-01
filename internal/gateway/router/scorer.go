@@ -424,8 +424,10 @@ func isSafeRouteQuotaAlias(alias string) bool {
 }
 
 // explicitAliasRouteMatchCount counts enabled routes that explicitly claim the
-// requested model through a non-wildcard match pattern. A count above one means
-// the alias name is ambiguous across multiple routes.
+// requested model through a non-wildcard match pattern. The count is not
+// narrowed by the current request's protocol, operation, or profile: an alias
+// shared with another harness is still ambiguous. A count above one means the
+// alias name is ambiguous across multiple routes.
 func explicitAliasRouteMatchCount(snap *config.Snapshot, sig Signals) int {
 	if snap == nil {
 		return 0
@@ -433,11 +435,6 @@ func explicitAliasRouteMatchCount(snap *config.Snapshot, sig Signals) int {
 	count := 0
 	for _, rt := range snap.Routes {
 		if rt == nil || !rt.IsEnabled() {
-			continue
-		}
-		if !matchListOrEmpty(rt.Match.Profiles, sig.Profile) ||
-			!matchListOrEmpty(rt.Match.Protocols, sig.Protocol) ||
-			!matchListOrEmpty(rt.Match.Operations, sig.Operation) {
 			continue
 		}
 		for _, pat := range rt.Match.Models {
@@ -490,9 +487,10 @@ func (r *Router) confirmedRouteQuotaExhaustedAlias(
 	if enabled == 0 {
 		return ""
 	}
-	// Re-evaluate with quota rejections ignored so capability, protocol,
-	// tier, context, access, credential, and provider-eligibility exclusions
-	// cannot hide behind an earlier quota check.
+	// Static re-evaluation with quota ignored skips provider eligibility
+	// network probes and ranking scoring, while keeping local capability,
+	// protocol, tier, context, access, and credential checks so they cannot
+	// hide behind an earlier quota rejection.
 	staticEval := r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, false, true, eligMemo)
 	if len(staticEval) != len(rt.Targets) {
 		return ""
@@ -1218,7 +1216,11 @@ func accessDeniedSelectionError(routeID string, evaluated []Candidate) *AccessDe
 	return &AccessDeniedError{Kind: "route", Target: routeID}
 }
 
-func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, allowSoftExhausted, ignoreQuota bool, eligMemo map[eligibilityKey]eligibilityResult) []Candidate {
+// evalTargets evaluates route targets. verifyOnly is the route-wide quota
+// confirmation pass: it ignores quota rejections and skips provider eligibility
+// probes and ranking/navigation scoring, retaining only local capability,
+// protocol, tier, context, access, and credential validation.
+func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, allowSoftExhausted, verifyOnly bool, eligMemo map[eligibilityKey]eligibilityResult) []Candidate {
 	weights := effectiveWeights(rt.Policy)
 	out := make([]Candidate, 0, len(rt.Targets))
 	isDirectRoute := strings.HasPrefix(rt.ID, "direct:")
@@ -1303,7 +1305,7 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 
 		ref := plan.CredentialRef()
 		cand.CredentialRef = ref
-		if !ignoreQuota && r.Health.IsQuotaBlocked(plan.ID, ref) {
+		if !verifyOnly && r.Health.IsQuotaBlocked(plan.ID, ref) {
 			cand.RejectReason = "quota exhausted"
 			cand.rejectKind = rejectKindQuotaExhausted
 			out = append(out, cand)
@@ -1336,9 +1338,12 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 				continue
 			}
 		}
-		quotaState := r.quotaExhaustionFor(plan, ref, now)
+		var quotaState quotaExhaustion
+		if !verifyOnly {
+			quotaState = r.quotaExhaustionFor(plan, ref, now)
+		}
 		keyQuota, planQuota := quotaState.KeyQuota, quotaState.PlanQuota
-		if !ignoreQuota && quotaState.RemoteExhausted {
+		if !verifyOnly && quotaState.RemoteExhausted {
 			cand.RejectReason = "quota exhausted"
 			cand.rejectKind = rejectKindQuotaExhausted
 			cand.retryAt = quotaState.RemoteResetAt
@@ -1412,14 +1417,14 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 		if keyQuota != nil && !keyQuota.Stale && keyQuota.UsagePct != nil {
 			quotaScore = clamp01(1-*keyQuota.UsagePct/100) - 0.5
 		}
-		if !ignoreQuota && quotaState.LocalHardExhausted {
+		if !verifyOnly && quotaState.LocalHardExhausted {
 			cand.RejectReason = "hard quota window exhausted"
 			cand.rejectKind = rejectKindQuotaExhausted
 			cand.retryAt = quotaState.LocalHardResetAt
 			out = append(out, cand)
 			continue
 		}
-		if !ignoreQuota && quotaState.LocalSoftExhausted {
+		if !verifyOnly && quotaState.LocalSoftExhausted {
 			if !allowSoftExhausted {
 				cand.RejectReason = "soft quota window exhausted"
 				cand.rejectKind = rejectKindQuotaExhausted
@@ -1434,6 +1439,11 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 			cand.rejectKind = rejectKindContextWindow
 			cand.estimatedInputTokens = inputTokens
 			cand.contextWindowLimit = ms.ContextWindow
+			out = append(out, cand)
+			continue
+		}
+		if verifyOnly {
+			cand.Eligible = true
 			out = append(out, cand)
 			continue
 		}
@@ -1553,12 +1563,14 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 		cand.Eligible = true
 		out = append(out, cand)
 	}
-	if rt.Policy.EffectivePreset() != config.PresetStrictFailover && sig.Operation != "count_tokens" {
+	if !verifyOnly && rt.Policy.EffectivePreset() != config.PresetStrictFailover && sig.Operation != "count_tokens" {
 		applySpeedScores(out, sig.Urgency)
 	}
-	// Navigation cost breakdowns ride along on every eligible candidate for
-	// explainability; balanced routes additionally rank by TotalCostSec.
-	r.computeNavCosts(snap, out, rt, sig, demandTier, warm, hasWarm, now)
+	if !verifyOnly {
+		// Navigation cost breakdowns ride along on every eligible candidate for
+		// explainability; balanced routes additionally rank by TotalCostSec.
+		r.computeNavCosts(snap, out, rt, sig, demandTier, warm, hasWarm, now)
+	}
 	return out
 }
 
