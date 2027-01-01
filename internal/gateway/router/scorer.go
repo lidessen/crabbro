@@ -254,6 +254,23 @@ type RateLimitError struct {
 	Kind       string // "quota_exhausted" | "rate_limit"
 	RetryAfter time.Duration
 	Reason     string
+	// RouteQuotaExhaustedAlias is set only when the router has unambiguously
+	// confirmed that every enabled target on an explicit alias route is
+	// blocked solely by quota exhaustion and the route ID matches the
+	// normalized requested model. Executors use it to append a machine marker
+	// to the 429 message.
+	RouteQuotaExhaustedAlias string
+}
+
+const routeQuotaExhaustedMarkerPrefix = "crabbro_route_quota_exhausted="
+
+// QuotaExhaustedMarker returns the fixed machine marker for a confirmed
+// route-wide quota exhaustion, or "" when not confirmed.
+func (e *RateLimitError) QuotaExhaustedMarker() string {
+	if e == nil || e.Kind != "quota_exhausted" || !isSafeRouteQuotaAlias(e.RouteQuotaExhaustedAlias) {
+		return ""
+	}
+	return "[" + routeQuotaExhaustedMarkerPrefix + e.RouteQuotaExhaustedAlias + "]"
 }
 
 func (e *RateLimitError) Error() string {
@@ -376,6 +393,116 @@ func rateLimitSelectionError(routeID string, evaluated []Candidate, now time.Tim
 		RetryAfter: retryAfter,
 		Reason:     reason,
 	}
+}
+
+// isSafeRouteQuotaAlias validates the fixed marker alias charset. The alias
+// is a route ID: ASCII alphanumerics plus safe punctuation, starting with an
+// alphanumeric, with no whitespace, brackets, or control characters.
+func isSafeRouteQuotaAlias(alias string) bool {
+	if alias == "" || len(alias) > 128 {
+		return false
+	}
+	for i := 0; i < len(alias); i++ {
+		c := alias[i]
+		alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !alnum {
+				return false
+			}
+			continue
+		}
+		if alnum {
+			continue
+		}
+		switch c {
+		case '.', '_', ':', '/', '-':
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// explicitAliasRouteMatchCount counts enabled routes that explicitly claim the
+// requested model through a non-wildcard match pattern. A count above one means
+// the alias name is ambiguous across multiple routes.
+func explicitAliasRouteMatchCount(snap *config.Snapshot, sig Signals) int {
+	if snap == nil {
+		return 0
+	}
+	count := 0
+	for _, rt := range snap.Routes {
+		if rt == nil || !rt.IsEnabled() {
+			continue
+		}
+		if !matchListOrEmpty(rt.Match.Profiles, sig.Profile) ||
+			!matchListOrEmpty(rt.Match.Protocols, sig.Protocol) ||
+			!matchListOrEmpty(rt.Match.Operations, sig.Operation) {
+			continue
+		}
+		for _, pat := range rt.Match.Models {
+			if pat != "*" && matchModelAny([]string{pat}, sig.RequestedModel) {
+				count++
+				break
+			}
+		}
+	}
+	return count
+}
+
+// confirmedRouteQuotaExhaustedAlias returns rt.ID only when this selection
+// error unambiguously reports that every enabled target on an explicit alias
+// route is blocked solely by quota exhaustion. It rejects direct and override
+// resolutions, family/capability/protocol/local narrowing, ambiguous same-name
+// routes, unsafe or mismatched aliases, count_tokens, disabled/other-reason
+// targets, and any target that would still be ineligible with quota ignored.
+func (r *Router) confirmedRouteQuotaExhaustedAlias(
+	ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals,
+	resolution string, evaluated []Candidate, demandTier string,
+	warm SessionCacheEntry, hasWarm bool, now time.Time,
+	eligMemo map[eligibilityKey]eligibilityResult,
+) string {
+	if r == nil || snap == nil || rt == nil || resolution != ResolutionExplicit {
+		return ""
+	}
+	if sig.FamilyConstrained() || sig.Operation == "count_tokens" {
+		return ""
+	}
+	if !isSafeRouteQuotaAlias(rt.ID) || NormalizeModelName(sig.RequestedModel) != rt.ID {
+		return ""
+	}
+	if explicitAliasRouteMatchCount(snap, sig) != 1 {
+		return ""
+	}
+	if len(evaluated) != len(rt.Targets) {
+		return ""
+	}
+	enabled := 0
+	for i := range rt.Targets {
+		if !rt.Targets[i].IsEnabled() {
+			continue
+		}
+		enabled++
+		if evaluated[i].rejectKind != rejectKindQuotaExhausted {
+			return ""
+		}
+	}
+	if enabled == 0 {
+		return ""
+	}
+	// Re-evaluate with quota rejections ignored so capability, protocol,
+	// tier, context, access, credential, and provider-eligibility exclusions
+	// cannot hide behind an earlier quota check.
+	staticEval := r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, false, true, eligMemo)
+	if len(staticEval) != len(rt.Targets) {
+		return ""
+	}
+	for i := range rt.Targets {
+		if rt.Targets[i].IsEnabled() && !staticEval[i].Eligible {
+			return ""
+		}
+	}
+	return rt.ID
 }
 
 // familyConstraintSelectionError reports a pure family-constraint rejection
@@ -721,7 +848,7 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 	isBalanced := rt.Policy.EffectivePreset() == config.PresetBalanced
 	navRank := sig.Operation != "count_tokens" && isBalanced
 	eligMemo := make(map[eligibilityKey]eligibilityResult)
-	evaluated := r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, navRank, eligMemo)
+	evaluated := r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, navRank, false, eligMemo)
 	eligible := make([]Candidate, 0, len(evaluated))
 	for _, c := range evaluated {
 		if c.Eligible {
@@ -754,6 +881,11 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 		} else if contextErr := contextWindowSelectionError(rt.ID, evaluated); contextErr != nil {
 			selectionErr = contextErr
 		} else if rateErr := rateLimitSelectionError(rt.ID, evaluated, now); rateErr != nil {
+			if rateErr.Kind == "quota_exhausted" {
+				rateErr.RouteQuotaExhaustedAlias = r.confirmedRouteQuotaExhaustedAlias(
+					ctx, snap, rt, sig, resolution, evaluated, demandTier, warm, hasWarm, now, eligMemo,
+				)
+			}
 			selectionErr = rateErr
 		} else if upstreamErr := upstreamUnavailableSelectionError(rt.ID, evaluated, now); upstreamErr != nil {
 			selectionErr = upstreamErr
@@ -1034,11 +1166,11 @@ type eligibilityResult struct {
 const modelEligibilityTimeout = 2 * time.Second
 
 func (r *Router) evaluateCandidates(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, eligMemo map[eligibilityKey]eligibilityResult) []Candidate {
-	return r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, false, eligMemo)
+	return r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, false, false, eligMemo)
 }
 
 func (r *Router) evaluateCandidatesWithSoftFallback(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, eligMemo map[eligibilityKey]eligibilityResult) []Candidate {
-	return r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, true, eligMemo)
+	return r.evalTargets(ctx, snap, rt, sig, demandTier, warm, hasWarm, now, true, false, eligMemo)
 }
 
 // contextWindowSelectionError reports a pure contextWindow rejection when at
@@ -1086,7 +1218,7 @@ func accessDeniedSelectionError(routeID string, evaluated []Candidate) *AccessDe
 	return &AccessDeniedError{Kind: "route", Target: routeID}
 }
 
-func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, allowSoftExhausted bool, eligMemo map[eligibilityKey]eligibilityResult) []Candidate {
+func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *config.Route, sig Signals, demandTier string, warm SessionCacheEntry, hasWarm bool, now time.Time, allowSoftExhausted, ignoreQuota bool, eligMemo map[eligibilityKey]eligibilityResult) []Candidate {
 	weights := effectiveWeights(rt.Policy)
 	out := make([]Candidate, 0, len(rt.Targets))
 	isDirectRoute := strings.HasPrefix(rt.ID, "direct:")
@@ -1171,7 +1303,7 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 
 		ref := plan.CredentialRef()
 		cand.CredentialRef = ref
-		if r.Health.IsQuotaBlocked(plan.ID, ref) {
+		if !ignoreQuota && r.Health.IsQuotaBlocked(plan.ID, ref) {
 			cand.RejectReason = "quota exhausted"
 			cand.rejectKind = rejectKindQuotaExhausted
 			out = append(out, cand)
@@ -1206,7 +1338,7 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 		}
 		quotaState := r.quotaExhaustionFor(plan, ref, now)
 		keyQuota, planQuota := quotaState.KeyQuota, quotaState.PlanQuota
-		if quotaState.RemoteExhausted {
+		if !ignoreQuota && quotaState.RemoteExhausted {
 			cand.RejectReason = "quota exhausted"
 			cand.rejectKind = rejectKindQuotaExhausted
 			cand.retryAt = quotaState.RemoteResetAt
@@ -1280,14 +1412,14 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 		if keyQuota != nil && !keyQuota.Stale && keyQuota.UsagePct != nil {
 			quotaScore = clamp01(1-*keyQuota.UsagePct/100) - 0.5
 		}
-		if quotaState.LocalHardExhausted {
+		if !ignoreQuota && quotaState.LocalHardExhausted {
 			cand.RejectReason = "hard quota window exhausted"
 			cand.rejectKind = rejectKindQuotaExhausted
 			cand.retryAt = quotaState.LocalHardResetAt
 			out = append(out, cand)
 			continue
 		}
-		if quotaState.LocalSoftExhausted {
+		if !ignoreQuota && quotaState.LocalSoftExhausted {
 			if !allowSoftExhausted {
 				cand.RejectReason = "soft quota window exhausted"
 				cand.rejectKind = rejectKindQuotaExhausted

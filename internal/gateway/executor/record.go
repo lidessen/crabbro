@@ -407,6 +407,11 @@ func rateLimitErrorPayload(proto string, re *router.RateLimitError) []byte {
 	if re != nil && re.Reason != "" {
 		detail = re.Reason
 	}
+	if re != nil {
+		if marker := re.QuotaExhaustedMarker(); marker != "" {
+			detail += " " + marker
+		}
+	}
 	var body map[string]any
 	switch proto {
 	case config.ProtocolAnthropic:
