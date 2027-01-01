@@ -152,7 +152,7 @@ func (g *Handler) readAdvisorRound(req *http.Request, snap *config.Snapshot, ing
 		return nil, errors.New("advisor round did not return SSE")
 	}
 	if output.message == nil {
-		for _, name := range []string{"X-Crabbro-Route", "X-Crabbro-Plan", "X-Crabbro-Model"} {
+		for _, name := range []string{"X-Crabbro-Route", "X-Crabbro-Plan", "X-Crabbro-Model", "X-Crabbro-Family"} {
 			if val := response.Header.Get(name); val != "" {
 				output.writer.Header().Set(name, val)
 			}

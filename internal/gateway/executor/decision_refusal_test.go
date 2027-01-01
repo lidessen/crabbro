@@ -362,6 +362,76 @@ func TestExecuteDecisionRefusalDoesNotRetryOrCoolPlan(t *testing.T) {
 	}
 }
 
+func TestExecuteDecisionCooldownErrorSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		reason      string
+		preDispatch bool
+		wantStatus  int
+		wantKind    string
+	}{
+		{"select transient is 503", "transport error", false, http.StatusServiceUnavailable, ErrKindUpstreamUnavailable},
+		{"select rate limit is 429", "rate limited (429)", false, http.StatusTooManyRequests, ErrKindRateLimit},
+		{"pre-dispatch transient is 503", "transport error", true, http.StatusServiceUnavailable, ErrKindUpstreamUnavailable},
+		{"pre-dispatch rate limit is 429", "rate limited (429)", true, http.StatusTooManyRequests, ErrKindRateLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			exec, snap, ldg, sink := newDecisionRefusalFixture(t, siwcRoundTripper(func(r *http.Request) (*http.Response, error) {
+				hits.Add(1)
+				return nil, errors.New("unexpected upstream call")
+			}))
+			realNow := time.Now().UTC()
+			if tc.preDispatch {
+				// Router sees the cooldown as expired, then the executor enters
+				// dispatch with a real-time active cooldown and zero attempts.
+				exec.Router.Now = func() time.Time { return realNow.Add(2 * time.Minute) }
+			}
+			for _, planID := range []string{"openai", "backup"} {
+				exec.Router.Health.EnterPlanCooldown(planID, "plan", tc.reason, 45*time.Second, realNow)
+			}
+			started := time.Now().Add(-time.Second)
+			_, err := exec.ExecuteDecision(context.Background(), snap, "decision", &ir.DecisionRequest{
+				Model: "decision",
+				State: "hello",
+				Questions: map[string]ir.DecisionQuestion{
+					"x": {Type: ir.DecisionKindNoul, Instructions: "x?"},
+				},
+			})
+			if err == nil {
+				t.Fatal("expected cooldown error")
+			}
+			if tc.wantStatus == http.StatusServiceUnavailable {
+				var upstreamErr *router.UpstreamUnavailableError
+				if !errors.As(err, &upstreamErr) || !errors.Is(err, router.ErrUpstreamTargetsUnavailable) {
+					t.Fatalf("err = %v, want *router.UpstreamUnavailableError", err)
+				}
+			} else {
+				var rateErr *router.RateLimitError
+				if !errors.As(err, &rateErr) || !errors.Is(err, router.ErrRateLimited) {
+					t.Fatalf("err = %v, want *router.RateLimitError", err)
+				}
+			}
+			if hits.Load() != 0 {
+				t.Fatalf("upstream hits = %d, want 0", hits.Load())
+			}
+			entries, err := ldg.RecentAttempts(context.Background(), started, time.Now().Add(time.Second), 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 || entries[0].Status != tc.wantStatus || entries[0].ErrorKind != tc.wantKind {
+				t.Fatalf("ledger entries = %+v, want status=%d kind=%q (not 502 gateway_routing_error)", entries, tc.wantStatus, tc.wantKind)
+			}
+			if tc.preDispatch {
+				rows := sink.List(5)
+				if len(rows) != 1 || rows[0].Status != tc.wantStatus {
+					t.Fatalf("capture rows = %+v, want status=%d", rows, tc.wantStatus)
+				}
+			}
+		})
+	}
+}
+
 func TestGenuineUpstreamUnavailableRemainsIntact(t *testing.T) {
 	// Guard 1: Transport "connection refused" must still classify as upstream_unavailable with plan cooldown.
 	fc := ClassifyHTTPFailure(0, []byte("dial tcp 127.0.0.1:443: connection refused"), nil, "openai", nil)

@@ -501,8 +501,12 @@ func setTraceHeaders(h http.Header, routeID string, cand router.Candidate, attem
 		h.Set("X-Crabbro-Plan", cand.Plan.ID)
 	}
 	h.Set("X-Crabbro-Model", cand.Target.Model)
-	if family := cand.CanonicalModelFamily(); family != "" {
+	if family := cand.CanonicalModelFamily(); config.ValidModelFamily(family) {
 		h.Set("X-Crabbro-Family", family)
+	} else {
+		// Drop any upstream-supplied header so a provider cannot spoof the
+		// served family when the selected target has no valid family.
+		h.Del("X-Crabbro-Family")
 	}
 	h.Set("X-Crabbro-Attempt", strconv.Itoa(attemptCount))
 	if translated {
@@ -522,7 +526,7 @@ func stripProxyHopHeaders(h http.Header) {
 func copyResponseHeaders(dst, src http.Header) {
 	for k, vs := range src {
 		lk := strings.ToLower(k)
-		if lk == "x-crabbro-decision-images" || lk == "connection" || lk == "keep-alive" || lk == "transfer-encoding" || lk == "upgrade" {
+		if lk == "x-crabbro-decision-images" || lk == "x-crabbro-family" || lk == "connection" || lk == "keep-alive" || lk == "transfer-encoding" || lk == "upgrade" {
 			continue
 		}
 		for _, v := range vs {

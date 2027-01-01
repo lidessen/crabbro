@@ -101,7 +101,7 @@ func TestFamilyConstraintValidation(t *testing.T) {
 	}
 
 	// Partial overlap is valid because Only is not fully negated.
-	sig.ExcludeFamilies = []string{"moonshot"}
+	sig.OnlyFamilies = []string{"moonshot", "glm"}
 	sig.ExcludeFamilies = []string{"glm"}
 	if err := sig.ValidateFamilyConstraints(); err != nil {
 		t.Fatalf("non-contradictory constraints rejected: %v", err)
@@ -160,6 +160,45 @@ func TestFamilyConstraintErrorSemantics503TransientCooldown(t *testing.T) {
 	}
 	if errors.Is(err, ErrRateLimited) {
 		t.Fatalf("transient upstream cooldown must not be 429: %v", err)
+	}
+}
+
+func TestServedFamilyStoreEvictsLeastRecentlyUsed(t *testing.T) {
+	if got := NewServedFamilyStore().cap; got != 4096 {
+		t.Fatalf("default ServedFamilyStore cap = %d, want 4096", got)
+	}
+	store := newServedFamilyStore(2)
+	store.Record("ses-a", "openai", "gpt-a")
+	store.Record("ses-b", "glm", "glm-a")
+	if _, ok := store.Get("ses-a"); !ok {
+		t.Fatal("ses-a missing before eviction")
+	}
+	// ses-a was just accessed, so ses-b is the least recently used entry.
+	store.Record("ses-c", "anthropic", "claude-a")
+	if summary, ok := store.Get("ses-b"); ok || len(summary.ServedFamilies) != 0 {
+		t.Fatalf("evicted ses-b still present: %+v ok=%v", summary, ok)
+	}
+	if summary, ok := store.Get("ses-a"); !ok || !slices.Equal(summary.ServedFamilies, []string{"openai"}) || summary.RequestCount != 1 {
+		t.Fatalf("ses-a after eviction = %+v ok=%v", summary, ok)
+	}
+	if summary, ok := store.Get("ses-c"); !ok || !slices.Equal(summary.ServedFamilies, []string{"anthropic"}) {
+		t.Fatalf("ses-c = %+v ok=%v", summary, ok)
+	}
+	// Updating an existing key refreshes it without evicting a sibling.
+	store.Record("ses-a", "glm", "glm-a")
+	if summary, ok := store.Get("ses-a"); !ok || !slices.Equal(summary.ServedFamilies, []string{"glm", "openai"}) || summary.RequestCount != 2 {
+		t.Fatalf("updated ses-a = %+v ok=%v", summary, ok)
+	}
+	if summary, ok := store.Get("ses-c"); !ok || !slices.Equal(summary.ServedFamilies, []string{"anthropic"}) {
+		t.Fatalf("ses-c evicted by existing-key update: %+v ok=%v", summary, ok)
+	}
+	// ses-c is now most recently used, so ses-a is evicted by the next new key.
+	store.Record("ses-b", "openai", "gpt-b")
+	if _, ok := store.Get("ses-a"); ok {
+		t.Fatal("ses-a not evicted as least recently used")
+	}
+	if summary, ok := store.Get("ses-b"); !ok || !slices.Equal(summary.ServedFamilies, []string{"openai"}) {
+		t.Fatalf("ses-b = %+v ok=%v", summary, ok)
 	}
 }
 

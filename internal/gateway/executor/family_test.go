@@ -91,6 +91,33 @@ func TestFamilyHeadersStrippedUpstreamAndServedFamilyEmitted(t *testing.T) {
 	}
 }
 
+func TestFamilyHeaderSpoofStrippedWhenFamilyEmpty(t *testing.T) {
+	up := newTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Crabbro-Family", "spoofed")
+		_, _ = w.Write([]byte(anthropicOK))
+	})
+	exec, snap := familyExecutorFixture(t, up)
+	snap.Plans["plan-0"].Models["claude-0"].ModelFamily = ""
+	rec := serveAnthropicRequest(t, exec, snap, "coding-main", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Crabbro-Family"); got != "" {
+		t.Fatalf("X-Crabbro-Family = %q, want empty (upstream spoof must be stripped)", got)
+	}
+
+	// A valid served family overwrites any upstream-supplied value.
+	snap.Plans["plan-0"].Models["claude-0"].ModelFamily = "anthropic"
+	rec = serveAnthropicRequest(t, exec, snap, "coding-main", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Crabbro-Family"); got != "anthropic" {
+		t.Fatalf("X-Crabbro-Family = %q, want anthropic", got)
+	}
+}
+
 func TestFamilyConstraintErrorEnvelopeSeparation(t *testing.T) {
 	up := newSubtestUpstream(t)
 	exec, snap := familyExecutorFixture(t, up)

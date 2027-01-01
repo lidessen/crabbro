@@ -632,7 +632,7 @@ credential: test-key
 endpoints:
   openai-chat: {baseUrl: %s}
 models:
-  deepseek: {endpoints: [openai-chat], capabilities: {tools: true}}
+  deepseek: {endpoints: [openai-chat], modelFamily: deepseek, capabilities: {tools: true}}
 `, upstream)},
 		{config.KindPlan, "review-plan", fmt.Sprintf(`version: 1
 id: review-plan
@@ -640,8 +640,8 @@ credential: review-key
 endpoints:
   anthropic: {baseUrl: %s}
 models:
-  sonnet: {endpoints: [anthropic], maxOutputTokens: 128000}
-  sonnet-alternate: {endpoints: [anthropic], maxOutputTokens: 32000}
+  sonnet: {endpoints: [anthropic], modelFamily: anthropic, maxOutputTokens: 128000}
+  sonnet-alternate: {endpoints: [anthropic], modelFamily: anthropic, maxOutputTokens: 32000}
 `, upstream)},
 		{config.KindRoute, "review", `version: 1
 id: review
@@ -682,6 +682,47 @@ targets:
 		}
 	}
 	return g
+}
+
+func TestAdvisorRoundForwardsServedFamilyHeader(t *testing.T) {
+	var mainCalls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			w.Header().Set("Content-Type", "text/event-stream")
+			if mainCalls.Add(1) == 1 {
+				chatAdvisorFrame(w, `{"delta":{"tool_calls":[{"index":0,"id":"call_advisor","type":"function","function":{"name":"advisor","arguments":"{\"context_summary\":\"context digest\",\"question\":\"latest question\"}"}}]}}`)
+				chatAdvisorFrame(w, `{"delta":{},"finish_reason":"tool_calls"}`)
+			} else {
+				chatAdvisorFrame(w, `{"delta":{"content":"After advice."}}`)
+				chatAdvisorFrame(w, `{"delta":{},"finish_reason":"stop"}`)
+			}
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		case "/v1/messages":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"adv","type":"message","role":"assistant","content":[{"type":"text","text":"check the edge case"}],"model":"sonnet","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+	g := setupAdvisorGateway(t, up.URL, false, "")
+	body := `{"model":"main","stream":true,"max_tokens":64,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"advisor_20260301","name":"advisor","model":"sonnet"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("X-Crabbro-Family"); got != "deepseek" {
+		t.Fatalf("X-Crabbro-Family = %q, want deepseek", got)
+	}
+	if got := w.Header().Get("X-Crabbro-Plan"); got != "test-plan" {
+		t.Fatalf("X-Crabbro-Plan = %q, want test-plan", got)
+	}
+	if mainCalls.Load() != 2 {
+		t.Fatalf("main calls = %d, want 2", mainCalls.Load())
+	}
 }
 
 func TestAdvisorSessionHintRouting(t *testing.T) {

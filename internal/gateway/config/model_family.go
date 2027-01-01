@@ -5,11 +5,13 @@ import (
 	"strings"
 )
 
+const maxModelFamilyLength = 64
+
 var canonicalModelFamilyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 // ValidModelFamily reports whether family is a canonical lowercase model family token.
 func ValidModelFamily(family string) bool {
-	return family != "" && canonicalModelFamilyPattern.MatchString(family)
+	return family != "" && len(family) <= maxModelFamilyLength && canonicalModelFamilyPattern.MatchString(family)
 }
 
 // CanonicalModelFamily normalizes a configured model family to its canonical lowercase form.

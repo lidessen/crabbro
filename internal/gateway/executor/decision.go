@@ -50,7 +50,20 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 			errKind := "gateway_routing_error"
 			var contextErr *router.ContextWindowError
 			var rateLimitErr *router.RateLimitError
-			if errors.As(err, &contextErr) {
+			var upstreamUnavailableErr *router.UpstreamUnavailableError
+			if errors.Is(err, router.ErrAccessDenied) {
+				status = http.StatusForbidden
+				errKind = "permission_denied"
+			} else if errors.Is(err, router.ErrInvalidFamilyConstraint) {
+				status = http.StatusBadRequest
+				errKind = "invalid_family_constraint"
+			} else if errors.Is(err, router.ErrFamilyConstraintUnsatisfiable) {
+				status = http.StatusUnprocessableEntity
+				errKind = router.ErrFamilyConstraintUnsatisfiable.Error()
+			} else if errors.As(err, &upstreamUnavailableErr) {
+				status = http.StatusServiceUnavailable
+				errKind = ErrKindUpstreamUnavailable
+			} else if errors.As(err, &contextErr) {
 				status = http.StatusBadRequest
 				errKind = ErrKindContextOverflow
 			} else if errors.As(err, &rateLimitErr) {
@@ -116,6 +129,7 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 	var lastErr error
 	upstreamAttempts := 0
 	var retry attemptRetry
+	var skippedCooling []preDispatchCooldown
 	for _, cand := range sel.Candidates {
 		if upstreamAttempts >= maxAttempts {
 			break
@@ -123,7 +137,8 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 		if retry.excludes(cand) {
 			continue
 		}
-		if e.candidateCooling(cand) {
+		if cooling, cooled := e.candidateCoolingInfo(cand); cooled {
+			skippedCooling = append(skippedCooling, cooling)
 			continue
 		}
 		auth := e.authenticator(cand)
@@ -291,6 +306,23 @@ func (e *Executor) ExecuteDecision(ctx context.Context, snap *config.Snapshot, r
 		return dresp, nil
 	}
 
+	if len(attempts) == 0 {
+		if rateErr, upstreamErr := preDispatchCooldownSelectionError(sel.Route.ID, skippedCooling, len(sel.Candidates)); rateErr != nil {
+			e.recordRouterRejection(sel.Route.ID, model, config.ProtocolTypeSafeJev, sig.SessionKey, http.StatusTooManyRequests, rateErr.Kind, started)
+			if rec != nil {
+				rec.Gateway.Attempts = attempts
+				e.finalizeRecord(rec, router.Candidate{}, attempts, shared.TokenUsage{}, http.StatusTooManyRequests, nil, nil, false, nil, started, "gateway")
+			}
+			return nil, rateErr
+		} else if upstreamErr != nil {
+			e.recordRouterRejection(sel.Route.ID, model, config.ProtocolTypeSafeJev, sig.SessionKey, http.StatusServiceUnavailable, ErrKindUpstreamUnavailable, started)
+			if rec != nil {
+				rec.Gateway.Attempts = attempts
+				e.finalizeRecord(rec, router.Candidate{}, attempts, shared.TokenUsage{}, http.StatusServiceUnavailable, nil, nil, false, nil, started, "gateway")
+			}
+			return nil, upstreamErr
+		}
+	}
 	if rec != nil {
 		rec.Gateway.Attempts = attempts
 		e.finalizeRecord(rec, router.Candidate{}, attempts, shared.TokenUsage{}, http.StatusBadGateway, nil, nil, false, nil, started, "decision_failed")

@@ -366,6 +366,12 @@ func TestProviderSpecCloneIsolationAndValidation(t *testing.T) {
 		{"protected header in transform", func(p *ProviderSpec) {
 			p.Endpoints[protocol.ProtocolAnthropic] = EndpointDefault{BaseURL: "https://custom.example", RequestTransform: transform.Spec{SetHeaders: map[string]string{"x-api-key": "leak"}}}
 		}},
+		{"invalid model family", func(p *ProviderSpec) {
+			p.Models["m1"] = ModelDefault{ModelFamily: "OpenAI"}
+		}},
+		{"overlong model family", func(p *ProviderSpec) {
+			p.Models["m1"] = ModelDefault{ModelFamily: strings.Repeat("a", 65)}
+		}},
 		{"invalid model protocol", func(p *ProviderSpec) {
 			p.Models["m1"] = ModelDefault{Endpoints: []string{"unknown"}}
 		}},
@@ -394,6 +400,23 @@ func TestProviderSpecCloneIsolationAndValidation(t *testing.T) {
 				t.Fatalf("%s: expected validation error", tc.name)
 			}
 		})
+	}
+}
+
+func TestProviderModelFamilyMaxLength(t *testing.T) {
+	spec := func(family string) ProviderSpec {
+		return ProviderSpec{
+			ID:                "family-prov",
+			DisplayName:       "Family",
+			PluginAuthMethods: []AuthMethodSpec{{Kind: APIKey}},
+			Models:            map[string]ModelDefault{"m1": {ModelFamily: family}},
+		}
+	}
+	if err := NewEmptyRegistry().RegisterPluginProvider("p", spec(strings.Repeat("a", 64))); err != nil {
+		t.Fatalf("64-char modelFamily rejected: %v", err)
+	}
+	if err := NewEmptyRegistry().RegisterPluginProvider("p", spec(strings.Repeat("a", 65))); err == nil {
+		t.Fatal("65-char modelFamily accepted")
 	}
 }
 

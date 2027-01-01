@@ -125,10 +125,12 @@ type ProviderSpec struct {
 // Clone returns an independent deep copy of the ProviderSpec.
 func (p ProviderSpec) Clone() ProviderSpec { return clone(p) }
 
+const maxModelFamilyLength = 64
+
 var identifierPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 func isCanonicalModelFamily(v string) bool {
-	return v != "" && v == strings.ToLower(strings.TrimSpace(v)) && identifierPattern.MatchString(v)
+	return v != "" && len(v) <= maxModelFamilyLength && v == strings.ToLower(strings.TrimSpace(v)) && identifierPattern.MatchString(v)
 }
 
 func validateHTTPBaseURL(raw string) error {

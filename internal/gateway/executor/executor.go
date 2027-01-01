@@ -549,11 +549,6 @@ type preDispatchCooldown struct {
 	until time.Time
 }
 
-func (e *Executor) candidateCooling(cand router.Candidate) bool {
-	_, cooling := e.candidateCoolingInfo(cand)
-	return cooling
-}
-
 func (e *Executor) candidateCoolingInfo(cand router.Candidate) (preDispatchCooldown, bool) {
 	h := e.health()
 	if h == nil || cand.Plan == nil {

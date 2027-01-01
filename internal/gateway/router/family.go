@@ -1,6 +1,7 @@
 package router
 
 import (
+	"container/list"
 	"errors"
 	"fmt"
 	"net/http"
@@ -182,7 +183,7 @@ func (s Signals) ValidateFamilyConstraints() error {
 	return validateFamilyConstraints(s.OnlyFamilies, s.ExcludeFamilies)
 }
 
-// FamilyAllowed applies route targets ∩ Only − Exclude to one model spec.
+// FamilyAllowed applies route targets intersect Only minus Exclude to one model spec.
 // Unknown target families fail closed whenever any constraint is present.
 func (s Signals) FamilyAllowed(m *config.ModelSpec) bool {
 	if !s.FamilyConstrained() {
@@ -220,22 +221,51 @@ type ServedFamilySummary struct {
 	RequestCount   int64
 }
 
+const defaultServedFamilyCap = 4096
+
 type servedSessionFamilies struct {
-	families map[string]struct{}
-	models   map[string]struct{}
-	requests int64
+	sessionKey string
+	families   map[string]struct{}
+	models     map[string]struct{}
+	requests   int64
 }
 
 // ServedFamilyStore aggregates successful generative served families and models
-// keyed by the explicit X-Crabbro-Session header value.
+// keyed by the explicit X-Crabbro-Session header value. It is a bounded LRU so
+// client-supplied session keys cannot grow router memory without limit.
 type ServedFamilyStore struct {
-	mu       sync.RWMutex
-	sessions map[string]*servedSessionFamilies
+	cap      int
+	mu       sync.Mutex
+	ll       *list.List
+	sessions map[string]*list.Element
 }
 
-// NewServedFamilyStore creates an empty telemetry store.
+// NewServedFamilyStore creates an empty telemetry store bounded to 4096 sessions.
 func NewServedFamilyStore() *ServedFamilyStore {
-	return &ServedFamilyStore{sessions: make(map[string]*servedSessionFamilies)}
+	return newServedFamilyStore(defaultServedFamilyCap)
+}
+
+func newServedFamilyStore(cap int) *ServedFamilyStore {
+	if cap <= 0 {
+		cap = defaultServedFamilyCap
+	}
+	return &ServedFamilyStore{
+		cap:      cap,
+		ll:       list.New(),
+		sessions: make(map[string]*list.Element, 128),
+	}
+}
+
+func (s *ServedFamilyStore) initLocked() {
+	if s.cap <= 0 {
+		s.cap = defaultServedFamilyCap
+	}
+	if s.ll == nil {
+		s.ll = list.New()
+	}
+	if s.sessions == nil {
+		s.sessions = make(map[string]*list.Element, 128)
+	}
 }
 
 // Record accumulates one successful generative request.
@@ -253,16 +283,25 @@ func (s *ServedFamilyStore) Record(sessionKey, family, model string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sessions == nil {
-		s.sessions = make(map[string]*servedSessionFamilies)
-	}
-	entry := s.sessions[key]
-	if entry == nil {
-		entry = &servedSessionFamilies{
-			families: make(map[string]struct{}),
-			models:   make(map[string]struct{}),
+	s.initLocked()
+	var entry *servedSessionFamilies
+	if elem, ok := s.sessions[key]; ok {
+		entry = elem.Value.(*servedSessionFamilies)
+		s.ll.MoveToFront(elem)
+	} else {
+		if s.ll.Len() >= s.cap {
+			if back := s.ll.Back(); back != nil {
+				old := back.Value.(*servedSessionFamilies)
+				delete(s.sessions, old.sessionKey)
+				s.ll.Remove(back)
+			}
 		}
-		s.sessions[key] = entry
+		entry = &servedSessionFamilies{
+			sessionKey: key,
+			families:   make(map[string]struct{}),
+			models:     make(map[string]struct{}),
+		}
+		s.sessions[key] = s.ll.PushFront(entry)
 	}
 	entry.requests++
 	if family != "" {
@@ -273,8 +312,8 @@ func (s *ServedFamilyStore) Record(sessionKey, family, model string) {
 	}
 }
 
-// Get returns the deduplicated sorted telemetry for sessionKey. Unknown or
-// unrecorded keys return (zero, false).
+// Get returns the deduplicated sorted telemetry for sessionKey. Unknown,
+// unrecorded, or evicted keys return (zero, false).
 func (s *ServedFamilyStore) Get(sessionKey string) (ServedFamilySummary, bool) {
 	if s == nil {
 		return ServedFamilySummary{}, false
@@ -283,12 +322,15 @@ func (s *ServedFamilyStore) Get(sessionKey string) (ServedFamilySummary, bool) {
 	if key == "" {
 		return ServedFamilySummary{}, false
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	entry := s.sessions[key]
-	if entry == nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.initLocked()
+	elem, ok := s.sessions[key]
+	if !ok {
 		return ServedFamilySummary{}, false
 	}
+	s.ll.MoveToFront(elem)
+	entry := elem.Value.(*servedSessionFamilies)
 	out := ServedFamilySummary{
 		ServedFamilies: make([]string, 0, len(entry.families)),
 		ServedModels:   make([]string, 0, len(entry.models)),
