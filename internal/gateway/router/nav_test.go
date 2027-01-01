@@ -483,8 +483,13 @@ func TestNavLaneStatusesQuotaExhaustionAlignment(t *testing.T) {
 		}
 		sel := navSelect(t, r, snap, "coding-main", "")
 		c := navCandidate(sel, "kimi-coding", "kimi-k2.5")
-		if !c.Eligible || !c.SoftExhausted {
-			t.Fatalf("scorer should keep soft-exhausted lane eligible in Band 2: %+v", c)
+		if !c.Eligible || !c.SoftExhausted || c.Nav == nil ||
+			c.Nav.Band != api.NavBandSoftExhausted || !c.Nav.SoftExhausted ||
+			c.Nav.Congestion == api.NavCongestionBlocked {
+			t.Fatalf("scorer should keep soft-exhausted lane eligible in Band 2 and not blocked: %+v nav=%+v", c, c.Nav)
+		}
+		if len(sel.Candidates) == 0 || sel.Candidates[0].Plan.ID != "glm-coding" {
+			t.Fatalf("healthy sibling should rank ahead of soft-exhausted Band 2 lane: %+v", sel.Decision.Candidates)
 		}
 	})
 
@@ -526,6 +531,66 @@ func TestNavLaneStatusesQuotaExhaustionAlignment(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An aggregate-only key snapshot (no windows) must not hide plan-scoped
+// windows from navigation cost/pace or reserve-band evaluation, while
+// hard-exhaustion classification still consumes one consistent quota read.
+func TestNavAggregateKeyQuotaFallsBackToPlanWindows(t *testing.T) {
+	// Simultaneous snapshots: key-scoped reports only aggregate usage (95%
+	// used, no windows), while plan-scoped carries explicit Weekly windows
+	// with headroom.
+	keyPct := f64Ptr(95)
+	sparePct := f64Ptr(10)
+
+	t.Run("plan windows drive navigation pace and ranking", func(t *testing.T) {
+		r, snap, now := navPool(t, 8, 8)
+		resetSoon := now.Add(2 * time.Hour)
+		planMidPct := f64Ptr(30)
+		r.Quotas = quotaFixture{
+			"kimi-coding/k1": {UsagePct: keyPct},
+			"kimi-coding":    {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: sparePct, ResetAt: &resetSoon}}},
+			"glm-coding":     {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: planMidPct}}},
+		}
+		if res := r.navQuotaEval(snap.Plans["kimi-coding"], "k1", 0, false, now); res.tollSec >= 0 || res.paceRatio <= 1 {
+			t.Fatalf("plan window fallback should earn an expiry rebate, got %+v", res)
+		}
+		sel := navSelect(t, r, snap, "coding-main", "")
+		if len(sel.Candidates) == 0 || sel.Candidates[0].Plan.ID != "kimi-coding" {
+			t.Fatalf("plan-window spare lane should rank first: %+v", sel.Decision.Candidates)
+		}
+		kimi := navCandidate(sel, "kimi-coding", "kimi-k2.5")
+		glm := navCandidate(sel, "glm-coding", "glm-4.7")
+		if kimi.Nav == nil || glm.Nav == nil {
+			t.Fatal("missing navigation breakdown")
+		}
+		if kimi.Nav.Band != api.NavBandPrimary || kimi.Nav.QuotaTollSec >= 0 || kimi.Nav.QuotaTollSec >= glm.Nav.QuotaTollSec {
+			t.Fatalf("plan window rebate should drive kimi ahead of glm: kimi=%+v glm=%+v", kimi.Nav, glm.Nav)
+		}
+	})
+
+	t.Run("plan windows clear reserve-band guard", func(t *testing.T) {
+		r, snap, now := navPool(t, 8, 8)
+		resetSoon := now.Add(2 * time.Hour)
+		reserve := 25.0
+		snap.Routes[0].Targets = []config.Target{
+			{Plan: "kimi-coding", Model: "kimi-k2.5", Priority: 10, MinRemainingPct: &reserve},
+		}
+		r.Quotas = quotaFixture{
+			"kimi-coding/k1": {UsagePct: keyPct},
+			"kimi-coding":    {Windows: []quota.QuotaWindow{{Name: "Weekly", UsagePct: sparePct, ResetAt: &resetSoon}}},
+		}
+		res := r.navQuotaEvalWithOpts(snap.Plans["kimi-coding"], "k1", 0.25, false, true, now)
+		if res.reservedOverflow || res.reserveUnknown || res.tollSec >= 0 {
+			t.Fatalf("plan window headroom should preserve Band 0, got %+v", res)
+		}
+		sel := navSelect(t, r, snap, "coding-main", "")
+		c := navCandidate(sel, "kimi-coding", "kimi-k2.5")
+		if !c.Eligible || c.Nav == nil || c.Nav.Band != api.NavBandPrimary ||
+			c.Nav.ReserveUnknown || c.Nav.ReservedOverflow || c.Nav.QuotaTollSec >= 0 {
+			t.Fatalf("plan window headroom should keep reserved lane in Band 0: %+v", c.Nav)
+		}
+	})
 }
 
 func boolPtr(v bool) *bool { return &v }

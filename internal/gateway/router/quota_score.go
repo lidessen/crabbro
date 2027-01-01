@@ -90,6 +90,32 @@ func effectiveRemoteQuota(keyQuota, planQuota *quota.RemoteQuota) *quota.RemoteQ
 	return planQuota
 }
 
+// quotaObservation is one consistent read of the provider and local quota
+// snapshots for a plan credential. Callers that report both cost and blocking
+// state consume the same observation so a single response cannot mix
+// observations.
+type quotaObservation struct {
+	KeyQuota  *quota.RemoteQuota
+	PlanQuota *quota.RemoteQuota
+	Windows   []windowUsage
+}
+
+// observeQuota reads the provider snapshots and local window usage once.
+func (r *Router) observeQuota(plan *config.Plan, ref string, now time.Time) quotaObservation {
+	var obs quotaObservation
+	if plan == nil {
+		return obs
+	}
+	if r != nil && r.Quotas != nil {
+		obs.KeyQuota, _ = r.Quotas.Get(plan.ID + "/" + ref)
+		obs.PlanQuota, _ = r.Quotas.Get(plan.ID)
+	}
+	if r != nil {
+		obs.Windows = r.computeWindowUsage(plan, now)
+	}
+	return obs
+}
+
 // quotaExhaustion is the single source of truth for quota-driven blocking of
 // one plan credential. Routing (scorer.go) and navigation snapshots
 // (NavLaneStatuses) both consume this state so they cannot disagree about
@@ -116,22 +142,19 @@ func (q quotaExhaustion) HardExhausted() bool {
 // quotaExhaustionFor evaluates provider and local quota exhaustion once using
 // the shared classifier.
 func (r *Router) quotaExhaustionFor(plan *config.Plan, ref string, now time.Time) quotaExhaustion {
-	var out quotaExhaustion
-	if plan == nil {
-		return out
-	}
-	if r != nil && r.Quotas != nil {
-		out.KeyQuota, _ = r.Quotas.Get(plan.ID + "/" + ref)
-		out.PlanQuota, _ = r.Quotas.Get(plan.ID)
-	}
-	if q := effectiveRemoteQuota(out.KeyQuota, out.PlanQuota); remoteQuotaExhausted(q) {
+	return quotaExhaustionFromObservation(r.observeQuota(plan, ref, now), now)
+}
+
+// quotaExhaustionFromObservation classifies quota exhaustion from one pre-read
+// quota observation.
+func quotaExhaustionFromObservation(obs quotaObservation, now time.Time) quotaExhaustion {
+	out := quotaExhaustion{KeyQuota: obs.KeyQuota, PlanQuota: obs.PlanQuota}
+	if q := effectiveRemoteQuota(obs.KeyQuota, obs.PlanQuota); remoteQuotaExhausted(q) {
 		out.RemoteExhausted = true
 		out.RemoteResetAt = remoteQuotaResetAt(q, now)
 	}
-	if r != nil {
-		out.Urgency, out.LocalHardExhausted, out.LocalSoftExhausted, out.LocalHardResetAt, out.LocalSoftResetAt =
-			summarizeQuotaWindows(r.computeWindowUsage(plan, now), now)
-	}
+	out.Urgency, out.LocalHardExhausted, out.LocalSoftExhausted, out.LocalHardResetAt, out.LocalSoftResetAt =
+		summarizeQuotaWindows(obs.Windows, now)
 	return out
 }
 

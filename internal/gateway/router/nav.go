@@ -416,6 +416,19 @@ func collectRemoteQuotaWindows(q *quota.RemoteQuota, now time.Time) []navQuotaWi
 	return out
 }
 
+// navigationRemoteQuota selects the provider snapshot used for navigation
+// cost/pace evaluation. A key-scoped snapshot with windows takes precedence;
+// an absent or aggregate-only (windowless) key snapshot falls back to the
+// plan-scoped snapshot when present.
+func navigationRemoteQuota(keyQuota, planQuota *quota.RemoteQuota) *quota.RemoteQuota {
+	if keyQuota == nil || len(keyQuota.Windows) == 0 {
+		if planQuota != nil {
+			return planQuota
+		}
+	}
+	return keyQuota
+}
+
 // navQuotaEval evaluates a plan's quota windows, trunk-reservation floor R,
 // expiring billing deadlines, and reset coupons into a single closed-form
 // shadow price and overflow flag. Route-independent callers keep the metered
@@ -425,6 +438,10 @@ func (r *Router) navQuotaEval(plan *config.Plan, ref string, reserve float64, ec
 }
 
 func (r *Router) navQuotaEvalWithOpts(plan *config.Plan, ref string, reserve float64, economy, applyMeteredFloor bool, now time.Time) navQuotaResult {
+	return navQuotaEvalFromObservation(plan, r.observeQuota(plan, ref, now), reserve, economy, applyMeteredFloor, now)
+}
+
+func navQuotaEvalFromObservation(plan *config.Plan, obs quotaObservation, reserve float64, economy, applyMeteredFloor bool, now time.Time) navQuotaResult {
 	res := navQuotaResult{reservePct: reserve * 100}
 	if plan == nil {
 		return res
@@ -432,16 +449,12 @@ func (r *Router) navQuotaEvalWithOpts(plan *config.Plan, ref string, reserve flo
 
 	var activeQuota *quota.RemoteQuota
 	remoteStale := false
-	if r != nil && r.Quotas != nil {
-		keyQuota, _ := r.Quotas.Get(plan.ID + "/" + ref)
-		planQuota, _ := r.Quotas.Get(plan.ID)
-		q := effectiveRemoteQuota(keyQuota, planQuota)
-		if q != nil {
-			if q.Stale {
-				remoteStale = true
-			} else {
-				activeQuota = q
-			}
+	q := navigationRemoteQuota(obs.KeyQuota, obs.PlanQuota)
+	if q != nil {
+		if q.Stale {
+			remoteStale = true
+		} else {
+			activeQuota = q
 		}
 	}
 
@@ -449,17 +462,15 @@ func (r *Router) navQuotaEvalWithOpts(plan *config.Plan, ref string, reserve flo
 	metered := plan.Billing != nil && plan.Billing.IsMetered()
 
 	windows := collectRemoteQuotaWindows(activeQuota, now)
-	if r != nil {
-		for _, w := range r.computeWindowUsage(plan, now) {
-			if !w.knownHeadroom {
-				continue
-			}
-			windows = append(windows, navQuotaWindow{
-				rem:      clamp01(w.RemainingRatio),
-				tau:      clampRange(w.TimeLeftRatio, navMinTimeLeftRatio, 1.0),
-				expiring: w.ResetAt != "",
-			})
+	for _, w := range obs.Windows {
+		if !w.knownHeadroom {
+			continue
 		}
+		windows = append(windows, navQuotaWindow{
+			rem:      clamp01(w.RemainingRatio),
+			tau:      clampRange(w.TimeLeftRatio, navMinTimeLeftRatio, 1.0),
+			expiring: w.ResetAt != "",
+		})
 	}
 
 	hasBottleneck := false
@@ -695,8 +706,9 @@ func (r *Router) NavLaneStatuses(plan *config.Plan, hasSecret bool, now time.Tim
 	if r == nil || plan == nil || len(plan.Models) == 0 {
 		return nil
 	}
-	qRes := r.navQuotaEval(plan, plan.CredentialRef(), 0, false, now)
-	quotaState := r.quotaExhaustionFor(plan, plan.CredentialRef(), now)
+	quotaObs := r.observeQuota(plan, plan.CredentialRef(), now)
+	qRes := navQuotaEvalFromObservation(plan, quotaObs, 0, false, true, now)
+	quotaState := quotaExhaustionFromObservation(quotaObs, now)
 	toll := qRes.tollSec
 	inFlight := 0
 	if r.Health != nil {
