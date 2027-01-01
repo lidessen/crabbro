@@ -20,7 +20,7 @@ go test ./...
 ./scripts/install.sh
 ```
 
-Go version is `1.27.3` (`go.mod`). Note `scripts/install.sh` updates `/Applications/Crabbro.app` (unless `--app-dir` is given) and `~/.local/bin/crabbro`; use `--dry-run` when verifying packaging without installing globally.
+Go version is `1.27.3` (`go.mod`). On macOS, **always prefer full app-bundle reinstalls via `./scripts/install.sh`** (updates `/Applications/Crabbro.app` atomically with codesigning, CLI symlinks in `~/.local/bin/`, and component restarts)—never overwrite individual binaries such as `Crabbro.app/Contents/MacOS/crabbrod` in place. Use `--dry-run` when verifying packaging without installing globally.
 
 ## Fast Iteration vs Pre-Commit Verification
 
