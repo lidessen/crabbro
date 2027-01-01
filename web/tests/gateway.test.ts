@@ -173,6 +173,11 @@ test("empty-state answers distinguish unknown, stale, off, and fresh-empty state
   const freshEmpty = emptyAnswer("Plans", "fresh", false, "~/.crabbro/gateway/plans/");
   expect(new Set([unknown, stale, off, freshEmpty]).size).toBe(4);
   expect(unknown).toContain("Plans");
+  expect(unknown).toContain("unavailable");
+  expect(stale).toContain("last successful");
+  expect(off).toContain("gateway is off");
+  expect(off).toContain("empty plans");
+  expect(freshEmpty).toContain("No plans reported");
   expect(freshEmpty).toContain("~/.crabbro/gateway/plans/");
 });
 

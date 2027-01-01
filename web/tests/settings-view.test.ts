@@ -110,8 +110,15 @@ function findRow(name: string) {
   return findNode(vnode => vnode.type === "button" && vnode.props?.["data-credential"] === name).props as Record<string, any>;
 }
 
-function hasErrorStatus(): boolean {
-  return /role="(?:alert|status)"/.test(render());
+function hasErrorFeedback(): boolean {
+  const html = render();
+  const stripTags = (value: string) => value.replace(/<[^>]*>/g, "").trim();
+  const hasContent = (pattern: RegExp) =>
+    [...html.matchAll(pattern)].some(match => stripTags(match[1]).length > 0);
+  return (
+    hasContent(/<[^>]*\brole="alert"[^>]*>([\s\S]*?)<\/[^>]+>/g) ||
+    hasContent(/<[^>]*\bclass="[^"]*\bops-error\b[^"]*"[^>]*>([\s\S]*?)<\/[^>]+>/g)
+  );
 }
 
 function click(label: string) {
@@ -288,23 +295,26 @@ test("add validates ValidRef and replace clears passwords immediately without ec
   });
   await refreshSettings();
 
+  expect(hasErrorFeedback()).toBe(false);
   click("Add");
+  expect(hasErrorFeedback()).toBe(false);
   expect(render()).toContain('type="password"');
   expect(render()).toContain('autocomplete="new-password"');
 
   await submit("anthropic/primary", value);
   expect(names).toEqual([]);
-  expect(hasErrorStatus()).toBe(true);
+  expect(hasErrorFeedback()).toBe(true);
 
   await submit(primaryRecord.name, value);
   expect(names).toEqual([]);
-  expect(hasErrorStatus()).toBe(true);
+  expect(hasErrorFeedback()).toBe(true);
 
   const saving = submit(" openai-new ", value);
   expect(render()).not.toContain('type="password"');
   expect(!!resolveProp(find("button", "Add").disabled)).toBe(true);
   await saving;
   expect(matched).toBe(true);
+  expect(hasErrorFeedback()).toBe(false);
   expect(names).toEqual(["openai-new"]);
 
   click("Replace value");
@@ -315,7 +325,7 @@ test("add validates ValidRef and replace clears passwords immediately without ec
   await submit("different", value);
   expect(names).toEqual(["openai-new", primaryRecord.name]);
   const errHtml = render();
-  expect(hasErrorStatus()).toBe(true);
+  expect(hasErrorFeedback()).toBe(true);
   expect(errHtml).not.toContain(value);
   expect(errHtml).not.toContain('type="password"');
 });
