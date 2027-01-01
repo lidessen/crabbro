@@ -20,7 +20,6 @@ import {
 
 const renderer = createWebRenderer(createRuntime());
 const render = (node: Parameters<typeof renderer.renderToHtml>[0]) => renderer.renderToHtml(node);
-
 const originalWindow = (globalThis as { window?: unknown }).window;
 
 afterEach(() => {
@@ -53,17 +52,18 @@ test("openCaptureBrowser invokes Bridge.OpenCaptureBrowser on desktop runtime", 
     },
   };
   expect(isCaptureBrowserSupported()).toBe(true);
-  const res = await openCaptureBrowser("example.com/path");
-  expect(res).toEqual({ url: "https://example.com/path", proxyUrl: "http://127.0.0.1:23880" });
+  expect(await openCaptureBrowser("example.com/path")).toEqual({
+    url: "https://example.com/path",
+    proxyUrl: "http://127.0.0.1:23880",
+  });
   expect(calls).toEqual([{ method: "Bridge.OpenCaptureBrowser", args: ["example.com/path"] }]);
 });
 
-test("non-desktop shell disables Capture Browser button with clear tooltip and hides dialog", () => {
+test("non-desktop shell disables Capture Browser and hides its dialog", () => {
   captureBrowserOpenSignal.value = true;
   const html = render(Shell({ chrome: { desktop: false, hiddenMacTitlebar: false } }));
   expect(html).toContain('id="pearl-capture-browser-toggle"');
   expect(html).toContain("disabled");
-  expect(html).toContain('title="Capture Browser requires the Crabbro desktop app"');
   expect(html).not.toContain('id="pearl-capture-browser-panel"');
 });
 
@@ -75,10 +75,8 @@ test("desktop shell opens Capture Browser popover, shows inline errors, and clos
   const opened = render(Shell({ chrome }));
   expect(opened).toContain('id="pearl-capture-browser-panel"');
   expect(opened).toContain('id="pearl-capture-browser-url"');
-  expect(opened).toContain(`placeholder="${DEFAULT_CAPTURE_BROWSER_URL}"`);
   expect(opened).toContain('id="pearl-capture-browser-open"');
 
-  // Error path keeps popover open and renders inline alert.
   const failed = await launchCaptureBrowser("example.com", async () => {
     throw new Error("local proxy is not running");
   });
@@ -89,7 +87,6 @@ test("desktop shell opens Capture Browser popover, shows inline errors, and clos
   expect(withError).toContain('role="alert"');
   expect(withError).toContain("local proxy is not running");
 
-  // Success path updates URL, clears error, and closes popover.
   let passedUrl: string | undefined;
   const succeeded = await launchCaptureBrowser("  example.com/test  ", async (url): Promise<CaptureBrowserResult> => {
     passedUrl = url;

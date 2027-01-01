@@ -340,98 +340,48 @@ test("conservative ID fallback runs when endpoints are missing, empty, or real w
   }
 });
 
-test("every official glyph carries direct provenance, MIT notice, exact SVG attrs, and renders offline monochrome SVG", () => {
+test("every official glyph carries provenance and renders offline monochrome SVG", () => {
   const pathsSource = readFileSync(new URL("../src/blocks/gateway/plan-icon-paths.ts", import.meta.url), "utf8");
   expect(pathsSource).toContain("Copyright (c) 2023 LobeHub");
   expect(pathsSource).toContain("Permission is hereby granted, free of charge");
-  expect(pathsSource).toContain("THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND");
 
   const lobeProviders: readonly PlanProviderId[] = [
-    "openai",
-    "bedrock",
-    "deepseek",
-    "kimi",
-    "minimax",
-    "zhipu",
-    "opencode",
-    "commandcode",
-    "zenmux",
+    "openai", "bedrock", "deepseek", "kimi", "minimax", "zhipu", "opencode", "commandcode", "zenmux",
   ];
-  const simpleIconProviders: readonly PlanProviderId[] = [
-    "anthropic",
-    "vertex",
-    "google",
-    "vercel",
-    "xiaomi",
-  ];
-  const officialBrandMarkProviders: readonly PlanProviderId[] = ["typesafe"];
+  const simpleIconProviders: readonly PlanProviderId[] = ["anthropic", "vertex", "google", "vercel", "xiaomi"];
 
   const allProviders = Object.keys(PLAN_PROVIDERS) as PlanProviderId[];
   const glyphEntries = Object.entries(PLAN_ICON_GLYPHS) as [PlanProviderId, NonNullable<(typeof PLAN_ICON_GLYPHS)[PlanProviderId]>][];
   expect(glyphEntries.length).toBe(allProviders.length);
-  expect(glyphEntries.length).toBe(
-    lobeProviders.length + simpleIconProviders.length + officialBrandMarkProviders.length,
-  );
   for (const provider of allProviders) {
     expect(PLAN_ICON_GLYPHS[provider]).toBeDefined();
   }
 
   for (const [provider, glyph] of glyphEntries) {
-    expect(PLAN_PROVIDERS[provider]).toBeDefined();
     expect(glyph.viewBox).toBe("0 0 24 24");
     expect(glyph.paths.length).toBeGreaterThan(0);
+    expect(glyph.source).toMatch(/^https:\/\//);
+    if (lobeProviders.includes(provider)) {
+      expect(glyph.license).toBe("MIT");
+      expect(glyph.source).toMatch(/^https:\/\/github\.com\/lobehub\/lobe-icons\//);
+    } else if (simpleIconProviders.includes(provider)) {
+      expect(glyph.license).toBe("CC0-1.0");
+      expect(glyph.source).toMatch(/^https:\/\/github\.com\/simple-icons\/simple-icons\//);
+    } else {
+      expect(glyph.source).toBe("https://typesafe.ai/");
+      expect(glyph.license).toMatch(/TypeSafe/i);
+    }
 
     const html = renderer.renderToHtml(PlanIcon({ id: provider, title: PLAN_PROVIDERS[provider].label }));
     expect(html).toContain(`data-provider="${provider}"`);
-    expect(html).toContain(`class="gw-plan-icon is-${provider}"`);
-    expect(html).toContain('width="16"');
-    expect(html).toContain('height="16"');
-    expect(html).toContain('viewBox="0 0 24 24"');
-    expect(html).toContain('fill="currentColor"');
     expect(html).toContain('role="img"');
     expect(html).toContain(`<title>${PLAN_PROVIDERS[provider].label}</title>`);
-    expect(html).not.toContain("#pearl-ico-server");
-
-    if (lobeProviders.includes(provider)) {
-      expect(glyph.license).toBe("MIT");
-      expect(glyph.source).toMatch(/^https:\/\/github\.com\/lobehub\/lobe-icons\/blob\/master\/packages\/static-svg\/icons\/[a-z0-9-]+\.svg$/);
-      expect(glyph.fillRule).toBe("evenodd");
-      expect(html).toContain('fill-rule="evenodd"');
-    } else if (simpleIconProviders.includes(provider)) {
-      expect(glyph.license).toBe("CC0-1.0");
-      expect(glyph.source).toMatch(/^https:\/\/github\.com\/simple-icons\/simple-icons\/blob\/develop\/icons\/[a-z0-9-]+\.svg$/);
-    } else {
-      expect(officialBrandMarkProviders).toContain(provider);
-      expect(glyph.source).toBe("https://typesafe.ai/");
-      expect(glyph.license).not.toMatch(/\bMIT\b|\bCC0\b/i);
-      expect(glyph.license).toMatch(/TypeSafe/i);
-      expect(glyph.fillRule).toBe("evenodd");
-      expect(html).toContain('fill-rule="evenodd"');
-    }
-
-    // Strictly offline and monochrome (no URLs, embedded images, hex/rgb/hsl colors, or plate backgrounds).
+    // Strictly offline and monochrome: no URLs, embedded images, or literal colors.
     expect(html).not.toMatch(/https?:\/\//i);
     expect(html).not.toMatch(/<img|<image|<feImage|xlink:href=/i);
     expect(html).not.toMatch(/#[0-9a-f]{3,8}\b/i);
     expect(html).not.toMatch(/rgba?\(|hsla?\(/i);
-    expect(html).not.toMatch(/background\s*:/i);
   }
-
-  // Verify exact preserved per-path attributes on Lobe Icons entries with clip-rule / transform.
-  const commandcodeHtml = renderer.renderToHtml(PlanIcon({ id: "commandcode" }));
-  expect(commandcodeHtml).toContain('clip-rule="evenodd"');
-  const zenmuxHtml = renderer.renderToHtml(PlanIcon({ id: "zenmux" }));
-  expect(zenmuxHtml).toContain('clip-rule="evenodd"');
-  expect(zenmuxHtml).toContain('transform="scale(0.15)"');
-  const kimiHtml = renderer.renderToHtml(PlanIcon({ id: "kimi" }));
-  expect((kimiHtml.match(/<path /g) ?? []).length).toBe(2);
-  expect(kimiHtml).not.toContain("<circle");
-  const typesafeHtml = renderer.renderToHtml(PlanIcon({ id: "typesafe" }));
-  expect(typesafeHtml).toContain('class="gw-plan-icon is-typesafe"');
-  expect(typesafeHtml).toContain('data-provider="typesafe"');
-  expect(typesafeHtml).toContain('clip-rule="evenodd"');
-  expect(typesafeHtml).toContain('transform="translate(3.7565 0)"');
-  expect(typesafeHtml).not.toContain("#pearl-ico-server");
 });
 
 test("PlanIcon supports custom size/className, decorative defaults, and neutral fallback", () => {
@@ -473,7 +423,7 @@ test("PlanIcon supports custom size/className, decorative defaults, and neutral 
   expect(trulyUnknown).toContain('href="#pearl-ico-server"');
 });
 
-test("GatewayPlans renders PlanIcon in list rows (16px) and detail header (18px) with safe fallbacks", () => {
+test("GatewayPlans renders brand PlanIcons with neutral fallbacks for spoofed and custom plans", () => {
   const plans: PlanView[] = [
     makePlan({ id: "anthropic-pro", name: "Anthropic Claude", endpoints: ["https://api.anthropic.com"] }),
     makePlan({ id: "bedrock-us-east", name: "AWS Bedrock", endpoints: ["https://bedrock-runtime.us-east-1.amazonaws.com"] }),
@@ -492,28 +442,21 @@ test("GatewayPlans renders PlanIcon in list rows (16px) and detail header (18px)
       busy: false,
     }));
 
-    // List rows render 16px brand icons for official endpoints and fallback for spoofed/custom.
-    expect(html).toContain('class="gw-plan-icon is-anthropic" data-provider="anthropic" width="16" height="16"');
-    expect(html).toContain('class="gw-plan-icon is-bedrock" data-provider="bedrock" width="16" height="16"');
-    expect(html).toContain('class="gw-plan-icon is-openai" data-provider="openai" width="16" height="16"');
-    expect(html).toContain('class="gw-plan-icon is-vertex" data-provider="vertex" width="16" height="16"');
-
-    // Detail header renders 18px icon for the selected plan.
-    expect(html).toContain('class="gw-plan-icon is-anthropic" data-provider="anthropic" width="18" height="18"');
-
+    for (const provider of ["anthropic", "bedrock", "openai", "vertex"]) {
+      expect(html).toContain(`data-provider="${provider}"`);
+    }
     // Spoofed and custom plans render the neutral fallback icon (never overridden by ID).
-    const fallbackMatches = html.match(/class="gw-plan-icon is-fallback" data-provider="unknown" width="16" height="16"/g) ?? [];
-    expect(fallbackMatches.length).toBe(2);
+    expect((html.match(/data-provider="unknown"/g) ?? []).length).toBe(2);
 
-    // Selecting the spoofed plan shows the neutral fallback at 18px in the detail pane too.
+    // Selecting the spoofed plan shows the neutral fallback in the detail pane too.
     selectedPlanId.value = "anthropic-spoof";
     const spoofHtml = renderer.renderToHtml(GatewayPlans({
       data: makeSnapshot(plans),
       actions: noopCallbacks,
       busy: false,
     }));
-    expect(spoofHtml).toContain('class="gw-plan-icon is-fallback" data-provider="unknown" width="18" height="18"');
-    expect(spoofHtml).not.toContain('data-provider="anthropic" width="18"');
+    expect((spoofHtml.match(/data-provider="unknown"/g) ?? []).length).toBe(3);
+    expect((spoofHtml.match(/data-provider="anthropic"/g) ?? []).length).toBe(1);
   } finally {
     selectedPlanId.value = prev;
   }

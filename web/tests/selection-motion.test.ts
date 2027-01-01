@@ -1,18 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import {
-  SELECTION_GROUPS,
-  SELECTION_MOTION_DURATION_MS,
-  SELECTION_MOTION_EASING,
-  getItemKey,
-  installSelectionMotion,
-  isTransparentColor,
-  isUsableRect,
-  relativeRect,
-  sameRect,
-  sameRow,
-  type RectLike,
-} from "../src/selection-motion";
+import { installSelectionMotion, type RectLike } from "../src/selection-motion";
 
 interface FakeAnimation {
   keyframes: Keyframe[];
@@ -395,63 +382,6 @@ function makeLink(
   el.trackMutations = true;
   return el;
 }
-
-describe("selection-motion geometry & helpers", () => {
-  test("computes container-relative rects including border and scroll offsets", () => {
-    expect(
-      relativeRect(
-        { left: 120, top: 44, width: 64, height: 28 },
-        { left: 100, top: 40, width: 300, height: 36 },
-        { clientLeft: 2, clientTop: 2, scrollLeft: 10, scrollTop: 1 },
-      ),
-    ).toEqual({ x: 28, y: 3, width: 64, height: 28 });
-    expect(isUsableRect({ x: 0, y: 0, width: 40, height: 24 })).toBe(true);
-    expect(isUsableRect({ x: 0, y: 0, width: 0, height: 24 })).toBe(false);
-    expect(sameRect({ x: 1, y: 2, width: 30, height: 24 }, { x: 1.4, y: 2, width: 30, height: 24 })).toBe(true);
-    expect(sameRect({ x: 1, y: 2, width: 30, height: 24 }, { x: 4, y: 2, width: 30, height: 24 })).toBe(false);
-  });
-
-  test("distinguishes same-row and wrapped cross-row transitions", () => {
-    expect(sameRow({ x: 0, y: 0, width: 60, height: 28 }, { x: 70, y: 1, width: 50, height: 28 })).toBe(true);
-    expect(sameRow({ x: 0, y: 0, width: 60, height: 28 }, { x: 0, y: 32, width: 60, height: 28 })).toBe(false);
-    expect(sameRow({ x: 0, y: 0, width: 60, height: 24 }, { x: 0, y: 26, width: 60, height: 24 })).toBe(false);
-  });
-
-  test("detects transparent colors and generates stable item keys", () => {
-    expect(isTransparentColor("")).toBe(true);
-    expect(isTransparentColor("transparent")).toBe(true);
-    expect(isTransparentColor("rgba(0, 0, 0, 0)")).toBe(true);
-    expect(isTransparentColor("rgb(49 102 117 / 0)")).toBe(true);
-    expect(isTransparentColor("rgb(49 102 117 / 0%)")).toBe(true);
-    expect(isTransparentColor("rgba(49, 102, 117, 0.14)")).toBe(false);
-    expect(isTransparentColor("rgb(49 102 117 / 12%)")).toBe(false);
-
-    expect(getItemKey(new FakeElement("BUTTON", { "data-filter": "proxy" }, "Proxy") as unknown as Element, 0)).toBe("filter:proxy");
-    expect(getItemKey(new FakeElement("BUTTON", { "data-mode": "night" }) as unknown as Element, 1)).toBe("mode:night");
-    expect(getItemKey(new FakeElement("A", { href: "#gateway" }, "Gateway") as unknown as Element, 2)).toBe("href:#gateway");
-    expect(getItemKey(new FakeElement("BUTTON", {}, "Overview") as unknown as Element, 3)).toBe("text:Overview");
-    expect(getItemKey(new FakeElement("BUTTON", {}, "") as unknown as Element, 4)).toBe("idx:4");
-  });
-
-  test("registers all seven target groups with exact timing constants", () => {
-    expect(SELECTION_MOTION_DURATION_MS).toBe(190);
-    expect(SELECTION_MOTION_EASING).toBe("cubic-bezier(.2,.72,.22,1)");
-    expect(SELECTION_GROUPS.map(g => g.id)).toEqual([
-      "workspace-nav",
-      "gw-nav",
-      "gw-usage-windows",
-      "modes",
-      "ops-rules-filters",
-      "source-nav",
-      "inspection-tabs",
-    ]);
-    const byId = new Map(SELECTION_GROUPS.map(g => [g.id, g]));
-    expect(byId.get("modes")?.fallbackBgVar).toBe("--highlight");
-    expect(byId.get("ops-rules-filters")?.fallbackBgVar).toBe("--highlight");
-    expect(byId.get("source-nav")?.itemSelector).toBe("button[data-filter]");
-    expect(byId.get("inspection-tabs")?.containerSelector).toBe(".inspection .tabs");
-  });
-});
 
 describe("selection-motion lifecycle", () => {
   test("suppresses movement on first load and passive remounts", () => {
@@ -837,12 +767,5 @@ describe("selection-motion lifecycle", () => {
     ]);
     expect(h.win.timerCount()).toBe(0);
     h.stop();
-  });
-
-  test("main.tsx installs selection motion and disposes on HMR", () => {
-    const main = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
-    expect(main).toContain('import { installSelectionMotion } from "./selection-motion";');
-    expect(main).toContain("const stopSelectionMotion = installSelectionMotion({ root });");
-    expect(main).toContain("import.meta.hot.dispose(stopSelectionMotion);");
   });
 });

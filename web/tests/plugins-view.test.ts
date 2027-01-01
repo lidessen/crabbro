@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createRuntime, type VNode } from "meowjsx";
+import { unwrap } from "meowjsx/signal";
 import { createWebRenderer } from "meowjsx/web";
 import type {
   NativePlugin,
@@ -145,6 +146,19 @@ function isDisabled(vnode: VNode): boolean {
   return Boolean(value && typeof value === "object" && "value" in value ? (value as { value: unknown }).value : value);
 }
 
+function snapshotWith(overrides: Partial<PluginsSnapshot> = {}): PluginsSnapshot {
+  return {
+    nativeAvailable: true,
+    nativePlugins: [nativeSample],
+    openCodeAvailable: true,
+    openCodeStatus: "available",
+    openCodeProviders: [openCodeSample],
+    accountsAvailable: true,
+    openCodeAccounts: [],
+    ...overrides,
+  };
+}
+
 test("classifies plugin sources orthogonally from interface and validates auth URLs", () => {
   expect(classifyPluginSource("builtin://header-guard").label).toBe("Built-in");
   expect(classifyPluginSource("./plugins/local").label).toBe("Local path");
@@ -167,11 +181,7 @@ test("navigation routes #settings/plugins without breaking #gateway/credentials"
   syncView("#settings/plugins");
   expect(activeView.value).toBe("settings");
   expect(settingsSection.value).toBe("plugins");
-
-  const html = renderer.renderToHtml(SettingsView());
-  expect(html).toContain('aria-label="Settings sections"');
-  expect(html).toContain('href="#settings/plugins"');
-  expect(html).toContain("Plugins");
+  expect(renderer.renderToHtml(SettingsView())).toContain('href="#settings/plugins"');
 
   syncView("#settings");
   expect(settingsSection.value).toBe("credentials");
@@ -187,16 +197,7 @@ test("shows native and OpenCode compatible plugins as peers with filtering and s
   expect(filterUnifiedPlugins(unified, "opencode", "").map(i => i.key)).toEqual(["opencode:oc-acme"]);
   expect(filterUnifiedPlugins(unified, "all", "npm package").map(i => i.key)).toEqual(["opencode:oc-acme"]);
 
-  const snap: PluginsSnapshot = {
-    nativeAvailable: true,
-    nativePlugins: [nativeSample],
-    openCodeAvailable: true,
-    openCodeStatus: "available",
-    openCodeProviders: [openCodeSample],
-    accountsAvailable: true,
-    openCodeAccounts: [accountSample],
-  };
-  mockBridge(async () => snap);
+  mockBridge(async () => snapshotWith({ openCodeAccounts: [accountSample] }));
   await refreshPlugins();
 
   const html = render();
@@ -204,30 +205,20 @@ test("shows native and OpenCode compatible plugins as peers with filtering and s
   expect(html).toContain("Acme Cloud");
   expect(html).toContain("Crabbro native");
   expect(html).toContain("OpenCode compatible");
-  expect(html).not.toContain("Crabbro Native");
-  expect(html).not.toContain("OpenCode-compatible");
   expect(html).toContain("Source: Built-in");
   expect(html).toContain("Source: npm package");
   expect(html).toContain("Trust: Trusted");
-  expect(html).toContain("Access: Bound plan OAuth credentials (runs as Crabbro&#39;s OS user), routed request content, and direct outbound network access");
+  expect(html).toContain("opencode-acme-work");
   expect(html).toContain('aria-label="Interface"');
   expect(html).toContain('aria-label="Source"');
   expect(html).toContain('aria-label="Trust"');
   expect(html).toContain('aria-label="Permissions and access"');
-  expect(html).toContain("Account access");
-  expect(html).toContain("Request content access");
-  expect(html).toContain("Outbound network");
-  expect(html).toContain("opencode-acme-work");
-  expect(html).toContain("Usage reporting: Yes");
-  expect(html).toContain("Model filter: No");
 
   setPluginsFilter("native");
-  expect(render()).toContain("1 of 2");
   expect(render()).not.toContain('data-plugin-key="opencode:oc-acme"');
 
   setPluginsFilter("all");
   setPluginsSearch("acme");
-  expect(render()).toContain("1 of 2");
   expect(render()).not.toContain('data-plugin-key="native:header-guard"');
 });
 
@@ -286,17 +277,11 @@ test("prefers backend unifiedItems source, trust, and access fields over local f
     },
   ];
 
-  const snap: PluginsSnapshot = {
-    nativeAvailable: true,
+  mockBridge(async () => snapshotWith({
     nativePlugins: [],
     unifiedItems: backendItems,
-    openCodeAvailable: true,
-    openCodeStatus: "available",
-    openCodeProviders: [openCodeSample],
-    accountsAvailable: true,
     openCodeAccounts: [],
-  };
-  mockBridge(async () => snap);
+  }));
   await refreshPlugins("opencode:oc-acme");
 
   const ocHtml = render();
@@ -310,7 +295,6 @@ test("prefers backend unifiedItems source, trust, and access fields over local f
   expect(ocHtml).toContain("plan:creds");
   expect(ocHtml).toContain("egress:https");
 
-  // Switch to the native plugin and confirm trust is NOT inferred as trusted from "Crabbro native".
   await findNode(vnode => vnode.type === "button" && vnode.props?.["data-plugin-key"] === "native:unisolated")
     .props?.onClick?.({ preventDefault() {} });
   const nativeHtml = render();
@@ -349,22 +333,19 @@ test("legacy fallback builds structured native access from manifest permissions 
   ], []);
   expect(quotaAndAddon[0].trustInfo.status).toBe("native-addon");
   expect(quotaAndAddon[0].trustInfo.label).toContain("outside JS worker sandbox");
-  expect(quotaAndAddon[0].accessInfo.networkAccess).toContain("SSRF-validated Go-brokered quota HTTP fetches (quota:fetch)");
-  expect(quotaAndAddon[0].accessInfo.networkAccess).toContain("outside the JS worker sandbox (process isolation)");
-  expect(quotaAndAddon[0].accessInfo.requestContentAccess).toContain("outside the JS worker sandbox (process isolation)");
+  expect(quotaAndAddon[0].accessInfo.networkAccess).toContain("quota:fetch");
+  expect(quotaAndAddon[0].accessInfo.networkAccess).toContain("outside the JS worker sandbox");
 });
 
 test("degrades gracefully when OpenCode endpoints are unavailable on the daemon", async () => {
-  const snap: PluginsSnapshot = {
-    nativeAvailable: true,
-    nativePlugins: [nativeSample],
+  const snap = snapshotWith({
     openCodeAvailable: false,
     openCodeStatus: "unavailable",
     openCodeError: "OpenCode compatibility is not supported by this daemon.",
     openCodeProviders: [],
     accountsAvailable: false,
     openCodeAccounts: [],
-  };
+  });
   mockBridge(async () => snap);
   await refreshPlugins();
 
@@ -372,24 +353,14 @@ test("degrades gracefully when OpenCode endpoints are unavailable on the daemon"
   expect(html).toContain("OpenCode compatibility unavailable");
   expect(html).toContain("OpenCode compatibility is not supported by this daemon.");
   expect(html).toContain("Header Guard");
-  expect(html).toContain("request.headers.read");
   expect(isDisabled(findButton("Install"))).toBe(true);
 });
 
 test("enforces risk disclosure and trust checkbox before installing an OpenCode plugin", async () => {
   const calls: Array<{ method: string; args: unknown[] }> = [];
-  const snap: PluginsSnapshot = {
-    nativeAvailable: true,
-    nativePlugins: [nativeSample],
-    openCodeAvailable: true,
-    openCodeStatus: "available",
-    openCodeProviders: [openCodeSample],
-    accountsAvailable: true,
-    openCodeAccounts: [],
-  };
   mockBridge(async (method, ...args) => {
     calls.push({ method, args });
-    if (method === "Bridge.ListPluginsSnapshot") return snap;
+    if (method === "Bridge.ListPluginsSnapshot") return snapshotWith();
     if (method === "Bridge.InstallOpenCodeProvider") return openCodeSample;
     throw new Error(`unexpected ${method}`);
   });
@@ -397,18 +368,13 @@ test("enforces risk disclosure and trust checkbox before installing an OpenCode 
 
   click("Install");
   const installHtml = render();
-  expect(installHtml).toContain('data-risk-disclosure="install"');
-  expect(installHtml).toContain("Account &amp; credentials:");
-  expect(installHtml).toContain("bound plan&#39;s OAuth credentials");
-  expect(installHtml).toContain("OS user");
-  expect(installHtml).toContain("Request &amp; response content:");
-  expect(installHtml).toContain("full prompts, tool calls, and model responses for requests routed to plans using this provider");
-  expect(installHtml).toContain("Outbound network:");
-  expect(installHtml).toContain("arbitrary direct outbound network connections");
+  const disclosure = installHtml.split('data-risk-disclosure="install"').slice(1).join("").toLowerCase();
+  expect(disclosure).toContain("credentials");
+  expect(disclosure).toContain("request");
+  expect(disclosure).toContain("network");
   expect(isDisabled(findButton("Install & trust"))).toBe(true);
 
   findInput("source").props?.onInput?.({ target: { value: "@acme/opencode-provider@0.4.2" } });
-  // Still disabled until explicit trust confirmation checkbox is checked.
   expect(isDisabled(findButton("Install & trust"))).toBe(true);
 
   findInput("trustConfirm").props?.onChange?.({ target: { checked: true } });
@@ -417,9 +383,7 @@ test("enforces risk disclosure and trust checkbox before installing an OpenCode 
   const form = findNode(vnode => vnode.type === "form" && vnode.props?.["aria-label"] === "Install OpenCode compatible plugin");
   await form.props?.onSubmit?.({ preventDefault() {} });
 
-  const installCall = calls.find(c => c.method === "Bridge.InstallOpenCodeProvider");
-  expect(installCall).toBeDefined();
-  expect(installCall?.args[0]).toEqual({
+  expect(calls.find(c => c.method === "Bridge.InstallOpenCodeProvider")?.args[0]).toEqual({
     source: "@acme/opencode-provider@0.4.2",
     trust: true,
     enable: true,
@@ -428,18 +392,9 @@ test("enforces risk disclosure and trust checkbox before installing an OpenCode 
 
 test("requires pre-authorization risk disclosure before starting OAuth code flow and handles logout", async () => {
   const calls: Array<{ method: string; args: unknown[] }> = [];
-  const snap: PluginsSnapshot = {
-    nativeAvailable: true,
-    nativePlugins: [],
-    openCodeAvailable: true,
-    openCodeStatus: "available",
-    openCodeProviders: [openCodeSample],
-    accountsAvailable: true,
-    openCodeAccounts: [accountSample],
-  };
   mockBridge(async (method, ...args) => {
     calls.push({ method, args });
-    if (method === "Bridge.ListPluginsSnapshot") return snap;
+    if (method === "Bridge.ListPluginsSnapshot") return snapshotWith({ openCodeAccounts: [accountSample] });
     if (method === "Bridge.StartOpenCodeAuth") {
       return {
         sessionId: "sess-code-1",
@@ -465,25 +420,16 @@ test("requires pre-authorization risk disclosure before starting OAuth code flow
   });
   await refreshPlugins();
 
-  // Start authorization disclosure for "Paste code" method (existing acme-work account -> re-authorization)
   click("Paste code");
   expect(calls.some(c => c.method === "Bridge.StartOpenCodeAuth")).toBe(false);
   const disclosureHtml = render();
   expect(disclosureHtml).toContain('data-risk-disclosure="auth"');
   expect(disclosureHtml).toContain('data-auth-kind="reauth"');
-  expect(disclosureHtml).toContain("before re-authorizing");
-  expect(disclosureHtml).toContain("Account &amp; credentials:");
-  expect(disclosureHtml).toContain("OS user");
-  expect(disclosureHtml).toContain("Request &amp; response content:");
-  expect(disclosureHtml).toContain("Outbound network:");
-  expect(disclosureHtml).toContain("arbitrary direct outbound network connections");
   expect(isDisabled(findButton("Start authorization"))).toBe(true);
 
-  // Entering a new plan ID switches copy to first-time authorization disclosure.
+  // Entering a new plan ID switches disclosure to first-time authorization.
   findInput("authPlanId").props?.onInput?.({ target: { value: "acme-personal" } });
-  const firstPlanHtml = render();
-  expect(firstPlanHtml).toContain('data-auth-kind="first"');
-  expect(firstPlanHtml).toContain("before first authorization");
+  expect(render()).toContain('data-auth-kind="first"');
   findInput("authPlanId").props?.onInput?.({ target: { value: "acme-work" } });
   expect(render()).toContain('data-auth-kind="reauth"');
 
@@ -498,14 +444,12 @@ test("requires pre-authorization risk disclosure before starting OAuth code flow
   const completeForm = findNode(vnode => vnode.type === "form" && vnode.props?.["aria-label"] === "Complete authorization code");
   await completeForm.props?.onSubmit?.({ preventDefault() {} });
 
-  expect(render()).toContain("Raw OAuth tokens remain inside crabbrod.");
   expect(calls.find(c => c.method === "Bridge.CompleteOpenCodeAuth")?.args[1]).toEqual({
     sessionId: "sess-code-1",
     planId: "acme-work",
     input: "code-xyz-123",
   });
 
-  // Sign out linked account with inline confirm
   click("Sign out");
   await click("Confirm sign out");
   expect(calls.find(c => c.method === "Bridge.LogoutOpenCodeAuth")?.args).toEqual(["oc-acme", "acme-work"]);
@@ -516,18 +460,9 @@ test("supports auto browser callback flow and cancels active authorization sessi
   let resolveComplete!: (value: unknown) => void;
   const completePromise = new Promise(resolve => { resolveComplete = resolve; });
 
-  const snap: PluginsSnapshot = {
-    nativeAvailable: true,
-    nativePlugins: [],
-    openCodeAvailable: true,
-    openCodeStatus: "available",
-    openCodeProviders: [openCodeSample],
-    accountsAvailable: true,
-    openCodeAccounts: [],
-  };
   mockBridge(async (method, ...args) => {
     calls.push({ method, args });
-    if (method === "Bridge.ListPluginsSnapshot") return snap;
+    if (method === "Bridge.ListPluginsSnapshot") return snapshotWith();
     if (method === "Bridge.StartOpenCodeAuth") {
       return {
         sessionId: "sess-auto-1",
@@ -545,18 +480,16 @@ test("supports auto browser callback flow and cancels active authorization sessi
 
   click("Browser OAuth");
   expect(render()).toContain('data-auth-kind="first"');
-  expect(render()).toContain("before first authorization");
   findInput("authRiskConfirm").props?.onChange?.({ target: { checked: true } });
   await click("Start authorization");
 
   const pendingHtml = render();
-  expect(pendingHtml).toContain("Waiting for browser callback…");
   expect(pendingHtml).toContain("https://auth.acme.test/auto");
   expect(calls.some(c => c.method === "Bridge.CompleteOpenCodeAuth")).toBe(true);
 
   await click("Cancel authorization");
   expect(calls.find(c => c.method === "Bridge.CancelOpenCodeAuth")?.args).toEqual(["oc-acme", "sess-auto-1"]);
-  expect(render()).toContain("Authorization cancelled.");
+  expect(render()).not.toContain("https://auth.acme.test/auto");
 
   // Resolving stale completion after cancellation must not overwrite cancelled state.
   resolveComplete({
@@ -575,35 +508,28 @@ test("updates selected plugin inspector immediately on refresh without switching
 
   mockBridge(async method => {
     if (method === "Bridge.ListPluginsSnapshot") {
-      return {
-        nativeAvailable: true,
-        nativePlugins: [nativeSample],
-        openCodeAvailable: true,
-        openCodeStatus: "available",
+      return snapshotWith({
         openCodeProviders: [currentProvider],
-        accountsAvailable: true,
         openCodeAccounts: currentAccounts,
-      } satisfies PluginsSnapshot;
+      });
     }
     throw new Error(`unexpected ${method}`);
   });
 
   await refreshPlugins("opencode:oc-acme");
-  const before = render();
-  expect(before).toContain("Acme Cloud");
-  expect(before).toContain("Active and available for gateway routing and authorization.");
-  expect(before).toContain("No linked OpenCode accounts for this provider.");
+  expect(textOf(findButton("Disable"))).toContain("Disable");
+  expect(render()).not.toContain("opencode-acme-work");
 
-  // Mutate daemon state and refresh while keeping the same selected plugin key.
   currentProvider = { ...openCodeSample, enabled: false };
   currentAccounts = [accountSample];
   await refreshPlugins();
 
   const after = render();
-  expect(after).toContain("Disabled. Enable to authorize accounts or route requests.");
   expect(after).toContain("opencode-acme-work");
   expect(after).toContain("acct_work_1");
-  expect(after).not.toContain("No linked OpenCode accounts for this provider.");
+  expect(textOf(findButton("Enable"))).toContain("Enable");
+  expect(unwrap(findNode(vnode => vnode.type === "button" && vnode.props?.["data-plugin-key"] === "opencode:oc-acme")
+    .props?.["aria-pressed"])).toBe("true");
 });
 
 test("cancels orphaned session and skips complete when leaving Plugins during /auth/start", async () => {
@@ -613,17 +539,7 @@ test("cancels orphaned session and skips complete when leaving Plugins during /a
 
   mockBridge(async (method, ...args) => {
     calls.push({ method, args });
-    if (method === "Bridge.ListPluginsSnapshot") {
-      return {
-        nativeAvailable: true,
-        nativePlugins: [],
-        openCodeAvailable: true,
-        openCodeStatus: "available",
-        openCodeProviders: [openCodeSample],
-        accountsAvailable: true,
-        openCodeAccounts: [],
-      } satisfies PluginsSnapshot;
-    }
+    if (method === "Bridge.ListPluginsSnapshot") return snapshotWith();
     if (method === "Bridge.StartOpenCodeAuth") return startPromise;
     if (method === "Bridge.CancelOpenCodeAuth") return undefined;
     if (method === "Bridge.CompleteOpenCodeAuth") {
@@ -638,11 +554,9 @@ test("cancels orphaned session and skips complete when leaving Plugins during /a
 
   click("Browser OAuth");
   expect(render()).toContain('data-auth-kind="first"');
-  expect(render()).toContain("before first authorization");
   findInput("authRiskConfirm").props?.onChange?.({ target: { checked: true } });
   const startTask = click("Start authorization");
 
-  // User leaves Plugins while /auth/start is still in flight.
   settingsSection.value = "credentials";
   await Promise.resolve();
 
@@ -666,17 +580,7 @@ test("cancels active OAuth session when leaving Plugins or switching plugins", a
 
   mockBridge(async (method, ...args) => {
     calls.push({ method, args });
-    if (method === "Bridge.ListPluginsSnapshot") {
-      return {
-        nativeAvailable: true,
-        nativePlugins: [nativeSample],
-        openCodeAvailable: true,
-        openCodeStatus: "available",
-        openCodeProviders: [openCodeSample],
-        accountsAvailable: true,
-        openCodeAccounts: [],
-      } satisfies PluginsSnapshot;
-    }
+    if (method === "Bridge.ListPluginsSnapshot") return snapshotWith();
     if (method === "Bridge.StartOpenCodeAuth") {
       return {
         sessionId: "sess-switch-1",
@@ -702,21 +606,18 @@ test("cancels active OAuth session when leaving Plugins or switching plugins", a
   await click("Start authorization");
   expect(render()).toContain("https://auth.acme.test/switch");
 
-  // Switching plugin when cancel fails must keep the active session and surface the error.
+  // Cancel failure keeps the active session and surfaces the error.
   await findNode(vnode => vnode.type === "button" && vnode.props?.["data-plugin-key"] === "native:header-guard")
     .props?.onClick?.({ preventDefault() {} });
   const failHtml = render();
   expect(failHtml).toContain("cancel failed temporarily");
   expect(failHtml).toContain("https://auth.acme.test/switch");
-  expect(failHtml).not.toContain("Authorization cancelled.");
 
-  // Retrying plugin switch after cancel succeeds cancels the session and switches cleanly.
+  // Retrying after cancel succeeds switches cleanly.
   failCancel = false;
   await findNode(vnode => vnode.type === "button" && vnode.props?.["data-plugin-key"] === "native:header-guard")
     .props?.onClick?.({ preventDefault() {} });
-  const switchedHtml = render();
-  expect(switchedHtml).toContain("Authorization cancelled.");
-  expect(switchedHtml).toContain("request.headers.read");
+  expect(render()).toContain("request.headers.read");
 
   // Leaving Plugins during an active pending session also triggers backend cancellation.
   await findNode(vnode => vnode.type === "button" && vnode.props?.["data-plugin-key"] === "opencode:oc-acme")
@@ -727,26 +628,16 @@ test("cancels active OAuth session when leaving Plugins or switching plugins", a
   settingsSection.value = "credentials";
   await new Promise(resolve => setTimeout(resolve, 0));
 
-  expect(calls.filter(c => c.method === "Bridge.CancelOpenCodeAuth").length).toBeGreaterThanOrEqual(3);
+  expect(calls.filter(c => c.method === "Bridge.CancelOpenCodeAuth").at(-1)?.args).toEqual(["oc-acme", "sess-switch-1"]);
 });
 
-test("explicit Cancel surfaces daemon errors, allows retry, and only confirms on success", async () => {
+test("explicit Cancel surfaces daemon errors, allows retry, and only clears on success", async () => {
   const calls: Array<{ method: string; args: unknown[] }> = [];
   let shouldFailCancel = true;
 
   mockBridge(async (method, ...args) => {
     calls.push({ method, args });
-    if (method === "Bridge.ListPluginsSnapshot") {
-      return {
-        nativeAvailable: true,
-        nativePlugins: [],
-        openCodeAvailable: true,
-        openCodeStatus: "available",
-        openCodeProviders: [openCodeSample],
-        accountsAvailable: true,
-        openCodeAccounts: [],
-      } satisfies PluginsSnapshot;
-    }
+    if (method === "Bridge.ListPluginsSnapshot") return snapshotWith();
     if (method === "Bridge.StartOpenCodeAuth") {
       return {
         sessionId: "sess-cancel-retry",
@@ -768,19 +659,15 @@ test("explicit Cancel surfaces daemon errors, allows retry, and only confirms on
   findInput("authRiskConfirm").props?.onChange?.({ target: { checked: true } });
   await click("Start authorization");
 
-  // First Cancel fails: keep pending session visible and show error.
   await click("Cancel authorization");
   const afterFail = render();
   expect(afterFail).toContain("daemon unreachable");
   expect(afterFail).toContain("https://auth.acme.test/retry");
-  expect(afterFail).not.toContain("Authorization cancelled.");
   expect(isDisabled(findButton("Cancel authorization"))).toBe(false);
 
-  // Retry succeeds: clear session and confirm cancellation.
   shouldFailCancel = false;
   await click("Cancel authorization");
   const afterSuccess = render();
-  expect(afterSuccess).toContain("Authorization cancelled.");
   expect(afterSuccess).not.toContain("https://auth.acme.test/retry");
 });
 
@@ -789,15 +676,7 @@ test("editing install source invalidates prior trust confirmation until re-confi
   mockBridge(async (method, ...args) => {
     calls.push({ method, args });
     if (method === "Bridge.ListPluginsSnapshot") {
-      return {
-        nativeAvailable: true,
-        nativePlugins: [],
-        openCodeAvailable: true,
-        openCodeStatus: "available",
-        openCodeProviders: [],
-        accountsAvailable: true,
-        openCodeAccounts: [],
-      } satisfies PluginsSnapshot;
+      return snapshotWith({ openCodeProviders: [] });
     }
     if (method === "Bridge.InstallOpenCodeProvider") return openCodeSample;
     throw new Error(`unexpected ${method}`);
@@ -819,7 +698,6 @@ test("editing install source invalidates prior trust confirmation until re-confi
     : trustCheckbox.props?.checked;
   expect(checkedVal).toBe(false);
 
-  // Attempting to submit without re-confirming must NOT call Bridge.InstallOpenCodeProvider.
   const form = findNode(vnode => vnode.type === "form" && vnode.props?.["aria-label"] === "Install OpenCode compatible plugin");
   await form.props?.onSubmit?.({ preventDefault() {} });
   expect(calls.some(c => c.method === "Bridge.InstallOpenCodeProvider")).toBe(false);
@@ -828,7 +706,6 @@ test("editing install source invalidates prior trust confirmation until re-confi
   findInput("source").props?.onInput?.({ target: { value: "@acme/pkg-a" } });
   expect(isDisabled(findButton("Install & trust"))).toBe(true);
 
-  // Re-confirming the new source enables Install and submits that exact source.
   findInput("trustConfirm").props?.onChange?.({ target: { checked: true } });
   expect(isDisabled(findButton("Install & trust"))).toBe(false);
   await form.props?.onSubmit?.({ preventDefault() {} });

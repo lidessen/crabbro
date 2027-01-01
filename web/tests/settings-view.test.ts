@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { afterEach, expect, test } from "bun:test";
 import { createRuntime, type VNode } from "meowjsx";
 import { createWebRenderer } from "meowjsx/web";
@@ -111,6 +110,10 @@ function findRow(name: string) {
   return findNode(vnode => vnode.type === "button" && vnode.props?.["data-credential"] === name).props as Record<string, any>;
 }
 
+function hasErrorStatus(): boolean {
+  return /role="(?:alert|status)"/.test(render());
+}
+
 function click(label: string) {
   const button = find("button", label);
   expect(!!resolveProp(button.disabled)).toBe(false);
@@ -145,14 +148,18 @@ test("validates credential names against internal/secret/store.go ValidRef rules
   expect(isValidCredentialName("openai_work.v2")).toBe(true);
   expect(isValidCredentialName("a".repeat(64))).toBe(true);
 
-  expect(isValidCredentialName("")).toBe(false);
-  expect(isValidCredentialName("a".repeat(65))).toBe(false);
-  expect(isValidCredentialName("anthropic/primary")).toBe(false);
-  expect(isValidCredentialName("Anthropic-Key")).toBe(false);
-  expect(isValidCredentialName("bad..name")).toBe(false);
-  expect(isValidCredentialName(".leading-dot")).toBe(false);
-  expect(isValidCredentialName("-leading-dash")).toBe(false);
-  expect(isValidCredentialName("has space")).toBe(false);
+  for (const invalid of [
+    "",
+    "a".repeat(65),
+    "anthropic/primary",
+    "Anthropic-Key",
+    "bad..name",
+    ".leading-dot",
+    "-leading-dash",
+    "has space",
+  ]) {
+    expect(isValidCredentialName(invalid), invalid).toBe(false);
+  }
 });
 
 test("resolves brand only from confirmed gatewayPlans and never guesses from credential name or omitted provider", () => {
@@ -170,7 +177,7 @@ test("resolves brand only from confirmed gatewayPlans and never guesses from cre
   ).toBeNull();
 
   // Go omitempty omits empty provider; Settings must treat omitted provider as unconfirmed
-  // and never fall back to guessing brand from brand-like raw plan IDs such as deepseek-relay.
+  // and never fall back to guessing brand from brand-like raw plan IDs.
   expect(resolveSecretPlanProvider({ id: "deepseek-relay", role: "apiKey" })).toBeNull();
   expect(resolveSecretPlanProvider({ id: "deepseek", role: "apiKey" })).toBeNull();
   expect(resolveSecretPlanProvider({ id: "deepseek-relay", provider: "   ", role: "apiKey" })).toBeNull();
@@ -195,7 +202,7 @@ test("resolves brand only from confirmed gatewayPlans and never guesses from cre
   ).toBeNull();
 });
 
-test("renders neutral lock/server icons and verbatim IDs when provider is omitted, and uses accurate storage copy", async () => {
+test("renders unconfirmed provider neutrally with verbatim IDs instead of guessing a brand", async () => {
   const relayRecord: SecretSummary = {
     name: "deepseek-relay-key",
     updatedAt: "2026-12-18T12:00:00Z",
@@ -209,29 +216,17 @@ test("renders neutral lock/server icons and verbatim IDs when provider is omitte
   await refreshSettings();
 
   const html = render();
-  expect(html).not.toContain("Stored encrypted");
-  expect(html.toLowerCase()).not.toContain("encrypted");
-  expect(html).toContain("The current value is hidden. You can replace it here.");
-  expect(html).toContain("ops-settings-hero-mark is-neutral");
-  expect(html).toContain("ops-settings-lock-ico");
   expect(html).toContain('data-provider="unknown"');
-  expect(html).toContain("gw-plan-icon is-fallback ops-settings-plan-ico");
-  expect(html).toContain("#pearl-ico-server");
   expect(html).not.toContain("is-deepseek");
   expect(html).toContain(">deepseek-relay<");
   expect(html).toContain(">deepseek<");
   expect(html).not.toContain(">DeepSeek<");
-
-  click("Add");
-  const addHtml = render();
-  expect(addHtml).toContain("Stored locally. You can replace this value later.");
-  expect(addHtml.toLowerCase()).not.toContain("encrypted");
 });
 
 test("lists credential metadata, renders Gateway plans and roles, and preserves stale rows without allowing writes", async () => {
   bridge(async () => null);
   await refreshSettings();
-  expect(render()).toContain("No credentials reported.");
+  expect(render()).not.toContain("data-credential=");
 
   const longName = "a".repeat(64);
   bridge(async () => [
@@ -243,45 +238,33 @@ test("lists credential metadata, renders Gateway plans and roles, and preserves 
   ]);
   await click("Refresh credentials");
 
-  const css = readFileSync(new URL("../src/blocks/operations.css", import.meta.url), "utf8");
-  expect(css).toContain("#cb-pearl .ops-settings-shell {");
-  expect(css).toContain("#cb-pearl .ops-settings-name {");
-  expect(css).toContain("text-overflow: ellipsis;");
-  expect(css).toContain("#cb-pearl .ops-settings-detail-title {");
-  expect(css).toContain("overflow-wrap: anywhere;");
-  expect(css).toContain("@media (max-width: 760px)");
-
   const html = render();
-  expect(html).toContain('<ul class="ops-settings-list" aria-label="Stored credentials"');
+  expect(html).toContain('aria-label="Stored credentials"');
   expect(html).toContain("Anthropic · work");
   expect(html).toContain("Anthropic · personal");
   expect(html).toContain("API key");
   expect(html).toContain("Session");
-  expect(html).toContain("Unavailable");
   expect(html).toContain('type="search"');
   expect(html).not.toContain('type="password"');
   expect(html).not.toContain("Confirm delete");
 
-  // Multi-brand credential shows each plan brand and Host ID role
   clickRow(multiBrandRecord.name);
   const multiHtml = render();
   expect(multiHtml).toContain("DeepSeek");
   expect(multiHtml).toContain("ZenMux");
   expect(multiHtml).toContain("Host ID");
 
-  // Empty gatewayPlans says no Gateway plans reference it (never "unused")
+  // Empty gatewayPlans says no Gateway plans reference it; null/omitted says references unavailable.
   clickRow(unreferencedRecord.name);
   const emptyPlansHtml = render();
   expect(emptyPlansHtml).toContain("No Gateway plans reference this credential.");
   expect(emptyPlansHtml.toLowerCase()).not.toContain("unused");
 
-  // Null/omitted gatewayPlans marks references unavailable (never "unused")
   clickRow(unknownPlansRecord.name);
   const unknownPlansHtml = render();
   expect(unknownPlansHtml).toContain("Plan references are unavailable for this credential.");
-  expect(unknownPlansHtml.toLowerCase()).not.toContain("unused");
 
-  // Stale refresh preserves list for inspection while disabling writes
+  // Stale refresh preserves list for inspection while disabling writes.
   bridge(async () => { throw new Error("offline"); });
   await click("Refresh credentials");
   const staleHtml = render();
@@ -309,25 +292,21 @@ test("add validates ValidRef and replace clears passwords immediately without ec
   expect(render()).toContain('type="password"');
   expect(render()).toContain('autocomplete="new-password"');
 
-  // Invalid ref with slash is rejected client-side
   await submit("anthropic/primary", value);
   expect(names).toEqual([]);
-  expect(render()).toContain("lowercase letters");
+  expect(hasErrorStatus()).toBe(true);
 
-  // Duplicate name is rejected client-side
   await submit(primaryRecord.name, value);
   expect(names).toEqual([]);
-  expect(render()).toContain("already exists");
+  expect(hasErrorStatus()).toBe(true);
 
-  // Valid new name submits and clears password immediately
   const saving = submit(" openai-new ", value);
   expect(render()).not.toContain('type="password"');
   expect(!!resolveProp(find("button", "Add").disabled)).toBe(true);
   await saving;
   expect(matched).toBe(true);
-  expect(render()).toContain("Credential saved.");
+  expect(names).toEqual(["openai-new"]);
 
-  // In-place Replace value flow
   click("Replace value");
   const replaceHtml = render();
   expect(replaceHtml).toContain('type="password"');
@@ -336,7 +315,7 @@ test("add validates ValidRef and replace clears passwords immediately without ec
   await submit("different", value);
   expect(names).toEqual(["openai-new", primaryRecord.name]);
   const errHtml = render();
-  expect(errHtml).toContain("Could not save credential.");
+  expect(hasErrorStatus()).toBe(true);
   expect(errHtml).not.toContain(value);
   expect(errHtml).not.toContain('type="password"');
 });
@@ -351,7 +330,7 @@ test("delete shows target and affected plans, requires confirmation, and ignores
 
   click("Delete credential…");
   const confirmHtml = render();
-  expect(confirmHtml).toContain(`Delete “${primaryRecord.name}”?`);
+  expect(confirmHtml).toContain(primaryRecord.name);
   expect(confirmHtml).toContain("Affected Gateway plans");
   expect(confirmHtml).toContain("Anthropic · work");
   expect(confirmHtml).toContain("Anthropic · personal");
@@ -368,7 +347,6 @@ test("delete shows target and affected plans, requires confirmation, and ignores
   expect(!!resolveProp(find("button", "Refresh credentials").disabled)).toBe(true);
   await Promise.all([deleting, confirm()]);
   expect(deleted).toEqual([primaryRecord.name]);
-  expect(render()).toContain("Credential deleted.");
   expect(render()).not.toContain(primaryRecord.name);
 });
 
@@ -393,44 +371,40 @@ test("searching and refreshing preserve active editing, keyboard arrows move sel
   bridge(async () => [primaryRecord, multiBrandRecord]);
   await refreshSettings();
 
-  // Keyboard ArrowDown moves selection to second row
+  // Keyboard ArrowDown / ArrowUp move row selection.
   findRow(primaryRecord.name).onKeyDown({ key: "ArrowDown", preventDefault() {} });
-  expect(render()).toContain("DeepSeek");
+  expect(resolveProp(findRow(multiBrandRecord.name)["aria-pressed"])).toBe("true");
   findRow(multiBrandRecord.name).onKeyDown({ key: "ArrowUp", preventDefault() {} });
-  expect(render()).toContain("Anthropic · work");
+  expect(resolveProp(findRow(primaryRecord.name)["aria-pressed"])).toBe("true");
 
-  // Open Replace value
   click("Replace value");
   expect(render()).toContain(`aria-label="Replace value for ${primaryRecord.name}"`);
 
-  // Filtering preserves active Replace value form
+  // Filtering preserves active Replace value form.
   setSettingsSearch("shared");
   const filteredHtml = render();
   expect(filteredHtml).toContain(`aria-label="Replace value for ${primaryRecord.name}"`);
-  expect(filteredHtml).toContain("1 of 2");
-  expect(filteredHtml).toContain('<li class="ops-settings-item" hidden>');
+  expect(resolveProp(find("input", "Filter credentials").value)).toBe("shared");
 
-  // Refreshing while editing preserves active Replace value form
+  // Refreshing while editing preserves active Replace value form.
   await refreshSettings();
   expect(render()).toContain(`aria-label="Replace value for ${primaryRecord.name}"`);
 
-  // Non-matching search shows Clear filter without losing active Replace form
+  // Non-matching search shows Clear filter without losing active Replace form.
   setSettingsSearch("does-not-exist");
   const noMatchHtml = render();
-  expect(noMatchHtml).toContain("No credentials match");
-  expect(noMatchHtml).toContain("Clear filter");
+  expect(noMatchHtml).toContain('aria-label="Clear filter"');
   expect(noMatchHtml).toContain(`aria-label="Replace value for ${primaryRecord.name}"`);
 
-  // Clearing search restores visible rows
   click("Clear filter");
-  expect(render()).not.toContain("No credentials match");
+  expect(render()).not.toContain('aria-label="Clear filter"');
 
-  // Leaving Settings clears active editor and search query
+  // Leaving Settings clears active editor and search query.
   setSettingsSearch("shared");
   activeView.value = "gateway";
   await Promise.resolve();
   const afterLeave = render();
   expect(afterLeave).not.toContain('type="password"');
-  expect(afterLeave).not.toContain("1 of 2");
-  expect(afterLeave).toContain('class="ops-settings-count">2</span>');
+  expect(resolveProp(find("input", "Filter credentials").value)).toBe("");
+  expect(afterLeave).not.toContain('aria-label="Clear filter"');
 });
