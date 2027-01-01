@@ -19,6 +19,7 @@ import (
 	"github.com/lidessen/crabbro/internal/gateway/ir"
 	"github.com/lidessen/crabbro/internal/gateway/ledger"
 	"github.com/lidessen/crabbro/internal/gateway/policy"
+	"github.com/lidessen/crabbro/internal/gateway/protocol"
 	"github.com/lidessen/crabbro/internal/gateway/provider"
 	"github.com/lidessen/crabbro/internal/gateway/reqattr"
 	"github.com/lidessen/crabbro/internal/gateway/router"
@@ -116,6 +117,8 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	sig.Operation = ingress.Action
 	sig.NeedAdvisorOutputLimit = ingress.AdvisorMaxTokens != nil && *ingress.AdvisorMaxTokens == 0
 	sig.Access = config.AccessScopeFromContext(r.Context())
+	sig.SessionHeaderKey = protocol.SessionHeader(r.Header, router.HeaderSession)
+	sig.OnlyFamilies, sig.ExcludeFamilies, sig.FamilyConstraintErr = router.ParseFamilyConstraintHeaders(r.Header)
 
 	// Resolve client attribution early so policies, request history, and usage
 	// ledger all share one consistent ClientIdentity.
@@ -155,9 +158,19 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		errKind := "gateway_routing_error"
 		var contextErr *router.ContextWindowError
 		var rateLimitErr *router.RateLimitError
+		var upstreamUnavailableErr *router.UpstreamUnavailableError
 		if errors.Is(err, router.ErrAccessDenied) {
 			status = http.StatusForbidden
 			errKind = "permission_denied"
+		} else if errors.Is(err, router.ErrInvalidFamilyConstraint) {
+			status = http.StatusBadRequest
+			errKind = "invalid_family_constraint"
+		} else if errors.Is(err, router.ErrFamilyConstraintUnsatisfiable) {
+			status = http.StatusUnprocessableEntity
+			errKind = router.ErrFamilyConstraintUnsatisfiable.Error()
+		} else if errors.As(err, &upstreamUnavailableErr) {
+			status = http.StatusServiceUnavailable
+			errKind = ErrKindUpstreamUnavailable
 		} else if errors.As(err, &contextErr) {
 			status = http.StatusBadRequest
 			errKind = ErrKindContextOverflow
@@ -286,6 +299,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 	var lastHeaders http.Header
 	var lastErrBody []byte
 	var lastErrMsg string
+	var skippedCooling []preDispatchCooldown
 
 	for i := 0; i < len(sel.Candidates) && len(attempts) < maxAttempts; i++ {
 		if r.Context().Err() != nil {
@@ -295,7 +309,8 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		if retry.excludes(cand) {
 			continue
 		}
-		if e.candidateCooling(cand) {
+		if cooling, cooled := e.candidateCoolingInfo(cand); cooled {
+			skippedCooling = append(skippedCooling, cooling)
 			continue
 		}
 		if minContextNeeded > 0 && cand.ModelSpec != nil && cand.ModelSpec.HasKnownContextWindow() && cand.ModelSpec.ContextWindow <= minContextNeeded {
@@ -333,6 +348,17 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, r *http.Request, snap *confi
 		rec.Gateway.Attempts = attempts
 	}
 	if len(attempts) == 0 {
+		if rateErr, upstreamErr := preDispatchCooldownSelectionError(sel.Route.ID, skippedCooling, len(sel.Candidates)); rateErr != nil {
+			shared.ReportOffloadFailure(r.Context(), shared.OffloadRoutingUnavailable)
+			e.recordRouterRejectionForClient(client.ID, sel.Route.ID, ingress.RequestedModel, ingress.Protocol, sel.Signals.SessionKey, http.StatusTooManyRequests, rateErr.Kind, started)
+			e.writeRateLimitError(w, rec, ingress.Protocol, rateErr, started)
+			return
+		} else if upstreamErr != nil {
+			shared.ReportOffloadFailure(r.Context(), shared.OffloadRoutingUnavailable)
+			e.recordRouterRejectionForClient(client.ID, sel.Route.ID, ingress.RequestedModel, ingress.Protocol, sel.Signals.SessionKey, http.StatusServiceUnavailable, ErrKindUpstreamUnavailable, started)
+			e.writeFailure(w, rec, ingress.Protocol, http.StatusServiceUnavailable, ErrKindUpstreamUnavailable, upstreamErr.Error(), started)
+			return
+		}
 		shared.ReportOffloadFailure(r.Context(), shared.OffloadRoutingUnavailable)
 		e.recordRouterRejectionForClient(client.ID, sel.Route.ID, ingress.RequestedModel, ingress.Protocol, sel.Signals.SessionKey, http.StatusBadGateway, "gateway_routing_error", started)
 	} else if offloadAttemptsIndicateUpstreamUnavailable(attempts) {
@@ -518,14 +544,105 @@ func uniqueCandidates(candidates []router.Candidate) []router.Candidate {
 	return out
 }
 
+type preDispatchCooldown struct {
+	kind  string // "quota" | "rate" | "transient" | "other"
+	until time.Time
+}
+
 func (e *Executor) candidateCooling(cand router.Candidate) bool {
+	_, cooling := e.candidateCoolingInfo(cand)
+	return cooling
+}
+
+func (e *Executor) candidateCoolingInfo(cand router.Candidate) (preDispatchCooldown, bool) {
 	h := e.health()
-	if h == nil {
-		return false
+	if h == nil || cand.Plan == nil {
+		return preDispatchCooldown{}, false
 	}
 	now := time.Now().UTC()
-	planCooling, _, _ := h.IsPlanCooling(cand.Plan.ID, now)
-	return h.IsQuotaBlocked(cand.Plan.ID, cand.CredentialRef) || planCooling || h.IsModelCooling(cand.Plan.ID, cand.Target.Model, now) || h.IsKeyCooling(cand.Plan.ID, cand.CredentialRef, now) || h.IsKeyDisabled(cand.Plan.ID, cand.CredentialRef) || h.IsKeyModelCooling(cand.Plan.ID, cand.CredentialRef, cand.Target.Model, now)
+	if h.IsQuotaBlocked(cand.Plan.ID, cand.CredentialRef) {
+		return preDispatchCooldown{kind: "quota"}, true
+	}
+	if h.IsKeyDisabled(cand.Plan.ID, cand.CredentialRef) {
+		return preDispatchCooldown{kind: "other"}, true
+	}
+	classify := func(until time.Time, reason string) (preDispatchCooldown, bool) {
+		out := preDispatchCooldown{until: until}
+		switch {
+		case router.IsQuotaOrRateLimitReason(reason):
+			out.kind = "rate"
+		case router.IsTransientUpstreamReason(reason):
+			out.kind = "transient"
+		default:
+			out.kind = "other"
+		}
+		return out, true
+	}
+	if cool, until, reason := h.KeyCoolingReason(cand.Plan.ID, cand.CredentialRef, now); cool {
+		return classify(until, reason)
+	}
+	if cool, until, reason := h.KeyModelCoolingReason(cand.Plan.ID, cand.CredentialRef, cand.Target.Model, now); cool {
+		return classify(until, reason)
+	}
+	if cool, until, _, reason := h.PlanCoolingReason(cand.Plan.ID, now); cool {
+		return classify(until, reason)
+	}
+	if cool, until, reason := h.ModelCoolingReason(cand.Plan.ID, cand.Target.Model, now); cool {
+		return classify(until, reason)
+	}
+	return preDispatchCooldown{}, false
+}
+
+// preDispatchCooldownSelectionError synthesizes the same 429/503 contract as
+// router.Select when every selected candidate entered cooldown between
+// selection and dispatch. Retry-After is computed only over this eligible set.
+func preDispatchCooldownSelectionError(routeID string, skipped []preDispatchCooldown, total int) (*router.RateLimitError, *router.UpstreamUnavailableError) {
+	if total == 0 || len(skipped) != total {
+		return nil, nil
+	}
+	now := time.Now().UTC()
+	allQuota := true
+	hasRate := false
+	hasTransient := false
+	var earliest time.Time
+	for _, cd := range skipped {
+		switch cd.kind {
+		case "quota":
+			if !cd.until.IsZero() && cd.until.After(now) && (earliest.IsZero() || cd.until.Before(earliest)) {
+				earliest = cd.until
+			}
+		case "rate":
+			allQuota = false
+			hasRate = true
+			if !cd.until.IsZero() && cd.until.After(now) && (earliest.IsZero() || cd.until.Before(earliest)) {
+				earliest = cd.until
+			}
+		case "transient":
+			hasTransient = true
+		default:
+			return nil, nil
+		}
+	}
+	if hasTransient {
+		return nil, &router.UpstreamUnavailableError{
+			RouteID: routeID,
+			Reason:  "eligible targets are temporarily unavailable due to upstream outages",
+		}
+	}
+	if !allQuota && !hasRate {
+		return nil, nil
+	}
+	kind := "rate_limit"
+	reason := "all enabled targets are temporarily rate-limited or cooling"
+	if allQuota {
+		kind = "quota_exhausted"
+		reason = "all enabled targets have exhausted quota"
+	}
+	var retryAfter time.Duration
+	if !earliest.IsZero() {
+		retryAfter = earliest.Sub(now)
+	}
+	return &router.RateLimitError{RouteID: routeID, Kind: kind, RetryAfter: retryAfter, Reason: reason}, nil
 }
 
 // hasAlternatePlanCandidate reports whether this selection contains a

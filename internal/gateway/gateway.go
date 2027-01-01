@@ -739,6 +739,7 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 		}
 		supportsReset, resetScopes := g.Quotas.ResetCapabilities(p)
 		provider := resolvePlanStatusProvider(p)
+		modelFamilies, familyByModel := planModelFamilyMetadata(p)
 		out = append(out, shared.GatewayPlanStatus{
 			ID:       p.ID,
 			Provider: &provider,
@@ -771,19 +772,21 @@ func (g *Gateway) Plans() shared.GatewayPlanListResponse {
 				}
 				return p.Direct.Profiles
 			}(),
-			Description:      p.Description,
-			Billing:          p.Billing.Clone(),
-			TransformSummary: planTransformSummary(p),
-			OffloadCount:     len(p.Offload),
-			Credential:       p.Credential,
-			QuotaCredential:  p.QuotaCredential,
-			HasSecret:        hasSec,
-			KeyState:         keyState,
-			Endpoints:        eps,
-			Models:           mods,
-			Healthy:          hs.Healthy,
-			CooldownUntil:    hs.CooldownUntil,
-			CooldownScope:    hs.CooldownScope,
+			Description:        p.Description,
+			Billing:            p.Billing.Clone(),
+			TransformSummary:   planTransformSummary(p),
+			OffloadCount:       len(p.Offload),
+			Credential:         p.Credential,
+			QuotaCredential:    p.QuotaCredential,
+			HasSecret:          hasSec,
+			KeyState:           keyState,
+			Endpoints:          eps,
+			Models:             mods,
+			ModelFamilies:      modelFamilies,
+			ModelFamilyByModel: familyByModel,
+			Healthy:            hs.Healthy,
+			CooldownUntil:      hs.CooldownUntil,
+			CooldownScope:      hs.CooldownScope,
 			LastError: func() string {
 				if !hs.Healthy {
 					return hs.LastError
@@ -952,16 +955,36 @@ func (g *Gateway) Routes() shared.GatewayRouteListResponse {
 	out := make([]shared.GatewayRouteStatus, 0, len(snap.AllRoutes))
 	for _, rt := range snap.AllRoutes {
 		tgts := make([]shared.GatewayRouteTargetStatus, 0, len(rt.Targets))
+		familySet := make(map[string]struct{})
 		for _, t := range rt.Targets {
+			family := ""
+			p := snap.Plans[t.Plan]
+			if p == nil {
+				p = snap.AllPlans[t.Plan]
+			}
+			if p != nil {
+				family = p.Models[t.Model].CanonicalModelFamily()
+			}
+			if !config.ValidModelFamily(family) {
+				family = ""
+			} else {
+				familySet[family] = struct{}{}
+			}
 			tgts = append(tgts, shared.GatewayRouteTargetStatus{
 				Plan:             t.Plan,
 				Model:            t.Model,
+				ModelFamily:      family,
 				EndpointProtocol: t.EndpointProtocol,
 				Priority:         t.Priority,
 				Enabled:          t.IsEnabled(),
 				WhenTier:         t.WhenTier,
 			})
 		}
+		modelFamilies := make([]string, 0, len(familySet))
+		for family := range familySet {
+			modelFamilies = append(modelFamilies, family)
+		}
+		sort.Strings(modelFamilies)
 		var advisorModels []string
 		if a := rt.Policy.Advisor; a != nil && a.Enabled {
 			for model := range a.Models {
@@ -981,11 +1004,54 @@ func (g *Gateway) Routes() shared.GatewayRouteListResponse {
 			Operations:    rt.Match.Operations,
 			RequestedTier: rt.Policy.RequestedTier,
 			Models:        rt.Match.Models,
+			ModelFamilies: modelFamilies,
 			Preset:        rt.Policy.EffectivePreset(),
 			Targets:       tgts,
 		})
 	}
 	return shared.GatewayRouteListResponse{Routes: out}
+}
+
+func planModelFamilyMetadata(p *config.Plan) ([]string, map[string]string) {
+	if p == nil || len(p.Models) == 0 {
+		return []string{}, nil
+	}
+	byModel := make(map[string]string)
+	set := make(map[string]struct{})
+	for modelID, ms := range p.Models {
+		family := ms.CanonicalModelFamily()
+		if !config.ValidModelFamily(family) {
+			continue
+		}
+		byModel[modelID] = family
+		set[family] = struct{}{}
+	}
+	if len(byModel) == 0 {
+		byModel = nil
+	}
+	out := make([]string, 0, len(set))
+	for family := range set {
+		out = append(out, family)
+	}
+	sort.Strings(out)
+	return out, byModel
+}
+
+// SessionFamilies returns served-family telemetry for one explicit session key.
+// Unknown or unrecorded keys fail closed with ok=false.
+func (g *Gateway) SessionFamilies(sessionKey string) (shared.GatewaySessionFamiliesResponse, bool) {
+	if g == nil || g.Router == nil || g.Router.ServedFamilies == nil {
+		return shared.GatewaySessionFamiliesResponse{}, false
+	}
+	summary, ok := g.Router.ServedFamilies.Get(sessionKey)
+	if !ok {
+		return shared.GatewaySessionFamiliesResponse{}, false
+	}
+	return shared.GatewaySessionFamiliesResponse{
+		ServedFamilies: summary.ServedFamilies,
+		ServedModels:   summary.ServedModels,
+		RequestCount:   summary.RequestCount,
+	}, true
 }
 
 // Usage returns aggregated token and request statistics from usage.db.

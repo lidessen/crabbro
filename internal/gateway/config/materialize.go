@@ -71,6 +71,7 @@ type rawModelSpec struct {
 	ResponseTransform *rawResponseTransformSpec `yaml:"responseTransform,omitempty"`
 	RequestTransform  *rawRequestTransformSpec  `yaml:"requestTransform,omitempty"`
 	Endpoints         *[]string                 `yaml:"endpoints,omitempty"`
+	ModelFamily       string                    `yaml:"modelFamily,omitempty"`
 	Tier              string                    `yaml:"tier,omitempty"`
 	CodingScore       *float64                  `yaml:"codingScore,omitempty"`
 	ContextWindow     int                       `yaml:"contextWindow,omitempty"`
@@ -365,6 +366,9 @@ func materializeModel(
 	contextWindowExplicit := false
 
 	if hasCatalogModel {
+		if def.ModelFamily != "" {
+			ms.ModelFamily = def.ModelFamily
+		}
 		if def.Tier != "" {
 			ms.Tier = def.Tier
 		}
@@ -445,6 +449,9 @@ func applyRawModelOverride(
 		return false
 	}
 	contextWindowSet := false
+	if override.ModelFamily != "" {
+		ms.ModelFamily = override.ModelFamily
+	}
 	if override.Tier != "" {
 		ms.Tier = override.Tier
 	}

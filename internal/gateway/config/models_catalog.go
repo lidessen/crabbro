@@ -219,6 +219,13 @@ func validateRawModelSpec(filename, basePath string, spec *rawModelSpec, diags *
 			}
 		}
 	}
+	if spec.ModelFamily != "" && !ValidModelFamily(spec.ModelFamily) {
+		*diags = append(*diags, shared.Diagnostic{
+			File:    filename,
+			Path:    basePath + ".modelFamily",
+			Message: fmt.Sprintf("invalid modelFamily %q (expected lowercase canonical token)", spec.ModelFamily),
+		})
+	}
 	if spec.Tier != "" && spec.Tier != TierFast && spec.Tier != TierStrong && spec.Tier != TierFrontier {
 		*diags = append(*diags, shared.Diagnostic{
 			File:    filename,

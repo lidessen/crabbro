@@ -92,6 +92,7 @@ func DefaultModelDefaults() ModelDefault {
 // ModelDefault declares catalog defaults for one model offered by a provider.
 type ModelDefault struct {
 	Endpoints         []string               `json:"endpoints,omitempty"`
+	ModelFamily       string                 `json:"modelFamily,omitempty"`
 	Tier              string                 `json:"tier,omitempty"`
 	CodingScore       *float64               `json:"codingScore,omitempty"`
 	ContextWindow     int                    `json:"contextWindow,omitempty"`
@@ -125,6 +126,10 @@ type ProviderSpec struct {
 func (p ProviderSpec) Clone() ProviderSpec { return clone(p) }
 
 var identifierPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+func isCanonicalModelFamily(v string) bool {
+	return v != "" && v == strings.ToLower(strings.TrimSpace(v)) && identifierPattern.MatchString(v)
+}
 
 func validateHTTPBaseURL(raw string) error {
 	u, err := url.Parse(raw)
@@ -185,6 +190,9 @@ func validateProviderBase(p ProviderSpec) error {
 			if protocol.ProtocolFamily(ep) == "" {
 				return fmt.Errorf("provider %q model %q has unknown endpoint protocol %q", p.ID, modelID, ep)
 			}
+		}
+		if m.ModelFamily != "" && !isCanonicalModelFamily(m.ModelFamily) {
+			return fmt.Errorf("provider %q model %q has invalid modelFamily %q", p.ID, modelID, m.ModelFamily)
 		}
 		if m.Tier != "" && m.Tier != "fast" && m.Tier != "strong" && m.Tier != "frontier" {
 			return fmt.Errorf("provider %q model %q has invalid tier %q", p.ID, modelID, m.Tier)

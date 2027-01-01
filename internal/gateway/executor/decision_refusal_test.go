@@ -414,8 +414,8 @@ func TestGenuineUpstreamUnavailableRemainsIntact(t *testing.T) {
 		RequestedModel: "openai/gpt-5",
 		CleanPath:      "/v1/chat/completions",
 	}, []byte(chatBody))
-	if chatRec.Code != http.StatusBadGateway {
-		t.Fatalf("cooled direct:openai status = %d, want 502", chatRec.Code)
+	if chatRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("cooled direct:openai status = %d, want 503", chatRec.Code)
 	}
 }
 

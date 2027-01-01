@@ -557,6 +557,7 @@ type ModelSpec struct {
 	ResponseTransform transform.ResponseSpec `yaml:"responseTransform,omitempty" json:"responseTransform,omitempty"`
 	RequestTransform  transform.Spec         `yaml:"requestTransform,omitempty" json:"requestTransform,omitempty"`
 	Endpoints         []string               `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
+	ModelFamily       string                 `yaml:"modelFamily,omitempty" json:"modelFamily,omitempty"`
 	Tier              string                 `yaml:"tier,omitempty" json:"tier,omitempty"`
 	CodingScore       *float64               `yaml:"codingScore,omitempty" json:"codingScore,omitempty"`
 	ContextWindow     int                    `yaml:"contextWindow,omitempty" json:"contextWindow,omitempty"`

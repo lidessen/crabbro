@@ -217,6 +217,7 @@
       "additionalProperties": false,
       "properties": {
         "endpoints": { "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/protocol" } },
+        "modelFamily": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "maxLength": 64 },
         "tier": { "enum": ["fast", "strong", "frontier"] },
         "codingScore": { "type": "number", "minimum": 0, "maximum": 1 },
         "contextWindow": { "type": "integer", "minimum": 1024 },

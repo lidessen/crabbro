@@ -34,6 +34,10 @@ type Signals struct {
 	Family               string
 	RequestedModel       string
 	SessionKey           string
+	SessionHeaderKey     string
+	OnlyFamilies         []string
+	ExcludeFamilies      []string
+	FamilyConstraintErr  error
 	TurnPhase            string
 	MessageCount         int
 	RequestedTier        string

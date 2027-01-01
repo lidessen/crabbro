@@ -169,6 +169,7 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("/v1/gateway/plans/", s.handleGatewayPlanAction)
 	s.mux.HandleFunc("/v1/gateway/routes", s.handleGatewayRoutes)
+	s.mux.HandleFunc("/v1/gateway/sessions/{key}/families", s.handleGatewaySessionFamilies)
 	s.mux.HandleFunc("/v1/gateway/usage", s.handleGatewayUsage)
 	s.mux.HandleFunc("/v1/gateway/policies/usage", s.handleGatewayPoliciesUsage)
 	s.mux.HandleFunc("/v1/gateway/tokens", s.handleGatewayTokens)

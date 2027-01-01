@@ -312,6 +312,8 @@ type GatewayPlanStatus struct {
 	HasSecret            bool                  `json:"hasSecret"`
 	Endpoints            []string              `json:"endpoints"`
 	Models               []string              `json:"models"`
+	ModelFamilies        []string              `json:"modelFamilies"`
+	ModelFamilyByModel   map[string]string     `json:"modelFamilyByModel,omitempty"`
 	Healthy              bool                  `json:"healthy"`
 	CooldownUntil        *time.Time            `json:"cooldownUntil,omitempty"`
 	CooldownScope        string                `json:"cooldownScope,omitempty"`
@@ -369,6 +371,7 @@ type PlanQuotaReminderSpec struct {
 type GatewayRouteTargetStatus struct {
 	Plan             string   `json:"plan"`
 	Model            string   `json:"model"`
+	ModelFamily      string   `json:"modelFamily,omitempty"`
 	EndpointProtocol string   `json:"endpointProtocol,omitempty"`
 	Priority         int      `json:"priority"`
 	Enabled          bool     `json:"enabled"`
@@ -388,6 +391,7 @@ type GatewayRouteStatus struct {
 	Profiles      []string                   `json:"profiles,omitempty"`
 	Protocols     []string                   `json:"protocols,omitempty"`
 	Models        []string                   `json:"models,omitempty"`
+	ModelFamilies []string                   `json:"modelFamilies"`
 	Preset        string                     `json:"preset,omitempty"`
 	Targets       []GatewayRouteTargetStatus `json:"targets"`
 }
@@ -395,6 +399,13 @@ type GatewayRouteStatus struct {
 // GatewayRouteListResponse is returned by GET /v1/gateway/routes.
 type GatewayRouteListResponse struct {
 	Routes []GatewayRouteStatus `json:"routes"`
+}
+
+// GatewaySessionFamiliesResponse is returned by GET /v1/gateway/sessions/{key}/families.
+type GatewaySessionFamiliesResponse struct {
+	ServedFamilies []string `json:"served_families"`
+	ServedModels   []string `json:"served_models"`
+	RequestCount   int64    `json:"request_count"`
 }
 
 // GatewayUsageBucket aggregates gateway accounting for one (plan, model) pair.
@@ -517,6 +528,7 @@ type GatewayProviderEndpoint struct {
 // GatewayProviderModel describes a sanitized catalog model default on a provider.
 type GatewayProviderModel struct {
 	Endpoints       []string `json:"endpoints,omitempty"`
+	ModelFamily     string   `json:"modelFamily,omitempty"`
 	Tier            string   `json:"tier,omitempty"`
 	CodingScore     *float64 `json:"codingScore,omitempty"`
 	ContextWindow   int      `json:"contextWindow,omitempty"`

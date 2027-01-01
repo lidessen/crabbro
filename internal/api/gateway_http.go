@@ -107,6 +107,7 @@ func (s *Server) handleGatewayProviders(w http.ResponseWriter, r *http.Request) 
 			for modelID, mod := range p.Models {
 				mods[modelID] = shared.GatewayProviderModel{
 					Endpoints:       append([]string(nil), mod.Endpoints...),
+					ModelFamily:     mod.ModelFamily,
 					Tier:            mod.Tier,
 					CodingScore:     mod.CodingScore,
 					ContextWindow:   mod.ContextWindow,
@@ -219,6 +220,25 @@ func (s *Server) handleGatewayRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, gw.Routes())
+}
+
+func (s *Server) handleGatewaySessionFamilies(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, shared.ErrCodeBadRequest, "method not allowed")
+		return
+	}
+	key := strings.TrimSpace(r.PathValue("key"))
+	gw := s.currentGateway()
+	if key == "" || gw == nil {
+		writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, "unknown gateway session")
+		return
+	}
+	resp, ok := gw.SessionFamilies(key)
+	if !ok {
+		writeError(w, http.StatusNotFound, shared.ErrCodeNotFound, "unknown gateway session")
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func hasQueryInclude(raw, target string) bool {

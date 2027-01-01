@@ -192,6 +192,12 @@ func (e *Executor) recordSuccess(ctx context.Context, sel *router.Selection, can
 			ReasoningStreamed: reasoningStreamed,
 		})
 	}
+	if sel.Signals.Operation != "count_tokens" && sel.Signals.SessionHeaderKey != "" && e.Router != nil && e.Router.ServedFamilies != nil {
+		generative := sel.Signals.Family == config.FamilyGenerative || (sel.Signals.Family == "" && sel.Route != nil && sel.Route.EffectiveFamily() == config.FamilyGenerative)
+		if generative {
+			e.Router.ServedFamilies.Record(sel.Signals.SessionHeaderKey, cand.CanonicalModelFamily(), cand.Target.Model)
+		}
+	}
 	if cacheKey := sel.Signals.CacheSessionKey(); e.Router != nil && e.Router.Sessions != nil && cacheKey != "" && sel.Signals.Operation != "count_tokens" {
 		var warm int64
 		if cand.ModelSpec.AllowsPromptCache() {
@@ -495,6 +501,9 @@ func setTraceHeaders(h http.Header, routeID string, cand router.Candidate, attem
 		h.Set("X-Crabbro-Plan", cand.Plan.ID)
 	}
 	h.Set("X-Crabbro-Model", cand.Target.Model)
+	if family := cand.CanonicalModelFamily(); family != "" {
+		h.Set("X-Crabbro-Family", family)
+	}
 	h.Set("X-Crabbro-Attempt", strconv.Itoa(attemptCount))
 	if translated {
 		h.Set("X-Crabbro-Translated", "1")

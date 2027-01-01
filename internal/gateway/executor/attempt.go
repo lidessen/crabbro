@@ -188,6 +188,9 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 	upReq.Header = r.Header.Clone()
 	stripProxyHopHeaders(upReq.Header)
 	upReq.Header.Del(router.UrgencyHeader)
+	upReq.Header.Del(router.HeaderExcludeFamilies)
+	upReq.Header.Del(router.HeaderOnlyFamilies)
+	upReq.Header.Del(router.HeaderSession)
 	upReq.Header.Del(clientid.HeaderClient)
 	if needBridge {
 		stripSourceProtocolHeaders(upReq.Header, ingress.Protocol, cand.EndpointProto)
@@ -207,6 +210,10 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 		state = &a.retry.state
 	}
 	if e.Providers != nil {
+		ingressHeaders := r.Header.Clone()
+		ingressHeaders.Del(router.HeaderExcludeFamilies)
+		ingressHeaders.Del(router.HeaderOnlyFamilies)
+		ingressHeaders.Del(router.HeaderSession)
 		attemptIn := &provider.AttemptInput{
 			Headers: upReq.Header,
 			Body:    upBody,
@@ -218,7 +225,7 @@ func (e *Executor) prepareUpstreamRequest(a *candidateAttempt) *attemptOutcome {
 			Method:          upReq.Method,
 			TargetPath:      upReq.URL.Path,
 			SessionKey:      sessionKey,
-			IngressHeaders:  r.Header,
+			IngressHeaders:  ingressHeaders,
 			State:           state,
 		}, attemptIn, cand.Endpoint.AuthHeader)
 		if err == nil {
@@ -297,6 +304,9 @@ func enforcePostAdapterHeaders(h http.Header, ep codec.AuthEndpoint, proto strin
 	stripProxyHopHeaders(h)
 	h.Del("Host")
 	h.Del("Content-Length")
+	h.Del(router.HeaderExcludeFamilies)
+	h.Del(router.HeaderOnlyFamilies)
+	h.Del(router.HeaderSession)
 	codec.InjectCredential(h, ep, proto, "")
 }
 

@@ -75,6 +75,8 @@ const (
 	rejectKindQuotaExhausted
 	rejectKindRateLimitCooldown
 	rejectKindUnavailable
+	rejectKindUpstreamUnavailable
+	rejectKindFamilyExcluded
 	rejectKindContextWindow
 	rejectKindAccessDenied
 	rejectKindOther
@@ -111,6 +113,11 @@ func (c Candidate) CodecOrigin() (string, string, string, string) {
 	return planID, baseURL, c.EndpointProto, c.Target.Model
 }
 
+// CanonicalModelFamily returns the canonical served model family for this candidate.
+func (c Candidate) CanonicalModelFamily() string {
+	return c.ModelSpec.CanonicalModelFamily()
+}
+
 // Selection is the explainable routing plan returned by Router.Select.
 type Selection struct {
 	Route            *config.Route
@@ -131,6 +138,8 @@ type Router struct {
 	Sessions  *SessionCacheStore
 	Health    *HealthStore
 	Ledger    *ledger.Store
+	// ServedFamilies aggregates successful generative telemetry by X-Crabbro-Session.
+	ServedFamilies *ServedFamilyStore
 	// WindowUsage optionally overrides Ledger window-usage queries (e.g. for
 	// fast O(log N) in-memory offline simulation without SQLite scans).
 	WindowUsage interface {
@@ -147,11 +156,12 @@ type Router struct {
 // New creates a Router wired to shared state stores.
 func New(secrets *secret.Store, sessions *SessionCacheStore, health *HealthStore, ldg *ledger.Store) *Router {
 	return &Router{
-		Secrets:  secrets,
-		Sessions: sessions,
-		Health:   health,
-		Ledger:   ldg,
-		Now:      time.Now,
+		Secrets:        secrets,
+		Sessions:       sessions,
+		Health:         health,
+		Ledger:         ldg,
+		ServedFamilies: NewServedFamilyStore(),
+		Now:            time.Now,
 	}
 }
 
@@ -275,6 +285,32 @@ func isQuotaOrRateLimitReason(reason string) bool {
 	}
 }
 
+func isTransientUpstreamReason(reason string) bool {
+	switch reason {
+	case "transport error", "upstream timeout", "mid-stream drop", "upstream SSE error":
+		return true
+	}
+	return strings.HasPrefix(reason, "upstream server error (5") || strings.HasPrefix(reason, "upstream timeout")
+}
+
+// IsQuotaOrRateLimitReason exposes classifier fixed summaries for executor
+// pre-dispatch cooldown synthesis.
+func IsQuotaOrRateLimitReason(reason string) bool { return isQuotaOrRateLimitReason(reason) }
+
+// IsTransientUpstreamReason reports whether reason is a transient upstream
+// 5xx/transport cooldown summary.
+func IsTransientUpstreamReason(reason string) bool { return isTransientUpstreamReason(reason) }
+
+func coolingRejectKind(reason string) rejectKind {
+	if isQuotaOrRateLimitReason(reason) {
+		return rejectKindRateLimitCooldown
+	}
+	if isTransientUpstreamReason(reason) {
+		return rejectKindUpstreamUnavailable
+	}
+	return rejectKindUnavailable
+}
+
 func remoteQuotaResetAt(q *quota.RemoteQuota, now time.Time) time.Time {
 	if q == nil || q.Stale {
 		return time.Time{}
@@ -306,7 +342,7 @@ func rateLimitSelectionError(routeID string, evaluated []Candidate, now time.Tim
 	var earliest time.Time
 	for i := range evaluated {
 		c := &evaluated[i]
-		if c.rejectKind == rejectKindDisabled {
+		if c.rejectKind == rejectKindDisabled || c.rejectKind == rejectKindFamilyExcluded {
 			continue
 		}
 		enabled++
@@ -339,6 +375,60 @@ func rateLimitSelectionError(routeID string, evaluated []Candidate, now time.Tim
 		Kind:       kind,
 		RetryAfter: retryAfter,
 		Reason:     reason,
+	}
+}
+
+// familyConstraintSelectionError reports a pure family-constraint rejection
+// when a constraint is present and every non-disabled route target was excluded
+// solely for its model family.
+func familyConstraintSelectionError(routeID string, evaluated []Candidate, sig Signals) *FamilyConstraintUnsatisfiableError {
+	if !sig.FamilyConstrained() {
+		return nil
+	}
+	enabled := 0
+	for i := range evaluated {
+		c := &evaluated[i]
+		if c.rejectKind == rejectKindDisabled {
+			continue
+		}
+		enabled++
+		if c.rejectKind != rejectKindFamilyExcluded {
+			return nil
+		}
+	}
+	if enabled == 0 {
+		return nil
+	}
+	return &FamilyConstraintUnsatisfiableError{RouteID: routeID}
+}
+
+// upstreamUnavailableSelectionError reports transient upstream 5xx/transport
+// cooldown rejection over the family-eligible subset. All non-disabled,
+// family-eligible candidates must be cooling/limited and at least one must be
+// a transient upstream outage.
+func upstreamUnavailableSelectionError(routeID string, evaluated []Candidate, now time.Time) *UpstreamUnavailableError {
+	enabled := 0
+	hasTransient := false
+	for i := range evaluated {
+		c := &evaluated[i]
+		if c.rejectKind == rejectKindDisabled || c.rejectKind == rejectKindFamilyExcluded {
+			continue
+		}
+		enabled++
+		switch c.rejectKind {
+		case rejectKindQuotaExhausted, rejectKindRateLimitCooldown:
+		case rejectKindUpstreamUnavailable:
+			hasTransient = true
+		default:
+			return nil
+		}
+	}
+	if enabled == 0 || !hasTransient {
+		return nil
+	}
+	return &UpstreamUnavailableError{
+		RouteID: routeID,
+		Reason:  "eligible targets are temporarily unavailable due to upstream outages",
 	}
 }
 
@@ -575,6 +665,9 @@ func targetKey(t config.Target) string {
 func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals) (*Selection, error) {
 	now := r.now()
 	sig = sig.withUrgency()
+	if err := sig.ValidateFamilyConstraints(); err != nil {
+		return nil, err
+	}
 	rt, resolution, err := r.ResolveRoute(snap, sig)
 	if err != nil {
 		return nil, err
@@ -648,6 +741,8 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 		selectionErr := fmt.Errorf("no eligible targets for route %q", rt.ID)
 		if accessErr := accessDeniedSelectionError(rt.ID, evaluated); accessErr != nil {
 			selectionErr = accessErr
+		} else if familyErr := familyConstraintSelectionError(rt.ID, evaluated, sig); familyErr != nil {
+			selectionErr = familyErr
 		} else if sig.Operation == "count_tokens" && !slices.ContainsFunc(evaluated, func(c Candidate) bool {
 			return c.EndpointProto == config.ProtocolAnthropic && c.ModelSpec.AllowsCountTokens()
 		}) {
@@ -660,6 +755,8 @@ func (r *Router) Select(ctx context.Context, snap *config.Snapshot, sig Signals)
 			selectionErr = contextErr
 		} else if rateErr := rateLimitSelectionError(rt.ID, evaluated, now); rateErr != nil {
 			selectionErr = rateErr
+		} else if upstreamErr := upstreamUnavailableSelectionError(rt.ID, evaluated, now); upstreamErr != nil {
+			selectionErr = upstreamErr
 		} else if resolution == ResolutionDirect && len(evaluated) > 0 {
 			selectionErr = fmt.Errorf("no eligible targets for route %q: %s", rt.ID, evaluated[0].RejectReason)
 		}
@@ -911,6 +1008,9 @@ func (r *Router) estimateWarmGravity(rt *config.Route, snap *config.Snapshot, wa
 		if !target.IsEnabled() || target.Plan != warm.LastPlan || target.Model != warm.LastModel {
 			continue
 		}
+		if !sig.FamilyAllowed(ms) {
+			continue
+		}
 		proto, _, reason := chooseEndpoint(rt, plan, target, ms, sig.Protocol)
 		if reason == "" && (sig.Operation != "count_tokens" || (proto == config.ProtocolAnthropic && ms.AllowsCountTokens())) && checkWebSearch(sig, proto, ms) == "" && (warm.LastProtocol == "" || warm.LastProtocol == proto) {
 			return computeCacheGravity(warm.LastPlan, warm.LastModel, plan.ID, warm.LastModel, warm, sig, effectiveCacheTTL(rt, plan, ms), now)
@@ -1022,12 +1122,23 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 
 		ms := plan.Models[tgt.Model]
 		if ms == nil {
-			cand.RejectReason = "model not declared on plan"
-			cand.rejectKind = rejectKindOther
+			if sig.FamilyConstrained() {
+				cand.RejectReason = "target model family unknown"
+				cand.rejectKind = rejectKindFamilyExcluded
+			} else {
+				cand.RejectReason = "model not declared on plan"
+				cand.rejectKind = rejectKindOther
+			}
 			out = append(out, cand)
 			continue
 		}
 		cand.ModelSpec = ms
+		if !sig.FamilyAllowed(ms) {
+			cand.RejectReason = "target model family excluded by request constraint"
+			cand.rejectKind = rejectKindFamilyExcluded
+			out = append(out, cand)
+			continue
+		}
 
 		epProto, ep, rej := chooseEndpoint(rt, plan, tgt, ms, sig.Protocol)
 		if rej != "" {
@@ -1076,22 +1187,18 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 		if r.Health != nil {
 			if cool, until, reason := r.Health.KeyCoolingReason(plan.ID, ref, now); cool {
 				cand.RejectReason = "no available credentials"
-				if isQuotaOrRateLimitReason(reason) {
-					cand.rejectKind = rejectKindRateLimitCooldown
+				cand.rejectKind = coolingRejectKind(reason)
+				if cand.rejectKind == rejectKindRateLimitCooldown || cand.rejectKind == rejectKindUpstreamUnavailable {
 					cand.retryAt = until
-				} else {
-					cand.rejectKind = rejectKindUnavailable
 				}
 				out = append(out, cand)
 				continue
 			}
 			if cool, until, reason := r.Health.KeyModelCoolingReason(plan.ID, ref, tgt.Model, now); cool {
 				cand.RejectReason = "no available credentials"
-				if isQuotaOrRateLimitReason(reason) {
-					cand.rejectKind = rejectKindRateLimitCooldown
+				cand.rejectKind = coolingRejectKind(reason)
+				if cand.rejectKind == rejectKindRateLimitCooldown || cand.rejectKind == rejectKindUpstreamUnavailable {
 					cand.retryAt = until
-				} else {
-					cand.rejectKind = rejectKindUnavailable
 				}
 				out = append(out, cand)
 				continue
@@ -1119,22 +1226,18 @@ func (r *Router) evalTargets(ctx context.Context, snap *config.Snapshot, rt *con
 		if r.Health != nil {
 			if cool, until, scope, reason := r.Health.PlanCoolingReason(plan.ID, now); cool {
 				cand.RejectReason = fmt.Sprintf("plan cooling (%s until %s)", scope, until.Format(time.RFC3339))
-				if isQuotaOrRateLimitReason(reason) {
-					cand.rejectKind = rejectKindRateLimitCooldown
+				cand.rejectKind = coolingRejectKind(reason)
+				if cand.rejectKind == rejectKindRateLimitCooldown || cand.rejectKind == rejectKindUpstreamUnavailable {
 					cand.retryAt = until
-				} else {
-					cand.rejectKind = rejectKindUnavailable
 				}
 				out = append(out, cand)
 				continue
 			}
 			if cool, until, reason := r.Health.ModelCoolingReason(plan.ID, tgt.Model, now); cool {
 				cand.RejectReason = "plan+model cooling"
-				if isQuotaOrRateLimitReason(reason) {
-					cand.rejectKind = rejectKindRateLimitCooldown
+				cand.rejectKind = coolingRejectKind(reason)
+				if cand.rejectKind == rejectKindRateLimitCooldown || cand.rejectKind == rejectKindUpstreamUnavailable {
 					cand.retryAt = until
-				} else {
-					cand.rejectKind = rejectKindUnavailable
 				}
 				out = append(out, cand)
 				continue
