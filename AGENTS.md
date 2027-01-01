@@ -22,10 +22,15 @@ go test ./...
 
 Go version is `1.27.3` (`go.mod`). On macOS, **always prefer full app-bundle reinstalls via `./scripts/install.sh`** (updates `/Applications/Crabbro.app` atomically with codesigning, CLI symlinks in `~/.local/bin/`, and component restarts)—never overwrite individual binaries such as `Crabbro.app/Contents/MacOS/crabbrod` in place. Use `--dry-run` when verifying packaging without installing globally.
 
-## Fast Iteration vs Pre-Commit Verification
+## Testing & Verification
 
-- **Fast iteration / debugging**: Prefer targeted tests without `-race`, e.g. `go test -run <Test> ./internal/<pkg>`.
-- **Pre-commit verification**: Run `go vet ./...` and `go test -race` on affected packages once right before the final commit.
+Follow `/Users/lidessen/workspaces/standards/testing.md` as the single source of truth (Three-Pillar Orthogonal Verification: thin deterministic floor + expanded cross-family multi-model semantic review + real-surface verification; no coverage targets).
+
+- **Banned patterns**: private-function mirror tests, change-detector tests, mock call-order assertions, and non-contractual UI copy/grammar/CSS/DOM scraping (e.g. `web/tests` prose assertions). Prune dead or low-signal tests in place when touching modules.
+- **T0 (iterate)**: local compile plus the narrowest targeted test, e.g. `go test -run <Test> ./internal/<pkg>`.
+- **T1 (pre-commit)**: run `go vet ./...` and only affected packages, e.g. `go test ./internal/<changed>/...`. Add `-race` only on touched concurrent/stateful paths (including upstream callers). Respect the Go test cache: no habitual `-count=1` except when debugging flakiness or external-binary/socket cache blind spots. Pure non-executable docs/comments need zero code tests.
+- **T2/T3**: reuse valid same-tree T1 receipts without rerunning unchanged green suites.
+- **T4 (CI/release/shared-core changes)**: run full `go test ./...` plus real-surface/installed-app checks.
 
 ## Conventions
 
